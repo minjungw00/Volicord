@@ -585,6 +585,13 @@ fn reader_unit_at_level(
         .take(volicord_projections::article_supporting_start(
             &answers.sections,
         ))
+        .filter(|section| {
+            section.layer != volicord_projections::ArticleLayer::Verification
+                || !answers
+                    .provenance
+                    .as_ref()
+                    .is_some_and(|p| p.subject.work().is_some())
+        })
         .filter(|section| section.heading_index.is_some())
         .position(|section| section.heading_index == Some(index))
         .map(|number| format!(" data-section-number=\"{:02}\"", number + 1))
@@ -1258,6 +1265,21 @@ fn render_document_body(
             .iter()
             .any(|s| s.layer == volicord_projections::ArticleLayer::Verification);
     let supporting_start = volicord_projections::article_supporting_start(&answers.sections);
+    let is_work_verification = |section: &volicord_projections::ArticleSection| {
+        work.is_some() && section.layer == volicord_projections::ArticleLayer::Verification
+    };
+    let reading_sections: Vec<_> = answers.sections[..supporting_start]
+        .iter()
+        .filter(|section| !is_work_verification(section))
+        .cloned()
+        .collect();
+    let supporting_sections: Vec<_> = answers
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(index, section)| *index >= supporting_start || is_work_verification(section))
+        .map(|(_, section)| section.clone())
+        .collect();
     let authored_verification = answers.prose.iter().any(|a| a.question == "Verification");
     let current = answers.provenance.is_some();
     let (back_view, back_id, back_label, kind) = if work.is_some() {
@@ -1494,7 +1516,7 @@ fn render_document_body(
         html,
         r,
         answers,
-        &answers.sections[..supporting_start],
+        &reading_sections,
         work.is_some(),
         snapshot,
         grouped.then_some(3),
@@ -1530,15 +1552,15 @@ fn render_document_body(
     if let Some(d) = decision {
         render_recorded_choice(html, r, answers, d);
     }
-    let mut offset = supporting_start;
+    let mut offset = 0;
     let mut verification_groups = 0;
     let mut limit_groups = 0;
-    while offset < answers.sections.len() {
-        let layer = answers.sections[offset].layer;
-        let end = answers.sections[offset..]
+    while offset < supporting_sections.len() {
+        let layer = supporting_sections[offset].layer;
+        let end = supporting_sections[offset..]
             .iter()
             .position(|s| s.layer != layer)
-            .map_or(answers.sections.len(), |n| offset + n);
+            .map_or(supporting_sections.len(), |n| offset + n);
         let (class, anchor, title, count) = match layer {
             volicord_projections::ArticleLayer::Verification => {
                 verification_groups += 1;
@@ -1563,7 +1585,7 @@ fn render_document_body(
                     html,
                     r,
                     answers,
-                    &answers.sections[offset..end],
+                    &supporting_sections[offset..end],
                     work.is_some(),
                     snapshot,
                     grouped.then_some(3),
@@ -1578,7 +1600,7 @@ fn render_document_body(
             format!("{anchor}-{count}")
         };
         let level = if grouped { 3 } else { 2 };
-        let authored_heading = answers.sections[offset].heading_index.is_some();
+        let authored_heading = supporting_sections[offset].heading_index.is_some();
         html.push_str(&format!(
             "<section class=\"reading-section {class}\" id=\"{}\" tabindex=\"-1\">",
             document_anchor(answers, &anchor)
@@ -1593,7 +1615,7 @@ fn render_document_body(
             html,
             r,
             answers,
-            &answers.sections[offset..end],
+            &supporting_sections[offset..end],
             work.is_some(),
             snapshot,
             grouped.then_some(if authored_heading { 3 } else { 4 }),

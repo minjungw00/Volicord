@@ -1833,6 +1833,14 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
         ),
         (
             ExplanationQuestion::SectionHeading,
+            "Results of the recorded checks",
+        ),
+        (
+            ExplanationQuestion::Verification,
+            "The recorded checks have a bounded scope.",
+        ),
+        (
+            ExplanationQuestion::SectionHeading,
             "Boundaries that remain open",
         ),
         (
@@ -1866,6 +1874,28 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
         assert!(page.contains(">What the observation can tell us</h3>"));
         assert!(page.contains(">Boundaries that remain open</h3>"));
         assert!(page.contains(">Conditions and measured outcomes</h3>"));
+        let selected_work = page
+            .split_once(&format!(
+                "data-work-layout=\"grouped\" data-work-id=\"{work}\""
+            ))
+            .ok_or("Work article")?
+            .1;
+        let reading = selected_work
+            .split_once("data-reading-group=\"work\"")
+            .ok_or("reading")?
+            .1;
+        let (body, checks) = reading
+            .split_once("data-reading-group=\"checks\"")
+            .ok_or("checks")?;
+        let checks = checks
+            .split_once("data-reading-group=\"records\"")
+            .ok_or("records")?
+            .0;
+        assert!(!body.contains("data-question=\"Verification\""));
+        assert!(body.contains("Boundaries that remain open"));
+        assert_eq!(checks.matches("data-question=\"Verification\"").count(), 1);
+        assert!(checks.contains("Results of the recorded checks</h3>"));
+        assert!(checks.contains("The recorded checks have a bounded scope."));
         assert!(!page.contains("comparison-card"));
         assert!(page.contains("<p class=\"work-identifier\"><span>Work ID</span>"));
         assert!(page.contains(&format!("<code>{work}</code></p>")));

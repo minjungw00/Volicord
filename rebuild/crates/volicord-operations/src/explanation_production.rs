@@ -47,6 +47,65 @@ fn purpose(subject: ExplanationSubject, language: &str) -> String {
 }
 
 impl LocalOperations {
+    /// Find previous editions in one Work scope without loading or serving prose.
+    /// Rereading an edition still requires exact-language dependency checks.
+    pub fn work_explanation_editions(
+        &self,
+        project: ProjectId,
+        subject: ExplanationSubject,
+        after: Option<&str>,
+    ) -> Result<Value, Error> {
+        if after.is_some_and(|language| {
+            language.is_empty() || language.len() > 128 || language.contains('\0')
+        }) {
+            return Err(Error::new("invalid published-language cursor"));
+        }
+        let work = subject
+            .work()
+            .ok_or_else(|| Error::new("Work subject required"))?;
+        if !self
+            .canonical_basis(project)?
+            .context_items
+            .iter()
+            .any(|item| item.id == work && item.role == volicord_context::ContextItemRole::Goal)
+        {
+            return Err(Error::new("Work is outside this Project"));
+        }
+        let dependencies = self.explanation_dependencies(project)?;
+        let prefix = format!("explanation:{}:", subject.key());
+        let latest: std::collections::BTreeMap<_, _> = dependencies
+            .managed_derived
+            .iter()
+            .filter(|record| record.kind == ManagedDerivedKind::CachedSummary)
+            .filter_map(|record| Some((record.purpose.strip_prefix(&prefix)?, record)))
+            .collect();
+        const PAGE_SIZE: usize = 16;
+        let mut languages: Vec<_> = latest
+            .into_iter()
+            .filter(|(language, record)| {
+                after.is_none_or(|after| *language > after)
+                    && matches!(
+                        record.state,
+                        ManagedDerivedState::Current | ManagedDerivedState::Stale
+                    )
+                    && !dependencies
+                        .withheld_for_canonical_forgetting
+                        .contains(&record.id)
+            })
+            .map(|(language, _)| language)
+            .take(PAGE_SIZE + 1)
+            .collect();
+        let has_more = languages.len() > PAGE_SIZE;
+        languages.truncate(PAGE_SIZE);
+        Ok(json!({
+            "project_id": project.to_string(),
+            "subject": subject,
+            "published_languages": languages,
+            "next_after_language": if has_more { languages.last().copied() } else { None },
+            "read_only": true,
+        }))
+    }
+
     fn production_intent(
         &self,
         project: ProjectId,

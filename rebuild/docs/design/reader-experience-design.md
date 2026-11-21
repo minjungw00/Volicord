@@ -1594,11 +1594,15 @@ or paragraph roles. Work detail displays the exact Work ID as quiet, labelled,
 wrapping text above its title, including when an article is unavailable. It is
 the same identity used in the Work list, separate from authored names and status.
 
-Verification and Limits classify admitted content; they do not authorize moving
-it past later prose or a figure. The shared section index preserves every original
-unit position. Reader renders interleaved checks and material qualifications in
-that order, including caption placement. Only the trailing supporting sections
-can occupy the separate CE1 checks group, preserving their relative order as well.
+The shared section index keeps every original unit position and claim anchor.
+In the Work Viewer, typed Verification sections appear in Verification and
+limits, including when an authored next action or other prose follows them.
+Keep the original headings, evidence controls, and caption associations with
+the sections, and preserve relative order within each group. Interleaved
+Limits that qualify nearby prose stay in context. Other reader types retain
+their authored grouping. Short inline command tokens wrap as units when they
+fit the reading width, and authored table headers break at ordinary word
+boundaries inside the scrollable table.
 An article with no authored verification still exposes the independent recorded
 report. New Work authorship keeps the next-step explanation with the
 narrative before trailing verification/limits, so the peer checks group can carry

@@ -2861,6 +2861,117 @@ fn ordinary_production_skips_unchanged_recovers_restart_and_keeps_scope_language
 }
 
 #[test]
+fn resuming_work_exposes_previously_published_languages_after_basis_change(
+) -> Result<(), Box<dyn Error>> {
+    use volicord_context::{
+        CheckpointDraft, CheckpointKind, OperationId, Store, UserAcceptanceFact,
+        UserAcceptanceState, UserReviewFact, UserReviewState, WorkState,
+    };
+    let mut f = Fixture::new()?;
+    let mut editions = f.args("editions");
+    editions["scope"] = json!("summary");
+    for (language, text) in [("en", "Investigate the value"), ("ko", "반환 값 조사")] {
+        let generation = produce(&mut f, "summary", language, "initiation")?;
+        publish_production(&mut f, &generation, "summary", text)?;
+    }
+    let before = f.host.operations().canonical_basis(f.project)?;
+    assert_eq!(
+        success(&mut f.host, editions.clone())?["published_languages"],
+        json!(["en", "ko"])
+    );
+    {
+        let mut store = Store::open(f.host.operations().layout().canonical_store())?;
+        store.record_checkpoint(
+            OperationId::from_bytes([0xc1; 16]),
+            f.project,
+            CheckpointDraft {
+                expected_project_revision: before.project.revision,
+                work_item_id: Some(f.work),
+                kind: CheckpointKind::Handoff,
+                goal: "Investigate the value".into(),
+                work_state: WorkState::Paused,
+                state_change: Some("The investigation is recorded and ready for follow-up.".into()),
+                source_basis: vec![f.source],
+                changed_source_basis: vec![],
+                changed_paths: vec![],
+                applied_decisions: vec![],
+                verification: vec![],
+                user_review: UserReviewFact {
+                    state: UserReviewState::NotRequested,
+                    source_id: None,
+                },
+                user_acceptance: UserAcceptanceFact {
+                    state: UserAcceptanceState::NotRequested,
+                    source_id: None,
+                },
+                known_limits: vec![],
+                non_goals: vec![],
+                open_questions: vec![],
+                next_step: "Read the captured result.".into(),
+                handoff_to: Some("result review".into()),
+            },
+        )?;
+    }
+    let generation = produce(&mut f, "summary", "en", "boundary")?;
+    publish_production(
+        &mut f,
+        &generation,
+        "summary",
+        "The recorded investigation is paused.",
+    )?;
+    let checkpoint_basis = f.host.operations().canonical_basis(f.project)?;
+    let privacy = f.host.operations().privacy_status(f.project)?;
+    assert_eq!(
+        success(&mut f.host, editions.clone())?["published_languages"],
+        json!(["en", "ko"])
+    );
+    assert_eq!(
+        production_status(&mut f, "summary", "ko")?["state"],
+        "basis_changed"
+    );
+    assert!(f
+        .host
+        .operations()
+        .read_explanation_page(
+            f.project,
+            ExplanationSubject::WorkSummary(f.work),
+            "ko",
+            0,
+            None
+        )
+        .is_err());
+    let mut after = editions.clone();
+    after["after_language"] = json!("en");
+    assert_eq!(
+        success(&mut f.host, after)?["published_languages"],
+        json!(["ko"])
+    );
+    let mut article = editions.clone();
+    article["scope"] = json!("article");
+    assert_eq!(
+        success(&mut f.host, article)?["published_languages"],
+        json!([])
+    );
+    assert_eq!(
+        checkpoint_basis,
+        f.host.operations().canonical_basis(f.project)?
+    );
+    assert_eq!(privacy, f.host.operations().privacy_status(f.project)?);
+    let generation = produce(&mut f, "summary", "ko", "boundary")?;
+    let new_edition =
+        publish_production(&mut f, &generation, "summary", "조사를 일시 중지했습니다.")?;
+    let response = f.host.operations().read_explanation_page(
+        f.project,
+        ExplanationSubject::WorkSummary(f.work),
+        "ko",
+        0,
+        None,
+    )?;
+    assert_eq!(response["publication_id"], new_edition["publication_id"]);
+    Ok(())
+}
+
+#[test]
 fn ordinary_goal_handoff_keeps_same_project_works_distinct_without_hidden_production(
 ) -> Result<(), Box<dyn Error>> {
     let mut f = Fixture::new()?;
@@ -2872,6 +2983,10 @@ fn ordinary_goal_handoff_keeps_same_project_works_distinct_without_hidden_produc
     let response = &reply["result"]["structuredContent"];
     assert_eq!(response["explanation_production"]["action"], "produce");
     assert_eq!(response["explanation_production"]["reason"], "initiation");
+    assert_eq!(
+        response["explanation_production"]["inspect_editions"]["arguments"]["action"],
+        "editions"
+    );
     assert_eq!(retained, f.host.operations().privacy_status(f.project)?);
     let first = f.work;
     let generation = produce(&mut f, "name", "en", "initiation")?;

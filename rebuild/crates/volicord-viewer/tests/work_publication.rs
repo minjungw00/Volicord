@@ -167,6 +167,24 @@ fn same_work_independent_publications_reach_cli_mcp_http_documents_and_offline(
     }
     let canonical = f.operations.canonical_basis(f.project)?;
     let privacy = f.operations.privacy_status(f.project)?;
+    let editions: Value = serde_json::from_str(&cli(
+        &f,
+        &[
+            "--json",
+            "work",
+            "explain",
+            "editions",
+            "--work",
+            &id.to_string(),
+            "--scope",
+            "summary",
+            "--after-language",
+            "en",
+        ],
+    )?)?;
+    assert_eq!(editions["published_languages"], json!(["ko"]));
+    assert_eq!(editions["next_after_language"], Value::Null);
+    assert_eq!(privacy, f.operations.privacy_status(f.project)?);
     let adapter = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
     let mut normal_snapshots = Vec::new();
     for (language, locale, text) in &cases {

@@ -4089,6 +4089,18 @@ supplies a read-only analysis inspection route when the receipt has no current
 analysis identity. It neither changes check admission or Work lifecycle nor starts
 generation, renews Sources, infers completion or creates a new authority requirement.
 
+At a Work reading handoff, the host uses `work_explanation` action `editions`
+to discover previously published language identifiers for each exact Work scope.
+The local CLI exposes the same read through `work explain editions --work ID --scope SCOPE`.
+This paged read uses lifecycle metadata and excludes removed or withheld editions.
+An identifier is not a currentness result. After the final canonical update,
+inspect each requested and relevant previously published language with exact
+scope `status`. Explicitly refresh affected authorized editions and read them
+back, or identify the language and scope that remains unavailable. Reassess
+whether previously used figures still answer a reader question, grounding
+each retained role in the current preparation when applicable. Existing Source
+authority, independent freshness, and explicit authoring boundaries apply.
+
 Current Work and Repository authoring guidance distinguishes a concise synopsis
 from detailed explanation. Detail follows a concrete reader question or use case
 through relevant inputs/state, mechanism, supported reason, consequence and failure
@@ -4343,7 +4355,11 @@ Editing that realization or changing its language, scope or basis needs a new re
 For a material user action or recovery, the host review identifies the grounded
 invocation, including required selectors, flags and units, and the expected
 observable result. A short output example may illustrate the field or state the
-reader should inspect. Document the actual rule clarified by a docs-only change.
+reader should inspect, including distinctions such as absent, explicitly empty
+and computed values when applicable. Give separate labeled steps for long
+invocations and explain why a material check or effect occurs at its chosen point.
+Introduce internal terms by what they mean for the reader's decision.
+Document the actual rule clarified by a docs-only change.
 A test-only Work can explain its added proof with a representative case.
 Trace each applicable fallback before claiming that a condition leads to an error;
 explain guards and outcomes that change what the reader experiences. Review the

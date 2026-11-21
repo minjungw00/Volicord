@@ -94,7 +94,13 @@ fn repository_production_followup(project: ProjectId) -> Value {
 fn work_production_followup(project: ProjectId, work: ContextItemId, reason: &str) -> Value {
     let mut followup = json!({"tool":"work_explanation","action":"produce","project_id":project.to_string(),"work_item_id":work.to_string(),"reason":reason,
         "scopes":if reason == "boundary" {vec!["summary","article"]} else {vec!["name","summary"]},
-        "instruction":"The authorized active host authors useful independent names at initiation and summaries after meaningful progress, in the actually requested language. At switch/pause/completion assess needed Work, repository and related Decision explanations and diagrams. Invoke Work produce explicitly for each needed Work scope; use the separate repository CLI and Decision routes at that boundary. For articles, use assess for diagram applicability and review for exact-realization reader obligations before record. Inspect content_complete and reader_review_required, not currentness alone; preserve incomplete outcomes and failures. Unchanged current bases skip; refinement explicitly requests another edition. This follow-up starts no generation or retention and is not a per-turn or per-Checkpoint quota, work blocker, Learning activation or provider grant."});
+        "instruction":"The authorized host authors names at initiation and summaries after meaningful progress, in requested languages. At a reading handoff inspect editions for already published languages alongside any explicitly requested languages. After the final canonical change, check each relevant scope/language with status, explicitly refresh affected authorized editions from current evidence and read them back. An edition in one language cannot satisfy another; report each missing, stale or blocked scope/language. For articles reassess needed figures, including prior figures that still answer a reader question, and review the exact realization before record. Inspect content_complete and reader_review_required. Skip unchanged current editions. This handoff starts no authoring, grants no authority and imposes no per-Checkpoint quota or work blocker."});
+    followup["inspect_editions"] = json!({
+        "tool":"work_explanation",
+        "arguments":{"action":"editions","project_id":project.to_string(),"work_item_id":work.to_string()},
+        "scopes":["name","summary","article"],
+        "instruction":"Call once per relevant scope. Follow next_after_language, then inspect status for each needed scope and exact language."
+    });
     if reason == "boundary" {
         followup["repository_reading"] = repository_production_followup(project);
         followup["related_decision_reading"] = json!({
@@ -1736,6 +1742,14 @@ impl HostAdapter {
             .map_err(HostError::new)?
         };
         match required_str(args, "action")? {
+            "editions" => self
+                .operations
+                .work_explanation_editions(
+                    project,
+                    subject,
+                    args.get("after_language").and_then(Value::as_str),
+                )
+                .map_err(operation_error),
             "verification" => {
                 let Some(work) = subject.work() else {
                     return Err(HostError::new("Work subject required"));
@@ -3205,6 +3219,11 @@ fn work_explanation_schema() -> Value {
         ("language", text_schema("Requested prose language", 1, 128)),
     ]);
     let mut fail = scope();
+    let mut editions = scope();
+    editions.extend([
+        ("action", enum_schema("List previously published language identifiers for this Work scope; inspect exact currentness with status", &["editions"])),
+        ("after_language", text_schema("Continue after next_after_language from the previous page", 1, 128)),
+    ]);
     fail.extend([
         (
             "action",
@@ -3336,7 +3355,7 @@ fn work_explanation_schema() -> Value {
             &["verification"],
         ),
     ));
-    json!({"oneOf":[object_schema(review,&["action","project_id","work_item_id","generation_id","realization","checks"]),object_schema(evidence_read,&["action","project_id","work_item_id","generation_id","evidence_key"]),object_schema(assess,&["action","project_id","work_item_id","generation_id","assessment"]),object_schema(produce,&["action","project_id","work_item_id","language","reason"]),object_schema(status,&["action","project_id","work_item_id","language"]),object_schema(fail,&["action","project_id","work_item_id","generation_id","failure"]),object_schema(verification,&["action","project_id","work_item_id"]),object_schema(prepare,&["action","project_id","work_item_id","language"]),
+    json!({"oneOf":[object_schema(review,&["action","project_id","work_item_id","generation_id","realization","checks"]),object_schema(evidence_read,&["action","project_id","work_item_id","generation_id","evidence_key"]),object_schema(assess,&["action","project_id","work_item_id","generation_id","assessment"]),object_schema(produce,&["action","project_id","work_item_id","language","reason"]),object_schema(status,&["action","project_id","work_item_id","language"]),object_schema(editions,&["action","project_id","work_item_id"]),object_schema(fail,&["action","project_id","work_item_id","generation_id","failure"]),object_schema(verification,&["action","project_id","work_item_id"]),object_schema(prepare,&["action","project_id","work_item_id","language"]),
         object_schema(read,&["action","project_id","work_item_id","generation_id","source_id"]),
         object_schema(record,&["action","project_id","work_item_id","generation_id","realization"]),
         object_schema(compose,&["action","project_id","work_item_id","generation_id","draft"]),
@@ -3349,6 +3368,7 @@ fn decision_explanation_schema() -> Value {
         variants.retain(|v| {
             v["properties"]["action"]["enum"] != json!(["read_source"])
                 && v["properties"]["action"]["enum"] != json!(["verification"])
+                && v["properties"]["action"]["enum"] != json!(["editions"])
         });
         for variant in variants {
             if let Some(properties) = variant["properties"].as_object_mut() {

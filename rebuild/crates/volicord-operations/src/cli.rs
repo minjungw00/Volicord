@@ -402,6 +402,12 @@ fn explanation_command(kind: &'static str) -> Command {
         });
         if kind == "work" {
             command = command.mut_subcommand("explain", |explain| {
+                let explain = explain.subcommand(
+                    Command::new("editions")
+                        .about("List previously published languages in one Work scope")
+                        .arg(subject())
+                        .arg(Arg::new("after-language").long("after-language")),
+                );
                 [
                     "prepare",
                     "read-evidence",
@@ -413,6 +419,7 @@ fn explanation_command(kind: &'static str) -> Command {
                     "production-fail",
                     "production-assess",
                     "production-review",
+                    "editions",
                 ]
                 .into_iter()
                 .fold(explain, |command, action| {
@@ -1238,6 +1245,11 @@ fn dispatch_explanation_action(
         ),
     };
     match action {
+        "editions" => operations.work_explanation_editions(
+            project,
+            subject,
+            args.get_one::<String>("after-language").map(String::as_str),
+        ),
         "read-evidence" => operations.read_explanation_evidence_page(
             project,
             subject,
