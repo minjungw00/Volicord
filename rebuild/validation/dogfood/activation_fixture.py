@@ -50,6 +50,7 @@ def production_context(repository: Path, session_id: str, source: str = "startup
         "Authorized explanation-only: no new Goal/Discovery/Decision/Checkpoint",
         "ordinary blockers remain",
         "MCP work_explanation produce",
+        "editions/status",
         "Permitted Sources: work_source",
         "work_explanation read_source",
         "author/record exact bindings",
