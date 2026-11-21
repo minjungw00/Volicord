@@ -120,6 +120,57 @@ class EffectReview(unittest.TestCase):
         response['expectations'] = {}
         self.assertIn('unreviewed', str(self.assess(self.prepare('missing'), response)))
 
+    def test_final_error_cannot_cover_an_omitted_fallback(self):
+        code = 'if requested == package and len(entries) == 1:\n    return entries[0]\nraise MissingEntry(entries)\n'
+        self.file.write_text(code, encoding='utf8')
+        separator = code.index('raise MissingEntry')
+        receipt = self.root / 'branch-receipt.json'
+        receipt.write_bytes(review.encoded(dict(citation_basis=self.binding, observation=dict(
+            detail=dict(body=code, sha256=review.digest(code.encode()))))))
+        common = dict(path=str(self.file), file_sha256=review.digest(code.encode()),
+                      source_id='source', source_revision=1, read_receipt=str(receipt))
+        original = self.root / 'branch-source.json'
+        original.write_bytes(review.encoded(dict(classification='dependent', scope='dispatch',
+            reviewer='fixture', sources={
+                'fallback': dict(common, start_byte=0, end_byte=separator),
+                'error': dict(common, start_byte=separator, end_byte=len(code)),
+            }, expectations=[
+                dict(id='fallback', condition='package name and sole entry',
+                     effect='returns the sole entry', non_effects='does not report an error',
+                     evidence_scope='static', required_ranges=['fallback']),
+                dict(id='error', condition='fallback guard fails', effect='reports available entries',
+                     non_effects='does not pick an arbitrary entry', evidence_scope='static',
+                     required_ranges=['error']),
+            ])))
+        self.frozen = self.root / 'branch-basis'
+        review.freeze(original, self.frozen)
+
+        def unit(text, start, end):
+            return dict(text=text, citations=[dict(self.binding, start_byte=start, end_byte=end,
+                claim_start_byte=0, claim_end_byte=len(text),
+                range_sha256='sha256:' + review.digest(code[start:end].encode()),
+                claim_sha256='sha256:' + review.digest(text.encode()))])
+
+        def finding(unit_index, text):
+            return dict(unit_index=unit_index, start_byte=0, end_byte=len(text), quote=text,
+                        verdict='supported', reason='The exact implementing range was inspected.',
+                        evidence_scope='static')
+
+        error = 'Otherwise report the available entries.'
+        fallback = 'If the names match and there is one entry, select it.'
+        publication = dict(self.publication, prose=[unit(error, separator, len(code))])
+        verdict = dict(reviewer='fixture', isolation='dependent', expectations={
+            'error': [finding(0, error)],
+            'fallback': [dict(verdict='not_asserted', reason='The fallback is absent.')],
+        })
+        result = self.assess(self.prepare('only-error', publication), verdict)
+        self.assertEqual(result['failures'], ['fallback: required explanation absent'])
+
+        publication['prose'].append(unit(fallback, 0, separator))
+        verdict['expectations']['fallback'] = [finding(1, fallback)]
+        self.assertEqual(self.assess(self.prepare('both-branches', publication), verdict)['status'],
+                         'passed')
+
 
 if __name__ == '__main__':
     unittest.main()

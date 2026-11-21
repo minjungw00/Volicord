@@ -239,6 +239,9 @@ fn cli_preparation_routes_work_free_repository_evidence_without_granting_body_ac
         .ok_or("instructions")?;
     for obligation in [
         "reader questions",
+        "exact Synopsis or Purpose unit",
+        "fallbacks before the final error",
+        "callback and enclosing operation returns",
         "one representative user journey",
         "failure paths",
         "unestablished comparisons",

@@ -43,14 +43,22 @@ fn repository_introduction_is_not_user_purpose_and_formatting_keeps_lifecycle(
     let subject = ExplanationSubject::Repository(analysis);
     for language in ["en", "ko"] {
         let plan = ops.prepare_explanation(project, subject, language)?;
-        let synopsis = if language == "en" {
-            "A small greeting engine joins a greeting to an input name."
+        let (intro_role, introduction, formatted_introduction) = if language == "en" {
+            (
+                ExplanationQuestion::Synopsis,
+                "A small greeting engine joins a greeting to an input name with `greet`.",
+                "A small greeting engine joins a greeting to an input name with <code>greet</code>.",
+            )
         } else {
-            "입력한 이름에 인사말을 붙여 주는 작은 프로그램입니다."
+            (
+                ExplanationQuestion::Purpose,
+                "입력한 이름에 인사말을 붙여 주는 작은 프로그램입니다.",
+                "입력한 이름에 인사말을 붙여 주는 작은 프로그램입니다.",
+            )
         };
         let paragraphs=[
             (ExplanationQuestion::Heading,"Greeting engine"),
-            (ExplanationQuestion::Synopsis,synopsis),
+            (intro_role,introduction),
             (ExplanationQuestion::Narrative,"Illustrative input and output, inferred from the inspected function; no execution is claimed."),
             (ExplanationQuestion::ReadingPoint,"Illustrative result for `greet`.\n\n```json\n{\"input\":\"Ada\",\"result\":\"hello Ada\",\"literal\":\"<script>\"}\n```\n\nThe example shows the shape."),
             (ExplanationQuestion::Narrative,"Compare the effect of `greet`.\n\n| Input | Expected prefix |\n| --- | --- |\n| Ada | `hello` |\n| λ \\| 이름 | hello |\n\nBoth use the same prefix."),
@@ -110,7 +118,8 @@ fn repository_introduction_is_not_user_purpose_and_formatting_keeps_lifecycle(
             .split("</section>")
             .next()
             .ok_or("card end")?;
-        assert!(card.contains(synopsis));
+        assert!(card.contains(formatted_introduction));
+        assert!(card.contains("data-reader-publication="));
         assert!(html.contains(if language == "ko" {
             "기록된 프로젝트 목적이 없습니다"
         } else {
@@ -139,9 +148,14 @@ fn repository_introduction_is_not_user_purpose_and_formatting_keeps_lifecycle(
             .next()
             .ok_or("end intro")?;
         assert!(
-            introduction.contains(synopsis),
+            introduction.contains(formatted_introduction),
             "native Overview must share the live introduction"
         );
+        if intro_role == ExplanationQuestion::Synopsis {
+            assert!(snapshot.contains(&format!(
+                "data-content-language=\"en\">{formatted_introduction}</p>"
+            )));
+        }
         let claim = snapshot
             .split("class=\"evidence-claim\"")
             .skip(1)

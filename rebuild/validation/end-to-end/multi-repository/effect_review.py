@@ -98,6 +98,9 @@ def verified_basis(directory):
 
 INSTRUCTIONS = ('Compare the identified publication with the supplied original Source expectations. '
                 'Read conditions, effect-producing callees and callbacks, and bounded non-effects. '
+                'Follow fallback branches before judging a final result or error. Compare each '
+                'guard and changed outcome independently. For a sequence, trace the callback '
+                'return and the enclosing call return through their actual receivers and adapters. '
                 'For every expectation, select exact UTF-8 claim spans in every applicable unit, '
                 'including headings and synopsis. Return supported, contradicted or unestablished '
                 'with reasons and evidence scope. If not asserted, explain that omission separately. '

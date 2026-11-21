@@ -4293,10 +4293,12 @@ strings and all sealed offsets/citations remain
 unchanged; other readers retain the same authored text. Neither a code example nor
 a table cell becomes a Source quotation or observed run. Malformed block syntax
 stays escaped literal text. This presentation never interprets
-HTML or arbitrary links. Overview's repository introduction reuses only the permitted
-same-language repository synopsis; it does not manufacture Project Purpose or
-create a separate lifetime. Work situation sentences use actual typed history and
-retained retest facts, not semantic parsing of original reports. No new domain
+HTML or arbitrary links. The Overview introduction reuses the permitted
+same-language repository Synopsis or the explicit repository Purpose unit when a
+Synopsis is absent. The whole selected unit keeps its publication identity and
+lifetime. Canonical Project Purpose stays a separate record. Work situation
+sentences use actual typed history and retained retest facts, not semantic
+parsing of original reports. No new domain
 record, generated format, authority, provider call or read-side authoring exists.
 
 Evidence panels retain that presentation over the original complete generated
@@ -4339,11 +4341,26 @@ complete realization, including wording, claim ranges, citations and diagram rol
 Editing that realization or changing its language, scope or basis needs a new review.
 
 For a material user action or recovery, the host review identifies the grounded
-input or invocation and the expected observable result. A test-only Work can
-explain its added proof with a representative case. Explain recorded Decision
+invocation, including required selectors, flags and units, and the expected
+observable result. A short output example may illustrate the field or state the
+reader should inspect. Document the actual rule clarified by a docs-only change.
+A test-only Work can explain its added proof with a representative case.
+Trace each applicable fallback before claiming that a condition leads to an error;
+explain guards and outcomes that change what the reader experiences. Review the
+corresponding supporting ranges in every language. Keep named checks and multi-mode
+measurement comparisons in authored Verification units, with separate Limits and
+earlier caveats where they qualify a nearby claim. Explain recorded Decision
 questions before alternatives and outcomes. For a figure, assess whether
 handoffs, branches or lifetime would be hard to follow in prose and use the
 actual Source basis to author the relationship or record missing evidence.
+
+For new sequence publications, a return must reverse the endpoints of an earlier
+open call on its stated path. A sibling in the same parallel group supplies no
+ordering. Separate guarded branches can return from the same unconditional call.
+Authors trace a callback return and the containing operation return separately,
+including any adapter that changes the result and the participant that receives it.
+This checks the topology the author supplied. The underlying Source still needs
+semantic assessment. Reading earlier publications preserves their admitted diagrams.
 
 Projection owns the common obligation inventory. Work review covers the actual
 problem/change/result, useful examples, state/next action, related decisions,
@@ -4356,8 +4373,11 @@ the host, not prescribed headings, tables, lengths or repository-specific answer
 
 For each applicable obligation the host records addressed, justified not-applicable,
 insufficient-evidence or needs-revision, a bounded rationale and exact unit indices.
-Addressed needs actual units. The validator checks complete unique obligations,
-unit bounds and exact bindings; it does not infer semantic adequacy from keywords,
+Addressed needs actual units. A positive repository purpose review must refer to
+the exact Synopsis or Purpose selected for the Overview introduction. If there
+is no support for an introduction, that obligation remains incomplete. The
+validator checks complete unique obligations, unit bounds and exact bindings;
+it does not infer semantic adequacy from keywords,
 formatting, citation counts or the host's positive declaration. Missing evidence
 must remain insufficient rather than being converted into non-applicability.
 Grounding/limits, readable structure and actual-language review always apply.

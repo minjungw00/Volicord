@@ -1691,15 +1691,19 @@ remain separate states with a nearby explanation. A collapsed related Decision
 shows its title and state. The admitted synopsis keeps its original claim anchor
 in the opened reading.
 
-Overview may show the current same-language repository article's admitted synopsis
-as a repository introduction, separately from canonical Project Purpose. Missing,
-withheld or deleted introductions stay unavailable; no README read or authorship
+Overview shows the current same-language repository article's admitted Synopsis
+as the repository introduction. When it is absent, the article's explicitly
+authored Purpose unit supplies the introduction. Canonical Project Purpose stays
+separate. Missing, withheld or deleted introductions stay unavailable; no README read or authorship
 occurs on Overview. Its thin catalogue read attaches only the selected-language
 repository publication, with the same admission, bounded Source availability and
 publication revalidation as a repository read. It does not attach Work articles or
 other-language repository bodies. Work-list queries retain their card-only path.
 Native Overview shares the same introduction and its publication identity; an
 export does not revert to a purpose-missing message plus repository link alone.
+Both the introduction and article lead use the same escaped inline-code styling
+as the Work list. At narrow widths, catalogue rows give the title and synopsis
+the full row width and place wrapping status groups beneath them.
 Repository articles identify their actually retained local
 Git basis when available. A match does not establish public-release availability:
 authors must ground and distinguish relevant local changes, baseline behavior and

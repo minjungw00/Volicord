@@ -175,19 +175,33 @@ pub(super) fn repository_introduction(
         &r.requested_language,
         r.locale.fixed(),
     );
-    let introduction = answers.synopsis().map(|u| u.text.as_str());
-    let publication = answers
-        .provenance
-        .as_ref()
-        .and_then(|p| p.publication_id.as_deref())
-        .map(|id| format!(" data-reader-publication=\"{}\"", escape(id)))
-        .unwrap_or_default();
+    let introduction = answers.synopsis().or_else(|| {
+        answers.prose.iter().find(|unit| {
+            unit.question == "Purpose"
+                && unit.role == volicord_projections::AnswerRole::GeneratedInterpretation
+        })
+    });
+    let (introduction, publication) = match introduction {
+        Some(unit) => (
+            crate::authored_text::code_only(&unit.text),
+            answers
+                .provenance
+                .as_ref()
+                .and_then(|p| p.publication_id.as_deref())
+                .map(|id| format!(" data-reader-publication=\"{}\"", escape(id)))
+                .unwrap_or_default(),
+        ),
+        None => (
+            escape(text(r.locale,"No repository introduction is available in this language. Open the repository explanation for its recorded scope and availability.","이 언어의 저장소 소개를 사용할 수 없습니다. 저장소 설명에서 기록된 범위와 이용 가능 상태를 확인하세요.")),
+            String::new(),
+        ),
+    };
     let target = if snapshot {
         "#repository-explanation".to_owned()
     } else {
         url(r, &ViewerView::RepositoryExplanation)
     };
-    html.push_str(&format!("<section class=\"repository-card\"><p class=\"card-topline\">{}</p><h2>{}</h2><p lang=\"{}\"{}>{}</p><div class=\"card-bottom\"><a class=\"button primary repository-reading-link\" href=\"{}\">{} →</a></div></section>",text(r.locale,"Repository explanation","저장소 설명"),text(r.locale,"Repository introduction","저장소 소개"),escape(&content_language_tag(&r.requested_language)),publication,escape(introduction.unwrap_or(text(r.locale,"No repository introduction is available in this language. Open the repository explanation for its recorded scope and availability.","이 언어의 저장소 소개를 사용할 수 없습니다. 저장소 설명에서 기록된 범위와 이용 가능 상태를 확인하세요."))),escape(&target),text(r.locale,"Read repository explanation","저장소 설명 읽기")));
+    html.push_str(&format!("<section class=\"repository-card\"><p class=\"card-topline\">{}</p><h2>{}</h2><p lang=\"{}\"{}>{}</p><div class=\"card-bottom\"><a class=\"button primary repository-reading-link\" href=\"{}\">{} →</a></div></section>",text(r.locale,"Repository explanation","저장소 설명"),text(r.locale,"Repository introduction","저장소 소개"),escape(&content_language_tag(&r.requested_language)),publication,introduction,escape(&target),text(r.locale,"Read repository explanation","저장소 설명 읽기")));
 }
 fn work_summary(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork, snapshot: bool) {
     let answers = volicord_projections::work_answers(w, &r.requested_language, r.locale.fixed());
@@ -1332,7 +1346,7 @@ fn render_document_body(
         .enumerate()
         .filter(|(_, a)| a.question == "Synopsis")
     {
-        html.push_str(&format!("<div id=\"{}\" tabindex=\"-1\"{}><p class=\"lead\" data-question=\"Synopsis\" lang=\"{}\" data-content-language=\"{}\">{}</p></div>",reader_claim_anchor(answers,index),publication_scope(answers),escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),escape(&lead.text)));
+        html.push_str(&format!("<div id=\"{}\" tabindex=\"-1\"{}><p class=\"lead\" data-question=\"Synopsis\" lang=\"{}\" data-content-language=\"{}\">{}</p></div>",reader_claim_anchor(answers,index),publication_scope(answers),escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),crate::authored_text::code_only(&lead.text)));
         reader_inline_citations(html, r, answers, index);
     }
     // The independent summary remains useful when detail is unavailable. In a

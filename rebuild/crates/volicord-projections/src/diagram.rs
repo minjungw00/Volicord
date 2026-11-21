@@ -176,6 +176,74 @@ pub enum DiagramOrder {
     Sequential,
     Parallel,
 }
+
+/// Check the explicit call/return topology of a new publication. This does not
+/// infer execution from Source or reinterpret a retained diagram.
+pub(crate) fn validate_sequence_returns(response: &ExplanationRealization) -> Result<(), String> {
+    struct PendingCall<'a> {
+        message: &'a DiagramMessage,
+        guard: Option<&'a str>,
+        returned_under: BTreeSet<&'a str>,
+    }
+
+    for diagram in &response.diagrams {
+        let DiagramMeaning::Sequence { groups, .. } = &diagram.meaning else {
+            continue;
+        };
+        let mut pending: Vec<PendingCall<'_>> = Vec::new();
+        for group in groups {
+            let guard = group.condition.as_ref().map(|label| label.text.as_str());
+            let call = |message| PendingCall {
+                message,
+                guard,
+                returned_under: BTreeSet::new(),
+            };
+            for message in &group.messages {
+                match message.kind {
+                    DiagramMessageKind::Call if group.order == DiagramOrder::Sequential => {
+                        pending.push(call(message));
+                    }
+                    DiagramMessageKind::Return => {
+                        let Some(index) = pending.iter().rposition(|call| {
+                            call.message.from == message.to
+                                && call.message.to == message.from
+                                && (call.guard.is_none() || call.guard == guard)
+                                && match guard {
+                                    Some(guard) => !call.returned_under.contains(guard),
+                                    None => call.returned_under.is_empty(),
+                                }
+                        }) else {
+                            return Err(format!(
+                                "sequence {} return {} requires an earlier open call from {} to {} on the same path",
+                                diagram.id, message.id, message.to, message.from
+                            ));
+                        };
+                        if let Some(guard) = guard.filter(|_| pending[index].guard.is_none()) {
+                            // Separate explicitly guarded alternatives may return
+                            // from the same unconditional call.
+                            pending[index].returned_under.insert(guard);
+                        } else {
+                            pending.remove(index);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if group.order == DiagramOrder::Parallel {
+                // An unordered sibling cannot establish the call for a return.
+                pending.extend(
+                    group
+                        .messages
+                        .iter()
+                        .filter(|message| message.kind == DiagramMessageKind::Call)
+                        .map(call),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagramGroup {
@@ -761,6 +829,89 @@ mod display_tests {
     fn subject() -> ExplanationSubject {
         ExplanationSubject::Work(volicord_context::ContextItemId::from_bytes([1; 16]))
     }
+
+    #[test]
+    fn sequence_returns_follow_the_receiving_call_and_respect_order() -> Result<(), String> {
+        use DiagramMessageKind::{Call, Return};
+        let mut r = fixture();
+        let label = r.diagrams[0].title.clone();
+        let messages = [
+            ("parse", "caller", "adapter", Call),
+            ("engine", "adapter", "engine", Call),
+            ("progress", "engine", "callback", Call),
+            ("stop", "callback", "engine", Return),
+            ("raw-result", "engine", "adapter", Return),
+            ("parsed-result", "adapter", "caller", Return),
+        ]
+        .map(|(id, from, to, kind)| DiagramMessage {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            kind,
+            label: label.clone(),
+        });
+        let diagram = |messages: Vec<DiagramMessage>, order| DiagramGroup {
+            order,
+            condition: None,
+            messages,
+        };
+        let check = |groups| {
+            let mut r = r.clone();
+            if let DiagramMeaning::Sequence { groups: target, .. } = &mut r.diagrams[0].meaning {
+                *target = groups;
+            }
+            validate_sequence_returns(&r)
+        };
+        check(vec![diagram(messages.to_vec(), DiagramOrder::Sequential)])?;
+        for (index, wrong_recipient) in [(4, "caller"), (5, "callback")] {
+            let mut wrong = messages.clone();
+            wrong[index].to = wrong_recipient.into();
+            let error = check(vec![diagram(wrong.to_vec(), DiagramOrder::Sequential)])
+                .expect_err("a return must identify its receiving caller");
+            assert!(error.contains(&wrong[index].id));
+        }
+        let mut repeated = messages.to_vec();
+        repeated.push(messages[5].clone());
+        assert!(check(vec![diagram(repeated, DiagramOrder::Sequential)]).is_err());
+        assert!(check(vec![diagram(
+            messages[2..4].to_vec(),
+            DiagramOrder::Parallel
+        )])
+        .is_err());
+
+        let guard = |text: &str| {
+            Some(DiagramLabel {
+                text: text.into(),
+                ..label.clone()
+            })
+        };
+        let guarded = |guard| DiagramGroup {
+            condition: guard,
+            ..diagram(vec![messages[5].clone()], DiagramOrder::Sequential)
+        };
+        check(vec![
+            diagram(messages[..1].to_vec(), DiagramOrder::Sequential),
+            guarded(guard("success")),
+            guarded(guard("failure")),
+        ])?;
+        assert!(check(vec![
+            DiagramGroup {
+                condition: guard("success"),
+                ..diagram(messages[..1].to_vec(), DiagramOrder::Sequential)
+            },
+            guarded(guard("failure")),
+        ])
+        .is_err());
+        // Earlier, readable diagrams keep their admitted topology.
+        if let DiagramMeaning::Sequence { groups, .. } = &mut r.diagrams[0].meaning {
+            groups[0].messages[0].kind = Return;
+        }
+        seal_diagrams(&mut r)?;
+        validate_diagrams(subject(), &r)?;
+        assert!(validate_sequence_returns(&r).is_err());
+        Ok(())
+    }
+
     #[test]
     fn roles_are_grounded_without_being_substrings_and_change_the_semantic_seal(
     ) -> Result<(), String> {

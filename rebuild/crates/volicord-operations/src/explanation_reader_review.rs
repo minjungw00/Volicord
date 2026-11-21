@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use volicord_context::ProjectId;
 use volicord_projections::{
     explanation_text_hash, reader_review_obligations, validate_explanation,
-    ExplanationFailureReason, ExplanationRealization, ExplanationSubject,
+    ExplanationFailureReason, ExplanationParagraph, ExplanationQuestion, ExplanationRealization,
+    ExplanationSubject,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -59,7 +60,7 @@ pub(crate) fn realization_fingerprint(
 fn validate_checks(
     subject: ExplanationSubject,
     checks: &[ReaderReviewCheck],
-    units: Option<usize>,
+    units: Option<&[ExplanationParagraph]>,
 ) -> Result<(), Error> {
     let expected = reader_review_obligations(subject);
     if expected.is_empty() || checks.len() != expected.len() {
@@ -89,18 +90,40 @@ fn validate_checks(
         }
         if check.unit_indices.len() > 128
             || check.unit_indices.iter().collect::<BTreeSet<_>>().len() != check.unit_indices.len()
-            || units.is_some_and(|count| check.unit_indices.iter().any(|i| *i >= count))
+            || units.is_some_and(|units| check.unit_indices.iter().any(|i| *i >= units.len()))
             || (check.outcome == ReaderReviewOutcome::Addressed && check.unit_indices.is_empty())
         {
             return Err(Error::new("reader review unit references must be exact, unique and in bounds; addressed needs actual units"));
         }
         if check.obligation == "language_review"
             && check.outcome == ReaderReviewOutcome::Addressed
-            && units.is_some_and(|count| {
-                check.unit_indices.iter().copied().collect::<BTreeSet<_>>() != (0..count).collect()
+            && units.is_some_and(|units| {
+                check.unit_indices.iter().copied().collect::<BTreeSet<_>>()
+                    != (0..units.len()).collect()
             })
         {
             return Err(Error::new("positive language review must cover every exact unit, including unchanged text; include diagram wording in the same whole-realization review"));
+        }
+        if let Some(units) = units.filter(|_| check.obligation == "purpose_and_journey") {
+            let introduction = units
+                .iter()
+                .position(|unit| unit.question == ExplanationQuestion::Synopsis)
+                .or_else(|| {
+                    units
+                        .iter()
+                        .position(|unit| unit.question == ExplanationQuestion::Purpose)
+                });
+            match check.outcome {
+                ReaderReviewOutcome::NotApplicable => {
+                    return Err(Error::new("repository purpose and journey apply to the repository article; record insufficient evidence if needed"));
+                }
+                ReaderReviewOutcome::Addressed
+                    if !introduction.is_some_and(|index| check.unit_indices.contains(&index)) =>
+                {
+                    return Err(Error::new("positive repository purpose review must reference the exact Synopsis or Purpose used in Overview"));
+                }
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -140,7 +163,7 @@ impl LocalOperations {
         validate_checks(
             subject,
             &review.checks,
-            Some(review.realization.paragraphs.len()),
+            Some(&review.realization.paragraphs),
         )?;
         let canonical = self.canonical_basis(project)?;
         let sources = if matches!(subject, ExplanationSubject::Decision(_)) {
@@ -238,6 +261,56 @@ impl LocalOperations {
         if record.realization_fingerprint != realization_fingerprint(realization)? {
             return Err(Error::new("realization changed after reader review; reread all changed units, claims and diagram roles and explicitly review the exact realization again"));
         }
-        validate_checks(subject, &record.checks, Some(realization.paragraphs.len()))
+        validate_checks(subject, &record.checks, Some(&realization.paragraphs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repository_review_names_the_intro_used_by_overview() -> Result<(), Error> {
+        let subject = ExplanationSubject::Repository(
+            volicord_repository_intelligence::AnalysisSnapshotId::from_hex(&"01".repeat(32))
+                .map_err(Error::new)?,
+        );
+        let unit = |question| ExplanationParagraph {
+            question,
+            text: "Grounded review control".into(),
+            evidence_keys: vec![],
+            citations: vec![],
+        };
+        let mut units = [
+            unit(ExplanationQuestion::Purpose),
+            unit(ExplanationQuestion::Narrative),
+        ];
+        let mut checks: Vec<_> = reader_review_obligations(subject)
+            .iter()
+            .map(|obligation| ReaderReviewCheck {
+                obligation: (*obligation).into(),
+                outcome: ReaderReviewOutcome::Addressed,
+                rationale: "Review control".into(),
+                unit_indices: vec![0, 1],
+            })
+            .collect();
+        let purpose = checks
+            .iter()
+            .position(|c| c.obligation == "purpose_and_journey")
+            .expect("repository review obligation");
+        checks[purpose].unit_indices = vec![0];
+        validate_checks(subject, &checks, Some(&units))?;
+        units[1].question = ExplanationQuestion::Synopsis;
+        assert!(validate_checks(subject, &checks, Some(&units)).is_err());
+        checks[purpose].unit_indices = vec![1];
+        validate_checks(subject, &checks, Some(&units))?;
+
+        units[0].question = ExplanationQuestion::Narrative;
+        units[1].question = ExplanationQuestion::Narrative;
+        assert!(validate_checks(subject, &checks, Some(&units)).is_err());
+        validate_checks(subject, &checks, None)?;
+        checks[purpose].outcome = ReaderReviewOutcome::InsufficientEvidence;
+        validate_checks(subject, &checks, Some(&units))?;
+        Ok(())
     }
 }
