@@ -579,19 +579,19 @@ fn reader_unit_at_level(
     } else {
         "p"
     };
+    let work_verification_start = work_verification_start(answers);
     let section_number = answers
         .sections
         .iter()
         .take(volicord_projections::article_supporting_start(
             &answers.sections,
         ))
-        .filter(|section| {
-            section.layer != volicord_projections::ArticleLayer::Verification
-                || !answers
-                    .provenance
-                    .as_ref()
-                    .is_some_and(|p| p.subject.work().is_some())
+        .enumerate()
+        .filter(|(index, section)| {
+            *index < work_verification_start
+                || section.layer != volicord_projections::ArticleLayer::Verification
         })
+        .map(|(_, section)| section)
         .filter(|section| section.heading_index.is_some())
         .position(|section| section.heading_index == Some(index))
         .map(|number| format!(" data-section-number=\"{:02}\"", number + 1))
@@ -1247,6 +1247,29 @@ fn render_document(
     );
 }
 
+/// Work direction is navigational prose. It does not keep a preceding report
+/// out of the checks group. A substantive later claim or figure still can.
+fn work_verification_start(answers: &ReaderAnswers<'_>) -> usize {
+    use volicord_projections::{ArticleLayer, ExplanationSubject};
+    if !matches!(
+        answers.provenance.as_ref().map(|p| p.subject),
+        Some(ExplanationSubject::Work(_))
+    ) {
+        return answers.sections.len();
+    }
+    answers
+        .sections
+        .iter()
+        .rposition(|section| {
+            section.layer == ArticleLayer::Article
+                && section.unit_indices.iter().any(|&index| {
+                    answers.prose[index].question != "NextStep"
+                        || answers.diagrams.iter().any(|d| d.caption_unit == index)
+                })
+        })
+        .map_or(0, |index| index + 1)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_document_body(
     html: &mut String,
@@ -1265,19 +1288,24 @@ fn render_document_body(
             .iter()
             .any(|s| s.layer == volicord_projections::ArticleLayer::Verification);
     let supporting_start = volicord_projections::article_supporting_start(&answers.sections);
-    let is_work_verification = |section: &volicord_projections::ArticleSection| {
-        work.is_some() && section.layer == volicord_projections::ArticleLayer::Verification
+    let work_verification_start = work_verification_start(answers);
+    let is_work_verification = |index, section: &volicord_projections::ArticleSection| {
+        index >= work_verification_start
+            && section.layer == volicord_projections::ArticleLayer::Verification
     };
     let reading_sections: Vec<_> = answers.sections[..supporting_start]
         .iter()
-        .filter(|section| !is_work_verification(section))
-        .cloned()
+        .enumerate()
+        .filter(|(index, section)| !is_work_verification(*index, section))
+        .map(|(_, section)| section.clone())
         .collect();
     let supporting_sections: Vec<_> = answers
         .sections
         .iter()
         .enumerate()
-        .filter(|(index, section)| *index >= supporting_start || is_work_verification(section))
+        .filter(|(index, section)| {
+            *index >= supporting_start || is_work_verification(*index, section)
+        })
         .map(|(_, section)| section.clone())
         .collect();
     let authored_verification = answers.prose.iter().any(|a| a.question == "Verification");
@@ -1548,6 +1576,31 @@ fn render_document_body(
             answers,
             &work.reading.verification_report,
         );
+        let mut inline_checks = reading_sections
+            .iter()
+            .filter(|s| s.layer == volicord_projections::ArticleLayer::Verification)
+            .filter_map(|section| {
+                section
+                    .heading_index
+                    .or_else(|| section.unit_indices.first().copied())
+                    .map(|index| (section, index))
+            })
+            .peekable();
+        if inline_checks.peek().is_some() {
+            html.push_str("<ul class=\"verification-context-links\">");
+            for (section, index) in inline_checks {
+                let label = section.heading_index.map_or_else(
+                    || text(r.locale, "Read the check in context", "문맥에서 검증 읽기"),
+                    |heading| answers.prose[heading].text.as_str(),
+                );
+                html.push_str(&format!(
+                    "<li><a href=\"#{}\">{}</a></li>",
+                    reader_claim_anchor(answers, index),
+                    escape(label)
+                ));
+            }
+            html.push_str("</ul>");
+        }
     }
     if let Some(d) = decision {
         render_recorded_choice(html, r, answers, d);

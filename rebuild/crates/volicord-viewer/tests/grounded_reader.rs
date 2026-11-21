@@ -2643,6 +2643,17 @@ fn authored_checks_and_caveats_stay_with_their_figure_across_public_consumers(
         );
         let figure = page.find("class=\"admitted-diagram\"").ok_or("figure")?;
         assert!(positions[3] < figure && figure < positions[4]);
+        let (_, checks) = page
+            .split_once("data-reading-group=\"checks\"")
+            .ok_or("checks group")?;
+        let (_, links) = checks
+            .split_once("class=\"verification-context-links\"")
+            .ok_or("contextual checks")?;
+        let (link, _) = links.split_once("</ul>").ok_or("contextual links")?;
+        let (_, target) = link.split_once("href=\"#").ok_or("contextual target")?;
+        let (target, label) = target.split_once('"').ok_or("target end")?;
+        assert!(label.starts_with(">What does this static observation establish?</a>"));
+        assert!(page[..positions[1]].contains(&format!("id=\"{target}\"")));
         assert!(code_texts(&page)
             .iter()
             .any(|text| text == "def value():\n    return 5\n"));

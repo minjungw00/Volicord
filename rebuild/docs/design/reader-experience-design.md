@@ -1595,12 +1595,12 @@ wrapping text above its title, including when an article is unavailable. It is
 the same identity used in the Work list, separate from authored names and status.
 
 The shared section index keeps every original unit position and claim anchor.
-In the Work Viewer, typed Verification sections appear in Verification and
-limits, including when an authored next action or other prose follows them.
-Keep the original headings, evidence controls, and caption associations with
-the sections, and preserve relative order within each group. Interleaved
-Limits that qualify nearby prose stay in context. Other reader types retain
-their authored grouping. Short inline command tokens wrap as units when they
+In the Work Viewer, a final typed Verification section appears under
+Verification and limits even if an authored next action follows it.
+Interleaved checks and caveats stay beside the claims and figures they support,
+with navigation to those checks from Verification and limits. Keep the
+original headings, evidence controls, and caption associations. Other reader
+types retain their authored grouping. Short inline command tokens wrap as units when they
 fit the reading width, and authored table headers break at ordinary word
 boundaries inside the scrollable table.
 An article with no authored verification still exposes the independent recorded

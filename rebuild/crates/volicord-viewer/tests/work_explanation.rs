@@ -1839,20 +1839,21 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
             ExplanationQuestion::Verification,
             "The recorded checks have a bounded scope.",
         ),
+        (ExplanationQuestion::SectionHeading, "What to inspect next"),
         (
-            ExplanationQuestion::SectionHeading,
-            "Boundaries that remain open",
-        ),
-        (
-            ExplanationQuestion::Narrative,
-            "No technical Source is supplied by this control.",
+            ExplanationQuestion::NextStep,
+            "Review the reported result before proceeding.",
         ),
     ]
     .into_iter()
     .map(|(question, text)| ExplanationParagraph {
         question,
         text: text.into(),
-        evidence_keys: vec!["goal".into(), "verification".into()],
+        evidence_keys: if question == ExplanationQuestion::NextStep {
+            vec!["next_step".into()]
+        } else {
+            vec!["goal".into(), "verification".into()]
+        },
         citations: Vec::new(),
     })
     .collect();
@@ -1872,7 +1873,7 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
         .html;
     for page in [live, offline] {
         assert!(page.contains(">What the observation can tell us</h3>"));
-        assert!(page.contains(">Boundaries that remain open</h3>"));
+        assert!(page.contains(">What to inspect next</h3>"));
         assert!(page.contains(">Conditions and measured outcomes</h3>"));
         let selected_work = page
             .split_once(&format!(
@@ -1892,7 +1893,7 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
             .ok_or("records")?
             .0;
         assert!(!body.contains("data-question=\"Verification\""));
-        assert!(body.contains("Boundaries that remain open"));
+        assert!(body.contains("What to inspect next"));
         assert_eq!(checks.matches("data-question=\"Verification\"").count(), 1);
         assert!(checks.contains("Results of the recorded checks</h3>"));
         assert!(checks.contains("The recorded checks have a bounded scope."));
@@ -1910,7 +1911,7 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
         assert!(
             page.find("What the observation can tell us")
                 .ok_or("first")?
-                < page.find("Boundaries that remain open").ok_or("last")?
+                < page.find("What to inspect next").ok_or("last")?
         );
         assert!(!page.contains(">Change / investigation</h3>"));
     }
