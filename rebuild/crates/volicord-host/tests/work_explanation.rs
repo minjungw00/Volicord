@@ -2744,11 +2744,117 @@ fn publish_production(
     args["generation_id"] = generation["generation_id"].clone();
     args["draft"] = production_draft(generation, scope, text);
     let composed = success(&mut f.host, args)?;
+    if scope == "summary" {
+        let mut review = f.args("review");
+        review["scope"] = json!(scope);
+        review["generation_id"] = generation["generation_id"].clone();
+        review["realization"] = composed["realization"].clone();
+        review["comparison_article_publication"] =
+            generation["comparison_article_publication"].clone();
+        review["checks"] = json!(generation["reader_review_obligations"].as_array().ok_or("summary obligations")?.iter().map(|obligation| json!({"obligation":obligation,"outcome":"addressed","rationale":"The fixture synopsis matches the exact prepared record and the available article scope.","unit_indices":[0]})).collect::<Vec<_>>());
+        success(&mut f.host, review)?;
+    }
     let mut args = f.args("record");
     args["scope"] = json!(scope);
     args["generation_id"] = generation["generation_id"].clone();
     args["realization"] = composed["realization"].clone();
     success(&mut f.host, args)
+}
+
+#[test]
+fn summary_handoff_review_tracks_exact_same_language_article_without_hiding_the_summary(
+) -> Result<(), Box<dyn Error>> {
+    use volicord_projections::{ExplanationGenerator, ExplanationParagraph, ExplanationQuestion};
+    let mut f = Fixture::new()?;
+    let ops = LocalOperations::new(f.host.operations().layout().clone());
+    let (project, work) = (f.project, f.work);
+    let canonical = ops.canonical_basis(project)?;
+    let article = ExplanationSubject::Work(work);
+    let publish_article = |language: &str, wording: &str| -> Result<String, Box<dyn Error>> {
+        let plan = ops.prepare_explanation(project, article, language)?;
+        let result = ops.record_explanation(
+            project,
+            article,
+            language,
+            ExplanationRealization {
+                format_kind: volicord_projections::EXPLANATION_KIND.into(),
+                format_version: volicord_projections::EXPLANATION_VERSION,
+                plan_fingerprint: plan.fingerprint,
+                language: language.into(),
+                generator: ExplanationGenerator {
+                    host: "fixture".into(),
+                    session: "comparison".into(),
+                    agent: None,
+                    model: None,
+                },
+                paragraphs: vec![ExplanationParagraph {
+                    question: ExplanationQuestion::Synopsis,
+                    text: wording.into(),
+                    evidence_keys: vec!["goal".into()],
+                    citations: vec![],
+                }],
+                diagrams: Vec::new(),
+            },
+        )?;
+        Ok(result.publication_id.ok_or("current Article ID")?)
+    };
+    let name = "The requested investigation remains open.";
+    let opening = produce(&mut f, "summary", "en", "initiation")?;
+    let mut attempt = f.args("compose");
+    attempt["scope"] = json!("summary");
+    attempt["generation_id"] = opening["generation_id"].clone();
+    attempt["draft"] = production_draft(&opening, "summary", name);
+    let composed = success(&mut f.host, attempt)?;
+    let mut attempt = f.args("record");
+    attempt["scope"] = json!("summary");
+    attempt["generation_id"] = opening["generation_id"].clone();
+    attempt["realization"] = composed["realization"].clone();
+    assert_eq!(call(&mut f.host, attempt)["result"]["isError"], true);
+    let original = publish_production(&mut f, &opening, "summary", name)?;
+    assert_eq!(
+        production_status(&mut f, "summary", "en")?["content_complete"],
+        true
+    );
+    publish_article("ko", "요청한 조사는 남아 있습니다.")?;
+    assert_eq!(
+        production_status(&mut f, "summary", "en")?["content_complete"],
+        true
+    );
+    let first = publish_article("en", "Investigate the requested behavior.")?;
+    let status = production_status(&mut f, "summary", "en")?;
+    assert_eq!(status["comparison_article_publication"], first);
+    assert_eq!(status["publication_id"], original["publication_id"]);
+    assert_eq!(status["content_complete"], false);
+    assert_eq!(status["reader_review_required"], true);
+    let read = ops.read_explanation_page(
+        f.project,
+        ExplanationSubject::WorkSummary(f.work),
+        "en",
+        0,
+        None,
+    )?;
+    assert_eq!(read["publication_id"], original["publication_id"]);
+    let stale_review = produce(&mut f, "summary", "en", "refinement")?;
+    assert_eq!(stale_review["comparison_article_publication"], first);
+    let updated = publish_article("en", "The requested investigation is still open.")?;
+    assert!(publish_production(&mut f, &stale_review, "summary", name).is_err());
+    let final_review = produce(&mut f, "summary", "en", "refinement")?;
+    assert_eq!(final_review["comparison_article_publication"], updated);
+    publish_production(&mut f, &final_review, "summary", name)?;
+    let status = production_status(&mut f, "summary", "en")?;
+    assert_eq!(
+        status["reader_review"]["comparison_article_publication"],
+        updated
+    );
+    assert_eq!(status["content_complete"], true);
+    let replacement = publish_article("en", "The investigation is still an open work item.")?;
+    assert_ne!(replacement, updated);
+    assert_eq!(
+        production_status(&mut f, "summary", "en")?["reader_review_required"],
+        true
+    );
+    assert_eq!(canonical, ops.canonical_basis(f.project)?);
+    Ok(())
 }
 
 #[test]

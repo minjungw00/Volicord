@@ -94,8 +94,8 @@ fn repository_production_followup(project: ProjectId) -> Value {
 
 fn work_production_followup(project: ProjectId, work: ContextItemId, reason: &str) -> Value {
     let mut followup = json!({"tool":"work_explanation","action":"produce","project_id":project.to_string(),"work_item_id":work.to_string(),"reason":reason,
-        "scopes":if reason == "boundary" {vec!["summary","article"]} else {vec!["name","summary"]},
-        "instruction":"The authorized host authors names at initiation and summaries after meaningful progress, in requested languages. At a reading handoff inspect editions for already published languages alongside any explicitly requested languages. After the final canonical change, check each relevant scope/language with status, explicitly refresh affected authorized editions from current evidence and read them back. An edition in one language cannot satisfy another; report each missing, stale or blocked scope/language. For articles reassess needed figures, including prior figures that still answer a reader question, and review the exact realization before record. Inspect content_complete and reader_review_required. Skip unchanged current editions. This handoff starts no authoring, grants no authority and imposes no per-Checkpoint quota or work blocker."});
+        "scopes":if reason == "boundary" {vec!["article","summary"]} else {vec!["name","summary"]},
+        "instruction":"The authorized host authors names at initiation and summaries after meaningful progress. At final reading handoff inspect editions for existing and requested languages after the final canonical change. In each language finalize the article before the final summary review. Read back both, compare current state and remaining action, and account for completed delivery. Inspect summary content_complete, reader_review_required and comparison_article_publication; if the article changed, explicitly review the summary against its final edition. Report missing, stale or blocked scope/languages. For articles reassess needed figures and review the exact realization. Skip unchanged complete editions. This handoff grants no authority, starts no authoring and imposes no per-Checkpoint quota or work blocker."});
     followup["inspect_editions"] = json!({
         "tool":"work_explanation",
         "arguments":{"action":"editions","project_id":project.to_string(),"work_item_id":work.to_string()},
@@ -1814,7 +1814,7 @@ impl HostAdapter {
                     HostError::new("reader review requires an explicit produce request")
                 })?;
                 let review: volicord_operations::ExplanationReaderReview = serde_json::from_value(
-                    json!({"realization":args["realization"],"checks":args["checks"]}),
+                    json!({"realization":args["realization"],"checks":args["checks"],"comparison_article_publication":args["comparison_article_publication"]}),
                 )
                 .map_err(|_| HostError::new("invalid exact-realization reader review"))?;
                 if review.realization.plan_fingerprint != request.fingerprint
@@ -1948,6 +1948,19 @@ impl HostAdapter {
                         ExplanationSubject::WorkName(_) | ExplanationSubject::WorkSummary(_)
                     ) {
                         result["next_action"] = json!("The authorized active host authors exactly the prepared name or summary scope. Follow plan.instructions and question_grounding; name uses Goal alone, summary binds Goal, selected report and current progress qualifications (state, verification coverage, review/acceptance resets, limits and next direction), and any technical assertion needs permitted Source retrieval with this same generation_id and scope. Compose, then record. Each scope replaces only its own publication; never extract or rebind stale article text. No automatic model dispatch or new authority is granted.");
+                    }
+                    if producing && matches!(subject, ExplanationSubject::WorkSummary(_)) {
+                        if let Some(production) = &production {
+                            for field in [
+                                "reader_review_obligations",
+                                "reader_review_required",
+                                "reader_review_guidance",
+                                "comparison_article_publication",
+                            ] {
+                                result[field] = production[field].clone();
+                            }
+                        }
+                        result["next_action"] = json!("Compose the exact authorized summary. At final handoff read the final same-language article and check its publication against comparison_article_publication. Compare Work state, remaining action and terms with the article and records. Use review with this generation_id, exact composed realization, each returned obligation and the exact comparison_article_publication you reviewed (null before an article exists). Then record. A replaced article needs fresh comparison. Read back both and check content_complete. No background dispatch or new authority.");
                     }
                     if matches!(subject, ExplanationSubject::Work(_)) {
                         let article = result["next_action"].as_str().unwrap_or_default();
@@ -3280,9 +3293,10 @@ fn work_explanation_schema() -> Value {
     ]);
     let mut review = scope();
     review.extend([
-        ("action", enum_schema("Explicit active-host review before normal article recording; never independent or Human approval", &["review"])),
+        ("action", enum_schema("Explicit active-host review before recording a Work summary or article; never independent or Human approval", &["review"])),
         ("generation_id", identity_schema("Current explicit produce request")),
         ("realization", explanation_realization_schema()),
+        ("comparison_article_publication", json!({"oneOf":[identity_schema("Exact same-language Work article publication read in the summary review"),{"type":"null"}]})),
         ("checks", json!({"type":"array","description":"Exact-realization obligations reviewed once in the requested language; host declarations are not independent semantic approval","maxItems":16,"items":object_schema(vec![
             ("obligation", enum_schema("Exact inventory from production/status; cover each once", &[
                 "problem_change_result","use_and_effect","state_and_next_action","related_decisions",

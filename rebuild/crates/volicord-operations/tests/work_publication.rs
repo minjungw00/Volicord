@@ -1196,6 +1196,7 @@ fn changed_article_basis_preserves_old_assessment_and_allows_explicit_cli_recove
         "diagram assessment alone is not reader completion"
     );
     f.operations.assess_explanation_reader(f.project, subject, "en", next_id, ExplanationReaderReview {
+        comparison_article_publication: None,
         checks: reader_review_obligations(subject).iter().map(|obligation| ReaderReviewCheck {
             obligation: (*obligation).into(), outcome: ReaderReviewOutcome::Addressed,
             rationale: "Controlled exact-language resumed-investigation fixture; this protocol declaration is not independent semantic or Human acceptance.".into(),
@@ -1236,6 +1237,25 @@ fn production_tracks_meaningful_progress_and_public_cli_without_reauthoring_name
     let name = ExplanationSubject::WorkName(id);
     let summary = ExplanationSubject::WorkSummary(id);
     record(&f, name, "en", "Inspect query value preservation")?;
+    let review_summary = |intent: &serde_json::Value, realization: &ExplanationRealization| {
+        f.operations.assess_explanation_reader(
+            f.project,
+            summary,
+            "en",
+            intent["production_id"].as_str().ok_or("summary intent")?,
+            ExplanationReaderReview {
+                realization: realization.clone(),
+                comparison_article_publication: None,
+                checks: reader_review_obligations(summary).iter().map(|obligation| ReaderReviewCheck {
+                    obligation: (*obligation).into(),
+                    outcome: ReaderReviewOutcome::Addressed,
+                    rationale: "The fixture synopsis accounts for its exact Work state and scope of investigation.".into(),
+                    unit_indices: vec![0],
+                }).collect(),
+            },
+        )?;
+        Ok::<(), Box<dyn Error>>(())
+    };
     let first = f.operations.begin_explanation_production(
         f.project,
         summary,
@@ -1251,6 +1271,7 @@ fn production_tracks_meaningful_progress_and_public_cli_without_reauthoring_name
             "The inspection paused: readQuery returns its input unchanged; no patch was made.",
         ),
     )?;
+    review_summary(&first, &realization)?;
     f.operations.record_explanation_for_production(
         f.project,
         summary,
@@ -1370,6 +1391,7 @@ fn production_tracks_meaningful_progress_and_public_cli_without_reauthoring_name
             first["production_id"].as_str()
         )
         .is_err());
+    review_summary(&next, &realized)?;
     f.operations.record_explanation_for_production(
         f.project,
         summary,

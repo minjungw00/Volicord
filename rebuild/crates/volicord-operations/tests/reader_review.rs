@@ -74,6 +74,7 @@ fn review(realization: ExplanationRealization) -> ExplanationReaderReview {
     ExplanationReaderReview {
         realization,
         checks,
+        comparison_article_publication: None,
     }
 }
 

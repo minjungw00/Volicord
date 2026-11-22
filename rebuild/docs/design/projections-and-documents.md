@@ -410,6 +410,16 @@ delete_explanations}` expose the lifecycle. Public CLI entry points are
 prepare/record require `--work` and accept `--language` (default `en`); delete requires `--work`.
 They use the usual explicit Project/runtime or bound-repository resolution.
 
+Explicit Work summary production reviews the current state, next action and
+language in its exact realization. The review records the current same-language
+Work article publication when one exists. A later article edition requires
+another comparison for complete handoff status. It leaves the independently
+admitted summary readable. An opening summary can be reviewed before an article
+exists. At final handoff review the summary after finalizing the article, then
+read back both. Review metadata is an active-host attestation of the exact
+material it reviewed. It grants no authority, changes no canonical record and
+establishes no independent semantic verdict.
+
 Preparation contains full selected result prose, Goal, next step, separately selected
 state/verification/review/acceptance, historical observations, same-Work limits,
 Project Purpose, canonical contradiction/supersession relations and immutable Source

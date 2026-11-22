@@ -3,7 +3,7 @@ use crate::{Error, LocalOperations};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use volicord_context::ProjectId;
+use volicord_context::{CanonicalReadBasis, ProjectId};
 use volicord_projections::{
     explanation_text_hash, reader_review_obligations, validate_explanation,
     ExplanationFailureReason, ExplanationParagraph, ExplanationQuestion, ExplanationRealization,
@@ -33,6 +33,8 @@ pub struct ReaderReviewCheck {
 pub struct ExplanationReaderReview {
     pub realization: ExplanationRealization,
     pub checks: Vec<ReaderReviewCheck>,
+    #[serde(default)]
+    pub comparison_article_publication: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -46,6 +48,8 @@ pub(crate) struct ReaderReviewRecord {
     production_id: String,
     plan_fingerprint: String,
     pub(crate) realization_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) comparison_article_publication: Option<String>,
     pub(crate) checks: Vec<ReaderReviewCheck>,
 }
 
@@ -65,7 +69,7 @@ fn validate_checks(
     let expected = reader_review_obligations(subject);
     if expected.is_empty() || checks.len() != expected.len() {
         return Err(Error::new(
-            "reader review requires every article obligation exactly once; it is not a card review",
+            "reader review requires every obligation for this scope exactly once",
         ));
     }
     let mut seen = BTreeSet::new();
@@ -81,6 +85,14 @@ fn validate_checks(
             )
         {
             return Err(Error::new("grounding/limits, readable structure and language review always apply; missing evidence or inability to review stays incomplete"));
+        }
+        if check.outcome == ReaderReviewOutcome::NotApplicable
+            && check.obligation == "state_and_next_action"
+            && matches!(subject, ExplanationSubject::WorkSummary(_))
+        {
+            return Err(Error::new(
+                "current state and next action apply to every Work summary",
+            ));
         }
         if check.rationale.trim().is_empty()
             || check.rationale.len() > 1536
@@ -141,6 +153,27 @@ impl ReaderReviewRecord {
 }
 
 impl LocalOperations {
+    pub(crate) fn summary_comparison_article(
+        &self,
+        canonical: &CanonicalReadBasis,
+        subject: ExplanationSubject,
+        language: &str,
+    ) -> Result<Option<String>, Error> {
+        let ExplanationSubject::WorkSummary(work) = subject else {
+            return Ok(None);
+        };
+        let article = ExplanationSubject::Work(work);
+        let records = self.explanation_dependencies(canonical.project.id)?;
+        match self.permitted_publication_from(canonical, &records, article, language) {
+            Ok((current, id)) => {
+                let plan = self.prepare_subject_explanation(canonical, article, language)?;
+                Ok((current.realization.plan_fingerprint == plan.fingerprint).then_some(id))
+            }
+            Err(error) if error.reading_failure().is_some() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Review an admitted draft before normal production recording, not a model call.
     pub fn assess_explanation_reader(
         &self,
@@ -166,6 +199,11 @@ impl LocalOperations {
             Some(&review.realization.paragraphs),
         )?;
         let canonical = self.canonical_basis(project)?;
+        let comparison_article_publication =
+            self.summary_comparison_article(&canonical, subject, language)?;
+        if review.comparison_article_publication != comparison_article_publication {
+            return Err(Error::new("reader review must name the current same-language Work article publication it compared; inspect status and reread the exact article"));
+        }
         let sources = if matches!(subject, ExplanationSubject::Decision(_)) {
             vec![]
         } else {
@@ -181,6 +219,7 @@ impl LocalOperations {
             production_id: production_id.into(),
             plan_fingerprint: plan.fingerprint.clone(),
             realization_fingerprint: realization_fingerprint(&review.realization)?,
+            comparison_article_publication,
             checks: review.checks,
         };
         let encoded = serde_json::to_string(&record)
@@ -257,9 +296,17 @@ impl LocalOperations {
             return Ok(());
         }
         let record = self.explanation_reader_review(project, subject, language, production_id, &realization.plan_fingerprint)?
-            .ok_or_else(|| Error::new("article production needs an explicit exact-realization host reader review before record; inspect reader_review_obligations, review the actual language and use production-review/action=review"))?;
+            .ok_or_else(|| Error::new("publication needs an explicit exact-realization host reader review before record; inspect reader_review_obligations and use production-review/action=review"))?;
         if record.realization_fingerprint != realization_fingerprint(realization)? {
             return Err(Error::new("realization changed after reader review; reread all changed units, claims and diagram roles and explicitly review the exact realization again"));
+        }
+        if matches!(subject, ExplanationSubject::WorkSummary(_)) {
+            let canonical = self.canonical_basis(project)?;
+            if record.comparison_article_publication
+                != self.summary_comparison_article(&canonical, subject, language)?
+            {
+                return Err(Error::new("same-language Work article changed after summary review; compare the summary with the finalized article and review again before record"));
+            }
         }
         validate_checks(subject, &record.checks, Some(&realization.paragraphs))
     }

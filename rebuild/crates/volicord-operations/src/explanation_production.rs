@@ -236,6 +236,10 @@ impl LocalOperations {
                 | ExplanationSubject::Repository(_)
                 | ExplanationSubject::Decision(_)
         );
+        let needs_reader_review =
+            !volicord_projections::reader_review_obligations(subject).is_empty();
+        let comparison_article_publication =
+            self.summary_comparison_article(&canonical, subject, language)?;
         let reader_review = intent
             .as_ref()
             .filter(|(_, intent)| intent.plan_fingerprint == plan.fingerprint)
@@ -247,8 +251,9 @@ impl LocalOperations {
         let review_applies = current
             && reader_review.as_ref().is_some_and(|review| {
                 Some(&review.realization_fingerprint) == realization_fingerprint.as_ref()
+                    && review.comparison_article_publication == comparison_article_publication
             });
-        let reader_complete = !article
+        let reader_complete = !needs_reader_review
             || (review_applies
                 && reader_review
                     .as_ref()
@@ -262,14 +267,15 @@ impl LocalOperations {
         Ok(
             json!({"diagram_assessment":assessment,"content_complete":content_complete,"project_id":project.to_string(),"subject":subject,"language":language,
             "reader_review":reader_review,"reader_review_applies_to_publication":review_applies,
-            "reader_review_required":article&&!reader_complete,
+            "reader_review_required":needs_reader_review&&!reader_complete,
             "reader_review_obligations":volicord_projections::reader_review_obligations(subject),
-            "reader_review_guidance":article.then(volicord_projections::reader_review_guidance),
+            "reader_review_guidance":needs_reader_review.then(volicord_projections::reader_review_guidance),
+            "comparison_article_publication":comparison_article_publication,
             "semantic_quality_verified":false,
             "state":state,"plan_fingerprint":plan.fingerprint,"publication_id":publication_id,
             "production_id":intent.as_ref().map(|(id,_)|id),"intent":intent.as_ref().map(|(_,i)|i),
             "read_only":true,"generation_required":!matches!(state,"complete"|"current"),
-            "recovery":"Publication currentness is not host reader-review completion. Explicitly refine needed current prose; review each exact realization/language and every applicable obligation before normal record. Inspect incomplete outcomes. No keyword/length or host-positive verdict proves semantic quality. Restart needs scoped Source reads; ordinary Work and permitted publications remain usable."}),
+            "recovery":"Review each exact realization and language before normal record. At a Work handoff finalize article review and publication before completing the current summary review. A later article edition can leave an independently readable summary awaiting review. Inspect incomplete outcomes and explicitly refine where needed. Restart needs scoped Source reads. Review metadata does not establish semantic or Human approval."}),
         )
     }
 
@@ -322,6 +328,7 @@ impl LocalOperations {
             json!({"production_id":id,"plan":plan,"generation_status":"awaiting_host_interpretation","retention_renewed":false,
                 "reader_review_obligations":volicord_projections::reader_review_obligations(subject),
                 "reader_review_guidance":(!volicord_projections::reader_review_obligations(subject).is_empty()).then(volicord_projections::reader_review_guidance),
+                "comparison_article_publication":status.get("comparison_article_publication"),
                 "reader_review_required":!volicord_projections::reader_review_obligations(subject).is_empty()}),
         )
     }

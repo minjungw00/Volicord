@@ -20,6 +20,15 @@ capture and formatting diagnostics available through original evidence.
 Preserve earlier readings and record the changed summary and article
 publication identities when a correction is needed.
 
+At native campaign handoff retain `work explain production-status --scope
+summary` for both expected languages after the final article read. Check
+`content_complete` and bind `comparison_article_publication` and the summary
+review's article identity to the actual same-language article. Keep the first
+completed-turn readback and any later correction distinct. The exact-edition
+binding establishes what the host attested to reviewing. Assess concrete
+claims, terminology, explanations of blocked actions, and their direct
+evidence links on the rendered surfaces as separate qualitative checks.
+
 Recall uses a purpose-specific `reading_profile: resume` DTO. Run focused Host
 `--test resume_brief --test answer_consumers`, Operations transport controls and
 `dogfood/answer_observations_self_test.py`/`review_meaning_self_test.py` together for

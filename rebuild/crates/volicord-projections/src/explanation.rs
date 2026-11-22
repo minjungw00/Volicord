@@ -117,7 +117,8 @@ pub fn reader_review_obligations(subject: ExplanationSubject) -> &'static [&'sta
             "readable_structure",
             "language_review",
         ],
-        ExplanationSubject::WorkName(_) | ExplanationSubject::WorkSummary(_) => &[],
+        ExplanationSubject::WorkSummary(_) => &["state_and_next_action", "language_review"],
+        ExplanationSubject::WorkName(_) => &[],
     }
 }
 
@@ -125,9 +126,10 @@ pub fn reader_review_obligations(subject: ExplanationSubject) -> &'static [&'sta
 /// fingerprint so guidance changes do not invalidate earlier publications.
 pub fn reader_review_guidance() -> serde_json::Value {
     serde_json::json!({
-        "language_review": "Read every complete unit in this language alongside its own evidence. Preserve actor, receiver, operation, object, condition, and time. Inspect words such as only, all, completed, and missing: check their exact scope and events before the selected branch. Name which field is absent and whose it is. A missing user reason still permits recorded choice and supporting evidence. Name separately the records users own and the artifacts that can be regenerated. Attach the time to historical completion if present state differs.",
-        "grounding_and_limits": "Lead with what the reader can rely on, supported environments, and remaining uncertainty. Keep capture mechanics and detailed diagnostic history available with the original evidence. Include a past failure inline when it still changes how to use or judge the result. Explain why the mechanism acts at that point when later information cannot recover the same distinction. Check the actual receiver at each call and return, and distinguish callback results from the enclosing operation.",
-        "readable_structure": "Separate examples from observed executions. Use a small multiline fenced JSON example when fields or value states are compared, keeping the relevant keys adjacent. Put measured results and named checks in Verification and consequential limits in Limits. Check that the rendered table and example can be compared at narrow width."
+        "state_and_next_action": "At final handoff compare the exact summary and same-language article with the latest recorded Work state and the actions already completed. Historical next actions stay in their original records and do not become outstanding instructions. Publish the finalized article before the final summary review. Explain a blocker as what the reader cannot do, why, and the remaining action; distinguish implementation, verification, and completion of the record. Link a concrete cause to its permitted original command or tool response when available. Otherwise attribute the cause to the report that states it and qualify direct confirmation.",
+        "language_review": "Review every unit in this language against its evidence. Preserve actor, receiver, operation, object, condition and time. Use the same name for each entity across summary, article and languages. Keep different identifiers distinct: name the entity and retain the exact technical term where translation would merge meanings. Explain unfamiliar terms by their role. Describe what an adverse test rejects in plain language. Check the scope of only, all, completed and missing. Name whose field is absent. A missing user reason still permits recorded choice and supporting evidence. Distinguish user-owned records from regenerated artifacts and historical completion from present state.",
+        "grounding_and_limits": "Lead with supported use, environments and remaining uncertainty. Put observed results in Verification and what remains untested or limited in Limits. Preserve diagnostic history with its original evidence and explain an earlier failure inline when it changes use or judgment. Explain why a mechanism acts at that point when later information cannot recover the same distinction. Check each call and return receiver, including callback versus enclosing operation.",
+        "readable_structure": "Separate examples from observed executions. Use short multiline JSON for comparisons. Give checks and limits distinct headings within the Viewer’s Verification and limits group. Put measured results and named checks in Verification. Avoid repeating a result, caution or status badge in adjacent sections. Check tables and examples at narrow width."
     })
 }
 
