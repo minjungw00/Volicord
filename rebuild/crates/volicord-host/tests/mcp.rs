@@ -4532,6 +4532,15 @@ fn repository_analysis_exposes_its_canonical_source_identity_without_display_par
         "missing"
     );
     assert_eq!(
+        scoped["handoff_readback"],
+        json!({"language":"ko","article_state":"missing","has_overview_introduction":false,
+            "has_article_body":false,"reading_complete":false,"publication_id":null})
+    );
+    assert_eq!(
+        result["repository_reading"]["handoff_check"]["independent_of"],
+        "work"
+    );
+    assert_eq!(
         scoped["authoring_handoff"]["cli_arguments"],
         json!([
             "--project",

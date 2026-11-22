@@ -13,6 +13,7 @@ import tempfile
 
 import campaign
 import harness
+from reader_delivery import ReadingPaths
 import repository_state
 
 
@@ -937,7 +938,35 @@ def assert_checkpoint_free_completed_resume_collects(parent: Path, binary: Path)
     assert observation["end_status"]["session_id"] != no_write.session_id
 
 
+def reader_delivery_keeps_independent_editions_and_contextual_checks() -> None:
+    work, publication = 'ab' * 16, 'cd' * 16
+    intro = f'<section class="repository-card"><p lang="ko" data-reader-publication="{publication}">소개</p><a class="repository-reading-link" href="#repository-explanation">읽기</a></section>'
+    repository = f'<section class="snapshot-page" id="repository-explanation"><div data-reader-publication="{publication}"><p data-question="Narrative" lang="ko">동작</p></div></section>'
+    work_article = f'''<section class="snapshot-page" id="work-{work}">
+      <h1 data-publication-scope="name" data-title-basis="generated-interpretation" lang="ko">이름</h1>
+      <section data-publication-scope="summary"><p data-question="Synopsis" lang="ko">요약</p></section>
+      <section data-reading-group="work"><div id="claim" data-reader-publication="{publication}">
+        <p data-question="Verification" lang="ko">검증</p></div></section>
+      <section data-reading-group="checks"><a href="#claim">검증 읽기</a></section>
+    </section>'''
+    for text, missing in (
+        (intro + repository + work_article, []),
+        (intro + work_article, [{'work': None, 'scope': 'repository_article'}]),
+        (intro + repository.replace(publication, 'ef' * 16) + work_article,
+         [{'work': None, 'scope': 'repository_publication_binding'}]),
+        (intro + repository + work_article.replace('data-publication-scope="summary"', ''),
+         [{'work': work, 'scope': 'summary'}]),
+        (intro + repository + work_article.replace('href="#claim"', 'href="#different-claim"'),
+         [{'work': work, 'scope': 'verification_navigation'}]),
+    ):
+        reading = ReadingPaths('ko', [work])
+        reading.feed(text)
+        reading.close()
+        assert reading.missing() == missing
+
+
 def main() -> int:
+    reader_delivery_keeps_independent_editions_and_contextual_checks()
     from answer_observations_self_test import AnswerTests
     from latest_work_self_test import LatestWorkTests
     import unittest

@@ -264,6 +264,7 @@ impl LocalOperations {
             "reader_review":reader_review,"reader_review_applies_to_publication":review_applies,
             "reader_review_required":article&&!reader_complete,
             "reader_review_obligations":volicord_projections::reader_review_obligations(subject),
+            "reader_review_guidance":article.then(volicord_projections::reader_review_guidance),
             "semantic_quality_verified":false,
             "state":state,"plan_fingerprint":plan.fingerprint,"publication_id":publication_id,
             "production_id":intent.as_ref().map(|(id,_)|id),"intent":intent.as_ref().map(|(_,i)|i),
@@ -320,6 +321,7 @@ impl LocalOperations {
         Ok(
             json!({"production_id":id,"plan":plan,"generation_status":"awaiting_host_interpretation","retention_renewed":false,
                 "reader_review_obligations":volicord_projections::reader_review_obligations(subject),
+                "reader_review_guidance":(!volicord_projections::reader_review_obligations(subject).is_empty()).then(volicord_projections::reader_review_guidance),
                 "reader_review_required":!volicord_projections::reader_review_obligations(subject).is_empty()}),
         )
     }

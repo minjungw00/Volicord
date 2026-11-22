@@ -86,9 +86,10 @@ pub const HOST_TOOL_NAMES: [&str; 28] = [
 fn repository_production_followup(project: ProjectId) -> Value {
     json!({
         "inspect":{"tool":"repository_understanding","arguments":{"project_id":project.to_string(),"reading_focus":"repository_explanation"}},
+        "handoff_check":{"independent_of":"work", "language_argument":"requested_language", "expected_prose":["overview_introduction", "repository_article"], "completion_evidence":"current_same_language_publication_readback"},
         "analysis_inspect":{"tool":"repository_understanding","arguments":{"project_id":project.to_string()}},
         "authoring":{"interface":"local_cli","project_id":project.to_string(),"analysis_basis":"Use the analysis identity returned by the scoped read. The local CLI revalidates it against the repository before production.","commands":["repository explain produce","repository explain compose","repository explain production-assess","repository explain production-review","repository explain record"]},
-        "instruction":"Check repository reading independently of Work for each requested language. Set requested_language on inspect. If prose is needed and already authorized, follow the exact CLI arguments in that read, investigate representative repository journeys and permitted Sources, then explicitly compose, assess diagrams, review and record. Read back the publication. If blocked, report the missing scope and reason. Work production does not publish repository prose. This handoff grants no authority and starts no authoring or retention."})
+        "instruction":"Before closing an authorized reading handoff, run inspect for each requested repository language. Close each requested repository edition independently of Work: check the Overview introduction and the substantive article in the same publication. Use authoring_handoff for missing or stale prose when authorized, investigate representative repository journeys and permitted Sources, then explicitly compose, assess diagrams, review and record. Re-run inspect after recording. If blocked, report which language and why. A probe, an authoring handoff, or a current Work publication leaves repository reading open. This handoff grants no authority and starts no authoring or retention."})
 }
 
 fn work_production_followup(project: ProjectId, work: ContextItemId, reason: &str) -> Value {
@@ -715,21 +716,40 @@ impl HostAdapter {
                 },
             );
             let analysis = &projection.repository_analysis;
+            use volicord_projections::{AnswerRole, ExplanationState};
+            let overview_intro = answers.repository_introduction().is_some();
+            let article_body = answers.prose.iter().any(|unit| {
+                unit.role == AnswerRole::GeneratedInterpretation
+                    && !matches!(
+                        unit.question.as_str(),
+                        "Heading" | "Synopsis" | "SectionHeading" | "Limits"
+                    )
+            });
+            let publication = answers
+                .provenance
+                .as_ref()
+                .and_then(|p| p.publication_id.as_deref());
+            let reading_complete = answers.explanation_state == ExplanationState::Current
+                && overview_intro
+                && article_body
+                && publication.is_some();
             let mut output = json!({"project_id":project.to_string(),
                 "reading_focus":"repository_explanation","repository_explanation":answers,
+                "handoff_readback":{"language":language,"article_state":answers.explanation_state,
+                    "has_overview_introduction":overview_intro,"has_article_body":article_body,
+                    "reading_complete":reading_complete,"publication_id":publication},
                 "analysis_snapshot_id":analysis.analysis_snapshot,"analysis_state":analysis.state,
                 "read_only":true});
-            if let Some(snapshot) = analysis.current_snapshot().filter(|_| {
-                use volicord_projections::ExplanationState;
-                matches!(
-                    answers.explanation_state,
-                    ExplanationState::Missing | ExplanationState::Stale
-                )
-            }) {
+            let reason = match answers.explanation_state {
+                ExplanationState::Missing | ExplanationState::Stale => Some("boundary"),
+                ExplanationState::Current if !reading_complete => Some("refinement"),
+                _ => None,
+            };
+            if let Some((snapshot, reason)) = analysis.current_snapshot().zip(reason) {
                 output["authoring_handoff"] = json!({
                     "condition":"Use only with existing explicit local authoring authority and permitted Sources.",
                     "cli_arguments":["--project",project.to_string(),"repository","explain","produce",
-                        "--analysis",snapshot.to_string(),"--language",language,"--reason","boundary"],
+                        "--analysis",snapshot.to_string(),"--language",language,"--reason",reason],
                     "runtime":"Use the installed CLI and the Runtime selected by this MCP connection. Production revalidates the analysis and does not run a model."
                 });
             }

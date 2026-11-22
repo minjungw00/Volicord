@@ -3280,6 +3280,9 @@ def parser() -> argparse.ArgumentParser:
     reprocess.add_argument("--output", required=True)
     verify_collection = sub.add_parser("verify-collection", help="Independently verify a copied collection publication")
     verify_collection.add_argument("--campaign-root", required=True)
+    reader_delivery = sub.add_parser("verify-reader-delivery", help="Check exact-language reading paths in a verified collection")
+    reader_delivery.add_argument("--campaign-root", required=True)
+    reader_delivery.add_argument("--language", action="append", choices=("en", "ko"), help="Required reading language (default: both)")
     collect_b = sub.add_parser("collect-batch")
     prepare_explanations = sub.add_parser("prepare-explanations", help="Prepare private post-session Work/Decision explanation evidence before document realization")
     record_explanation = sub.add_parser("record-explanation", help="Record an active-host response through the existing Product CLI and retain readback")
@@ -3449,6 +3452,11 @@ def main() -> int:
         print(json.dumps(value, indent=2, sort_keys=True))
         return 0
     root = Path(getattr(args, "campaign_root", None) or args.review_root).resolve()
+    if args.command == "verify-reader-delivery":
+        import reader_delivery
+        value = reader_delivery.verify(root, tuple(dict.fromkeys(args.language or ("en", "ko"))))
+        print(json.dumps(value, indent=2, sort_keys=True))
+        return int(value["state"] != "complete")
     if args.command == "prepare":
         value = prepare_campaign(root, args.campaign_id, args.candidate_head,
             Path(args.repositories).resolve(), Path(args.tasks).resolve(),

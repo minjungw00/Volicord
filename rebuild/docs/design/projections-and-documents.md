@@ -4352,6 +4352,16 @@ Project, subject, language, production identity, current plan and the hash of th
 complete realization, including wording, claim ranges, citations and diagram roles.
 Editing that realization or changing its language, scope or basis needs a new review.
 
+The host's production status and intent include editorial guidance alongside the
+existing review obligations. These questions do not change the preparation
+fingerprint. Reread complete clauses in each language against the recorded actor,
+affected field, receiver, branch, and time. Check restrictive wording against the
+whole relevant branch, including earlier effects. A missing response field does
+not erase supporting evidence. Anchor past completion to its time when the
+current record has a different state. Show what a reader can use and the limits
+first; detailed capture problems belong with the inspectable records unless they
+change that judgment. Explain when an effect has to be captured and why.
+
 For a material user action or recovery, the host review identifies the grounded
 invocation, including required selectors, flags and units, and the expected
 observable result. A short output example may illustrate the field or state the
@@ -4400,6 +4410,15 @@ Grounding/limits, readable structure and actual-language review always apply.
 A positive language review references every prose unit, including unchanged units,
 and covers the diagram wording in the same whole-realization review. This is an
 inspection-scope requirement, not a minimum section, example or length quota.
+
+At the authorized handoff, repository reading closes independently of Work in
+each requested language. The scoped repository read reports whether the same
+exact readable publication supplies its Overview introduction and substantive
+article. An authorized host can follow the existing explicit production route
+for missing or stale content, or request refinement for a current partial
+publication against available current analysis. Read it back after recording.
+An initial inspection is evidence of the gap until the relevant publication is
+available. None of this starts generation, retention, or an ordinary-work blocker.
 
 Operations retains the review as separate managed Derived metadata under the
 existing dependency, forgetting and deletion boundary. An absent review cannot

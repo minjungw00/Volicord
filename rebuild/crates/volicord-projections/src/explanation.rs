@@ -121,6 +121,16 @@ pub fn reader_review_obligations(subject: ExplanationSubject) -> &'static [&'sta
     }
 }
 
+/// Editorial checks for the exact realization, carried outside the preparation
+/// fingerprint so guidance changes do not invalidate earlier publications.
+pub fn reader_review_guidance() -> serde_json::Value {
+    serde_json::json!({
+        "language_review": "Read every complete unit in this language alongside its own evidence. Preserve actor, receiver, operation, object, condition, and time. Inspect words such as only, all, completed, and missing: check their exact scope and events before the selected branch. Name which field is absent and whose it is. A missing user reason still permits recorded choice and supporting evidence. Name separately the records users own and the artifacts that can be regenerated. Attach the time to historical completion if present state differs.",
+        "grounding_and_limits": "Lead with what the reader can rely on, supported environments, and remaining uncertainty. Keep capture mechanics and detailed diagnostic history available with the original evidence. Include a past failure inline when it still changes how to use or judge the result. Explain why the mechanism acts at that point when later information cannot recover the same distinction. Check the actual receiver at each call and return, and distinguish callback results from the enclosing operation.",
+        "readable_structure": "Separate examples from observed executions. Use a small multiline fenced JSON example when fields or value states are compared, keeping the relevant keys adjacent. Put measured results and named checks in Verification and consequential limits in Limits. Check that the rendered table and example can be compared at narrow width."
+    })
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExplanationQuestion {
