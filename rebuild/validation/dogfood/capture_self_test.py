@@ -512,6 +512,43 @@ class CurrentExecutionTests(unittest.TestCase):
             self.assertFalse(capture.path_observations)
             self.assertEqual(capture.evidence_transport_issues[0].reason, "malformed_file_change")
 
+    def test_exec_progress_notifications_do_not_replace_terminal_output(self):
+        metadata = {"turn_id": "sanitized-execution-turn"}
+        call = {"type": "response_item", "payload": {"type": "custom_tool_call",
+            "call_id": "cell", "name": "exec", "status": "completed",
+            "input": 'notify({step: 1}); text(await tools.exec_command({cmd:"cargo test"}));',
+            "internal_chat_message_metadata_passthrough": metadata}}
+        terminal = {"type": "response_item", "payload": {"type": "custom_tool_call_output",
+            "call_id": "cell", "id": "ctco_terminal", "output": [
+                {"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                {"type": "input_text", "text": '{"output":"tests passed","exit_code":0}'},
+            ], "internal_chat_message_metadata_passthrough": metadata}}
+        progress = {"type": "response_item", "payload": {"type": "custom_tool_call_output",
+            "call_id": "cell", "id": "ctco_progress", "name": "exec",
+            "output": '{"output":"progress","exit_code":0}',
+            "internal_chat_message_metadata_passthrough": metadata}}
+        another_progress = deepcopy(progress)
+        another_progress["payload"].update(id="ctco_next", output="after six pages")
+        capture = self.capture([call, terminal, progress, another_progress])
+        self.assertFalse(capture.commands)
+        self.assertEqual(len(capture.execution_wrappers), 1)
+        wrapper = capture.execution_wrappers[0]
+        self.assertEqual(wrapper.state, "unsupported")
+        self.assertEqual(wrapper.completion_sequence, wrapper.sequence + 1)
+
+        for change in ({"id": "ctco_terminal"}, {"id": None}, {"name": None},
+                       {"output": terminal["payload"]["output"]},
+                       {"internal_chat_message_metadata_passthrough": {"turn_id": "other-turn"}}):
+            with self.subTest(change=change), self.assertRaisesRegex(EvidenceError, "reuses a custom call output identity"):
+                malformed = progress | {"payload": progress["payload"] | change}
+                self.capture([call, terminal, malformed])
+        for source in ('text("notify(1)");', '// notify(1)\ntext("done");', 'elsewhere.notify(1);'):
+            with self.subTest(source=source), self.assertRaisesRegex(EvidenceError, "reuses a custom call output identity"):
+                unsupported = call | {"payload": call["payload"] | {"input": source}}
+                self.capture([unsupported, terminal, progress])
+        with self.assertRaisesRegex(EvidenceError, "reuses a custom call output identity"):
+            self.capture([call, terminal, progress, progress])
+
     def test_current_exit_templates_and_literal_workdir(self):
         for marker in ("exit=", "exit_code=", "EXIT:", "EXIT ", "exit:", "\\nEXIT:", "EXIT_CODE="):
             with self.subTest(marker=marker):

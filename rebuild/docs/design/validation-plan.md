@@ -1856,6 +1856,11 @@ Direct single-call MCP forwarding cells are correlated with native completion
 events only for static literal arguments and a unique matching operation/turn.
 Their invocation sequence is retained separately from completion; dynamic,
 conditional and multi-call cells cannot supply an inferred pre-work witness.
+An exec cell that calls `notify` can emit separate named text output items with
+the same call ID after its structured result. The collector recognizes these
+as progress within that exact turn when each output item has a distinct
+identity. Progress supplies no command or MCP completion evidence. Conflicting
+structured results or reused output item identities still fail collection.
 Observation-time whole-answer field-count omissions use the Product DTO's full
 serialized field inventory, with only serializer-skipped cards optional. The
 review projection's smaller allowlist cannot validate that count. A correctly

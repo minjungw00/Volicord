@@ -1177,11 +1177,12 @@ def parse_direct_execution_sequence(value: str) -> tuple[ParsedCustomCall, ...] 
     return tuple(calls) if calls else None
 
 
-def execution_tool_references(source: Any) -> tuple[str, ...]:
+def exec_cell_references(source: Any) -> tuple[str, ...]:
     """Lexical references only, excluding strings, comments and regex bodies.
 
     This scan does not prove execution or interpret JS. It merely prevents a
-    shell-bearing unsupported cell from being silently represented as absence.
+    shell-bearing unsupported cell from being silently represented as absence,
+    and identifies cells that can emit separate progress notifications.
     Template interpolation code is scanned, while template text is skipped.
     """
     if not isinstance(source, str):
@@ -1194,6 +1195,8 @@ def execution_tool_references(source: Any) -> tuple[str, ...]:
             del tokens[0]
         if len(tokens) == 3 and tokens[:2] == ['tools', '.'] and tokens[2] in {'exec_command', 'write_stdin'}:
             found.add(tokens[2])
+        if tokens[-2:] == ['notify', '('] and tokens[:1] != ['.']:
+            found.add('notify')
     offset, template_depth = 0, []
     in_template = False
     while offset < len(source):
@@ -1526,6 +1529,16 @@ def custom_output_body(value: Any) -> str | None:
         return None
     match = CUSTOM_OUTPUT_HEADER.fullmatch("".join(parts))
     return match.group("body") if match is not None else None
+
+
+def exec_terminal_output(value: Any) -> bool:
+    if not isinstance(value, list) or not value or not isinstance(value[0], dict):
+        return False
+    first = value[0]
+    header = first.get("text")
+    return (first.get("type") == "input_text" and isinstance(header, str)
+            and (CUSTOM_OUTPUT_HEADER.fullmatch(header) is not None
+                 or custom_cell_without_command_completion(header)))
 
 
 def custom_output_parts(value: Any) -> list[str] | None:
@@ -2522,6 +2535,8 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
     user_turn_evidence: list[_UserTurnEvidence] = []
     calls: dict[str, tuple[int, str, ParsedCustomCall]] = {}
     completions: dict[str, tuple[int, str, Any]] = {}
+    notifying_cells: dict[str, tuple[int, str]] = {}
+    notification_item_ids: dict[str, set[str]] = {}
     mcp_wrappers: dict[str, tuple[int, str, ParsedMcpWrapper]] = {}
     mcp_completions: list[tuple[int, str, dict[str, Any]]] = []
     current_mcp_completions: list[tuple[int, str, dict[str, Any]]] = []
@@ -2661,9 +2676,15 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
             call_id = payload.get("call_id")
             metadata = payload.get("internal_chat_message_metadata_passthrough")
             turn_id = metadata.get("turn_id") if isinstance(metadata, dict) else None
-            referenced = execution_tool_references(payload.get('input')) if payload.get('name') == 'exec' else ()
-            if referenced:
-                shell_wrappers.append((sequence, turn_id, call_id, referenced,
+            referenced = exec_cell_references(payload.get('input')) if payload.get('name') == 'exec' else ()
+            if ("notify" in referenced and payload.get("status") == "completed"
+                    and safe_execution_id(call_id) and safe_execution_id(turn_id)):
+                if call_id in notifying_cells:
+                    raise EvidenceError("Codex capture reuses a notifying exec call identity")
+                notifying_cells[call_id] = (sequence, turn_id)
+            shell_tools = tuple(name for name in referenced if name != 'notify')
+            if shell_tools:
+                shell_wrappers.append((sequence, turn_id, call_id, shell_tools,
                     sha256_bytes(payload['input'].encode('utf-8')), parsed))
             if parsed is not None and safe_execution_id(call_id) and safe_execution_id(turn_id):
                 if str(call_id) in calls:
@@ -2683,9 +2704,27 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
             metadata = payload.get("internal_chat_message_metadata_passthrough")
             turn_id = metadata.get("turn_id") if isinstance(metadata, dict) else None
             if nonempty(call_id) and nonempty(turn_id):
-                if str(call_id) in completions:
+                key = str(call_id)
+                item_id = safe_execution_id(payload.get("id"))
+                output = payload.get("output")
+                prior = completions.get(key)
+                if prior is not None:
+                    # Codex emits notify() text as distinct named output items
+                    # carrying the exec call ID after its structured result.
+                    item_ids = notification_item_ids.get(key)
+                    if (item_ids is not None and item_id and item_id not in item_ids
+                            and payload.get("name") == "exec" and isinstance(output, str)
+                            and turn_id == prior[1]
+                            and turn_lifecycle.contains_completion(turn_id, prior[0], sequence)):
+                        item_ids.add(item_id)
+                        continue
                     raise EvidenceError("Codex capture reuses a custom call output identity")
-                completions[str(call_id)] = (sequence, str(turn_id), payload.get("output"))
+                completions[key] = (sequence, str(turn_id), output)
+                invocation = notifying_cells.get(key)
+                if (invocation is not None and item_id and invocation[1] == turn_id
+                        and turn_lifecycle.contains_completion(turn_id, invocation[0], sequence)
+                        and exec_terminal_output(output)):
+                    notification_item_ids[key] = {item_id}
         elif envelope == "event_msg" and payload_type == "mcp_tool_call_end":
             if current_turn is not None:
                 mcp_completions.append((sequence, current_turn, payload))
