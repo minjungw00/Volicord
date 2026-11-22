@@ -10,6 +10,16 @@ They remain valid observations to collect. The check does not grade technical
 meaning or establish first-authored quality. Retain the first observed output
 and distinguish any later editorial repair in the reported artifacts.
 
+Review each exact-language Work summary on Overview when featured and in the
+Work list after the last article edit. Compare it with the final Work detail
+and recorded state. Keep historical next actions in their original Checkpoint.
+If the current summary or article mentions a completed action, make its timing
+clear. Review the main Limits text for the
+tested environment, practical coverage, and remaining uncertainty. Keep
+capture and formatting diagnostics available through original evidence.
+Preserve earlier readings and record the changed summary and article
+publication identities when a correction is needed.
+
 Recall uses a purpose-specific `reading_profile: resume` DTO. Run focused Host
 `--test resume_brief --test answer_consumers`, Operations transport controls and
 `dogfood/answer_observations_self_test.py`/`review_meaning_self_test.py` together for
