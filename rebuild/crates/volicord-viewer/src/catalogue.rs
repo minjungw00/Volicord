@@ -269,19 +269,19 @@ pub(super) fn overview(
             escape(&content_language_tag(&r.requested_language)),
             crate::authored_text::code_only(summary(work, r))
         ));
-        if work.has_pass_alongside_unresolved_failure {
-            html.push_str(&format!(
-                "<p class=\"overview-verification-note\">{}</p>",
-                reading::pass_with_unresolved_failure(r.locale)
-            ));
-        }
         html.push_str(&format!(
             "<div class=\"card-bottom\"><small>{} · ",
             understanding_work_state_label(work.state, r.locale)
         ));
         date(html, r, work.updated_at);
+        html.push_str("</small>");
+        html.push_str(&reading::failed_report_badge(
+            r.locale,
+            work.unresolved_failed_reports,
+            None,
+        ));
         html.push_str(&format!(
-            "</small><a class=\"button primary\" data-work-link=\"{}\" href=\"{}\">{} →</a></div>",
+            "<a class=\"button primary\" data-work-link=\"{}\" href=\"{}\">{} →</a></div>",
             work.id,
             escape(&reading::url(
                 r,

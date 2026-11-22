@@ -215,12 +215,57 @@ fn current_situation_uses_typed_history_not_completion_words_in_report_text(
                 }),
                 completed
             );
-            assert!(summary.contains(if language == "en" {
-                "not a count of current failing tests"
+            assert!(!summary.contains(if language == "en" {
+                "retest"
             } else {
-                "현재 실패한 테스트 수나 제품 결함 수가 아닙니다"
+                "재검증"
             }));
+            assert_eq!(html.matches("data-warning=\"failure\"").count(), 1);
+            assert!(html.contains("data-unresolved-failed-reports=\"1\""));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn reserved_checks_heading_is_rendered_as_a_distinct_report_heading(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let f = reading_fixture::fixture()?;
+    let work = f.goals["older"];
+    let subject = ExplanationSubject::Work(work);
+    for (language, parent, report) in [
+        ("en", "Verification and limits", "Verification report"),
+        ("ko", "검증과 한계", "검증 보고"),
+    ] {
+        let plan = f
+            .operations
+            .prepare_explanation(f.project, subject, language)?;
+        let mut authored = fake(&plan);
+        authored.paragraphs.insert(
+            3,
+            ExplanationParagraph {
+                question: ExplanationQuestion::SectionHeading,
+                text: parent.into(),
+                evidence_keys: vec!["verification".into()],
+                citations: Vec::new(),
+            },
+        );
+        f.operations
+            .record_explanation(f.project, subject, language, authored)?;
+        let html = get(
+            &f,
+            &format!("/?view=work&work={work}&language={language}&locale={language}"),
+        );
+        assert_eq!(html.matches(&format!(">{parent}</h2>")).count(), 1);
+        assert!(html.contains(&format!(">{report}</h3>")));
+        assert!(!html.contains(&format!(">{parent}</h3>")));
+        let retained = f
+            .operations
+            .read_explanation_page(f.project, subject, language, 0, None)?;
+        assert!(retained["chunk"]
+            .as_str()
+            .ok_or("retained explanation")?
+            .contains(parent));
     }
     Ok(())
 }

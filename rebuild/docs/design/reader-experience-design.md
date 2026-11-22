@@ -1598,8 +1598,10 @@ The shared section index keeps every original unit position and claim anchor.
 In the Work Viewer, a final typed Verification section appears under
 Verification and limits even if an authored next action follows it.
 Interleaved checks and caveats stay beside the claims and figures they support,
-with navigation to those checks from Verification and limits. Keep the
-original headings, evidence controls, and caption associations. Other reader
+with navigation to those checks from Verification and limits. When a typed
+supporting heading repeats that reserved parent label, display its specific
+Verification report or Explanation limits label. Preserve the authored unit,
+claim anchor, evidence controls, and caption associations. Other reader
 types retain their authored grouping. Short inline command tokens wrap as units when they
 fit the reading width. Keep table cells at ordinary word boundaries, including
 short Korean labels and grouped numbers. The table scrolls locally when its
@@ -1613,6 +1615,17 @@ explanation connects the reader problem, actual mechanism and consequences;
 report-only authority, unexecuted checks and unknown retests remain explicit in
 their proper context. Prior text is never restyled or reordered during reading. Supporting originals, full code and exact return identities remain
 intact.
+
+Use a short failed-report count on the card and in Work metadata. The detail
+notice explains once whether a comparable passing retest is established and
+links to the original reports. Explain a pause in ordinary language before
+naming internal terms. Specify the blocked action and what remains, distinguish
+the implementation from the state of its record, and link the original
+rejection when it is available. Without that original, attribute the cause to
+the actual report that states it. Use distinct terms for distinct identifiers
+across Work summary and detail and retain exact technical identifiers when
+translation could make them ambiguous. Verification states what was observed;
+Limits states where the result stops applying.
 
 This repairs the reproduced record-read article's displaced verification and the
 same generic mixed-role shape. It adds no article-specific rule, heading inferred

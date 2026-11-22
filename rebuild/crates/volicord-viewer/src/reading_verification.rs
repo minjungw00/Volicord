@@ -99,6 +99,16 @@ pub(super) fn historical_check(
         matches!(&later.retest_comparison, RetestComparison::Comparable {previous,later_assertion:volicord_context::AssertionState::Passed,..} if previous == &check.original))
 }
 
+pub(super) fn unresolved_failed_reports(report: &WorkVerificationReport) -> usize {
+    report
+        .checks
+        .iter()
+        .filter(|check| {
+            check.reported_state == ReportedCheckState::Failed && !historical_check(check, report)
+        })
+        .count()
+}
+
 pub(super) fn has_pass_alongside_unresolved_failure(report: &WorkVerificationReport) -> bool {
     let mut latest_pass = None;
     let mut checkpoints_with_pass = std::collections::BTreeSet::new();

@@ -249,13 +249,12 @@ fn work_summary(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork, sna
     if answers.explanation_state != volicord_projections::ExplanationState::Current {
         html.push_str(&format!("<p class=\"content-unavailable\" data-publication-scope=\"article\" data-publication-state=\"{:?}\">{}</p>",answers.explanation_state,text(r.locale,"Technical detail is unavailable; valid card content remains readable.","상세 설명을 사용할 수 없습니다. 유효한 카드 내용은 계속 읽을 수 있습니다.")));
     }
-    if verification::has_pass_alongside_unresolved_failure(&w.reading.verification_report) {
-        html.push_str(&format!(
-            "<p class=\"overview-verification-note\">{}</p>",
-            pass_with_unresolved_failure(r.locale)
-        ));
-    }
     html.push_str("<div class=\"work-card-footer\">");
+    html.push_str(&failed_report_badge(
+        r.locale,
+        verification::unresolved_failed_reports(&w.reading.verification_report),
+        None,
+    ));
     work_event_times(html, r, w);
     html.push_str(&format!(
         "<a class=\"button secondary card-action\" href=\"{}\">{} →</a></div></article>",
@@ -510,7 +509,7 @@ fn publication_scope(answers: &ReaderAnswers<'_>) -> String {
         .unwrap_or_default()
 }
 fn reader_unit(html: &mut String, r: &ViewerRequest, answers: &ReaderAnswers<'_>, index: usize) {
-    reader_unit_at_level(html, r, answers, index, None);
+    reader_unit_at_level(html, r, answers, index, None, None);
 }
 
 fn reader_unit_at_level(
@@ -519,6 +518,7 @@ fn reader_unit_at_level(
     answers: &ReaderAnswers<'_>,
     index: usize,
     heading_level: Option<u8>,
+    heading_label: Option<&str>,
 ) {
     let answer = &answers.prose[index];
     let language = if matches!(&answer.role, volicord_projections::AnswerRole::Unavailable) {
@@ -592,6 +592,9 @@ fn reader_unit_at_level(
         .map(|number| format!(" data-section-number=\"{:02}\"", number + 1))
         .unwrap_or_default();
     let content = formatted.unwrap_or_else(|| {
+        if let Some(label) = heading_label {
+            return escape(label);
+        }
         if matches!(
             answer.role,
             volicord_projections::AnswerRole::GeneratedInterpretation
@@ -1120,7 +1123,23 @@ fn render_article_sections(
         };
         html.push_str(&format!("<section class=\"article-section{role}\">"));
         if let Some(index) = section.heading_index {
-            reader_unit_at_level(html, r, answers, index, heading_level);
+            let authored = answers.prose[index].text.trim();
+            let parent = text(r.locale, "Verification and limits", "검증과 한계");
+            let heading_label = if heading_level.is_some() && authored.eq_ignore_ascii_case(parent)
+            {
+                match section.layer {
+                    volicord_projections::ArticleLayer::Verification => {
+                        Some(text(r.locale, "Verification report", "검증 보고"))
+                    }
+                    volicord_projections::ArticleLayer::Limits => {
+                        Some(text(r.locale, "Explanation limits", "설명 한계"))
+                    }
+                    volicord_projections::ArticleLayer::Article => None,
+                }
+            } else {
+                None
+            };
+            reader_unit_at_level(html, r, answers, index, heading_level, heading_label);
         }
         let mut flow_open = false;
         for &index in &section.unit_indices {
@@ -1412,16 +1431,8 @@ fn render_document_body(
             understanding_work_state_key(w.state),
             understanding_work_state_label(w.state, r.locale)
         ));
-        let failed_reports = w
-            .reading
-            .verification_report
-            .checks
-            .iter()
-            .filter(|check| {
-                check.reported_state == volicord_projections::ReportedCheckState::Failed
-                    && !verification::historical_check(check, &w.reading.verification_report)
-            })
-            .count();
+        let failed_reports =
+            verification::unresolved_failed_reports(&w.reading.verification_report);
         if failed_reports > 0 {
             html.push_str(&failed_report_badge(
                 r.locale,
@@ -1469,19 +1480,6 @@ fn render_document_body(
             "<p class=\"work-situation\" data-statement-role=\"deterministic-derived\">{}",
             escape(&statement)
         ));
-        let failed = w
-            .reading
-            .verification_report
-            .checks
-            .iter()
-            .filter(|check| {
-                check.reported_state == volicord_projections::ReportedCheckState::Failed
-                    && !verification::historical_check(check, &w.reading.verification_report)
-            })
-            .count();
-        if failed > 0 {
-            html.push_str(text(r.locale," Failed reports still need a comparable retest review; their count is not a count of current failing tests or product defects."," 실패 보고에는 비교 가능한 재검증 확인이 남아 있습니다. 보고 건수는 현재 실패한 테스트 수나 제품 결함 수가 아닙니다."));
-        }
         if w.reading
             .answers
             .acceptance
@@ -2613,7 +2611,7 @@ fn opening_context(
     }
 }
 
-pub(super) fn pass_with_unresolved_failure(locale: ViewerLocale) -> &'static str {
+fn pass_with_unresolved_failure(locale: ViewerLocale) -> &'static str {
     text(locale,
         "This Work also has passing reports. The record does not establish a comparable passing retest for every failed report listed here.",
         "이 작업에는 통과 보고도 있습니다. 확인 목록의 각 실패 보고에 대해 비교 가능한 재검증에서 통과했는지는 기록상 확인되지 않았습니다.")
@@ -3900,5 +3898,5 @@ pub(super) fn failed_report_badge(
     let (tag, link) = target.map_or(("span", String::new()), |href| {
         ("a", format!(" href=\"{}\"", escape(href)))
     });
-    format!("<{tag} class=\"verification-status-badge\" data-unresolved-failed-reports=\"{count}\"{link} title=\"{}\"><svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M12 3 2 21h20zM12 9v5m0 3v1\"/></svg><span>{} · {count}</span></{tag}>",text(locale,"Comparison of the failed report with a passing retest is not established. Read recorded outcomes separately from explanation availability.","실패 보고와 통과한 재검증 사이의 비교 근거가 확인되지 않았습니다. 기록된 결과와 설명의 읽기 상태를 구분해 확인하세요."),text(locale,"Failed reports need review","실패 보고 확인 필요"))
+    format!("<{tag} class=\"verification-status-badge\" data-unresolved-failed-reports=\"{count}\"{link} title=\"{}\"><svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M12 3 2 21h20zM12 9v5m0 3v1\"/></svg><span>{} · {count}</span></{tag}>",text(locale,"Count of records that need review","확인이 필요한 보고 건수"),text(locale,"Failed reports need review","실패 보고 확인 필요"))
 }
