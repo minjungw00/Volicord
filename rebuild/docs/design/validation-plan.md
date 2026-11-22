@@ -1836,6 +1836,10 @@ pre-marker activity remains indeterminate, and missing, late or conflicting
 activation retains its original failure classification. Collector-only recognition
 fixes use retained-observation reprocessing with the original Product candidate
 and raw bytes; they do not require replaying the user's measured conversations.
+A complete `<INSTRUCTIONS>` segment under either `# AGENTS.md instructions` or
+its path-qualified heading may accompany the environment block in this setup.
+The environment block remains required and other user content follows the
+existing timing checks. Neither heading supplies activation.
 The two display preferences `reasoning_summary` and `personality` may be omitted
 from the host settings record. Present values still require nonempty text; no
 default is inferred. Core settings, closed allowed keys and thread/workspace

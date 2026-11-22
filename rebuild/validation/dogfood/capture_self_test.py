@@ -160,6 +160,35 @@ class ActivationBookkeepingTests(unittest.TestCase):
     def test_same_thread_catalog_and_settings_preserve_pre_work_activation(self):
         self.assertEqual(self.state(self.events()), "valid")
 
+    def instruction_setup(self, *segments):
+        cwd = self.events()[0]["payload"]["cwd"]
+        return {"type": "response_item", "payload": {"type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": text} for text in (
+                *segments, f"<environment_context>\n<cwd>{cwd}</cwd>\n</environment_context>")]}}
+
+    def test_global_and_scoped_instruction_headers_are_setup(self):
+        for heading in ("# AGENTS.md instructions", "# AGENTS.md instructions for /fixture/repository"):
+            with self.subTest(heading=heading):
+                events = self.events()
+                events.insert(4, self.instruction_setup(
+                    heading + "\n\n<INSTRUCTIONS>\nFollow project conventions.\n</INSTRUCTIONS>"))
+                self.assertEqual(self.state(events), "valid")
+                missing = deepcopy(events)
+                del missing[5]
+                self.assertEqual(self.state(missing), "absent")
+                late = deepcopy(events)
+                late.insert(6, late.pop(5))
+                self.assertEqual(self.state(late), "late")
+
+    def test_global_instruction_header_does_not_hide_other_pre_work_text(self):
+        instruction = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nFollow conventions.\n</INSTRUCTIONS>"
+        for setup in (self.instruction_setup(instruction + "\nActual user request."),
+                      self.instruction_setup(instruction, "Actual user request."),
+                      self.instruction_setup(instruction.removesuffix("</INSTRUCTIONS>"))):
+            events = self.events()
+            events.insert(4, setup)
+            self.assertEqual(self.state(events), "indeterminate")
+
     def test_omitted_display_preferences_preserve_pre_work_activation(self):
         for omitted in ((), ("reasoning_summary",), ("personality",),
                         ("reasoning_summary", "personality")):

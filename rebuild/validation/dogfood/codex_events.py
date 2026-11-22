@@ -73,7 +73,7 @@ def message_text_segments(payload: dict[str, Any]) -> list[str] | None:
 
 
 def host_setup_message(segments: list[str]) -> bool:
-    """Recognize the bounded VS Code setup bundle, never arbitrary user prose.
+    """Recognize the bounded Codex setup bundle.
 
     Require the environment block and whole known setup segments. An unfamiliar
     or mixed representation stays ambiguous unless a normalized user turn binds it.
@@ -86,7 +86,7 @@ def host_setup_message(segments: list[str]) -> bool:
         elif re.fullmatch(r"<recommended_plugins>.*</recommended_plugins>", text, re.DOTALL):
             continue
         elif re.fullmatch(
-            r"# AGENTS\.md instructions for [^\n]+\n\s*<INSTRUCTIONS>.*</INSTRUCTIONS>",
+            r"# AGENTS\.md instructions(?: for [^\n]+)?\n\s*<INSTRUCTIONS>.*</INSTRUCTIONS>",
             text, re.DOTALL,
         ):
             continue
