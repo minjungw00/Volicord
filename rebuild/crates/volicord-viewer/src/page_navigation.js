@@ -117,6 +117,7 @@ function createPageNavigation({startReader}) {
     const results=next?.querySelector('[data-catalogue-results]');
     if(!results)throw Error('missing catalogue results');
     catalogue.querySelector('[data-catalogue-results]').replaceWith(document.adoptNode(results));
+    refreshFailureReviews(catalogue);
     catalogue.dataset.catalogueRoute=next.dataset.catalogueRoute;
     catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
     // Refresh response-owned counts/links without replacing the editable form.

@@ -1595,17 +1595,18 @@ wrapping text above its title, including when an article is unavailable. It is
 the same identity used in the Work list, separate from authored names and status.
 
 The shared section index keeps every original unit position and claim anchor.
-In the Work Viewer, a final typed Verification section appears under
-Verification and limits even if an authored next action follows it.
-Interleaved checks and caveats stay beside the claims and figures they support,
-with navigation to those checks from Verification and limits. When a typed
+The Work Viewer places every typed Verification and Limits section directly
+under Verification and limits, in their relative authored order. Narrative
+claims and next actions stay in Work explanation. Figures and citations follow
+their own units and keep their exact navigation. When a typed
 supporting heading repeats that reserved parent label, display its specific
 Verification report or Explanation limits label. Preserve the authored unit,
 claim anchor, evidence controls, and caption associations. Other reader
 types retain their authored grouping. Short inline command tokens wrap as units when they
-fit the reading width. Keep table cells at ordinary word boundaries, including
-short Korean labels and grouped numbers. The table scrolls locally when its
-natural minimum width exceeds the reader's width.
+fit the reading width. At narrow widths two- and three-column tables keep the
+whole comparison in view, using ordinary boundaries before wrapping long
+identifiers. Larger tables still scroll locally. Shell example lines wrap
+visually on narrow screens while the original command text stays intact.
 An article with no authored verification still exposes the independent recorded
 report. New Work authorship keeps the next-step explanation with the
 narrative before trailing verification/limits, so the peer checks group can carry
@@ -1613,12 +1614,18 @@ those supporting sections. Meaningful authored topic headings improve scanning;
 an ongoing/completed state does not mechanically add or remove them. Direct
 explanation connects the reader problem, actual mechanism and consequences;
 report-only authority, unexecuted checks and unknown retests remain explicit in
-their proper context. Prior text is never restyled or reordered during reading. Supporting originals, full code and exact return identities remain
+their proper context. Original text and unit identities are retained. Supporting originals, full code and exact return identities remain
 intact.
 
 Use a short failed-report count on the card and in Work metadata. The detail
 notice explains once whether a comparable passing retest is established and
-links to the original reports. Explain a pause in ordinary language before
+links to the original reports. A completed Work with passing and unresolved
+failure reports shows both facts. In the live reader the user can explicitly
+review each listed report and hide or restore its warning. The choice is local
+to this browser origin and exact Project, Work, Checkpoint revision and report
+index. This is a reversible presentation preference; originals, actual test
+outcomes, comparable-retake status, canonical Work state and offline evidence
+are retained. A new report or revision requires its own choice. Explain a pause in ordinary language before
 naming internal terms. Specify the blocked action and what remains, distinguish
 the implementation from the state of its record, and link the original
 rejection when it is available. Without that original, attribute the cause to
@@ -1656,8 +1663,8 @@ existing prose, infer a summary from a prefix or turn the card into a verificati
 ledger. Detailed methods and limits remain in their explicit roles, with material
 caveats kept near claims. Aim for two short card sentences, retaining any
 qualification that changes the result. Keep hashes, check counts and methods in
-Work detail. Overview shows the featured Work's synopsis once, with its entry
-in Recent Work still available for comparison. A measured comparison includes relevant modes and actual
+Work detail. Overview shows the featured Work's synopsis on its card and in
+its Recent Work row, using the same summary as the Work catalogue. A measured comparison includes relevant modes and actual
 conditions, separating observations from proposed causes. Examples never imply an
 execution; authors distinguish illustrative values from observed output.
 

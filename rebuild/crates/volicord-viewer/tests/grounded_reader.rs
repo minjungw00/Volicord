@@ -412,10 +412,10 @@ fn overview_uses_purpose_and_recent_cards_without_empty_legacy_sections(
                     } else {
                         "작업 요약을 사용할 수 없습니다"
                     };
-                    assert_eq!(overview.matches(missing).count(), 1);
+                    assert_eq!(overview.matches(missing).count(), 2);
                     assert!(
-                        !card.contains(missing),
-                        "featured summary state already appears above Recent Work"
+                        card.contains(missing),
+                        "the Recent Work entry gives the same summary state as the card"
                     );
                 }
                 assert!(overview.contains("data-work-state=\"open\""));
@@ -2513,8 +2513,7 @@ fn authored_topics_drive_navigation_and_keep_verification_and_limits_in_separate
 }
 
 #[test]
-fn authored_checks_and_caveats_stay_with_their_figure_across_public_consumers(
-) -> Result<(), Box<dyn Error>> {
+fn authored_checks_and_caveats_have_a_separate_viewer_group() -> Result<(), Box<dyn Error>> {
     let temp = tempfile::tempdir()?;
     let f = seed(temp.path(), "missing_before_state")?;
     let mut host = HostAdapter::new(ops(&f)?);
@@ -2624,7 +2623,7 @@ fn authored_checks_and_caveats_stay_with_their_figure_across_public_consumers(
             .render_snapshot(&request(&f)?, TimestampMicros::from_unix_micros(1))?
             .html,
     ] {
-        assert!(page.contains("data-section-number=\"01\""));
+        assert!(!page.contains("data-section-number=\"01\""));
         let positions = units[2..]
             .iter()
             .map(|(question, text)| {
@@ -2637,23 +2636,21 @@ fn authored_checks_and_caveats_stay_with_their_figure_across_public_consumers(
                     .ok_or("complete authored paragraph")
             })
             .collect::<Result<Vec<_>, _>>()?;
-        assert!(
-            positions.windows(2).all(|p| p[0] < p[1]),
-            "checks and material caveats must retain authored order: {positions:?}"
-        );
-        let figure = page.find("class=\"admitted-diagram\"").ok_or("figure")?;
-        assert!(positions[3] < figure && figure < positions[4]);
-        let (_, checks) = page
-            .split_once("data-reading-group=\"checks\"")
+        let checks_group = page
+            .find("data-reading-group=\"checks\"")
             .ok_or("checks group")?;
-        let (_, links) = checks
-            .split_once("class=\"verification-context-links\"")
-            .ok_or("contextual checks")?;
-        let (link, _) = links.split_once("</ul>").ok_or("contextual links")?;
-        let (_, target) = link.split_once("href=\"#").ok_or("contextual target")?;
-        let (target, label) = target.split_once('"').ok_or("target end")?;
-        assert!(label.starts_with(">What does this static observation establish?</a>"));
-        assert!(page[..positions[1]].contains(&format!("id=\"{target}\"")));
+        assert!([0, 4, 5]
+            .map(|index| positions[index])
+            .windows(2)
+            .all(|p| p[0] < p[1]));
+        assert!([0, 4, 5]
+            .into_iter()
+            .all(|index| positions[index] < checks_group));
+        let supporting = [1, 2, 3, 6, 7].map(|index| positions[index]);
+        assert!(supporting[0] > checks_group && supporting.windows(2).all(|p| p[0] < p[1]));
+        let figure = page.find("class=\"admitted-diagram\"").ok_or("figure")?;
+        assert!(positions[4] < figure && figure < positions[5]);
+        assert!(!page.contains("class=\"verification-context-links\""));
         assert!(code_texts(&page)
             .iter()
             .any(|text| text == "def value():\n    return 5\n"));

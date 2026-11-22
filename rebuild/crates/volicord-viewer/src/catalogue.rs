@@ -33,7 +33,6 @@ fn row(
     r: &ViewerRequest,
     e: &WorkCatalogueEntry,
     origin: Option<&WorkCatalogueQuery>,
-    show_summary: bool,
 ) {
     let target = reading::url(
         r,
@@ -49,25 +48,22 @@ fn row(
         CatalogueArticle::Recorded => text(r.locale, "Explanation recorded", "설명 기록 있음"),
         CatalogueArticle::Unavailable => text(r.locale, "Article unavailable", "설명 사용 불가"),
     };
-    let warning = reading::failed_report_badge(r.locale, e.unresolved_failed_reports, None);
+    let warning =
+        reading::failed_report_badge(r.locale, e.id, e.unresolved_failure_references.iter(), None);
     let comparison = reading::repository_comparison_label(r.locale, e.repository_comparison);
     let comparison_state = serde_json::to_value(e.repository_comparison)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
-    let summary = if show_summary {
-        format!(
-            "<p lang=\"{}\">{}</p>",
-            if e.summary.is_some() {
-                content_language_tag(&r.requested_language)
-            } else {
-                locale_key(r.locale).into()
-            },
-            crate::authored_text::code_only(summary(e, r))
-        )
-    } else {
-        String::new()
-    };
+    let summary = format!(
+        "<p lang=\"{}\">{}</p>",
+        if e.summary.is_some() {
+            content_language_tag(&r.requested_language)
+        } else {
+            locale_key(r.locale).into()
+        },
+        crate::authored_text::code_only(summary(e, r))
+    );
     html.push_str(&format!("<a class=\"work-row\" id=\"row-{}\" data-work-link=\"{}\" data-work-id=\"{}\" data-work-state=\"{}\" href=\"{}\"><div class=\"work-main\"><div class=\"work-row-kicker\"><code>{}</code></div><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{summary}</div><div class=\"work-row-state\">{}<span class=\"catalogue-reading-status\"><span class=\"catalogue-status-icon\" data-article-state=\"{:?}\" title=\"{article}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M6 3h8l4 4v14H6zM14 3v5h4M8 12h7m-7 4h5\"/></svg><span>{article}</span></span><span class=\"catalogue-status-icon\" data-comparison-state=\"{comparison_state}\" title=\"{comparison}\">{}<span>{comparison}</span></span></span>{warning}</div><div class=\"work-row-date\">",e.id,e.id,e.id,work_state_key(e.state),escape(&target),e.id,if e.name.is_some(){escape(&content_language_tag(&r.requested_language))}else{locale_key(r.locale).into()},if e.name.is_some(){"generated-interpretation"}else{"neutral-label"},escape(name(e,r)),reading::work_state_badge(e.state,r.locale),e.article,reading::repository_comparison_icon()));
     date(html, r, e.updated_at);
     html.push_str(&format!(
@@ -190,7 +186,7 @@ pub(super) fn index(
     html.push_str(&format!("<div class=\"result-summary\" role=\"status\" data-result-count=\"{}\"><span>{}: {} · {}–{} {}</span><a href=\"{}\">{}</a></div>",c.matched_count,text(r.locale,"Results","검색 결과"),c.matched_count,start,start.saturating_sub(1)+c.entries.len(),text(r.locale,"shown","표시"),escape(&href(r,WorkCatalogueQuery::default())),text(r.locale,"Reset","조건 초기화")));
     html.push_str(&format!("<div class=\"work-list-header\" aria-hidden=\"true\"><span>{}</span><span>{}</span><span>{}</span></div><div class=\"work-list\">",text(r.locale,"Work · summary","작업 · 요약"),text(r.locale,"State","상태"),text(r.locale,"Latest record","최근 기록")));
     for entry in &c.entries {
-        row(html, r, entry, Some(&c.query), true);
+        row(html, r, entry, Some(&c.query));
     }
     if c.entries.is_empty() {
         html.push_str(&format!(
@@ -277,7 +273,8 @@ pub(super) fn overview(
         html.push_str("</small>");
         html.push_str(&reading::failed_report_badge(
             r.locale,
-            work.unresolved_failed_reports,
+            work.id,
+            work.unresolved_failure_references.iter(),
             None,
         ));
         html.push_str(&format!(
@@ -333,13 +330,7 @@ pub(super) fn overview(
     }
     html.push_str(&format!("</div><div class=\"list-section-heading\"><div><h2>{}</h2></div><a href=\"{}\">{} →</a></div><div class=\"work-list recent\">",text(r.locale,"Recent Work","최근 작업"),escape(&href(r,WorkCatalogueQuery::default())),text(r.locale,"All Work","전체 작업 보기")));
     for entry in c.entries.iter().take(5) {
-        row(
-            html,
-            r,
-            entry,
-            None,
-            featured.is_none_or(|work| work.id != entry.id),
-        );
+        row(html, r, entry, None);
     }
     html.push_str("</div></section>");
 }

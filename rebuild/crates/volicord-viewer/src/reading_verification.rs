@@ -99,14 +99,12 @@ pub(super) fn historical_check(
         matches!(&later.retest_comparison, RetestComparison::Comparable {previous,later_assertion:volicord_context::AssertionState::Passed,..} if previous == &check.original))
 }
 
-pub(super) fn unresolved_failed_reports(report: &WorkVerificationReport) -> usize {
-    report
-        .checks
-        .iter()
-        .filter(|check| {
-            check.reported_state == ReportedCheckState::Failed && !historical_check(check, report)
-        })
-        .count()
+pub(super) fn unresolved_failures(
+    report: &WorkVerificationReport,
+) -> impl Iterator<Item = &VerificationReading> {
+    report.checks.iter().filter(|check| {
+        check.reported_state == ReportedCheckState::Failed && !historical_check(check, report)
+    })
 }
 
 pub(super) fn has_pass_alongside_unresolved_failure(report: &WorkVerificationReport) -> bool {

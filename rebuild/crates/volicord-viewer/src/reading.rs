@@ -252,7 +252,9 @@ fn work_summary(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork, sna
     html.push_str("<div class=\"work-card-footer\">");
     html.push_str(&failed_report_badge(
         r.locale,
-        verification::unresolved_failed_reports(&w.reading.verification_report),
+        w.work_item_id,
+        verification::unresolved_failures(&w.reading.verification_report)
+            .map(|check| &check.original),
         None,
     ));
     work_event_times(html, r, w);
@@ -574,19 +576,13 @@ fn reader_unit_at_level(
     } else {
         "p"
     };
-    let work_verification_start = work_verification_start(answers);
     let section_number = answers
         .sections
         .iter()
         .take(volicord_projections::article_supporting_start(
             &answers.sections,
         ))
-        .enumerate()
-        .filter(|(index, section)| {
-            *index < work_verification_start
-                || section.layer != volicord_projections::ArticleLayer::Verification
-        })
-        .map(|(_, section)| section)
+        .filter(|section| !work_supporting_section(answers, section))
         .filter(|section| section.heading_index.is_some())
         .position(|section| section.heading_index == Some(index))
         .map(|number| format!(" data-section-number=\"{:02}\"", number + 1))
@@ -1261,27 +1257,15 @@ fn render_document(
     );
 }
 
-/// Work direction is navigational prose. It does not keep a preceding report
-/// out of the checks group. A substantive later claim or figure still can.
-fn work_verification_start(answers: &ReaderAnswers<'_>) -> usize {
+fn work_supporting_section(
+    answers: &ReaderAnswers<'_>,
+    section: &volicord_projections::ArticleSection,
+) -> bool {
     use volicord_projections::{ArticleLayer, ExplanationSubject};
-    if !matches!(
+    matches!(
         answers.provenance.as_ref().map(|p| p.subject),
         Some(ExplanationSubject::Work(_))
-    ) {
-        return answers.sections.len();
-    }
-    answers
-        .sections
-        .iter()
-        .rposition(|section| {
-            section.layer == ArticleLayer::Article
-                && section.unit_indices.iter().any(|&index| {
-                    answers.prose[index].question != "NextStep"
-                        || answers.diagrams.iter().any(|d| d.caption_unit == index)
-                })
-        })
-        .map_or(0, |index| index + 1)
+    ) && section.layer != ArticleLayer::Article
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1302,23 +1286,17 @@ fn render_document_body(
             .iter()
             .any(|s| s.layer == volicord_projections::ArticleLayer::Verification);
     let supporting_start = volicord_projections::article_supporting_start(&answers.sections);
-    let work_verification_start = work_verification_start(answers);
-    let is_work_verification = |index, section: &volicord_projections::ArticleSection| {
-        index >= work_verification_start
-            && section.layer == volicord_projections::ArticleLayer::Verification
-    };
     let reading_sections: Vec<_> = answers.sections[..supporting_start]
         .iter()
-        .enumerate()
-        .filter(|(index, section)| !is_work_verification(*index, section))
-        .map(|(_, section)| section.clone())
+        .filter(|section| !work_supporting_section(answers, section))
+        .cloned()
         .collect();
     let supporting_sections: Vec<_> = answers
         .sections
         .iter()
         .enumerate()
         .filter(|(index, section)| {
-            *index >= supporting_start || is_work_verification(*index, section)
+            *index >= supporting_start || work_supporting_section(answers, section)
         })
         .map(|(_, section)| section.clone())
         .collect();
@@ -1431,15 +1409,13 @@ fn render_document_body(
             understanding_work_state_key(w.state),
             understanding_work_state_label(w.state, r.locale)
         ));
-        let failed_reports =
-            verification::unresolved_failed_reports(&w.reading.verification_report);
-        if failed_reports > 0 {
-            html.push_str(&failed_report_badge(
-                r.locale,
-                failed_reports,
-                Some(&format!("#{}", document_anchor(answers, "checks"))),
-            ));
-        }
+        html.push_str(&failed_report_badge(
+            r.locale,
+            w.work_item_id,
+            verification::unresolved_failures(&w.reading.verification_report)
+                .map(|check| &check.original),
+            Some(&format!("#{}", document_anchor(answers, "checks"))),
+        ));
         html.push_str("</p>");
         work_event_times(html, r, w);
         html.push_str("</section>");
@@ -1569,31 +1545,6 @@ fn render_document_body(
             answers,
             &work.reading.verification_report,
         );
-        let mut inline_checks = reading_sections
-            .iter()
-            .filter(|s| s.layer == volicord_projections::ArticleLayer::Verification)
-            .filter_map(|section| {
-                section
-                    .heading_index
-                    .or_else(|| section.unit_indices.first().copied())
-                    .map(|index| (section, index))
-            })
-            .peekable();
-        if inline_checks.peek().is_some() {
-            html.push_str("<ul class=\"verification-context-links\">");
-            for (section, index) in inline_checks {
-                let label = section.heading_index.map_or_else(
-                    || text(r.locale, "Read the check in context", "문맥에서 검증 읽기"),
-                    |heading| answers.prose[heading].text.as_str(),
-                );
-                html.push_str(&format!(
-                    "<li><a href=\"#{}\">{}</a></li>",
-                    reader_claim_anchor(answers, index),
-                    escape(label)
-                ));
-            }
-            html.push_str("</ul>");
-        }
     }
     if let Some(d) = decision {
         render_recorded_choice(html, r, answers, d);
@@ -2388,7 +2339,20 @@ fn opening_context(
     };
     if failed.iter().any(|c| !historical(c)) {
         let mut actions = String::new();
+        let pass_alongside_failure = work.is_some_and(|w| {
+            verification::has_pass_alongside_unresolved_failure(&w.reading.verification_report)
+        });
+        let completed = work.is_some_and(|w| w.state == UnderstandingWorkState::Completed);
         if let Some(w) = work {
+            let keys = verification::unresolved_failures(&w.reading.verification_report)
+                .map(|check| failed_report_key(&check.original))
+                .collect::<Vec<_>>()
+                .join(" ");
+            html.push_str(&format!(
+                "<div data-failure-notice-work=\"{}\" data-failure-keys=\"{}\">",
+                w.work_item_id,
+                escape(&keys)
+            ));
             actions.push_str(&format!("<div class=\"notice-actions failure-check-links\"><details class=\"notice-report-picker\"><summary class=\"inspection-action\">{}</summary><div class=\"notice-report-options\">",text(r.locale,"Inspect failed reports","실패 보고 확인")));
             let unresolved = w
                 .reading
@@ -2412,7 +2376,7 @@ fn opening_context(
                     _ => None,
                 };
                 actions.push_str(&format!(
-                    "<a class=\"inspection-action\" href=\"#{target}\"><span>{}</span>",
+                    "<div class=\"failure-report-option\"><a class=\"inspection-action\" href=\"#{target}\"><span>{}</span>",
                     escape(name.unwrap_or(text(
                         r.locale,
                         "Check name not recorded",
@@ -2459,6 +2423,12 @@ fn opening_context(
                         .into())
                     )
                 ));
+                if completed && pass_alongside_failure {
+                    actions.push_str(&format!("<button type=\"button\" class=\"failure-review-button\" data-failure-review=\"{}\" hidden>{}</button>",
+                        escape(&failed_report_key(&check.original)),
+                        text(r.locale,"Mark reviewed and hide warning","해결 확인 후 경고 숨기기")));
+                }
+                actions.push_str("</div>");
             }
             let outside = unresolved.iter().filter(|(index, _)| *index >= 64).count();
             if outside > 0 {
@@ -2483,11 +2453,12 @@ fn opening_context(
                     )
                 ));
             }
-            actions.push_str("</div></details></div>");
+            actions.push_str("</div></details>");
+            if completed && pass_alongside_failure {
+                actions.push_str(&format!("<p class=\"source-note\" data-failure-review-help hidden>{}</p><p class=\"source-note\" role=\"status\" data-failure-review-status></p>", text(r.locale,"After checking the later results, you can hide an individual warning in this browser. The original report stays available.","후속 결과를 확인했다면 이 브라우저에서 해당 보고의 경고를 숨길 수 있습니다. 실패 보고 원문은 계속 읽을 수 있습니다.")));
+            }
+            actions.push_str("</div>");
         }
-        let pass_alongside_failure = work.is_some_and(|w| {
-            verification::has_pass_alongside_unresolved_failure(&w.reading.verification_report)
-        });
         reading_notice(
             html,
             "failure",
@@ -2509,13 +2480,20 @@ fn opening_context(
                     "기록된 검증 실패",
                 )
             },
-            if pass_alongside_failure {
+            if completed && pass_alongside_failure {
+                text(r.locale,
+                    "Work is recorded as complete. Later or accompanying checks passed; the record has no comparable passing retest for all earlier failed reports.",
+                    "작업은 완료로 기록됐습니다. 다른 검사에서 통과 보고가 있었으며, 과거 실패마다 비교 가능한 재검증에서 통과했는지는 기록상 미확인입니다.")
+            } else if pass_alongside_failure {
                 pass_with_unresolved_failure(r.locale)
             } else {
                 text(r.locale,"A failed report is recorded without an established comparable passing retest. The original outcome and its applicability remain inspectable.","실패 보고가 기록되어 있으며 비교 가능한 후속 통과는 확인되지 않았습니다. 원래 결과와 적용 범위는 실패 보고에서 확인할 수 있습니다.")
             },
             &actions,
         );
+        if work.is_some() {
+            html.push_str("</div>");
+        }
     }
     if answers
         .cautions
@@ -3887,16 +3865,28 @@ pub(super) fn learning_inspection(
 #[path = "reading_tests.rs"]
 mod reading_tests;
 
-pub(super) fn failed_report_badge(
+pub(super) fn failed_report_badge<'a>(
     locale: ViewerLocale,
-    count: usize,
+    work: volicord_context::ContextItemId,
+    failures: impl Iterator<Item = &'a volicord_projections::VerificationReference>,
     target: Option<&str>,
 ) -> String {
-    if count == 0 {
+    let keys = failures.map(failed_report_key).collect::<Vec<_>>();
+    if keys.is_empty() {
         return String::new();
     }
+    let count = keys.len();
+    let keys = escape(&keys.join(" "));
+    let label = text(locale, "Failed reports need review", "실패 보고 확인 필요");
     let (tag, link) = target.map_or(("span", String::new()), |href| {
         ("a", format!(" href=\"{}\"", escape(href)))
     });
-    format!("<{tag} class=\"verification-status-badge\" data-unresolved-failed-reports=\"{count}\"{link} title=\"{}\"><svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M12 3 2 21h20zM12 9v5m0 3v1\"/></svg><span>{} · {count}</span></{tag}>",text(locale,"Count of records that need review","확인이 필요한 보고 건수"),text(locale,"Failed reports need review","실패 보고 확인 필요"))
+    format!("<{tag} class=\"verification-status-badge\" data-unresolved-failed-reports=\"{count}\" data-failure-work=\"{work}\" data-failure-keys=\"{keys}\"{link} title=\"{}\"><svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M12 3 2 21h20zM12 9v5m0 3v1\"/></svg><span>{label} · <span data-visible-failure-count>{count}</span></span></{tag}>",text(locale,"Count of records that need review","확인이 필요한 보고 건수"))
+}
+
+fn failed_report_key(reference: &volicord_projections::VerificationReference) -> String {
+    format!(
+        "{}:{}:{}",
+        reference.checkpoint_id, reference.checkpoint_revision, reference.verification_index
+    )
 }

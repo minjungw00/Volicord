@@ -580,7 +580,7 @@ fn compare_retest_runs(run: &ScopedCheckRun, prior: Option<&ScopedCheckRun>) -> 
 /// constructing WorkReading, execution streams or quadratic later-change lists.
 pub(crate) fn unresolved_failed_report_status(
     checkpoints: &[&volicord_context::Checkpoint],
-) -> (usize, bool) {
+) -> (Vec<VerificationReference>, bool) {
     use std::collections::{BTreeMap, BTreeSet};
     let facts = checkpoints
         .iter()
@@ -617,7 +617,7 @@ pub(crate) fn unresolved_failed_report_status(
         .iter()
         .rposition(|cp| crate::reading::has_reported_change(cp));
     let mut latest_pass = None;
-    let mut count = 0;
+    let mut failures = Vec::new();
     let mut has_pass_report = false;
     for cp in checkpoints[last_change.unwrap_or(0)..].iter().rev() {
         let mut same_checkpoint_pass = false;
@@ -629,14 +629,18 @@ pub(crate) fn unresolved_failed_report_status(
                 && !resolved.contains(&(cp.id, cp.revision, index, fact.source_id))
             {
                 unresolved += 1;
+                failures.push(VerificationReference {
+                    checkpoint_id: cp.id.to_string(),
+                    checkpoint_revision: cp.revision,
+                    verification_index: index,
+                });
             }
         }
         if same_checkpoint_pass {
             latest_pass.get_or_insert(cp.recorded_at);
         }
-        count += unresolved;
         has_pass_report |= unresolved > 0
             && (same_checkpoint_pass || latest_pass.is_some_and(|time| time > cp.recorded_at));
     }
-    (count, has_pass_report)
+    (failures, has_pass_report)
 }

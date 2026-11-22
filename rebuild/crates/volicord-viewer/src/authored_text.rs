@@ -172,7 +172,12 @@ fn block_selection(
     } else {
         "Explanation comparison table"
     };
-    let mut html = format!("<div class=\"authored-table-scroll\" role=\"region\" aria-label=\"{label}\" tabindex=\"0\"><table class=\"authored-table\"><thead><tr>");
+    let fit = if columns + usize::from(!actions.is_empty()) <= 3 {
+        " data-table-fit=\"compact\""
+    } else {
+        ""
+    };
+    let mut html = format!("<div class=\"authored-table-scroll\" role=\"region\" aria-label=\"{label}\" tabindex=\"0\"><table class=\"authored-table\"{fit}><thead><tr>");
     for cell in &rows[0] {
         html.push_str(&format!("<th scope=\"col\">{}</th>", inline(cell)));
     }

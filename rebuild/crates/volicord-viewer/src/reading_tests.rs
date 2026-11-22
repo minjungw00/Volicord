@@ -609,9 +609,10 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         )));
         assert!(html.contains(text(
             locale,
-            "This Work also has passing reports.",
-            "이 작업에는 통과 보고도 있습니다."
+            "Work is recorded as complete.",
+            "작업은 완료로 기록됐습니다."
         )));
+        assert!(html.contains("data-failure-review="));
         assert!(
             html.contains("data-warning=\"failure\""),
             "an unrelated pass cannot erase the original failed report"
@@ -637,7 +638,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         };
         let mut html = String::new();
         work_detail(&mut html, &request, &p, &later_pass, snapshot);
-        assert!(html.contains("This Work also has passing reports."));
+        assert!(html.contains("Work is recorded as complete."));
         assert!(html.contains("data-warning=\"failure\" data-severity=\"caution\""));
         let comparison = html
             .split("class=\"verification-comparison-note\"")

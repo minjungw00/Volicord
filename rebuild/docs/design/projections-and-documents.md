@@ -4029,13 +4029,12 @@ compare normal production with original records and public consumers separately.
 
 ### Authored order across explanation, figures and verification
 
-The current section index already preserves ordered units and exact citation
-indices. `article_supporting_start` identifies only the final run of supporting
-sections: an earlier Verification or Limits section remains beside the claim or
-figure it qualifies. All consumers preserve the admitted vector; grouping cannot
-sort it by role. The native/live Reader uses that split without changing units,
-claims, citations, figures or independent name/summary authority. Alternating
-trailing roles also keep their authored order and unique native anchors. Human CLI
+The section index preserves ordered units and exact citation indices. In the
+live and offline Work Viewer all typed Verification and Limits sections are
+read directly under the peer checks group, preserving their relative order
+and exact anchors. Narrative and next actions remain in the Work explanation.
+Other consumers retain their authored grouping. The presentation leaves units,
+claims, citations, figures and independent name/summary authority intact. Human CLI
 prints each complete text diagram at its admitted caption before subsequent prose
 and supporting facts, using the same labels, guards and terminal-safe text.
 
@@ -4044,10 +4043,12 @@ actual approach, supported mechanism and consequences in connected prose, with
 substantive authored topic headings where useful. A record ledger is not the main
 narrative. Investigation and implementation remain distinct. Named checks retain
 their execution/report-only basis, coverage, failures and unknown retests in the
-Verification/Limits roles. NextStep normally accompanies the narrative before the
-trailing supporting run; conclusion-changing caveats remain beside their claims.
-No fixed heading quota, generated empty section, reader-side rewriting/reordering
-or promotion of reported facts to verified behavior follows from this guidance.
+Verification/Limits roles. NextStep accompanies the narrative. A caveat that
+changes the meaning of a claim belongs in that claim's own prose as well as
+any detailed limits section it needs. Author final observed results and their
+coverage before separately explaining historical circumstances and grounds.
+There is no fixed heading quota, generated empty section, or promotion of
+reported facts to verified behavior.
 Historical publications keep their original text, plans and lifetimes.
 
 Ordinary diagram preparation selects the explanatory question before its kind:

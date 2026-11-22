@@ -238,8 +238,8 @@ fn same_work_independent_publications_reach_cli_mcp_http_documents_and_offline(
                         .nth(1)
                         .ok_or("recent Work")?;
                     assert!(
-                        !recent.contains(text[1]),
-                        "featured synopsis repeated in Recent Work"
+                        recent.contains(text[1]),
+                        "featured Work has its synopsis in the Recent Work list"
                     );
                 }
             }
