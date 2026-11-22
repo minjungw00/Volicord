@@ -19,6 +19,7 @@ class ReadingPaths(HTMLParser):
         self.editions = set()
         self.repository_publications = {'repository_intro': set(), 'repository_article': set()}
         self.verification = {work: set() for work in works}
+        self.verification_headings = []
         self.check_links = {work: set() for work in works}
         self.html_language = None
         self.snapshot_identity = None
@@ -26,8 +27,8 @@ class ReadingPaths(HTMLParser):
     def handle_starttag(self, tag, attributes):
         a = dict(attributes)
         classes = set(a.get('class', '').split())
-        parent = self.stack[-1][1:] if self.stack else ('', None, '', '', None)
-        path, work, group, anchor, publication = parent
+        parent = self.stack[-1][1:] if self.stack else ('', None, '', '', None, None, '')
+        path, work, group, anchor, publication, verification_section, parent_id = parent
         element = a.get('id', '')
         if tag == 'html':
             self.html_language = a.get('lang')
@@ -38,10 +39,14 @@ class ReadingPaths(HTMLParser):
         elif 'snapshot-page' in classes and element == 'repository-explanation':
             path, publication = 'repository_article', None
         elif 'snapshot-page' in classes and element.startswith('work-') and element[5:] in self.works:
-            path, work, group, anchor, publication = 'work', element[5:], '', '', None
+            path, work, group, anchor, publication, verification_section = 'work', element[5:], '', '', None, None
         elif classes & {'decision-reading', 'related-decision', 'decision-document'}:
             path = ''
         group = a.get('data-reading-group', group)
+        if (path == 'work' and group == 'work' and tag == 'section'
+                and {'article-section', 'verification-reading'} <= classes):
+            verification_section = len(self.verification_headings)
+            self.verification_headings.append({})
         anchor = element or anchor
         marker = a.get('data-reader-publication', '')
         bound_publication = marker if re.fullmatch('[0-9a-f]{32}', marker) else None
@@ -69,11 +74,16 @@ class ReadingPaths(HTMLParser):
             if group in ('work', 'checks') and role and role not in ('Heading', 'Synopsis', 'SectionHeading', 'Limits') and publication and exact_language:
                 self.editions.add((work, 'article'))
                 if role == 'Verification' and group == 'work':
-                    self.verification[work].add(anchor)
+                    self.verification[work].add((anchor, verification_section, publication))
+            if (group == 'work' and verification_section is not None and tag in ('h2', 'h3', 'h4')
+                    and role == 'SectionHeading' and exact_language and publication):
+                # The Viewer can link to the heading unit around the heading.
+                headings = self.verification_headings[verification_section]
+                headings.setdefault(publication, set()).update(filter(None, (parent_id, element)))
             if group == 'checks' and tag == 'a' and a.get('href', '').startswith('#'):
                 self.check_links[work].add(a['href'][1:])
         if tag not in self.VOID:
-            self.stack.append((tag, path, work, group, anchor, publication))
+            self.stack.append((tag, path, work, group, anchor, publication, verification_section, element))
 
     def handle_startendtag(self, tag, attributes):
         self.handle_starttag(tag, attributes)
@@ -94,8 +104,14 @@ class ReadingPaths(HTMLParser):
         if intro and article and not intro & article:
             missing.add((None, 'repository_publication_binding'))
         missing.update((work, 'verification_navigation') for work in self.works
-                       if self.verification[work] - self.check_links[work])
+                       if any(not self.verification_reachable(work, *target) for target in self.verification[work]))
         return [{'work': work, 'scope': scope} for work, scope in sorted(missing, key=lambda p: (p[0] or '', p[1]))]
+
+    def verification_reachable(self, work, anchor, section, publication):
+        links = self.check_links[work]
+        if anchor in links:
+            return True
+        return section is not None and bool(links & self.verification_headings[section].get(publication, set()))
 
 
 def verify(root: Path, languages):

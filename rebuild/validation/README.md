@@ -5,7 +5,9 @@ After immutable campaign collection, run `dogfood-campaign verify-reader-deliver
 verified native exports for each journey's repository introduction, its link to
 the same publication's article, and the separate name, summary and article for
 every exact Work. Typed verification in the body needs a route from the checks
-area. Missing scopes produce an incomplete delivery result with a nonzero exit.
+area. The route can lead to the passage or to its verification section heading
+in the same edition. Missing scopes produce an incomplete delivery result with
+a nonzero exit.
 They remain valid observations to collect. The check does not grade technical
 meaning or establish first-authored quality. Retain the first observed output
 and distinguish any later editorial repair in the reported artifacts.

@@ -949,15 +949,36 @@ def reader_delivery_keeps_independent_editions_and_contextual_checks() -> None:
         <p data-question="Verification" lang="ko">검증</p></div></section>
       <section data-reading-group="checks"><a href="#claim">검증 읽기</a></section>
     </section>'''
+    linked_section = f'''<section class="article-section verification-reading">
+      <div id="verification-heading" data-reader-publication="{publication}">
+        <h3 data-question="SectionHeading" lang="ko">검증 결과</h3></div>
+      <div id="claim" data-reader-publication="{publication}">
+        <p data-question="Verification" lang="ko">검증</p></div>
+      <div id="other-claim" data-reader-publication="{publication}">
+        <p data-question="Verification" lang="ko">추가 검증</p></div>
+    </section>'''
+    section_article = work_article.replace('href="#claim"', 'href="#verification-heading"').replace(
+        f'<div id="claim" data-reader-publication="{publication}">\n        <p data-question="Verification" lang="ko">검증</p></div>',
+        linked_section)
+    missing_navigation = [{'work': work, 'scope': 'verification_navigation'}]
     for text, missing in (
         (intro + repository + work_article, []),
+        (intro + repository + section_article, []),
+        (intro + repository + section_article.replace('lang="ko">검증 결과', 'lang="en">검증 결과'),
+         missing_navigation),
+        (intro + repository + section_article.replace(f'id="other-claim" data-reader-publication="{publication}"',
+                                                      f'id="other-claim" data-reader-publication="{"ef" * 16}"'),
+         missing_navigation),
+        (intro + repository + section_article.replace('<div id="claim"',
+            '</section><section class="article-section verification-reading"><div id="claim"'),
+         missing_navigation),
         (intro + work_article, [{'work': None, 'scope': 'repository_article'}]),
         (intro + repository.replace(publication, 'ef' * 16) + work_article,
          [{'work': None, 'scope': 'repository_publication_binding'}]),
         (intro + repository + work_article.replace('data-publication-scope="summary"', ''),
          [{'work': work, 'scope': 'summary'}]),
         (intro + repository + work_article.replace('href="#claim"', 'href="#different-claim"'),
-         [{'work': work, 'scope': 'verification_navigation'}]),
+         missing_navigation),
     ):
         reading = ReadingPaths('ko', [work])
         reading.feed(text)
