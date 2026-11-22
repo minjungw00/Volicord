@@ -989,9 +989,11 @@ def reader_delivery_keeps_independent_editions_and_contextual_checks() -> None:
 def main() -> int:
     reader_delivery_keeps_independent_editions_and_contextual_checks()
     from answer_observations_self_test import AnswerTests
+    from first_publications_self_test import FirstPublicationTests
     from latest_work_self_test import LatestWorkTests
     import unittest
-    checked = unittest.TextTestRunner().run(unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (AnswerTests, LatestWorkTests)))
+    checked = unittest.TextTestRunner().run(unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
+        for case in (AnswerTests, LatestWorkTests, FirstPublicationTests)))
     if not checked.wasSuccessful():
         raise AssertionError("shared answer consumer regressions failed")
     from explanation_evidence_self_test import LifecycleTests, MeasuredExecutionTests

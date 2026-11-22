@@ -4,10 +4,10 @@ After immutable campaign collection, run `dogfood-campaign verify-reader-deliver
 --campaign-root COLLECTION` for the required en/ko Viewer handoff. This checks the
 verified native exports for each journey's repository introduction, its link to
 the same publication's article, and the separate name, summary and article for
-every exact Work. Typed verification in the body needs a route from the checks
-area. The route can lead to the passage or to its verification section heading
-in the same edition. Missing scopes produce an incomplete delivery result with
-a nonzero exit.
+every exact Work. The current Viewer shows typed verification and limits
+directly in the checks group. A retained older export can supply an exact same-
+edition route from checks to its verification passage or section heading.
+Missing scopes produce an incomplete delivery result with a nonzero exit.
 They remain valid observations to collect. The check does not grade technical
 meaning or establish first-authored quality. Retain the first observed output
 and distinguish any later editorial repair in the reported artifacts.
@@ -30,6 +30,17 @@ completed-turn readback and any later correction distinct. The exact-edition
 binding establishes what the host attested to reviewing. Assess concrete
 claims, terminology, explanations of blocked actions, and their direct
 evidence links on the rendered surfaces as separate qualitative checks.
+
+For the separate original-publishing archive, use
+`dogfood/first_publications.py --campaign-root COLLECTION --archive FIRST.zip`
+after immutable collection. The bounded extractor selects the earliest actual
+publication in each scope and language from Product lifecycle metadata and
+retains its exact admitted prose and authored diagrams. It reports missing or
+withheld first editions explicitly and does not substitute a later one. The ZIP
+contains escaped reviewing HTML and exact publication IDs and text; its entries
+reflect their individual publication times. It supplies neither a reconstruction
+of unseen drafts nor a native Viewer capture at the time of initial publishing.
+Keep the first-completed-turn receipts and final native Viewer snapshots separate.
 
 Recall uses a purpose-specific `reading_profile: resume` DTO. Run focused Host
 `--test resume_brief --test answer_consumers`, Operations transport controls and
