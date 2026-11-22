@@ -149,6 +149,9 @@ class LaunchReadinessTests(unittest.TestCase):
                     self.probe(context={**self.context, key: changed}, previous=previous)
 
     def test_relevant_configuration_and_filesystem_changes_invalidate_only_smoke(self):
+        # Establish the baseline explicitly: a restrictive caller umask can
+        # otherwise create the Runtime with the later 0700 mode already set.
+        self.runtime.chmod(0o750)
         previous = self.first()
         config = self.repository / '.codex/config.toml'
         original = config.read_text()
