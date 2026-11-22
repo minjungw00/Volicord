@@ -2637,7 +2637,7 @@ fn authored_checks_and_caveats_have_a_separate_viewer_group() -> Result<(), Box<
             })
             .collect::<Result<Vec<_>, _>>()?;
         let checks_group = page
-            .find("data-reading-group=\"checks\"")
+            .find("<section class=\"work-reading-group\" data-reading-group=\"checks\"")
             .ok_or("checks group")?;
         assert!([0, 4, 5]
             .map(|index| positions[index])
@@ -2649,7 +2649,7 @@ fn authored_checks_and_caveats_have_a_separate_viewer_group() -> Result<(), Box<
         let supporting = [1, 2, 3, 6, 7].map(|index| positions[index]);
         assert!(supporting[0] > checks_group && supporting.windows(2).all(|p| p[0] < p[1]));
         let figure = page.find("class=\"admitted-diagram\"").ok_or("figure")?;
-        assert!(positions[4] < figure && figure < positions[5]);
+        assert!(positions[0] < figure && figure < positions[4] && positions[4] < positions[5]);
         assert!(!page.contains("class=\"verification-context-links\""));
         assert!(code_texts(&page)
             .iter()
