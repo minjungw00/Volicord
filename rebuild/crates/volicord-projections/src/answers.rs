@@ -173,6 +173,13 @@ impl QuestionAnswers {
             .iter()
             .find(|a| a.question == "Synopsis" && a.role == AnswerRole::GeneratedInterpretation)
     }
+    pub fn repository_introduction(&self) -> Option<&QuestionAnswer> {
+        self.synopsis().or_else(|| {
+            self.prose.iter().find(|unit| {
+                unit.question == "Purpose" && unit.role == AnswerRole::GeneratedInterpretation
+            })
+        })
+    }
     pub fn card_name(&self) -> Option<&str> {
         self.work_name
             .as_ref()
@@ -439,8 +446,44 @@ pub fn explanation_answers(
     if let Some(e) = current.filter(|e| matches!(e.subject, ExplanationSubject::Repository(_))) {
         result.facts.extend(repository_scope_facts(e, locale));
     }
-    if current.is_some_and(|e| !e.conflicts.is_empty()) {
-        result.facts.push(fact("Conflicts",fixed(locale,"The evidence includes contradiction or supersession; this interpretation does not resolve it.","근거에 모순 또는 대체 관계가 있습니다. 이 해석은 해당 관계를 해결하지 않습니다."),Vec::new()));
+    if let Some(explanation) = current {
+        let relation = |edge: &serde_json::Value| match edge
+            .get("relation")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("supersedes") => Some("supersedes"),
+            Some("contradicts") => Some("contradicts"),
+            _ => None,
+        };
+        for (kind, english, korean) in [
+            (
+                Some("supersedes"),
+                "The evidence includes a record that supersedes an earlier record.",
+                "근거에 이전 기록을 대체한 기록이 포함되어 있습니다.",
+            ),
+            (
+                Some("contradicts"),
+                "The evidence includes a recorded contradiction.",
+                "근거에 기록된 모순이 포함되어 있습니다.",
+            ),
+            (
+                None,
+                "The evidence includes a record relationship whose type is unavailable.",
+                "근거에 유형을 확인할 수 없는 기록 관계가 포함되어 있습니다.",
+            ),
+        ] {
+            if explanation
+                .conflicts
+                .iter()
+                .any(|edge| relation(edge) == kind)
+            {
+                result.facts.push(fact(
+                    "Conflicts",
+                    fixed(locale, english, korean),
+                    Vec::new(),
+                ));
+            }
+        }
     }
     result
 }

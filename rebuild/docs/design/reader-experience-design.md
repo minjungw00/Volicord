@@ -1601,8 +1601,9 @@ Interleaved checks and caveats stay beside the claims and figures they support,
 with navigation to those checks from Verification and limits. Keep the
 original headings, evidence controls, and caption associations. Other reader
 types retain their authored grouping. Short inline command tokens wrap as units when they
-fit the reading width, and authored table headers break at ordinary word
-boundaries inside the scrollable table.
+fit the reading width. Keep table cells at ordinary word boundaries, including
+short Korean labels and grouped numbers. The table scrolls locally when its
+natural minimum width exceeds the reader's width.
 An article with no authored verification still exposes the independent recorded
 report. New Work authorship keeps the next-step explanation with the
 narrative before trailing verification/limits, so the peer checks group can carry
@@ -1651,6 +1652,11 @@ Generated narrative units may mix prose and explicitly fenced code examples or
 pipe comparison tables (header, separator, consistent columns) on blank-line
 boundaries. Viewer presents the blocks as escaped non-executable code or accessible
 horizontally scrollable tables. Matched backticks mark literal inline code.
+Single-line complete JSON objects and arrays receive display-only indentation in
+fenced JSON examples. Keys, duplicate keys, string escapes, numeric spellings,
+and order stay intact. Existing multiline JSON keeps its authored layout;
+JSON can wrap locally at narrow widths. Exact originals and citations keep
+their authored bytes.
 Malformed blocks remain complete escaped text. Canonical quotations,
 Source bytes, headings and synopsis are never parsed this way. Unit identity, exact
 original text/claim coordinates, evidence actions and lifecycle do not change.

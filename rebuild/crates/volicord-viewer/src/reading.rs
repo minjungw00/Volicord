@@ -175,12 +175,7 @@ pub(super) fn repository_introduction(
         &r.requested_language,
         r.locale.fixed(),
     );
-    let introduction = answers.synopsis().or_else(|| {
-        answers.prose.iter().find(|unit| {
-            unit.question == "Purpose"
-                && unit.role == volicord_projections::AnswerRole::GeneratedInterpretation
-        })
-    });
+    let introduction = answers.repository_introduction();
     let (introduction, publication) = match introduction {
         Some(unit) => (
             crate::authored_text::code_only(&unit.text),

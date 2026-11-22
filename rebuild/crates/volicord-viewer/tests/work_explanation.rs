@@ -679,8 +679,9 @@ fn conflict_corrupt_cache_and_absent_verification_do_not_claim_success(
         "en",
         fake(&changed),
     )?;
-    assert!(get(&f, &format!("/?view=work&work={work}"))
-        .contains("includes contradiction or supersession"));
+    let page = get(&f, &format!("/?view=work&work={work}"));
+    assert!(page.contains("The evidence includes a recorded contradiction."));
+    assert!(!page.contains("The evidence includes a record that supersedes an earlier record."));
     f.operations
         .delete_explanations(f.project, ExplanationSubject::Work(work))?;
     let canonical = f.operations.canonical_basis(f.project)?;

@@ -139,9 +139,15 @@ fn block_selection(
         {
             return None;
         }
+        let original = lines[1..lines.len() - 1].join("\n");
+        let display = if language.eq_ignore_ascii_case("json") {
+            pretty_json_example(&original).unwrap_or(original)
+        } else {
+            original
+        };
         return Some(format!(
             "<pre class=\"authored-example\" tabindex=\"0\"><code data-example-language=\"{}\">{}</code></pre>",
-            escape(language), escape(&lines[1..lines.len() - 1].join("\n"))
+            escape(language), escape(&display)
         ));
     }
     if lines.len() < 3 {
@@ -212,6 +218,70 @@ fn block_selection(
     }
     html.push_str("</tbody></table></div>");
     Some(html)
+}
+
+/// Change only insignificant whitespace in a complete one-line JSON example.
+/// Serializing a parsed value would change numbers, key order or duplicate keys.
+fn pretty_json_example(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.contains(['\n', '\r']) || !text.starts_with(['{', '[']) {
+        return None;
+    }
+    serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
+    let limit = (text.len() * 4).max(1024);
+    let mut output = String::new();
+    let mut chars = text.chars().peekable();
+    let mut parents = Vec::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    while let Some(character) = chars.next() {
+        if quoted {
+            output.push(character);
+            quoted = character != '"' || escaped;
+            escaped = character == '\\' && !escaped;
+            continue;
+        }
+        match character {
+            '"' => {
+                quoted = true;
+                output.push(character);
+            }
+            '{' | '[' => {
+                output.push(character);
+                while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+                let empty = matches!(chars.peek(), Some('}' | ']'));
+                parents.push(empty);
+                if parents.len() > 64 {
+                    return None;
+                }
+                if !empty {
+                    json_newline(&mut output, parents.len());
+                }
+            }
+            '}' | ']' => {
+                if !parents.pop()? {
+                    json_newline(&mut output, parents.len());
+                }
+                output.push(character);
+            }
+            ',' => {
+                output.push(',');
+                json_newline(&mut output, parents.len());
+            }
+            ':' => output.push_str(": "),
+            ' ' | '\t' => {}
+            _ => output.push(character),
+        }
+        if output.len() > limit {
+            return None;
+        }
+    }
+    Some(output)
+}
+
+fn json_newline(output: &mut String, depth: usize) {
+    output.push('\n');
+    output.extend(std::iter::repeat_n(' ', depth * 2));
 }
 
 /// Only explicit same-Project Work references are navigation. Everything else,
@@ -452,6 +522,25 @@ mod tests {
         assert!(output.contains("&lt;script&gt;"));
         assert!(!output.contains("<script>"));
         assert!(output.contains("null"));
+    }
+    #[test]
+    fn json_examples_keep_literal_values_order_and_duplicate_keys() {
+        let original =
+            r#"{"b":1.00e+03,"a":"inside , {} \\ \"","b":-0,"empty":{},"list":[null,""]}"#;
+        let formatted = pretty_json_example(original).expect("complete JSON object");
+        assert_eq!(
+            formatted,
+            concat!(
+                "{\n  \"b\": 1.00e+03,\n",
+                "  ",
+                r#""a": "inside , {} \\ \"","#,
+                "\n",
+                "  \"b\": -0,\n  \"empty\": {},\n  \"list\": [\n    null,\n    \"\"\n  ]\n}"
+            )
+        );
+        for text in ["{unfinished}", "{\n  \"x\": 1\n}", "{} {}", "true"] {
+            assert_eq!(pretty_json_example(text), None);
+        }
     }
     #[test]
     fn tables_keep_multilingual_cells_and_escaped_pipes_without_active_markup() {
