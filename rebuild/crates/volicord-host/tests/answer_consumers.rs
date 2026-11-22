@@ -66,7 +66,15 @@ fn focused_repository_mcp_preserves_exact_article_scope_and_source_deletion(
     assert_eq!(data["project_id"], f.project.to_string());
     assert_eq!(data["read_only"], true);
     assert!(data.get("selected_work").is_none());
-    assert!(data.get("authoring_handoff").is_none());
+    let readback = &data["handoff_readback"];
+    assert_eq!(readback["article_state"], "current");
+    assert_eq!(readback["has_overview_introduction"], false);
+    assert_eq!(readback["has_article_body"], true);
+    assert_eq!(readback["reading_complete"], false);
+    let recovery = data["authoring_handoff"]["cli_arguments"]
+        .as_array()
+        .ok_or("refinement route")?;
+    assert_eq!(recovery.last(), Some(&json!("refinement")));
     let answers = &data["repository_explanation"];
     assert_eq!(answers["explanation_state"], "current");
     assert_eq!(answers["provenance"]["subject"]["kind"], "repository");
