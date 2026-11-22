@@ -6424,7 +6424,7 @@ fn grounded_checkpoint_preserves_repository_decision_verification_and_restart_re
     );
     let production = &checkpoint["explanation_production"];
     assert_eq!(production["reason"], "boundary");
-    assert_eq!(production["scopes"], json!(["summary", "article"]));
+    assert_eq!(production["scopes"], json!(["article", "summary"]));
     let repository_route = &production["repository_reading"];
     assert_eq!(
         repository_route["inspect"]["tool"],
@@ -7916,6 +7916,7 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                     "generation_id",
                     "realization",
                     "checks",
+                    "comparison_article_publication",
                 ],
                 &[
                     "action",

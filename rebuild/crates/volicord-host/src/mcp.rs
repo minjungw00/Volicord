@@ -3296,7 +3296,7 @@ fn work_explanation_schema() -> Value {
         ("action", enum_schema("Explicit active-host review before recording a Work summary or article; never independent or Human approval", &["review"])),
         ("generation_id", identity_schema("Current explicit produce request")),
         ("realization", explanation_realization_schema()),
-        ("comparison_article_publication", json!({"oneOf":[identity_schema("Exact same-language Work article publication read in the summary review"),{"type":"null"}]})),
+        ("comparison_article_publication", json!({"description":"Exact same-language Work article publication read for the summary review. Use null when no current article exists.","oneOf":[identity_schema("Current Work article publication"),{"type":"null"}]})),
         ("checks", json!({"type":"array","description":"Exact-realization obligations reviewed once in the requested language; host declarations are not independent semantic approval","maxItems":16,"items":object_schema(vec![
             ("obligation", enum_schema("Exact inventory from production/status; cover each once", &[
                 "problem_change_result","use_and_effect","state_and_next_action","related_decisions",
@@ -3408,6 +3408,7 @@ fn decision_explanation_schema() -> Value {
             if let Some(properties) = variant["properties"].as_object_mut() {
                 properties.remove("scope");
                 properties.remove("work_item_id");
+                properties.remove("comparison_article_publication");
                 properties.insert(
                     "decision_id".into(),
                     identity_schema("Exact recorded Decision"),

@@ -560,10 +560,18 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
                 "data-unresolved-failed-reports=\"{}\"",
                 w.reading.verification_report.checks.len()
             )));
-            assert!(
-                html.contains("Read recorded outcomes separately from explanation availability.")
-                    || html.contains("기록된 결과와 설명의 읽기 상태를 구분해 확인하세요.")
+            assert!(html.contains(text(
+                locale,
+                "Count of records that need review",
+                "확인이 필요한 보고 건수"
+            )));
+            let detail = text(
+                locale,
+                "A failed report is recorded without an established comparable passing retest.",
+                "실패 보고가 기록되어 있으며 비교 가능한 후속 통과는 확인되지 않았습니다.",
             );
+            assert!(warning.contains(detail));
+            assert_eq!(html.matches(detail).count(), 1);
         }
     }
     let mut later_pass = w.clone();

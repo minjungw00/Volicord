@@ -121,7 +121,7 @@ fn recorded_check_exposes_pause_and_independent_reading_followup() -> Result<(),
         assert_eq!(production["project_id"], f.project.to_string());
         assert_eq!(production["work_item_id"], f.work.to_string());
         assert_eq!(production["reason"], "boundary");
-        assert_eq!(production["scopes"], json!(["summary", "article"]));
+        assert_eq!(production["scopes"], json!(["article", "summary"]));
         assert_eq!(
             production["repository_reading"]["inspect"]["tool"],
             "repository_understanding"
