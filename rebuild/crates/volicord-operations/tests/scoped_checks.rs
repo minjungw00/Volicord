@@ -34,6 +34,8 @@ fn captured_checkpoints_preserve_actual_assertions_targets_and_retest_across_res
         (&f.failed, 1, "actual=3; expected=7\n"),
         (&f.passed, 0, "actual=7; expected=7\n"),
     ] {
+        assert_eq!(receipt.process_outcome.exit_code, Some(code));
+        assert_eq!(receipt.process_outcome.termination, "exited");
         let read = f
             .ops
             .read_explanation_source(f.project, f.work, receipt.source_id)?;
@@ -85,6 +87,57 @@ fn captured_checkpoints_preserve_actual_assertions_targets_and_retest_across_res
             )?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn terminal_checkpoint_cannot_replace_the_numeric_outcome_of_its_scoped_source(
+) -> Result<(), Box<dyn Error>> {
+    use volicord_operations::{CommandVerificationDraft, GroundedCheckpointDraft};
+    let f = fixture()?;
+    let baseline = command(&f.ops, f.project, f.work)?.analysis_snapshot_id;
+    let before = f.ops.canonical_basis(f.project)?;
+    let draft = GroundedCheckpointDraft {
+        project_id: f.project,
+        goal_context_id: f.work,
+        baseline_analysis_snapshot_id: baseline,
+        kind: CheckpointKind::Completion,
+        work_state: WorkState::Completed,
+        state_change: None,
+        applied_decisions: vec![],
+        decision_components: vec![],
+        work_contexts: vec![],
+        met_revisit_triggers: vec![],
+        verification_basis: volicord_inquiry::CheckpointVerificationBasis::OrdinaryChange,
+        verification: vec![CommandVerificationDraft {
+            captured_source_id: Some(f.failed.source_id),
+            state: VerificationState::Partial,
+            command_label: Some("value assertion".into()),
+            command_invocation: Some(r#"{"program":"python3","args":["-B","check.py"]}"#.into()),
+            exit_code: None,
+            termination: Some(CommandTermination::Indeterminate),
+            outcome: Some("Cleanup could not be confirmed".into()),
+        }],
+        known_limits: vec![],
+        non_goals: vec![],
+        next_step: "Read the exact outcome for the failed assertion".into(),
+        handoff_to: None,
+    };
+    let error = f
+        .ops
+        .record_grounded_checkpoint(draft.clone())
+        .expect_err("keep numeric exit");
+    assert!(error.message().contains("observed exit and termination"));
+    assert_eq!(before, f.ops.canonical_basis(f.project)?);
+    let mut exact = draft;
+    exact.verification[0].state = VerificationState::Failed;
+    exact.verification[0].exit_code = Some(1);
+    exact.verification[0].termination = Some(CommandTermination::Exited);
+    let error = f
+        .ops
+        .record_grounded_checkpoint(exact)
+        .expect_err("fixture has no Work authority review");
+    assert!(error.message().contains("work authority is not resolved"));
     Ok(())
 }
 #[test]

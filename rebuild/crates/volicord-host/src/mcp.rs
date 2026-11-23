@@ -841,6 +841,20 @@ impl HostAdapter {
 
     fn repository_analyze(&self, args: &Value) -> Result<Value, HostError> {
         let project_id = project(args)?;
+        let selected_goal = optional_string(args, "goal_context_id")?
+            .as_deref()
+            .map(parse_context_item)
+            .transpose()?;
+        if let Some(goal) = selected_goal {
+            self.operations
+                .transition_work(
+                    project_id,
+                    volicord_operations::WorkTransition::Continue {
+                        goal_context_id: goal,
+                    },
+                )
+                .map_err(operation_error)?;
+        }
         let excludes = args
             .get("excluded_paths")
             .and_then(Value::as_array)
@@ -879,12 +893,16 @@ impl HostAdapter {
             .unwrap_or_else(
                 || json!({"capability_reports":[],"diagnostics":[],"diagnostics_omitted_count":0}),
             );
-        let workflow = match result.value.as_ref() {
-            Some(value) => self
+        let workflow = match (result.value.as_ref(), selected_goal) {
+            (Some(value), Some(goal)) => self
+                .operations
+                .workflow_after_work_observation(project_id, goal, value.analysis.identity)
+                .map_err(operation_error)?,
+            (Some(value), None) => self
                 .operations
                 .workflow_after_analysis(project_id, value.analysis.identity)
                 .map_err(operation_error)?,
-            None => self
+            (None, _) => self
                 .operations
                 .workflow_after_recall(project_id)
                 .map_err(operation_error)?,
@@ -1741,10 +1759,14 @@ impl HostAdapter {
                     "initiation"
                 },
             );
-            with_workflow(
-                response,
-                LocalOperations::workflow_after_goal(project_id, result.context_item_id),
-            )
+            let workflow = if transition == Some("continue") {
+                self.operations
+                    .workflow_after_work_continuation(project_id, result.context_item_id)
+                    .map_err(operation_error)?
+            } else {
+                LocalOperations::workflow_after_goal(project_id, result.context_item_id)
+            };
+            with_workflow(response, workflow)
         } else {
             response
         })
@@ -1999,7 +2021,7 @@ impl HostAdapter {
                         result["reader_review_obligations"] =
                             json!(volicord_projections::reader_review_obligations(subject));
                         result["reader_review_required"] = json!(true);
-                        result["next_action"] = json!(format!("{instruction} Before record, use assess for diagram applicability: authored, justified not_needed or insufficient_evidence. Then use review with this generation_id, exact composed realization and every returned reader obligation: outcome, concrete rationale and exact unit_indices. For a use or recovery flow, point to grounded action and result units. For Decision review, locate the question before outcomes. For diagram assessment, explain how the reader can follow the actual handoffs, branches or state in prose, or show a cited figure. Missing evidence stays insufficient. Currentness, byte bindings and a positive host review are not independent semantic or Human approval. Inspect content_complete/reader_review_required after record. No automatic reauthoring or Source renewal."));
+                        result["next_action"] = json!(format!("{instruction} Before record, use assess for diagram applicability: authored, justified not_needed or insufficient_evidence. Then use review with this generation_id, exact composed realization and every returned reader obligation: outcome, concrete rationale and exact unit_indices. For a use or recovery flow, point to grounded action and result units. If the Work changes a machine-facing interface, verify each affected public field, flag and status against its exact spelling in the actual output or contract. Show a minimal representative command and result preserving the relevant structured output, separate illustrative values from observed ones, and explain what the reader does on each material outcome. If completion is paused or refused, identify the grounded reason, the next actor and the exact supported recovery action when known. For Decision review, locate the question before outcomes. For diagram assessment, explain how the reader can follow the actual handoffs, branches or state in prose, or show a cited figure. Missing evidence stays insufficient. Currentness, byte bindings and a positive host review are not independent semantic or Human approval. Inspect content_complete/reader_review_required after record. No automatic reauthoring or Source renewal."));
                     }
                     explanation_tool_result(result.clone())?;
                     self.explanation_requests.insert(
@@ -4115,11 +4137,12 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
             ToolBehavior::ReadOnlyClosed,
         ),
         "repository_analyze" => (
-            "Run authorized local repository inventory, structural, ecosystem, and source-semantic analysis. In every fresh initialized or resumed meaningful work session, call this after initialization or successful Recall and before the first ordinary repository write; retain the returned analysis_snapshot_id as that bounded session's pre-work Checkpoint baseline. This operation creates local repository-observation Sources and publishes analysis state only in the local Runtime Home; use the returned repository_source_id as the canonical source_ids basis for source-grounded repository research. The optional repository_observation_basis is bounded equality evidence for observed repository state and analysis scope across fresh Sources; null cannot establish equivalence. Its source-semantic analyzer is local and performs no background-provider or network transmission. background_semantic_operation is the separate explicit provider boundary.",
+            "Run authorized local repository inventory, structural, ecosystem, and source-semantic analysis. Take a current observation before the first ordinary repository write. On resume pass the continued goal_context_id and retain the original pre-work Checkpoint baseline returned in workflow.satisfied_basis_identities. The top-level analysis_snapshot_id identifies this observation and can be newer than that authority baseline. This operation creates local repository-observation Sources and publishes analysis state only in the local Runtime Home; use the returned repository_source_id as the canonical source_ids basis for source-grounded repository research. The optional repository_observation_basis is bounded equality evidence for observed repository state and analysis scope across fresh Sources; null cannot establish equivalence. Its source-semantic analyzer is local and performs no background-provider or network transmission. background_semantic_operation is the separate explicit provider boundary.",
             object_schema(
                 vec![
                     ("project_id", identity_schema("Project identity")),
                     ("excluded_paths", string_array_schema("Repository-relative paths to exclude")),
+                    ("goal_context_id", identity_schema("Optional exact continued Work; keep its retained pre-work basis distinct from this observation")),
                 ],
                 &["project_id"],
             ),
@@ -4138,7 +4161,7 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
             ToolBehavior::AdditiveClosed,
         ),
         "materiality_review" => (
-            "Draft, record, revise, or inspect the typed pre-work Materiality Review for one authoritative Goal and exact baseline Analysis Snapshot. Bind every behaviorally relevant Learning, Preference, or Constraint Context identity used by this review; do not duplicate the whole turn as another Goal. Start with draft to receive current Goal/user-turn, discovery/review, choice/alternative and dimension identities, ready-to-fill record/revise and inspect skeletons, and validator-derived closed variant names/required fields. This tool inputSchema from tools/list owns complete nested fields, constraints, interaction outcomes, residual forks, authority, delegation, learning and commitment contracts; draft does not duplicate it. Inspect discovery/review details with candidate_inspect. Never submit null skeleton placeholders or probe schemas with a malformed call. Relevant architecture, repository, library, or convention evidence may constrain alternatives without settling the exact dimension. Repository-fact and settled-authority judgments must state exact coverage, account exactly once for every discovered alternative, ground each elimination in its exact fact, accepted contract, applicable Decision, or exact current-Goal user specification, and explain why one exact outcome is uniquely selected; if a material alternative remains unresolved and no exact current-Goal specification, Decision, or delegation resolves it, use unresolved_user_owned_outcome. Destructive scope must separately assess canonical records, Candidate state, derived/local state, provider-retained state, Project identity, clone binding, reversibility, and recovery; confirmation authorizes only execution of an already-defined effect and never chooses among these outcomes. After authority and any required learning are resolved, inspect explicitly reviews implementation, focused-test, documentation, changelog/release-note, schema/snapshot/generated, and other repository-owned artifact categories and binds only the resulting exact paths, components, and work contexts before ready_for_work. Include predictable coupled artifacts before their first write; add later discoveries prospectively, never by authorizing the repository root. If an artifact introduces a new material product outcome, revise Materiality first rather than treating it as a path-only expansion. Descriptive affected scope is not executable scope, and parent repository paths cover descendants. Authority to perform requested work is not authority to choose every subordinate material product policy: the broad Goal alone is not delegation, and current-task delegation requires an exact verbatim statement plus a semantic rationale showing that it delegates the material outcome itself. Preserve explicit active learning participation and its exact current-host Source even when all dimensions have routine learning value; routine detail requires no Learning Deliberation, Question, or canonical Decision. Without explicit participation, keep inactive. Classify authority and learning value independently; requests to learn, compare, reason, or select an implementation for learning do not establish user-owned product authority. Agent-owned or explicitly delegated active deliberation-worthy learning routes to learning_deliberation, while genuine user-owned material outcomes route to Question/current-host Decision.",
+            "Draft, record, revise, or inspect the typed pre-work Materiality Review for one authoritative Goal and exact baseline Analysis Snapshot. Bind every behaviorally relevant Learning, Preference, or Constraint Context identity used by this review; do not duplicate the whole turn as another Goal. Start with draft to receive current Goal/user-turn, discovery/review, choice/alternative and dimension identities, ready-to-fill record/revise and inspect skeletons, and validator-derived closed variant names/required fields. This tool inputSchema from tools/list owns complete nested fields, constraints, interaction outcomes, residual forks, authority, delegation, learning and commitment contracts; draft does not duplicate it. Inspect discovery/review details with candidate_inspect. Never submit null skeleton placeholders or probe schemas with a malformed call. Relevant architecture, repository, library, or convention evidence may constrain alternatives without settling the exact dimension. Repository-fact and settled-authority judgments must state exact coverage, account exactly once for every discovered alternative, ground each elimination in its exact fact, accepted contract, applicable Decision, or exact current-Goal user specification, and explain why one exact outcome is uniquely selected; if a material alternative remains unresolved and no exact current-Goal specification, Decision, or delegation resolves it, use unresolved_user_owned_outcome. Destructive scope must separately assess canonical records, Candidate state, derived/local state, provider-retained state, Project identity, clone binding, reversibility, and recovery; confirmation authorizes only execution of an already-defined effect and never chooses among these outcomes. After authority and any required learning are resolved, inspect explicitly reviews implementation, focused-test, documentation, changelog/release-note, schema/snapshot/generated, and other repository-owned artifact categories and binds only the resulting exact paths, components, and work contexts before ready_for_work. Include predictable coupled artifacts before their first write; add later discoveries prospectively, never by authorizing the repository root. If an artifact introduces a new material product outcome, revise Materiality first rather than treating it as a path-only expansion. Descriptive affected scope is not executable scope, and parent repository paths cover descendants. Authority to perform requested work is not authority to choose every subordinate material product policy: the broad Goal alone is not delegation, and current-task delegation requires an exact verbatim statement plus a semantic rationale showing that it delegates the material outcome itself. Preserve explicit active learning participation and its exact current-host Source even when all dimensions have routine learning value; routine detail requires no Learning Deliberation, Question, or canonical Decision. Without explicit participation, keep inactive. Classify authority and learning value independently; requests to learn, compare, reason, or select an implementation for learning do not establish user-owned product authority. Agent-owned or explicitly delegated active deliberation-worthy learning routes to learning_deliberation, while genuine user-owned material outcomes route to Question/current-host Decision. A product-authority Question does not exercise a separate explicit learning request. Recover any retained learning choice, the user’s actual reason, and its implementation implication before continuing; keep the two histories distinct.",
             json!({"oneOf": materiality_review_schemas()}),
             ToolBehavior::AdditiveClosed,
         ),
@@ -4203,7 +4226,7 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
             ToolBehavior::AdditiveClosed,
         ),
         "checkpoint_record" => (
-            "Record a grounded Checkpoint from a canonical Goal, the exact pre-work Analysis Snapshot retained for this bounded session, current analysis, applicable Decisions, and truthful verification evidence. The baseline_analysis_snapshot_id must identify an analysis captured after initialization or successful Recall and before the first ordinary repository write; a snapshot first captured after the bounded work is conceptually invalid even when snapshot provenance cannot prove edit ordering. Every executed verification requires the exact transient command_invocation separately from the presentation-only command_label so Volicord can derive a durable fingerprint without retaining raw arguments. A passed or failed verification also requires the numeric exit status from that same actually observed execution; output-only text is insufficient. Run or poll each terminal check in a separate host call and forward the complete result unchanged. Record meaningful fresh verification in a resumed Work before final reporting even if the implementation did not change. Verified completion or pause after repository changes requires rerunning relevant bounded verification after the final meaningful mutation; a later mutation invalidates earlier verification for that work. Pre-mutation success, inspection, a prior Checkpoint, or prose success cannot certify later changes. Use a standalone bounded verifier as the unambiguous terminal evidence path. Compound commands remain useful for ordinary diagnostics, but validation mixed with unrelated or semantically ambiguous operations must not be the only terminal evidence. Long-running or polled commands keep the same execution identity through terminal completion; record the exact invocation and its actual numeric exit/termination outcome together. Read-only inspection, explanation-only requests, and no-write exploratory continuation have no artificial post-mutation validation requirement. Incidental inspection commands need not be Checkpoint verification facts. For no-write research/prototype conclusions based on execution, first complete the bounded scratch experiment actually supporting the conclusion. Ad-hoc diagnostics may precede that terminal experiment. Afterward normally use only read-only inspection/reporting that does not supersede or obscure its execution basis before the concluding Checkpoint. If later substantive executable diagnostics occur, establish a later bounded exploratory execution with observed numeric completion before recording that Checkpoint; do not reuse an earlier superseded experiment. Truthfully record no repository changed paths and include the terminal bounded experiment in verification facts, with its exact transient command_invocation and actual numeric exit/termination from the same execution. The durable Source retains the fingerprint and outcome, not raw arguments. Never claim success from prose or output alone; preserve failed or indeterminate experiments as such, including known limits. No-write exploratory evidence, repository inspection, repository validation, and post-mutation terminal verification are distinct: never promote arbitrary successful commands to repository validation or use exploration to certify repository mutations. Do not run meaningless extra repository validation merely to create a Checkpoint. Explicitly classify verification_basis: behavior-preserving/refactor completion and Compatibility effects require a source-grounded surface review linked to focused passed commands; inspect affected override hooks and default propagation when repository evidence makes them relevant.",
+            "Record a grounded Checkpoint from a canonical Goal, the exact pre-work Analysis Snapshot retained for this bounded session, current analysis, applicable Decisions, and truthful verification evidence. Use the exact baseline_analysis_snapshot_id from the Work workflow. On continuation this is the retained pre-write Review basis even when current analysis has a newer ID. Use the current applied Decision identities from the workflow. A post-write observation cannot replace the pre-work baseline. Every executed verification requires the exact transient command_invocation separately from the presentation-only command_label so Volicord can derive a durable fingerprint without retaining raw arguments. An exited command keeps its numeric exit status even when process-tree cleanup is unconfirmed. Include captured_source_id when using a recorded scoped check and use JSON {program,args} for its exact command_invocation. Transcribe the retained process_outcome; describe cleanup and assertion limits independently. For terminal evidence, output-only text is insufficient. Run or poll each terminal check in a separate host call and forward the complete result unchanged. Record meaningful fresh verification in a resumed Work before final reporting even if the implementation did not change. Verified completion or pause after repository changes requires rerunning relevant bounded verification after the final meaningful mutation; a later mutation invalidates earlier verification for that work. Pre-mutation success, inspection, a prior Checkpoint, or prose success cannot certify later changes. Use a standalone bounded verifier as the unambiguous terminal evidence path. Compound commands remain useful for ordinary diagnostics, but validation mixed with unrelated or semantically ambiguous operations must not be the only terminal evidence. Long-running or polled commands keep the same execution identity through terminal completion; record the exact invocation and its actual numeric exit/termination outcome together. Read-only inspection, explanation-only requests, and no-write exploratory continuation have no artificial post-mutation validation requirement. Incidental inspection commands need not be Checkpoint verification facts. For no-write research/prototype conclusions based on execution, first complete the bounded scratch experiment actually supporting the conclusion. Ad-hoc diagnostics may precede that terminal experiment. Afterward normally use only read-only inspection/reporting that does not supersede or obscure its execution basis before the concluding Checkpoint. If later substantive executable diagnostics occur, establish a later bounded exploratory execution with observed numeric completion before recording that Checkpoint; do not reuse an earlier superseded experiment. Truthfully record no repository changed paths and include the terminal bounded experiment in verification facts, with its exact transient command_invocation and actual numeric exit/termination from the same execution. The durable Source retains the fingerprint and outcome, not raw arguments. Never claim success from prose or output alone; preserve failed or indeterminate experiments as such, including known limits. No-write exploratory evidence, repository inspection, repository validation, and post-mutation terminal verification are distinct: never promote arbitrary successful commands to repository validation or use exploration to certify repository mutations. Do not run meaningless extra repository validation merely to create a Checkpoint. Explicitly classify verification_basis: behavior-preserving/refactor completion and Compatibility effects require a source-grounded surface review linked to focused passed commands; inspect affected override hooks and default propagation when repository evidence makes them relevant.",
             object_schema(
                 vec![
                     ("project_id", identity_schema("Project identity")),
@@ -6429,6 +6452,7 @@ fn checkpoint_verification_schema() -> Value {
                         ("state", enum_schema("Incomplete observed verification state", &["partial"])),
                         ("command_label", text_schema("Bounded human-readable command description; presentation only, never the machine correlation key", 1, 1024)),
                         ("command_invocation", text_schema("Exact transient host command invocation used only by Volicord to derive the persisted SHA-256 correlation fingerprint; raw invocation is not retained", 1, 16_384)),
+                        ("captured_source_id", identity_schema("If recorded by work check, the exact scoped Command Source for this Work; submit JSON program/argv and the retained numeric outcome")),
                         ("exit_code", unsigned_schema("Actual process exit code when termination is exited", 0)),
                         ("termination", enum_schema("Actual command termination", &["exited", "signaled", "spawn_failed", "indeterminate"])),
                         ("outcome", text_schema("Observed verification outcome", 1, 16_384)),
@@ -6440,6 +6464,7 @@ fn checkpoint_verification_schema() -> Value {
                         ("state", enum_schema("Executed verification state with a numeric observed exit status", &["passed", "failed"])),
                         ("command_label", text_schema("Bounded human-readable command description; presentation only, never the machine correlation key", 1, 1024)),
                         ("command_invocation", text_schema("Exact transient host command invocation used only by Volicord to derive the persisted SHA-256 correlation fingerprint; raw invocation is not retained", 1, 16_384)),
+                        ("captured_source_id", identity_schema("If recorded by work check, the exact scoped Command Source for this Work; submit JSON program/argv and the retained numeric outcome")),
                         ("exit_code", unsigned_schema("Numeric exit status from this same observed command execution", 0)),
                         ("termination", enum_schema("Observed command termination", &["exited"])),
                         ("outcome", text_schema("Observed verification outcome; output text alone is insufficient", 1, 16_384)),
@@ -7189,6 +7214,10 @@ fn command_verification(value: &Value) -> Result<CommandVerificationDraft, HostE
         .map(|code| i32::try_from(code).map_err(|_| HostError::new("exit_code exceeds i32 range")))
         .transpose()?;
     Ok(CommandVerificationDraft {
+        captured_source_id: optional_string(value, "captured_source_id")?
+            .as_deref()
+            .map(|id| parse_identity(id).map(SourceId::from_bytes))
+            .transpose()?,
         state,
         command_label: value
             .get("command_label")

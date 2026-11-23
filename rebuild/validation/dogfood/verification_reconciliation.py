@@ -101,6 +101,7 @@ def scoped_checkpoint_execution(
     used_source_ids: set[str],
     *,
     native_after: int | None = None,
+    required_source: str | None = None,
 ) -> dict[str, Any] | None:
     """Connect a durable scoped execution to a terminal command with static argv."""
     if type(exit_code) is not int and exit_code is not None:
@@ -142,6 +143,7 @@ def scoped_checkpoint_execution(
             or receipt.work_item_id != work_id
             or scoped_id == checkpoint_id
             or receipt.source_id in used_source_ids
+            or (required_source is not None and receipt.source_id != required_source)
         ):
             continue
         checkpoint = bundle.one(
@@ -281,6 +283,7 @@ def checkpoint_verification_evidence(
             "state",
             "command_label",
             "command_invocation",
+            "captured_source_id",
             "exit_code",
             "termination",
             "outcome",
@@ -359,8 +362,19 @@ def checkpoint_verification_evidence(
             (report.sequence for report in native_reports if termination != "exited" or report.exit_code != exit_code),
             default=-1,
         )
+        required_source = claim.get("captured_source_id")
+        if required_source is not None:
+            if not isinstance(required_source, str) or re.fullmatch(r"[0-9a-f]{32}", required_source) is None:
+                conflicts.append({"kind": "invalid_captured_source_identity", "position": position})
+                continue
+            raw_conflict = max(
+                (command.completion_sequence for command in raw_commands
+                 if command.termination != termination or command.exit_code != exit_code),
+                default=-1,
+            )
+            commands = []
         latest_conflict = max(raw_conflict, native_conflict)
-        native = () if commands or termination != "exited" else tuple(
+        native = () if required_source is not None or commands or termination != "exited" else tuple(
             report for report in native_reports
             if report.sequence > latest_conflict and report.exit_code == exit_code
         )
@@ -368,7 +382,9 @@ def checkpoint_verification_evidence(
             scoped_checkpoint_execution(
                 work, bundle, call, checkpoint_id, invocation, exit_code,
                 termination, label, used_scoped_source_ids,
-                native_after=latest_conflict if raw_commands or native_conflict >= 0 else None,
+                native_after=latest_conflict if latest_conflict >= 0
+                or (raw_commands and required_source is None) else None,
+                required_source=required_source,
             )
             if not commands and not native else None
         )
@@ -395,6 +411,7 @@ def checkpoint_verification_evidence(
                 "invocation_fingerprint": invocation_fingerprint,
                 "canonical_outcome": {"exit_code": exit_code, "termination": termination},
                 "raw_outcomes": raw_outcomes,
+                **({"required_captured_source": required_source} if required_source is not None else {}),
             })
             continue
         if state == "passed" and not (termination == "exited" and exit_code == 0):

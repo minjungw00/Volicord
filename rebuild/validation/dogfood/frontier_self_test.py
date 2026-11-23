@@ -511,7 +511,8 @@ class FrontierTests(unittest.TestCase):
             "actor_kind": "command", "observer_kind": "agent", "recorded_at": 31}
 
         def evaluate(observed=receipt, canonical_source=source, *, capture_commands=(),
-                     canonical_fact=fact, native_checks=(), native_commands=(), extra_scope=None):
+                     canonical_fact=fact, native_checks=(), native_commands=(), extra_scope=None,
+                     required_source=None):
             other_checkpoint, other_fact, other_source = ((entry,) for entry in extra_scope) if extra_scope else ((), (), ())
             canonical = replace(bundle, tables={**bundle.tables,
                 "checkpoints": (*bundle.rows("checkpoints"), scoped, *other_checkpoint),
@@ -521,12 +522,19 @@ class FrontierTests(unittest.TestCase):
             modified = replace(capture, commands=capture_commands,
                 scoped_check_receipts=(observed,) if observed is not None else (),
                 native_command_completions=native_commands, native_scoped_source_receipts=native_checks)
-            return h.checkpoint_verification_evidence(modified, canonical, terminal, terminal_id)
+            call = terminal if required_source is None else replace(terminal, arguments={
+                **terminal.arguments, "verification": [{
+                    **terminal.arguments["verification"][0], "captured_source_id": required_source,
+                }],
+            })
+            return h.checkpoint_verification_evidence(modified, canonical, call, terminal_id)
 
         result = evaluate()
         self.assertTrue(result["valid"], result)
         self.assertEqual(result["facts"][0]["reconciliation"], "exact_scoped_receipt_and_numeric_outcome")
         self.assertEqual(result["facts"][0]["raw_execution"]["assertion_state"], "not_observed")
+        self.assertTrue(evaluate(required_source=source_id)["valid"])
+        self.assertFalse(evaluate(required_source="a0" * 16)["valid"])
         for changes in (
             {"project_id": "c3" * 16}, {"work_item_id": "c3" * 16},
             {"source_id": "c3" * 16}, {"checkpoint_revision": 2},

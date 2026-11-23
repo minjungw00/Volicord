@@ -668,6 +668,9 @@ the match. A later native command report with a different numeric exit blocks
 an earlier scoped receipt for the same invocation. Reconciliation retains the
 native sequence, execution identity, numeric exit and termination in the conflict.
 A later exact native command or native scoped receipt can establish its own result.
+When the terminal claim names an exact captured Source, collection requires that
+Source's observable same-Work scoped receipt. A different receipt or an
+unbound matching command cannot substitute.
 
 `codex_events.py` normalizes the host observations. `verification_reconciliation.py`
 matches them to the terminal Checkpoint and its canonical Sources. It keeps the

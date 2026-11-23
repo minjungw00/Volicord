@@ -1670,6 +1670,11 @@ Work. Entries without a synopsis preserve the existing reading fallback. A
 measured comparison includes relevant modes and actual
 conditions, separating observations from proposed causes. Examples never imply an
 execution; authors distinguish illustrative values from observed output.
+For a changed machine-facing contract, review the exact public field names,
+flags and status meanings in a minimal representative invocation and result.
+Retain the material output structure and point to the observed or specified
+basis. When a Work is paused or completion is refused, state the supported
+reason, the next actor and the available recovery action in the reading.
 
 Review every published synopsis and next-action unit together. State who still
 needs to act at the time of the edition. Preparing or reading back the current

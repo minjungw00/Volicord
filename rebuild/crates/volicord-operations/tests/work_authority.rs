@@ -2318,6 +2318,7 @@ fn checkpoint_draft(
         work_contexts: Vec::new(),
         met_revisit_triggers: Vec::new(),
         verification: vec![CommandVerificationDraft {
+            captured_source_id: None,
             state: VerificationState::NotRun,
             command_label: None,
             command_invocation: None,
@@ -5530,16 +5531,86 @@ fn run_user_owned_policy_with_learning(mixed: bool) -> Result<(), Box<dyn std::e
     assert!(missing_decision
         .message()
         .contains("must name every Decision"));
-    let checkpoint = reopened.record_grounded_checkpoint(checkpoint_draft(
-        &fixture,
-        vec![failure_decision_id, retry_decision_id],
-    ))?;
-    assert_eq!(
-        checkpoint.applied_decisions,
-        [failure_decision_id, retry_decision_id]
-    );
+    let resumed = reopened.workflow_after_work_continuation(fixture.project_id, fixture.goal_id)?;
+    assert_eq!(resumed.disposition, WorkflowDisposition::ReadyForWork);
+    let late_observation = reopened
+        .analyze(fixture.project_id, Vec::new())?
+        .value
+        .ok_or("missing resumed observation")?
+        .analysis
+        .identity;
+    let resumed = reopened.workflow_after_work_observation(
+        fixture.project_id,
+        fixture.goal_id,
+        late_observation,
+    )?;
+    assert_eq!(resumed.disposition, WorkflowDisposition::ReadyForWork);
+    let bound = resumed
+        .satisfied_basis_identities
+        .iter()
+        .find(|basis| basis.kind == "baseline_analysis_snapshot")
+        .ok_or("missing retained baseline")?;
+    assert_ne!(bound.identity, late_observation.to_string());
+    let canonical = reopened.canonical_basis(fixture.project_id)?;
+    let earlier = &canonical
+        .active_decisions
+        .iter()
+        .find(|item| item.decision.id == failure_decision_id)
+        .ok_or("missing original Decision")?
+        .decision;
+    let author = reopened.record_user_source(
+        fixture.project_id,
+        "codex".into(),
+        "resumed-test".into(),
+        "Keep the same delegation because the existing API policy still applies.".into(),
+    )?;
+    let author_id = reopened
+        .canonical_basis(fixture.project_id)?
+        .sources
+        .into_iter()
+        .find(|row| row.source.id.to_string() == author.identity)
+        .ok_or("missing user Source")?
+        .source
+        .id;
+    let active_decision_id = |identity: &str| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(reopened
+            .canonical_basis(fixture.project_id)?
+            .active_decisions
+            .into_iter()
+            .find(|row| row.decision.id.to_string() == identity)
+            .ok_or("missing successor")?
+            .decision
+            .id)
+    };
+    let mut successor = volicord_context::DecisionSupersessionDraft {
+        expected_project_revision: canonical.project.revision,
+        previous_decision_id: earlier.id,
+        user_turn_source: volicord_context::UserTurnSource::Existing(author_id),
+        choice: earlier.choice.clone(),
+        user_rationale: Some("the existing API policy still applies".into()),
+        applicability: earlier.applicability.clone(),
+        assumptions: earlier.assumptions.clone(),
+        revisit_triggers: earlier.revisit_triggers.clone(),
+    };
+    let renewed = reopened.supersede_decision(fixture.project_id, successor.clone())?;
+    let renewed = active_decision_id(&renewed.identity)?;
+    let checkpoint = reopened
+        .record_grounded_checkpoint(checkpoint_draft(&fixture, vec![renewed, retry_decision_id]))?;
+    assert_eq!(checkpoint.applied_decisions, [renewed, retry_decision_id]);
     assert_eq!(checkpoint.changed_paths, ["src/lib.rs"]);
-    assert_work_learning_inspection(&fixture, 2, usize::from(mixed))?;
+    assert_work_learning_inspection(&fixture, 3, usize::from(mixed))?;
+    successor.previous_decision_id = renewed;
+    successor.choice = volicord_context::DecisionChoice::Delegation {
+        delegate_to: "another owner".into(),
+    };
+    let changed = reopened.supersede_decision(fixture.project_id, successor)?;
+    let changed = active_decision_id(&changed.identity)?;
+    let refused = reopened
+        .record_grounded_checkpoint(checkpoint_draft(&fixture, vec![changed, retry_decision_id]))
+        .expect_err("different delegated authority cannot certify already affected work");
+    assert!(refused
+        .message()
+        .contains("successor changes work authority"));
     Ok(())
 }
 
@@ -6022,6 +6093,7 @@ fn preserving_refactor_requires_override_and_default_propagation_evidence(
             .current_dir(&fixture.repository)
             .output()?;
         Ok(CommandVerificationDraft {
+            captured_source_id: None,
             state: if result.status.success() {
                 VerificationState::Passed
             } else {
@@ -7754,6 +7826,7 @@ fn answer_selection_tracks_every_grounded_history_prefix() -> Result<(), Box<dyn
     draft.state_change = Some("Reported: retry preserves the original request key.".into());
     draft.work_state = WorkState::Completed;
     draft.verification = vec![CommandVerificationDraft {
+        captured_source_id: None,
         state: VerificationState::Passed,
         command_label: Some("independent retry test".into()),
         command_invocation: Some("fixture-retry-test".into()),

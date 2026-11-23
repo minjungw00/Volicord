@@ -4430,8 +4430,9 @@ fn instructions_and_descriptions_define_resolution_recall_and_user_decision_boun
         assert!(descriptions["checkpoint_record"].contains(rule), "missing exploratory guidance: {rule}");
     }
 
-    assert!(descriptions["checkpoint_record"]
-        .contains("first captured after the bounded work is conceptually invalid"));
+    assert!(descriptions["checkpoint_record"].contains("retained pre-write Review basis"));
+    assert!(descriptions["checkpoint_record"].contains("cannot replace the pre-work baseline"));
+    assert!(descriptions["checkpoint_record"].contains("captured_source_id"));
 }
 
 fn read_analysis_metadata(path: &Path) -> Value {
@@ -7875,7 +7876,10 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                 ],
             ),
         ],
-        "repository_analyze" => vec![shape(&["project_id", "excluded_paths"], &["project_id"])],
+        "repository_analyze" => vec![shape(
+            &["project_id", "excluded_paths", "goal_context_id"],
+            &["project_id"],
+        )],
         "work_source" => vec![
             shape(
                 &["action", "project_id", "work_item_id", "recording"],

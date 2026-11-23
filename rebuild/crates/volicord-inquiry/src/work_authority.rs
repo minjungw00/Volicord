@@ -7,8 +7,8 @@ use crate::{
 use std::collections::BTreeSet;
 use volicord_context::{
     ApplicabilityScope, CanonicalReadBasis, ContextItem, ContextItemId, ContextItemRole,
-    DecisionChoice, DecisionId, PrincipalKind, ProjectId, SourceFreshness, SourcePayload,
-    StatementProvenanceRole,
+    DecisionChoice, DecisionId, DecisionLifecycle, PrincipalKind, ProjectId, SourceFreshness,
+    SourcePayload, StatementProvenanceRole,
 };
 use volicord_repository_intelligence::AnalysisSnapshotId;
 
@@ -1076,19 +1076,8 @@ fn evaluate_dimension(
                         .to_owned(),
                 ));
             }
-            let decisions = applicable_decisions(canonical, dimension, applicability, false)?;
-            if !decisions.contains(decision_id) {
-                return Err(DimensionIssue::Invalid(
-                    "user-owned outcome Decision is not current and applicable".to_owned(),
-                ));
-            }
-            let lifecycle = canonical
-                .active_decisions
-                .iter()
-                .find(|item| item.decision.id == *decision_id)
-                .ok_or_else(|| {
-                    DimensionIssue::Invalid("user-owned outcome Decision is missing".to_owned())
-                })?;
+            applicable_decisions(canonical, dimension, applicability, false)?;
+            let lifecycle = current_authority_decision(canonical, *decision_id)?;
             let question = canonical
                 .active_questions
                 .iter()
@@ -1114,7 +1103,7 @@ fn evaluate_dimension(
                         .to_owned(),
                 ));
             }
-            Ok(vec![*decision_id])
+            Ok(vec![lifecycle.decision.id])
         }
     }
 }
@@ -1652,13 +1641,7 @@ fn applicable_decisions(
 ) -> Result<Vec<DecisionId>, DimensionIssue> {
     let mut decisions = Vec::new();
     for decision_id in &dimension.basis.decision_basis {
-        let lifecycle = canonical
-            .active_decisions
-            .iter()
-            .find(|item| item.decision.id == *decision_id)
-            .ok_or_else(|| {
-                DimensionIssue::Invalid("authority Decision is not active".to_owned())
-            })?;
+        let lifecycle = current_authority_decision(canonical, *decision_id)?;
         if delegation_only
             && !matches!(lifecycle.decision.choice, DecisionChoice::Delegation { .. })
         {
@@ -1673,9 +1656,61 @@ fn applicable_decisions(
                 "authority Decision is not reusable in the current work scope".to_owned(),
             ));
         }
-        decisions.push(*decision_id);
+        decisions.push(lifecycle.decision.id);
     }
+    decisions.sort_unstable();
+    decisions.dedup();
     Ok(decisions)
+}
+
+fn current_authority_decision(
+    canonical: &CanonicalReadBasis,
+    identity: DecisionId,
+) -> Result<&DecisionLifecycle, DimensionIssue> {
+    let find = |id| {
+        canonical
+            .active_decisions
+            .iter()
+            .chain(&canonical.superseded_decisions)
+            .find(|lifecycle| lifecycle.decision.id == id)
+    };
+    let invalid = || {
+        DimensionIssue::Invalid(
+            "authority Decision is not active or its retained successor changes work authority"
+                .into(),
+        )
+    };
+    let mut current = find(identity).ok_or_else(invalid)?;
+    let mut seen = BTreeSet::from([identity]);
+    while let Some(successor) = current.superseded_by {
+        let next = find(successor).ok_or_else(invalid)?;
+        let (before, after) = (&current.decision, &next.decision);
+        // Require each direct edge to preserve authority. A later return to an
+        // earlier choice cannot authorize work under an intervening change.
+        if !seen.insert(successor)
+            || current.review_due.is_some()
+            || !current.contradictions.is_empty()
+            || !source_is_current(canonical, before.user_turn_source_id)
+            || before.project_id != after.project_id
+            || before.question_id != after.question_id
+            || before.question_revision != after.question_revision
+            || before.choice != after.choice
+            || before.displayed_alternatives != after.displayed_alternatives
+            || before.displayed_recommendation != after.displayed_recommendation
+            || before.work_scope != after.work_scope
+            || before.applicability != after.applicability
+            || before.assumptions != after.assumptions
+            || before.revisit_triggers != after.revisit_triggers
+        {
+            return Err(invalid());
+        }
+        current = next;
+    }
+    canonical
+        .active_decisions
+        .iter()
+        .find(|lifecycle| lifecycle.decision.id == current.decision.id)
+        .ok_or_else(invalid)
 }
 
 fn require_kind(

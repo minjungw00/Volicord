@@ -338,6 +338,7 @@ fn grounded_draft(
         work_contexts: Vec::new(),
         met_revisit_triggers: Vec::new(),
         verification: vec![CommandVerificationDraft {
+            captured_source_id: None,
             state: VerificationState::NotRun,
             command_label: None,
             command_invocation: None,
@@ -993,6 +994,7 @@ fn grounded_checkpoint_rejects_passed_verification_without_exact_invocation_befo
             work_contexts: Vec::new(),
             met_revisit_triggers: Vec::new(),
             verification: vec![CommandVerificationDraft {
+                captured_source_id: None,
                 state: VerificationState::Passed,
                 command_label: Some("focused verification".into()),
                 command_invocation: None,

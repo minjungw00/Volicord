@@ -52,7 +52,7 @@ mod source_observations;
 mod work_catalogue;
 mod work_explanation;
 mod work_verification;
-pub use check_capture::{WorkCheckReceipt, WorkCheckRecording};
+pub use check_capture::{WorkCheckProcessOutcome, WorkCheckReceipt, WorkCheckRecording};
 pub use repository_explanation::{
     RepositoryClaimRange, RepositoryExplanationDraft, RepositoryFileObservationRequest,
     RepositoryReaderUnit,

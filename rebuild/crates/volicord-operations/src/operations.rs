@@ -2015,6 +2015,86 @@ impl LocalOperations {
         )
     }
 
+    pub fn workflow_after_work_observation(
+        &self,
+        project_id: ProjectId,
+        goal_context_id: ContextItemId,
+        observation_id: AnalysisSnapshotId,
+    ) -> Result<WorkflowDirective, Error> {
+        self.workflow_from_retained_baseline(project_id, goal_context_id, Some(observation_id))
+    }
+
+    pub fn workflow_after_work_continuation(
+        &self,
+        project_id: ProjectId,
+        goal_context_id: ContextItemId,
+    ) -> Result<WorkflowDirective, Error> {
+        self.workflow_from_retained_baseline(project_id, goal_context_id, None)
+    }
+
+    fn workflow_from_retained_baseline(
+        &self,
+        project_id: ProjectId,
+        goal_context_id: ContextItemId,
+        observation_id: Option<AnalysisSnapshotId>,
+    ) -> Result<WorkflowDirective, Error> {
+        let candidates = self.candidate_basis(project_id)?;
+        let baselines = candidates
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.kind == CandidateKind::MaterialityReview
+                    && candidate.disposition == CandidateDisposition::PendingOrRetained
+            })
+            .filter_map(|candidate| candidate.content.as_ref()?.materiality_review.as_ref())
+            .filter(|review| {
+                review.goal_context_id == goal_context_id
+                    && review.first_review_preceded_meaningful_mutation
+            })
+            .map(|review| review.baseline_analysis_snapshot_id)
+            .collect::<BTreeSet<_>>();
+        if baselines.len() > 1 {
+            let mut workflow = baseline_required(project_id, goal_context_id);
+            workflow.required_next_action = Some(workflow_action("candidate_inspect", None));
+            workflow.reason = "multiple retained pre-work baselines exist for this Work; inspect the exact Review for the intended work scope before proceeding".into();
+            workflow.unresolved_requirements = vec![workflow_requirement(
+                None,
+                "select the existing Review and use its exact Goal and baseline",
+                baselines
+                    .into_iter()
+                    .map(|id| workflow_basis("retained_pre_work_baseline", id.to_string()))
+                    .collect(),
+            )];
+            return Ok(workflow);
+        }
+        let Some(baseline_analysis_snapshot_id) = baselines.first().copied().or(observation_id)
+        else {
+            return Ok(baseline_required(project_id, goal_context_id));
+        };
+        let scope = checkpoint_review_candidate(
+            &candidates.candidates,
+            goal_context_id,
+            baseline_analysis_snapshot_id,
+        )
+        .and_then(|candidate| candidate.content.as_ref()?.materiality_review.as_ref())
+        .filter(|review| {
+            review.goal_context_id == goal_context_id
+                && review.baseline_analysis_snapshot_id == baseline_analysis_snapshot_id
+        })
+        .and_then(|review| review.executable_work_scope.as_ref())
+        .map(|binding| binding.scope.clone())
+        .unwrap_or_default();
+        self.workflow_for_work_basis(
+            project_id,
+            goal_context_id,
+            baseline_analysis_snapshot_id,
+            scope.paths,
+            scope.components,
+            scope.work_contexts,
+            Vec::new(),
+        )
+    }
+
     pub fn workflow_for_review_candidate(
         &self,
         project_id: ProjectId,
@@ -3713,6 +3793,14 @@ impl LocalOperations {
             }
         }
 
+        for verification in &draft.verification {
+            crate::check_capture::validate_terminal_capture(
+                &initial_canonical,
+                draft.goal_context_id,
+                verification,
+            )?;
+        }
+
         let mut unique_decisions = BTreeSet::new();
         for decision_id in &draft.applied_decisions {
             if !unique_decisions.insert(*decision_id) {
@@ -3847,6 +3935,13 @@ impl LocalOperations {
                 "Checkpoint work authority is not resolved: {}",
                 authority.reason
             )));
+        }
+        for verification in &draft.verification {
+            crate::check_capture::validate_terminal_capture(
+                &authority_canonical,
+                draft.goal_context_id,
+                verification,
+            )?;
         }
         let required_decisions = authority
             .satisfied_requirements
@@ -4629,7 +4724,8 @@ fn candidate_dependency_failure_from_error(error: &Error) -> CandidateDependency
 fn validate_verification_drafts(values: &[CommandVerificationDraft]) -> Result<(), Error> {
     for value in values {
         if value.state == VerificationState::NotRun {
-            if value.command_label.is_some()
+            if value.captured_source_id.is_some()
+                || value.command_label.is_some()
                 || value.command_invocation.is_some()
                 || value.exit_code.is_some()
                 || value.termination.is_some()

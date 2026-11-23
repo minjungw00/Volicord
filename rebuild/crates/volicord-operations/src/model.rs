@@ -620,6 +620,7 @@ pub struct UserContextRecordingOutcome {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandVerificationDraft {
+    pub captured_source_id: Option<SourceId>,
     pub state: VerificationState,
     pub command_label: Option<String>,
     pub command_invocation: Option<String>,

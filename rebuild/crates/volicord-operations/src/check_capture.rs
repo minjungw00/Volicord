@@ -1,7 +1,7 @@
 //! Source-bound Checkpoint admission. Explicit reported assertions are validated
 //! against retained stream coordinates; process exit never manufactures a pass.
 use crate::operations::new_operation_id;
-use crate::{Error, LocalOperations};
+use crate::{CommandVerificationDraft, Error, LocalOperations};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use volicord_context::*;
@@ -28,6 +28,14 @@ pub struct WorkCheckReceipt {
     pub source_id: SourceId,
     #[serde(with = "volicord_context::check_work_id")]
     pub work_item_id: ContextItemId,
+    pub process_outcome: WorkCheckProcessOutcome,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkCheckProcessOutcome {
+    pub exit_code: Option<i32>,
+    pub termination: String,
+    pub process_tree_cleanup: Option<String>,
 }
 impl LocalOperations {
     pub fn record_work_check(
@@ -164,8 +172,77 @@ impl LocalOperations {
             checkpoint_revision: checkpoint.revision,
             source_id: request.source_id,
             work_item_id: work.id,
+            process_outcome: WorkCheckProcessOutcome {
+                exit_code: outcome.exit_code,
+                termination: match outcome.termination {
+                    CommandTermination::Exited => "exited",
+                    CommandTermination::Signaled => "signaled",
+                    CommandTermination::SpawnFailed => "spawn_failed",
+                    CommandTermination::Indeterminate => "indeterminate",
+                }
+                .into(),
+                process_tree_cleanup: detail["process_tree_cleanup"].as_str().map(str::to_owned),
+            },
         })
     }
+}
+
+pub(crate) fn validate_terminal_capture(
+    basis: &CanonicalReadBasis,
+    work: ContextItemId,
+    request: &CommandVerificationDraft,
+) -> Result<(), Error> {
+    let Some(id) = request.captured_source_id else {
+        return Ok(());
+    };
+    let invalid = || {
+        Error::new("terminal verification must match the exact same-Work recorded check Source, label, JSON program/argv, and observed exit and termination")
+    };
+    let source = basis
+        .sources
+        .iter()
+        .find(|row| row.source.id == id && row.source.project_id == basis.project.id)
+        .ok_or_else(invalid)?;
+    let SourcePayload::CommandExecution {
+        command_label,
+        invocation_fingerprint,
+        outcome,
+        capture_fingerprint: Some(_),
+        ..
+    } = &source.source.payload
+    else {
+        return Err(invalid());
+    };
+    let attached = basis.checkpoint_history.iter().any(|checkpoint| {
+        checkpoint.work_item_id == Some(work)
+            && checkpoint.verification.iter().any(|fact| {
+                fact.source_id == Some(id)
+                    && fact.scoped_run.as_ref().is_some_and(|run| {
+                        run.work_item_id == work
+                            && run.invocation_fingerprint == *invocation_fingerprint
+                    })
+            })
+    });
+    let invocation = request.command_invocation.as_deref().ok_or_else(invalid)?;
+    let command: TerminalCaptureInvocation =
+        serde_json::from_str(invocation).map_err(|_| invalid())?;
+    let descriptor = serde_json::to_vec(&(command.program, command.args)).map_err(|_| invalid())?;
+    if !attached
+        || format!("sha256:{:x}", Sha256::digest(descriptor)) != *invocation_fingerprint
+        || request.command_label.as_ref() != Some(command_label)
+        || request.termination != Some(outcome.termination)
+        || request.exit_code != outcome.exit_code
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalCaptureInvocation {
+    program: String,
+    args: Vec<String>,
 }
 
 pub(crate) fn captured_check_run(

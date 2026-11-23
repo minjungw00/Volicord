@@ -1033,6 +1033,11 @@ supersede하며 in-place correction으로 숨기지 않는다.
 
 ## 13. Checkpoint interaction
 
+명시적으로 이어가는 Work는 같은 Goal에 대한 유일한 retained pre-write Review
+baseline을 복구한다. 새 repository 분석은 현재 상태를 관찰한다. 기존 Work의
+Checkpoint와 권한 판정에는 원래 pre-write baseline을 사용한다. 여러 retained
+baseline이 있으면 해당 Review의 범위를 확인하고 정확한 기준을 선택한다.
+
 Checkpoint는 pause/handoff에서 다음을 관찰해 기록할 수 있다.
 
 - 해당 시점의 open Question identities/revisions
@@ -1074,6 +1079,12 @@ explicit-delegation satisfied requirement로 남는다. Settled contract/reposit
 basis는 Decision이나 delegation으로 가장하지 않고 각자의
 satisfied requirement로 남는다. Restart 뒤에도 Candidate revision과 canonical state에서 같은
 evaluation을 재구성하므로 pause나 prior attempt가 unresolved authority를 완료로 바꾸지 않는다.
+Decision 이유를 추가하기 위해 사용자가 같은 선택을 다시 명시한 경우, 시스템은 retained
+supersession 관계의 각 단계에서 Question/revision, 당시 선택지와 권고, 선택,
+Work/scope, assumptions와 revisit triggers가 모두 같고 원래 응답 근거가 현행일 때에만
+현행 Decision으로 연결한다. 기존 Review의 변경 전 근거는 보존하고 새 Checkpoint에는
+현행 Decision ID를 기록한다. 중간 단계의 권한 변경, 재검토 상태, 모순이나 누락된
+근거를 건너뛰어 앞선 변경을 인증하지 않는다.
 같은 evaluation은 learning Candidate revision/state도 읽으므로 restart나 Checkpoint attempt가 pending
 learning opportunity를 ready로 바꾸지 않는다. Completed selection은 bounded implementation basis로,
 delegate/skip은 non-Decision terminal state로 구분한다.
@@ -1084,6 +1095,9 @@ trusted operation 안에서 SHA-256 fingerprint를 derive하는 input이다. Che
 label을 execution correlation key로 사용하지 않으며 raw invocation을 canonical record,
 Candidate 또는 resume state로 보존하지 않는다. `not_run`은 이 execution input이나 Source를
 가질 수 없고, `passed`는 같은 Source의 `exited`/numeric `0` outcome을 요구한다.
+Scoped check를 인용하는 종료 Checkpoint는 exact same-Work `captured_source_id`로
+`{program,args}`와 관측된 종료 종류·숫자 값의 일치를 검증한다. `work check` 영수증에
+프로세스 종료와 자식 정리 상태를 함께 표시한다. 정리 미확인은 관측된 종료값을 바꾸지 않는다.
 
 Behavior-preserving/refactor completion은 `verification_basis.behavior_preserving`으로 exact
 compatibility surface review를 제출한다. Discovery가 `compatibility` effect를 표시한 completed
