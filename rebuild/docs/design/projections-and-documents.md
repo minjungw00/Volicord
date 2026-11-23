@@ -846,7 +846,10 @@ scope를 명시하며 test 개수, 해결 여부 또는 최신 변경의 coverag
 basis, verification에는 검증 상태와 Source identity, review/acceptance에는 각각의
 상태와 Source identity를 둔다. 네 observation마다 다른 dimension이나 검증 원문을
 반복하지 않는다. 각 observation은 정확한 Checkpoint identity/revision과 dimension
-field의 offset 0 inspection을 유지한다. 검증 fact의 `outcome_recorded`는 원문의 존재만
+field의 offset 0 inspection을 유지한다. 검증 observation 아래의 각 fact는 같은 상위
+inspection을 공유하고 해당 field 안의 원래 index를 유지한다. 선택된 Work의 evidence는
+일반 detail field보다 우선하며 기존 Brief 및 Work 응답 상한을 지킨다.
+검증 fact의 `outcome_recorded`는 원문의 존재만
 나타내며 결과의 성공이나 해결을 뜻하지 않는다. 원문과 scoped run은 verification
 field inspection 및 fact index로 lossless 복원한다. 이 분리는 selection이나 canonical
 상태, 전체 이력 및 기존 byte budget을 변경하지 않는다.
@@ -1800,6 +1803,9 @@ citations are the ordered concatenation of unit citations, not a duplicated list
 No authored section or evidence reference is dropped to fit a response.
 
 Pages contain up to 8,192 UTF-8 bytes of compact JSON; units may span pages.
+When the normal Repository MCP article exceeds the envelope, the host returns
+`read_status: publication_page` with the first page of the selected managed
+publication. `continuation` carries the next `explanation_read` arguments.
 Consumers join chunks in `next_offset` order, check the same fingerprint and
 decode only after explicit `complete`. Overall supported compact content is
 1,048,576 bytes; excess is an explicit unsupported-size failure, never truncated

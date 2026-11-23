@@ -1037,8 +1037,11 @@ fn mcp_work_consumers_recover_omitted_verification_through_operations_detail_rea
     let report = &evidence["verification"]["verification"][0];
     assert_eq!(report["outcome_recorded"], true);
     assert!(report.get("outcome").is_none());
-    assert_eq!(report["detail_inspection"]["record_id"], cp.id.to_string());
-    assert_eq!(report["detail_inspection"]["revision"], cp.revision);
+    assert!(report.get("detail_inspection").is_none());
+    assert_eq!(report["verification_index"], 0);
+    let locator = &evidence["verification"]["detail_inspection"];
+    assert_eq!(locator["record_id"], cp.id.to_string());
+    assert_eq!(locator["revision"], cp.revision);
     let mut offset = 0;
     let mut fingerprint = None;
     let mut found = false;

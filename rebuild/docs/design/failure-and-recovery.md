@@ -619,14 +619,15 @@ identity, not merely its prefix. Missing/foreign tokens, replacement and publica
 authority loss reject before returning a suffix. Ordinary body expiry updates
 per-range availability without changing publication continuation. There is no historical fallback,
 successful incomplete document or assumption that a paragraph fits one chunk.
-The intact repository response's size refusal advertises this bounded read path.
-
-An intact Repository MCP result exceeding the existing transport limit reports
-its measured UTF-8 result size and limit, without partial prose. Recovery points
-to the same Project/language in local `repository explain read` or the Repository
-Viewer, preserving the selected Runtime. An oversized Overview may suggest a
-scoped MCP read, explicitly subject to the same limit. Reading an already retained
-article requires no new preparation, generation, Source retention or transmission.
+An oversized Repository MCP result for a current, identifiable publication returns
+the first exact publication page with `read_status: publication_page`, the measured
+result size and limit, and a fingerprint-bound continuation when more bytes remain.
+The page is a chunk of the original compact document. It must be reassembled before
+reading the full article. If the publication changes between selection and first-page
+read, return a failure without the page. Oversized results without a current
+publication still refuse intact and provide scoped inspection guidance. Reading an
+already retained article requires no preparation, generation, Source retention or
+transmission.
 
 Repeated Guarded confirmation for an already answered exact request revision is
 refused under the Local Operations mutation lock before recording a user Source.

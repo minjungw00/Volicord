@@ -58,8 +58,10 @@ def check_private_resume_projection(answer):
     assert reports and reports[0]['outcome_recorded']
     for mutation in ('field', 'index'):
         value = copy.deepcopy(answer)
-        report = value['selected_work']['evidence']['verification']['verification'][0]
+        state = value['selected_work']['evidence']['verification']
+        report = state['verification'][0]
         if mutation == 'field':
+            report['detail_inspection'] = copy.deepcopy(state['detail_inspection'])
             report['detail_inspection']['field'] = 'next_step'
         else:
             report['verification_index'] += 1

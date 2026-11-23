@@ -66,6 +66,7 @@ def production_context(repository: Path, session_id: str, source: str = "startup
     assert "Verified completion/pause: rerun relevant bounded verification after the final meaningful mutation" in context
     assert "Pre-mutation success, inspection, prior Checkpoint or prose cannot certify later changes" in context
     assert "Use standalone bounded verification for terminal evidence" in context
+    assert "Forward the unmodified tool result for each check and poll in separate calls" in context
     assert "mixed/ambiguous compound diagnostics cannot be sole terminal evidence" in context
     assert "Read-only/explanation-only/no-write continuation needs no post-mutation verification" in context
     assert "No-write research/prototype: completed bounded scratch experiment" in context

@@ -49,6 +49,9 @@ pub fn bounded_read_section(value: Value, budget: usize) -> Value {
             Value::Array(selected)
         }
         Value::Object(object) if budget >= 1024 => {
+            let resume_work = object.get("reading_profile").and_then(Value::as_str)
+                == Some("resume")
+                && object.contains_key("work_item_id");
             let mut entries = object.into_iter().collect::<Vec<_>>();
             entries.sort_by_key(|(key, _)| (field_priority(key), key.clone()));
             let mut result = Map::new();
@@ -66,6 +69,7 @@ pub fn bounded_read_section(value: Value, budget: usize) -> Value {
                 // over repeated original evidence and repository audit detail.
                 let section_budget = match key.as_str() {
                     "selected_work" => 24 * 1024,
+                    "evidence" if resume_work => 14 * 1024,
                     "answers" => 20 * 1024,
                     "provenance" => 12 * 1024,
                     _ => 8 * 1024,
@@ -269,6 +273,27 @@ mod tests {
         assert!(bytes.len() <= HOST_READ_RESULT_BYTE_BUDGET);
         let decoded: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(bounded, decoded["structuredContent"]);
+    }
+
+    #[test]
+    fn resume_work_preserves_current_evidence_under_the_existing_brief_budget() {
+        let evidence = json!({
+            "acceptance":{"state":"pending"},
+            "goal":{"original_text":"G".repeat(1700)},
+            "next_step":{"original_text":"N".repeat(1900)},
+            "result":{"original_text":"R".repeat(250)},
+            "latest_state":{"checkpoint_id":"selected","work_state":"completed"},
+            "review":{"checkpoint_id":"selected","state":"pending"},
+            "source_status":vec![json!({"source_id":"S".repeat(32),"availability":"available","freshness":"current"}); 24],
+            "verification":{"checkpoint_id":"selected","verification":vec![json!({"state":"passed","source_id":"V".repeat(32),"outcome_recorded":true}); 10]},
+        });
+        let brief = json!({"reading_profile":"resume",
+            "selected_work":{"reading_profile":"resume","work_item_id":"work",
+                "evidence":evidence,"status_facts":["S".repeat(4000)],"reading_summary":"A".repeat(2800)},
+            "snapshots":vec!["history".repeat(1024); 8]});
+        let bounded = bounded_read_section(brief, 56 * 1024);
+        assert_eq!(bounded["selected_work"]["evidence"], evidence);
+        assert!(bounded.to_string().len() <= 56 * 1024);
     }
 
     #[test]

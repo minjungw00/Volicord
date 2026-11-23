@@ -15,10 +15,15 @@ pub(crate) fn verification_json(
     revision: u64,
     index: usize,
 ) -> Value {
+    let mut value = verification_fact_json(fact, index);
+    value["detail_inspection"] = inspection("checkpoint", checkpoint, revision, "verification");
+    value
+}
+
+fn verification_fact_json(fact: &VerificationFact, index: usize) -> Value {
     json!({"state":crate::recall::verification_state_name(fact.state),
         "source_id":fact.source_id.map(|id|id.to_string()),"outcome_recorded":fact.outcome.is_some(),
-        "scoped_run_recorded":fact.scoped_run.is_some(),"verification_index":index,
-        "detail_inspection":inspection("checkpoint",checkpoint,revision,"verification")})
+        "scoped_run_recorded":fact.scoped_run.is_some(),"verification_index":index})
 }
 
 #[derive(Clone, Copy)]
@@ -56,12 +61,7 @@ fn state_json(
             .verification
             .iter()
             .enumerate()
-            .map(|(index, fact)| verification_json(
-                fact,
-                &state.checkpoint_id.to_string(),
-                state.checkpoint_revision,
-                index
-            ))
+            .map(|(index, fact)| verification_fact_json(fact, index))
             .collect::<Vec<_>>()),
         StateDimension::Review => {
             json!({"state":crate::recall::user_review_state_name(state.user_review.state),"source_id":state.user_review.source_id.map(|id|id.to_string())})

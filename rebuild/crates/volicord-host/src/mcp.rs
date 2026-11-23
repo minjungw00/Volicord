@@ -83,6 +83,8 @@ pub const HOST_TOOL_NAMES: [&str; 28] = [
     "guarded_interaction",
 ];
 
+const PUBLIC_CONTRACT_REVIEW: &str = "For a new or changed machine-readable contract, enumerate caller-visible presence, null/empty/default meanings, exact names and values, and failure or partial-result behavior where applicable. A human-readable precedent or an existing internal representation settles the new contract only when an exact applicable Source says so. Before edits, apply the exact prior user choice if available. Otherwise route materially different unresolved caller behavior through Materiality Review and Question. Leave private, equivalent or fully specified cases in ordinary work.";
+
 fn repository_production_followup(project: ProjectId) -> Value {
     json!({
         "inspect":{"tool":"repository_understanding","arguments":{"project_id":project.to_string(),"reading_focus":"repository_explanation"}},
@@ -285,7 +287,17 @@ impl HostAdapter {
                     && (arguments["reading_focus"] == "repository_explanation"
                         || value["repository_explanation"]["explanation_state"] == "current") =>
             {
-                repository_read_tool_result(value, &arguments)
+                repository_read_tool_result(value, &arguments, |project, analysis, language| {
+                    self.operations
+                        .read_explanation_page(
+                            project,
+                            ExplanationSubject::Repository(analysis),
+                            language,
+                            0,
+                            None,
+                        )
+                        .map_err(operation_error)
+                })
             }
             Ok(value)
                 if name == "work_explanation"
@@ -294,6 +306,10 @@ impl HostAdapter {
             {
                 explanation_tool_result(value)
             }
+            Ok(value) if name == "repository_analyze" => Ok(tool_result(
+                volicord_operations::bounded_read_section(value, 24 * 1024),
+                false,
+            )),
             Ok(value)
                 if name == "recall"
                     || name == "canonical_inspect"
@@ -901,7 +917,8 @@ impl HostAdapter {
                     Vec::new(),
                 )
                 .map_err(operation_error)?;
-            let draft = with_workflow(engineering_choice_authoring_json(&basis), workflow);
+            let mut draft = with_workflow(engineering_choice_authoring_json(&basis), workflow);
+            draft["public_contract_review"] = json!(PUBLIC_CONTRACT_REVIEW);
             if draft.to_string().len() > volicord_operations::HOST_READ_STRUCTURED_BYTE_BUDGET {
                 return Err(HostError::with_details(
                     "Discovery draft exceeds the bounded authoring budget",
@@ -3839,16 +3856,17 @@ fn explanation_read_schema() -> Value {
 }
 
 fn explanation_tool_result(value: Value) -> Result<Value, HostError> {
+    let limit = volicord_operations::HOST_READ_RESULT_BYTE_BUDGET;
     // Full grounding is never shortened to fit transport. Avoid duplicating a
     // 128 KiB plan as escaped JSON in both text and structured content.
     let result = json!({"content":[{"type":"text","text":"Exact Product explanation result is in structuredContent."}],"structuredContent":value,"isError":false});
     let measured_bytes = result.to_string().len();
-    if measured_bytes > volicord_operations::HOST_READ_RESULT_BYTE_BUDGET {
+    if measured_bytes > limit {
         return Err(HostError::with_details(
             "complete explanation result exceeds MCP transport budget; inspect scoped Source metadata through canonical_inspect or use explicit local explanation commands; no grounding was truncated",
             json!({"diagnostic":"explanation_transport_budget_exceeded",
                 "measured_result_bytes":measured_bytes,
-                "limit_bytes":volicord_operations::HOST_READ_RESULT_BYTE_BUDGET,
+                "limit_bytes":limit,
                 "complete_publication_read":{"tool":"explanation_read","action":"page","offset":0,
                     "selectors":"Use the exact Project, subject kind/identity and language of this publication. tools/list describes continuation."},
                 "truncated":false}),
@@ -3857,32 +3875,73 @@ fn explanation_tool_result(value: Value) -> Result<Value, HostError> {
     Ok(result)
 }
 
-fn repository_read_tool_result(value: Value, arguments: &Value) -> Result<Value, HostError> {
-    let subject = value["repository_explanation"]["provenance"]["subject"]["identity"].clone();
-    explanation_tool_result(value).map_err(|mut error| {
-        if let Some(details) = error.details.as_mut() {
-            let project = &arguments["project_id"];
-            let language = arguments["requested_language"].as_str().unwrap_or("en");
-            let locale = arguments["fixed_locale"].as_str().unwrap_or("en");
-            error.message = "complete explanation result exceeds MCP transport budget; consume the exact publication with explanation_read pages; no grounding was truncated and no regeneration is required".into();
-            details["complete_publication_read"] = json!({"tool":"explanation_read",
+fn repository_read_tool_result(
+    value: Value,
+    arguments: &Value,
+    read_first_page: impl FnOnce(ProjectId, AnalysisSnapshotId, &str) -> Result<Value, HostError>,
+) -> Result<Value, HostError> {
+    let explanation = &value["repository_explanation"];
+    let provenance = &explanation["provenance"];
+    let subject = provenance["subject"]["identity"].clone();
+    let publication_id = provenance["publication_id"].clone();
+    let page_available = explanation["explanation_state"] == "current"
+        && provenance["subject"]["kind"] == "repository"
+        && publication_id.is_string();
+    let handoff = value["handoff_readback"].clone();
+    let authoring_handoff = value.get("authoring_handoff").cloned();
+    let analysis_state = value["analysis_state"].clone();
+    let language = arguments["requested_language"].as_str().unwrap_or("en");
+    let mut error = match explanation_tool_result(value) {
+        Ok(result) => return Ok(result),
+        Err(error) => error,
+    };
+    if page_available {
+        let project = project(arguments)?;
+        let analysis = AnalysisSnapshotId::from_hex(subject.as_str().unwrap_or_default())
+            .map_err(HostError::new)?;
+        let page = read_first_page(project, analysis, language)?;
+        if page["publication_id"] != publication_id {
+            return Err(HostError::new("Repository publication changed during the read; request the current publication again"));
+        }
+        let continuation = page["next_offset"].as_u64().map(|offset| {
+            json!({
+            "tool":"explanation_read","arguments":{"action":"page","project_id":project.to_string(),
+                "subject_kind":"repository","subject_id":subject,"language":language,
+                "offset":offset,"expected_fingerprint":page["fingerprint"]}})
+        });
+        let mut response = json!({
+            "project_id":project.to_string(),"reading_focus":"repository_explanation",
+            "analysis_snapshot_id":subject,"analysis_state":analysis_state,"read_only":true,
+            "read_status":"publication_page","handoff_readback":handoff,
+            "publication_read":page,"continuation":continuation,
+            "transport_budget":error.details,
+        });
+        if let Some(authoring_handoff) = authoring_handoff {
+            response["authoring_handoff"] = authoring_handoff;
+        }
+        return explanation_tool_result(response);
+    }
+    if let Some(details) = error.details.as_mut() {
+        let project = &arguments["project_id"];
+        let locale = arguments["fixed_locale"].as_str().unwrap_or("en");
+        error.message = "complete explanation result exceeds MCP transport budget; consume the exact publication with explanation_read pages; no grounding was truncated and no regeneration is required".into();
+        details["complete_publication_read"] = json!({"tool":"explanation_read",
                 "arguments":{"action":"page","project_id":project,"subject_kind":"repository",
                     "subject_id":subject,"language":language,"offset":0}});
-            details["read_only_recovery"] = json!({
-                "cli_arguments":["--project",project,"repository","explain","read","--language",language],
-                "viewer_arguments":["--project",project,"viewer","open","--view","repository","--language",language,"--locale",locale],
-                "runtime":"Use the same installed binary and selected Runtime as this MCP connection.",
-                "generation_required":false,
-            });
-            if arguments["reading_focus"] != "repository_explanation" {
-                details["scoped_mcp_read"] = json!({"tool":"repository_understanding",
+        details["read_only_recovery"] = json!({
+            "cli_arguments":["--project",project,"repository","explain","read","--language",language],
+            "viewer_arguments":["--project",project,"viewer","open","--view","repository","--language",language,"--locale",locale],
+            "runtime":"Use the same installed binary and selected Runtime as this MCP connection.",
+            "generation_required":false,
+        });
+        if arguments["reading_focus"] != "repository_explanation" {
+            details["scoped_mcp_read"] = json!({"tool":"repository_understanding",
                     "arguments":{"project_id":project,"requested_language":language,
                         "fixed_locale":locale,"reading_focus":"repository_explanation"},
-                    "limit_notice":"The scoped document keeps the same transport limit and may also be refused intact."});
-            }
+                    "limit_notice":"The scoped document keeps the same transport limit and can return a publication page."});
         }
-        error
-    })
+    }
+    Err(error)
 }
 
 fn tool_catalog() -> Vec<Value> {
@@ -4016,12 +4075,12 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
             ToolBehavior::ReadOnlyClosed,
         ),
         "recall" => (
-            "Read a bounded source-grounded Project resume brief, including canonical Learning, Preference, and Constraint items that can change work behavior. In every fresh session with a successfully resolved Project, Recall must succeed before repository inspection, edits, or continued work.",
+            "Read a bounded source-grounded Project resume brief, including canonical Learning, Preference, and Constraint items that can change work behavior. In every fresh session with a successfully resolved Project, Recall must succeed before repository inspection, edits, or continued work. If transport omits a relevant current field, inspect that exact field and revision before relying on it.",
             object_schema(vec![("project_id",identity_schema("Project identity")),("requested_language",text_schema("Exact generated language",1,128)),("fixed_locale",enum_schema("Fixed labels", &["en","ko"]))], &["project_id"]),
             ToolBehavior::ReadOnlyClosed,
         ),
         "repository_understanding" => (
-            "Read the bounded human-oriented Project Understanding: purpose; current, completed, and remaining Work with stable identities; Decisions and rationale; next steps; current-work code, component, and flow basis; coverage, freshness, gaps, uncertainty, and explicit omissions. Select reading_focus=repository_explanation for the bounded repository article and analysis identity. A missing or stale explanation with current analysis includes scoped local production arguments for an already authorized host. This read never generates. Repository-wide normal authoring uses local CLI repository explain produce/compose/production-assess/production-review/record with the exact production-id; deliberate prepare/compose/record remains available without invented reader review: investigate the exact analysis and permitted repository Sources across material responsibilities and distinct flows first, following the prepared instructions. A recent Work or a single subsystem is not a repository-wide explanation. This read grants no Source collection, retention or model authority and never mutates canonical or Candidate state.",
+            "Read the bounded human-oriented Project Understanding: purpose; current, completed, and remaining Work with stable identities; Decisions and rationale; next steps; current-work code, component, and flow basis; coverage, freshness, gaps, uncertainty, and explicit omissions. Select reading_focus=repository_explanation for the bounded repository article and analysis identity. If read_status=publication_page, join publication_read.chunk with the continuation pages and decode only after complete. A missing or stale explanation with current analysis includes scoped local production arguments for an already authorized host. This read never generates. Repository-wide normal authoring uses local CLI repository explain produce/compose/production-assess/production-review/record with the exact production-id; deliberate prepare/compose/record remains available without invented reader review: investigate the exact analysis and permitted repository Sources across material responsibilities and distinct flows first, following the prepared instructions. A recent Work or a single subsystem is not a repository-wide explanation. This read grants no Source collection, retention or model authority and never mutates canonical or Candidate state.",
             object_schema(vec![("project_id",identity_schema("Project identity")),("requested_language",text_schema("Exact generated language",1,128)),("fixed_locale",enum_schema("Fixed labels", &["en","ko"])),("reading_focus",enum_schema("Read the full overview or only the exact retained repository document", &["overview","repository_explanation"]))], &["project_id"]),
             ToolBehavior::ReadOnlyClosed,
         ),
@@ -9810,9 +9869,12 @@ mod draft_budget_tests {
         for focus in ["overview", "repository_explanation"] {
             let args = json!({"project_id":project,"requested_language":"ko-KR",
                 "fixed_locale":"ko","reading_focus":focus});
-            let error =
-                repository_read_tool_result(json!({"text":"한글🙂".repeat(limit / 4)}), &args)
-                    .unwrap_err();
+            let error = repository_read_tool_result(
+                json!({"text":"한글🙂".repeat(limit / 4)}),
+                &args,
+                |_, _, _| unreachable!("unbound output cannot begin a publication read"),
+            )
+            .unwrap_err();
             let wire = rpc_host_error(json!(7), error);
             assert_eq!(wire["id"], 7);
             assert!(wire.get("result").is_none());
@@ -9858,6 +9920,44 @@ mod draft_budget_tests {
             assert!(encoded.len() < 4096);
             assert!(!encoded.contains("한글🙂"));
         }
+    }
+
+    #[test]
+    fn oversized_current_repository_result_starts_the_exact_publication() {
+        let project = ProjectId::from_bytes([7; 16]);
+        let analysis = "ab".repeat(32);
+        let args = json!({"project_id":project.to_string(),"requested_language":"ko",
+            "reading_focus":"repository_explanation"});
+        let article = json!({"repository_explanation":{"explanation_state":"current",
+            "provenance":{"subject":{"kind":"repository","identity":analysis},"publication_id":"pub"},
+            "prose":"x".repeat(volicord_operations::HOST_READ_RESULT_BYTE_BUDGET)}});
+        let result =
+            repository_read_tool_result(article.clone(), &args, |id, snapshot, language| {
+                assert_eq!(id, project);
+                assert_eq!(snapshot.to_string(), analysis);
+                assert_eq!(language, "ko");
+                Ok(
+                    json!({"publication_id":"pub","state":"partial","chunk":"{", "offset":0,
+                "fingerprint":"fixture-fingerprint","next_offset":1}),
+                )
+            })
+            .unwrap();
+        let payload = &result["structuredContent"];
+        assert_eq!(result["isError"], false);
+        assert_eq!(payload["read_status"], "publication_page");
+        assert!(payload.get("repository_explanation").is_none());
+        assert_eq!(payload["publication_read"]["chunk"], "{");
+        assert_eq!(payload["continuation"]["tool"], "explanation_read");
+        assert_eq!(
+            payload["continuation"]["arguments"],
+            json!({"action":"page",
+            "project_id":project.to_string(),"subject_kind":"repository","subject_id":analysis,
+            "language":"ko","offset":1,"expected_fingerprint":"fixture-fingerprint"})
+        );
+        assert!(repository_read_tool_result(article, &args, |_, _, _| {
+            Ok(json!({"publication_id":"replacement","state":"complete","chunk":"{}"}))
+        })
+        .is_err());
     }
 
     #[test]

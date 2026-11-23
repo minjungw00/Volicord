@@ -55,6 +55,11 @@ Choice마다 다음 bounded meaning을 보존한다.
 - independent 또는 actual outcome 하나가 반드시 함께 해결하는 symmetric coupled peer와 rationale
 
 Effect category는 completeness/discovery metadata이며 authority를 자동 결정하지 않는다.
+새롭거나 달라진 machine-readable contract는 외부 caller가 관찰하는 field의 존재 여부,
+null/empty/default 의미, 공개 이름과 값, failure·partial result를 해당하는 범위에서
+검토한다. 기존 사람이 읽는 표시나 내부 representation이 새 공개 contract까지 정하는지는
+exact Source로 확인한다. 적용 가능한 기존 사용자 선택은 코드 변경 전에 적용하고, 남은
+material outcome의 권한이 사용자에게 있으면 기존 Materiality와 Question 경로를 따른다.
 두 credible approach 또는 meaningful consequence를 가진 unresolved fork가 없으면 discovery-worthy가
 아니다. Syntax, local naming, private helper split와 mechanically equivalent refactor를 inventory하지
 않는다.

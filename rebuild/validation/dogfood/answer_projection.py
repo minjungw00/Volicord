@@ -226,13 +226,14 @@ RESUME_REFERENCE = {'role': S, 'explanation_state': S, 'diagnostic': nullable(S)
 RESUME_FIELD_INSPECTION = {**DETAIL_INSPECTION, 'offset': I}
 RESUME_VERIFICATION = {'state': S, 'source_id': nullable(S), 'outcome_recorded': B,
     'scoped_run_recorded': B, 'verification_index': I, 'detail_inspection': RESUME_FIELD_INSPECTION}
+RESUME_VERIFICATION_AT_PARENT = {**RESUME_VERIFICATION, 'detail_inspection': optional(RESUME_FIELD_INSPECTION)}
 RESUME_STATE_BASIS = {'checkpoint_id': S, 'checkpoint_revision': I,
     'observed_at_unix_micros': I, 'later_changed_checkpoint_ids': [S], 'detail_inspection': RESUME_FIELD_INSPECTION}
 RESUME_TEXT = {k: v for k, v in READING.items() if k not in {'display_english', 'display_korean'}}
 RESUME_EVIDENCE = {k: v for k, v in WORK_EVIDENCE.items() if k not in {'states', 'original_changes'}}
 RESUME_EVIDENCE.update(goal=RESUME_TEXT, next_step=RESUME_TEXT, result=nullable(RESUME_TEXT),
     latest_state=nullable({**RESUME_STATE_BASIS, 'work_state': S, 'work_source_basis': [S]}),
-    verification=nullable({**RESUME_STATE_BASIS, 'verification': [RESUME_VERIFICATION]}),
+    verification=nullable({**RESUME_STATE_BASIS, 'verification': [RESUME_VERIFICATION_AT_PARENT]}),
     review=nullable({**RESUME_STATE_BASIS, 'user_review': {'state': S, 'source_id': nullable(S)}}),
     acceptance=nullable({**RESUME_STATE_BASIS, 'user_acceptance': {'state': S, 'source_id': nullable(S)}}))
 RESUME_REPORT = {'scope': S, 'report_count_unit': S, 'report_count_scope': S,

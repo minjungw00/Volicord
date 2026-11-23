@@ -715,6 +715,13 @@ arity와 ambiguity의 의미는 바뀌지 않는다. 이 index는 해당 analysi
 
 ### User-facing stored analysis state
 
+The MCP `repository_analyze` receipt carries the exact Project, operation,
+repository and analysis identities and the local observation Source. Its structured
+receipt is bounded to 24 KiB independently from the larger read envelopes, so
+callers and host captures can retain this binding when repository diagnostics grow.
+Bounded detail uses explicit whole-field or suffix omission and points to the
+same stored analysis. Full stored analysis is independent of the receipt size.
+
 `RepositoryAnalysisReading` is a read projection over existing Analysis Snapshot or
 AnalysisMetadata, capability coverage and current repository comparison. `Absent`
 means no stored analysis; `Unavailable` means its stored basis could not be read.

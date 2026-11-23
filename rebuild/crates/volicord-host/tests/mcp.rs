@@ -9674,6 +9674,11 @@ fn complete_no_fork_discovery_round_trips_without_placeholder_judgments() {
 #[test]
 fn discovery_draft_round_trip_preserves_semantic_evidence_and_materiality_path() {
     let (_temporary, mut adapter, project, draft, request) = discovery_authoring_fixture();
+    let contract_review = draft["public_contract_review"]
+        .as_str()
+        .expect("public contract review on the discovery draft");
+    assert!(contract_review.contains("null/empty/default"));
+    assert!(contract_review.contains("exact prior user choice"));
     let unfilled = call(
         &mut adapter,
         "engineering_choice_discovery",
