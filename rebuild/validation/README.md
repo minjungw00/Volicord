@@ -665,6 +665,13 @@ preserved independently of the process outcome. A conflicting direct execution,
 an ambiguous match, or a report without an observable receipt cannot establish
 the match.
 
+When a journey's exported bundle includes several Works, an earlier read-only
+Goal continuation is checked against the state at its recorded boundary.
+A later Goal can be excluded only when its creation is witnessed in the same
+repository after the earlier session ended, with exact canonical Goal and Source
+identity. This temporal evidence does not change current-host answer or
+authority checks.
+
 The shared recorded-action evidence inspector returns contradictions and scoped
 transport gaps separately. Naturalistic reads retain genuine facts-suffix and
 whole facts/basis omissions as indeterminate; a missing recorded action is never

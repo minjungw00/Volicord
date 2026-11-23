@@ -2959,15 +2959,25 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
     """One observation engine for intact evidence and incomplete historical diagnostics."""
     works = []
     for kind in CLASSES:
+        descriptors = {}
+        work_captures = {}
         for work in work_labels(kind):
             state = manifest["works"][work_key(kind, work)]
             descriptor_path = root / "tasks/descriptors" / f"{state['work_slot_id']}.json"
             descriptor = read_json(descriptor_path)
+            descriptors[work] = state, descriptor_path, descriptor
+            evidence = descriptor.get("evidence")
+            captures = evidence.get("captures") if isinstance(evidence, dict) else None
+            if isinstance(captures, dict) and isinstance(captures.get("work"), dict):
+                work_captures[work] = captures["work"]
+        for work, (state, descriptor_path, descriptor) in descriptors.items():
             projection_context = {
                 "candidate_head": manifest["candidate_head"],
                 "journey": manifest["journeys"][journey_id(kind)],
                 "final_entries": manifest.get("journey_final_evidence", []),
                 "work_entries": manifest.get("work_evidence", []),
+                "other_work_captures": [reference for label, reference in work_captures.items()
+                    if label != work],
             }
             descriptor["_evidence_directory"] = str(root)
             descriptor["_evidence_file_sha256"] = harness.sha256(descriptor_path)

@@ -102,6 +102,58 @@ class FrontierTests(unittest.TestCase):
         changed = replace(capture, tool_calls=tuple(sorted((*capture.tool_calls, stale), key=lambda c:c.sequence)))
         self.assertEqual(h.goal_creation_calls(changed, bundle), [goal, next_goal, stale])
 
+    def test_only_a_proven_later_session_goal_can_explain_terminal_export_state(self):
+        descriptor, capture, bundle = self.fixture()
+        goal = capture.successful_calls("context_record")[0]
+        continuation = replace(goal, call_id="continue", sequence=goal.sequence + 10,
+            completion_sequence=goal.completion_sequence + 10,
+            arguments={"project_id": bundle.project_id, "role": "goal", "work_transition": "continue",
+                "goal_context_id": goal.result["context_item_id"]},
+            result={**goal.result, "work_transition": "continue", "canonical_mutation": False})
+        later_id, later_source = "ef" * 16, "ee" * 16
+        created = replace(goal, arguments={**goal.arguments, "work_transition": "start_new"},
+            result={**goal.result, "context_item_id": later_id, "source_id": later_source,
+                "work_transition": "start_new", "canonical_mutation": True})
+        row = {**bundle.one("context_items", id=goal.result["context_item_id"]),
+            "id": later_id, "recorded_at": 3_500_000}
+        source = {**bundle.one("sources", id=goal.result["source_id"]), "id": later_source}
+        relation = {**bundle.rows("context_item_sources")[0],
+            "context_item_id": later_id, "source_id": later_source}
+        bundle = replace(bundle, tables={**bundle.tables,
+            "context_items": (*bundle.rows("context_items"), row),
+            "sources": (*bundle.rows("sources"), source),
+            "context_item_sources": (*bundle.rows("context_item_sources"), relation),
+        })
+        early = replace(capture, tool_calls=(*capture.tool_calls, continuation),
+            observed_metadata={"capture_bounds": {"last": "1970-01-01T00:00:02+00:00"}})
+        first = capture.user_turns[0]
+        relay = replace(first, text="Separate local authorization",
+            sequence=goal.sequence - 1, user_turn_id="local-authorization")
+        later = replace(capture, session_id="separate-session", tool_calls=(created,),
+            repository_scoped_activation_observed=True, user_turns=(first, relay),
+            observed_metadata={"capture_bounds": {"first": "1970-01-01T00:00:03+00:00"}})
+
+        self.assertFalse(h.current_host_context_call_matches(later, created, first, bundle.project_id))
+        witnessed = h.witnessed_later_session_goals(early, bundle, later)
+        self.assertEqual(witnessed, frozenset({later_id}))
+        self.assertIn(continuation, h.goal_creation_calls(early, bundle))
+        self.assertEqual(
+            h.goal_creation_calls(early, bundle, later_session_goal_ids=witnessed), [goal]
+        )
+        facts = h.goal_facts(early, bundle, descriptor["work_user_task"],
+            goal.result["context_item_id"], later_session_goal_ids=witnessed)
+        self.assertTrue(facts[0])
+        self.assertEqual(facts[5]["verified_goal_continuation_count"], 1)
+        for invalid in (
+            replace(later, session_id=early.session_id),
+            replace(later, cwd=Path("/foreign-repository")),
+            replace(later, repository_scoped_activation_observed=False),
+            replace(later, observed_metadata={"capture_bounds": {"first": "1970-01-01T00:00:01+00:00"}}),
+            replace(later, tool_calls=(replace(created, result={
+                **created.result, "canonical_mutation": False}),)),
+        ):
+            self.assertEqual(h.witnessed_later_session_goals(early, bundle, invalid), frozenset())
+
     def validation_capture(self, *specifications):
         """Build numeric command evidence without depending on private campaign paths."""
 

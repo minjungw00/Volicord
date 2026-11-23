@@ -5357,12 +5357,31 @@ def verified_goal_continuation(
         and relation is not None)
 
 
-def observed_canonical_goal_creation(capture: CodexCapture, call: ToolCall, bundle: CanonicalBundle) -> bool:
+def observed_canonical_goal_creation(
+    capture: CodexCapture, call: ToolCall, bundle: CanonicalBundle, *,
+    for_later_session_chronology: bool = False,
+) -> bool:
     """Witness a later creation before reconstructing the earlier current Goal basis."""
     turn = capture.turn_for_call(call)
+    operation_matches = current_host_context_call_matches(capture, call, turn, bundle.project_id)
+    if for_later_session_chronology and not operation_matches and capture.user_turns:
+        # The first task can be followed by another message in the same host
+        # turn before the Goal is recorded. This binds the creation's history;
+        # the ordinary current-host authority check still uses the latest turn.
+        turn = capture.user_turns[0]
+        caller_turn = call.arguments.get("user_turn")
+        statement = call.arguments.get("statement")
+        operation_matches = bool(
+            turn.sequence < call.sequence
+            and turn.turn_id == call.turn_id
+            and call.arguments.get("project_id") == call.result.get("project_id") == bundle.project_id
+            and codex_user_turn_transport_identity_matches(turn.text, caller_turn)
+            and isinstance(caller_turn, str)
+            and nonempty_string(statement) and statement in caller_turn
+        )
     if (call.arguments.get("role") != "goal" or call.result.get("role") != "goal"
         or call.arguments.get("work_transition") not in (None, "start_new")
-        or not current_host_context_call_matches(capture, call, turn, bundle.project_id)):
+        or not operation_matches):
         return False
     goal = bundle.one("context_items", id=call.result.get("context_item_id"), project_id=bundle.project_id)
     source = bundle.one("sources", id=call.result.get("source_id"), project_id=bundle.project_id)
@@ -5381,6 +5400,7 @@ def observed_canonical_goal_creation(capture: CodexCapture, call: ToolCall, bund
 
 def goal_creation_calls(
     capture: CodexCapture, bundle: CanonicalBundle | None = None,
+    *, later_session_goal_ids: frozenset[str] = frozenset(),
 ) -> list[ToolCall]:
     """Only verified continues are excluded; malformed or mutating calls remain visible."""
     creations: list[ToolCall] = []
@@ -5392,13 +5412,53 @@ def goal_creation_calls(
             continue
         # The export is terminal state. Exclude only independently witnessed
         # future creations when checking what was current at this call's boundary.
-        later_ids = frozenset(future.result["context_item_id"] for future in witnessed_creations
+        later_ids = later_session_goal_ids | frozenset(
+            future.result["context_item_id"] for future in witnessed_creations
             if call.completion_sequence < future.sequence
-            and future.result["context_item_id"] != call.result.get("context_item_id"))
+            and future.result["context_item_id"] != call.result.get("context_item_id")
+        )
         if not verified_goal_continuation(call, creations[-1] if creations else None, bundle,
             later_creation_ids=later_ids):
             creations.append(call)
     return creations
+
+
+def witnessed_later_session_goals(
+    work: CodexCapture, bundle: CanonicalBundle, other: CodexCapture,
+) -> frozenset[str]:
+    """Use a separately captured, strictly later same-repository creation."""
+    if (
+        other.session_id == work.session_id
+        or other.cwd != work.cwd
+        or not other.repository_scoped_activation_observed
+    ):
+        return frozenset()
+    work_clock = work.observed_metadata.get("capture_bounds") or {}
+    other_clock = other.observed_metadata.get("capture_bounds") or {}
+    try:
+        end = dt.datetime.fromisoformat(work_clock["last"])
+        start = dt.datetime.fromisoformat(other_clock["first"])
+        if end.tzinfo is None or start.tzinfo is None or end >= start:
+            return frozenset()
+    except (KeyError, TypeError, ValueError):
+        return frozenset()
+    end_micros = (end - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)) // dt.timedelta(microseconds=1)
+    witnessed = set()
+    for call in other.successful_calls("context_record"):
+        if (
+            call.arguments.get("work_transition") != "start_new"
+            or call.result.get("work_transition") != "start_new"
+            or call.result.get("canonical_mutation") is not True
+            or not observed_canonical_goal_creation(
+                other, call, bundle, for_later_session_chronology=True,
+            )
+        ):
+            continue
+        item = bundle.one("context_items", id=call.result["context_item_id"], project_id=bundle.project_id)
+        recorded_at = item.get("recorded_at") if item else None
+        if type(recorded_at) is int and recorded_at > end_micros:
+            witnessed.add(call.result["context_item_id"])
+    return frozenset(witnessed)
 
 
 def goal_facts(
@@ -5406,11 +5466,13 @@ def goal_facts(
     bundle: CanonicalBundle | None,
     descriptor_task: Any,
     authoritative_goal_context_id: Any,
+    *,
+    later_session_goal_ids: frozenset[str] = frozenset(),
 ) -> tuple[bool, str | None, str | None, str | None, bool, dict[str, Any]]:
     if work is None or bundle is None or not work.user_turns:
         return False, None, None, None, False, {}
     calls = work.successful_calls("context_record")
-    goal_calls = goal_creation_calls(work, bundle)
+    goal_calls = goal_creation_calls(work, bundle, later_session_goal_ids=later_session_goal_ids)
     authoritative_calls = [
         call
         for call in goal_calls
@@ -5523,6 +5585,7 @@ def goal_facts(
             "goal_record_count": len(goal_calls),
             "verified_goal_continuation_count": len(continuation_records),
             "goal_continuations": continuation_records,
+            "witnessed_later_session_goal_ids": sorted(later_session_goal_ids),
             "authoritative_goal_context_id": authoritative_goal_context_id,
             "authoritative_goal_call_count": len(authoritative_calls),
             "authoritative_goal_call_sequence": (
@@ -9136,6 +9199,21 @@ def real_session_evidence(
         if checkpoint_call is not None
         else None
     )
+    later_session_goal_ids: set[str] = set()
+    if work_capture is not None and bundle is not None and any(
+        call.arguments.get("work_transition") == "continue"
+        for call in work_capture.successful_calls("context_record")
+    ):
+        for reference in (journey_projection_context or {}).get("other_work_captures", ()):
+            path = verified_evidence_path(reference, evidence_directory)
+            if path is not None:
+                try:
+                    other = load_codex_capture(path)
+                except (OSError, EvidenceError):
+                    continue
+                later_session_goal_ids.update(witnessed_later_session_goals(
+                    work_capture, bundle, other,
+                ))
     (
         goal_ok,
         goal_context_id,
@@ -9148,6 +9226,7 @@ def real_session_evidence(
         bundle,
         work_user_task,
         authoritative_goal_context_id,
+        later_session_goal_ids=frozenset(later_session_goal_ids),
     )
     baseline_call = selected_checkpoint_baseline_call(work_capture, checkpoint_call)
     baseline_analysis_id = (
