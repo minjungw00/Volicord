@@ -7,7 +7,7 @@ use volicord_projections::*;
 use volicord_viewer::*;
 
 #[test]
-fn overview_shows_each_synopsis_once_and_catalogue_keeps_every_synopsis() -> TestResult<()> {
+fn featured_synopsis_remains_in_both_work_lists() -> TestResult<()> {
     let f = fixture(3)?;
     let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
     let mut request = ViewerRequest {
@@ -22,15 +22,28 @@ fn overview_shows_each_synopsis_once_and_catalogue_keeps_every_synopsis() -> Tes
         query: WorkCatalogueQuery::default(),
     };
     let (catalogue, _) = viewer.render_profiled(&request, "test")?;
+    let card = overview
+        .html
+        .split_once("class=\"continue-card\"")
+        .and_then(|(_, body)| body.split_once("</section>"))
+        .map(|(card, _)| card)
+        .ok_or("featured Work card")?;
+    let mut featured_synopses = 0;
     for (i, keyword) in ["needle", "other", "needle"].iter().enumerate() {
         let synopsis = format!("Synthetic summary {keyword} {i:03}.");
         let id = f.goals[&format!("control-{i:03}")];
         let row = format!("id=\"row-{id}\"");
         for html in [&overview.html, &catalogue.html] {
-            assert_eq!(html.matches(&synopsis).count(), 1, "{synopsis}");
-            assert!(html.contains(&row), "{row}");
+            let body = html
+                .split_once(&row)
+                .and_then(|(_, body)| body.split_once("</a>"))
+                .map(|(row, _)| row)
+                .ok_or("Work row")?;
+            assert_eq!(body.matches(&synopsis).count(), 1, "{synopsis}");
         }
+        featured_synopses += card.matches(&synopsis).count();
     }
+    assert_eq!(featured_synopses, 1);
     Ok(())
 }
 

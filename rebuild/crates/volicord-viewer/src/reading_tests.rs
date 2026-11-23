@@ -745,6 +745,13 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
     // An actual current producer publishes both languages for one Decision;
     // its peers deliberately retain missing prose as an independent baseline.
     let decision = f.decisions["explicit"];
+    let synopsis = |lang| {
+        if lang == "ko" {
+            "작업에 필요한 경계를 어디까지로 정할지 선택합니다."
+        } else {
+            "Where should the boundary for this work be drawn?"
+        }
+    };
     for language in ["en", "ko"] {
         let plan = f.operations.prepare_explanation(
             f.project,
@@ -756,7 +763,7 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
             "generator":{"host":"authored-control","session":"reader-decision","agent":null,"model":null},
             "paragraphs":[
                 {"question":"heading","text":"Bounded recommendation · 제한된 권고","evidence_keys":["choice"],"sources":[]},
-                {"question":"synopsis","text":"Recorded choice and its independent interpretation · 기록된 선택과 독립 해석","evidence_keys":["choice"],"sources":[]},
+                {"question":"synopsis","text":synopsis(language),"evidence_keys":["question_context"],"sources":[]},
                 {"question":"section_heading","text":"Recommendation · 권고","evidence_keys":["recommendation"],"sources":[]},
                 {"question":"narrative","text":"Prefer a bounded local boundary · 제한된 로컬 경계 권고","evidence_keys":["recommendation"],"sources":[]}
             ]
@@ -823,12 +830,27 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                         ))
                         .ok_or("related Decision")?;
                     let body = &html[start..];
-                    let primary = body
-                        .split("class=\"record-box decision-originals\"")
-                        .next()
-                        .ok_or("primary Decision reading")?;
+                    let (primary, originals) = body
+                        .split_once("class=\"record-box decision-originals\"")
+                        .ok_or("Decision reading and originals")?;
                     let question = primary.find("<blockquote class=\"decision-opening-question\"");
-                    if let Some(context) = &d.decision.question_context {
+                    if d.decision.decision_id == decision {
+                        let localized = synopsis(locale_key(locale));
+                        assert!(question.is_none());
+                        assert_eq!(primary.matches(localized).count(), 1);
+                        assert!(
+                            primary.find(localized) < primary.find("class=\"decision-state-note\"")
+                        );
+                        let context = d
+                            .decision
+                            .question_context
+                            .as_ref()
+                            .ok_or("exact question basis")?;
+                        assert!(originals.contains(&format!(
+                            "<blockquote lang=\"\">{}</blockquote>",
+                            escape(&context.prompt)
+                        )));
+                    } else if let Some(context) = &d.decision.question_context {
                         let opening = &primary[question.ok_or("visible opening question")?..];
                         assert!(opening.starts_with(&format!(
                             "<blockquote class=\"decision-opening-question\" lang=\"\">{}</blockquote>",
@@ -837,15 +859,6 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                         assert!(question < primary.find("class=\"decision-state-note\""));
                     } else {
                         assert!(question.is_none());
-                    }
-                    if d.decision.decision_id == decision {
-                        let synopsis = "Recorded choice and its independent interpretation";
-                        assert_eq!(primary.matches(synopsis).count(), 1);
-                        assert!(
-                            question
-                                .ok_or("exact originating question for the explicit Decision")?
-                                < primary.find(synopsis).ok_or("admitted synopsis")?
-                        );
                     }
                     assert_eq!(primary.contains("class=\"scope-summary\""), !matches!(d.decision.work_scope, DecisionWorkScope::WorkItem(_)), "only broader or unresolved applicability is repeated in the primary reading");
                     assert!(
