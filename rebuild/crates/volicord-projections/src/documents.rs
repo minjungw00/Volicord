@@ -854,21 +854,12 @@ fn implementation_body(
             uncertainty: question.blocked_basis.clone(),
         });
     }
-    if let Some(work) = &projection.selected_work {
-        let mut next = work_summary_claim(work, locale, language);
-        next.identity = format!("work-nextstep:{}", work.work_item_id);
-        let answers = crate::work_answers(work, language, locale);
-        next.class = if answers.recorded_next_action().is_some() {
-            ClaimClass::CanonicalContext
-        } else {
-            ClaimClass::DeterministicDerived
-        };
-        next.source_basis = work.reading.next_step.basis.source_basis.clone();
-        next.explicit_inference = false;
-        next.text = answers
-            .next_step_answer()
-            .map_or_else(String::new, |a| a.text.clone());
-        plan.push(next);
+    if let Some(work) = projection
+        .selected_work
+        .as_ref()
+        .filter(|work| unfinished(work))
+    {
+        plan.push(work_direction_claim(work, locale));
     }
     if plan.is_empty() {
         plan.push(inference_claim(
@@ -979,56 +970,104 @@ fn handoff_body(
                 fixed(locale, "Open Questions", "열린 질문"),
                 questions,
             ),
-            handoff_checkpoint_direction(projection, locale, language),
+            handoff_checkpoint_directions(projection, locale),
             gap_section(projection, locale),
         ],
     }
 }
 
-fn handoff_checkpoint_direction(
+fn unfinished(work: &UnderstandingWork) -> bool {
+    matches!(
+        work.state,
+        UnderstandingWorkState::Open
+            | UnderstandingWorkState::InProgress
+            | UnderstandingWorkState::Paused
+    )
+}
+
+fn handoff_checkpoint_directions(
     projection: &ProjectProjection,
     locale: FixedLocale,
-    language: &str,
 ) -> DocumentSection {
-    let checkpoint = projection.resume.latest_meaningful_checkpoint.as_ref();
+    let overview = &projection.work_overview;
+    let total = overview.current.total + overview.remaining.total;
+    let limit = RENDERED_BODY_CLAIM_LIMIT - usize::from(total > RENDERED_BODY_CLAIM_LIMIT);
+    let mut seen = BTreeSet::new();
+    let works = projection
+        .selected_work
+        .iter()
+        .chain(&overview.current.items)
+        .chain(&overview.remaining.items)
+        .filter(|work| unfinished(work) && seen.insert(work.work_item_id))
+        .take(limit);
+    let mut claims = works
+        .map(|work| work_direction_claim(work, locale))
+        .collect::<Vec<_>>();
+    let omitted = total.saturating_sub(seen.len());
+    if omitted > 0 {
+        let message = match locale {
+            FixedLocale::English => format!("This view omits {omitted} unfinished Work Items."),
+            FixedLocale::Korean => format!("이 보기에서 미완료 작업 {omitted}개를 생략했습니다."),
+        };
+        claims.push(inference_claim(
+            "work-nextstep-omissions",
+            message,
+            Vec::new(),
+        ));
+    } else if claims.is_empty() {
+        claims.push(inference_claim(
+            "work-nextstep-gap",
+            fixed(
+                locale,
+                "No unfinished Work is recorded.",
+                "기록된 미완료 작업이 없습니다.",
+            ),
+            Vec::new(),
+        ));
+    }
     section(
         "next-step",
         fixed(
             locale,
-            "Next action in the Checkpoint",
-            "Checkpoint에 기록된 다음 행동",
+            "Recorded directions for unfinished Work",
+            "미완료 작업의 기록된 방향",
         ),
-        vec![GeneratedDocumentClaim {
-            identity: "next-meaningful-step".to_owned(),
-            class: ClaimClass::CanonicalContext,
-            text: projection
-                .selected_work
-                .as_ref()
-                .map(|w| {
-                    crate::work_answers(w, language, locale)
-                        .next_step_answer()
-                        .map_or_else(String::new, |a| a.text.clone())
-                })
-                .unwrap_or_else(|| {
-                    fixed(
-                        locale,
-                        "No selected Work next step is recorded",
-                        "선택 작업의 다음 단계가 기록되지 않았습니다",
-                    )
-                    .into()
-                }),
-            source_basis: checkpoint
-                .map(|checkpoint| checkpoint.source_basis.clone())
-                .unwrap_or_default(),
-            decision_basis: checkpoint
-                .map(|checkpoint| checkpoint.applied_decisions.clone())
-                .unwrap_or_default(),
-            analysis_basis: Vec::new(),
-            explicit_inference: projection.resume.next_meaningful_step.is_none(),
-            historical_uncertainty: Vec::new(),
-            uncertainty: projection.resume.known_limits.clone(),
-        }],
+        claims,
     )
+}
+
+fn work_direction_claim(work: &UnderstandingWork, locale: FixedLocale) -> GeneratedDocumentClaim {
+    let direction = &work.reading.next_step.basis;
+    let answer = crate::answers::work_next_action(work, locale);
+    let identity = match &direction.record {
+        crate::ReadingRecord::Checkpoint(checkpoint) => {
+            format!(
+                "work-nextstep:{}:checkpoint:{checkpoint}@{}",
+                work.work_item_id, direction.revision
+            )
+        }
+        _ => format!("work-nextstep:{}", work.work_item_id),
+    };
+    GeneratedDocumentClaim {
+        identity,
+        class: if answer.recorded_action.is_some() {
+            ClaimClass::CanonicalContext
+        } else {
+            ClaimClass::DeterministicDerived
+        },
+        text: format!(
+            "{} · {}\n\n{}",
+            work.title,
+            work_state_label_from_understanding(work.state, locale),
+            answer.text
+        ),
+        source_basis: direction.source_basis.clone(),
+        decision_basis: Vec::new(),
+        analysis_basis: Vec::new(),
+        explicit_inference: direction.source_basis.is_empty(),
+        historical_uncertainty: Vec::new(),
+        uncertainty: work.reading.known_limits.clone(),
+    }
 }
 
 fn work_summary_section(
@@ -1036,12 +1075,11 @@ fn work_summary_section(
     locale: FixedLocale,
     language: &str,
 ) -> DocumentSection {
-    let understanding = build_project_understanding(projection, UnderstandingBound::default());
-    let mut work = understanding
-        .current_work
-        .iter()
-        .chain(&understanding.remaining_work)
-        .chain(&understanding.completed_work)
+    let overview = &projection.work_overview;
+    let limit = UnderstandingBound::default().max_items_per_section;
+    let mut work = [&overview.current, &overview.remaining, &overview.completed]
+        .into_iter()
+        .flat_map(|section| section.items.iter().take(limit))
         .collect::<Vec<_>>();
     work.sort_by_key(|item| (work_state_priority(item.state), item.work_item_id));
     let mut claims = work

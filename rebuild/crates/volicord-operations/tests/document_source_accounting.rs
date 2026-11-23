@@ -8,6 +8,176 @@ use volicord_projections::{
     WorkSelector,
 };
 
+#[test]
+fn handoff_keeps_unfinished_work_directions_separate_from_completed_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut scenario: serde_json::Value = serde_json::from_str(reading_fixture::SCENARIO)?;
+    scenario["prior_checkpoint_count"] = 0.into();
+    scenario["later_checkpoint_count"] = 0.into();
+    scenario["unassociated_checkpoint"] = false.into();
+    scenario["works"][0]["checkpoints"][2]["work"] = "Paused".into();
+    scenario["works"][1]["checkpoints"][0]["work"] = "Completed".into();
+    scenario["works"][1]["checkpoints"][0]["next_step"] = "Finish publishing this handoff".into();
+    let f = reading_fixture::fixture_scenario(scenario)?;
+    let projection = f.operations.project_projection(f.project)?;
+    assert_eq!(
+        projection.selection.work_item_id,
+        Some(f.goals["same_title"])
+    );
+    for (language, locale, heading) in [
+        (
+            "en",
+            FixedLocale::English,
+            "Recorded directions for unfinished Work",
+        ),
+        ("ko", FixedLocale::Korean, "미완료 작업의 기록된 방향"),
+    ] {
+        let documents = f.operations.documents(
+            f.project,
+            &DocumentRequest {
+                requested_language: language.into(),
+                fixed_locale: locale,
+                generated_at: TimestampMicros::from_unix_micros(1),
+                generator: GeneratorIdentity {
+                    generator: "handoff-scope-control".into(),
+                    agent: None,
+                    model: None,
+                },
+                requested_destinations: vec![],
+            },
+        )?;
+        let document = documents.handoff_resume;
+        let next_steps = document
+            .body
+            .sections
+            .iter()
+            .find(|section| section.key == "next-step")
+            .ok_or("missing next-step section")?;
+        assert_eq!(next_steps.title, heading);
+        let paused = next_steps
+            .claims
+            .iter()
+            .find(|claim| {
+                claim
+                    .identity
+                    .starts_with(&format!("work-nextstep:{}:checkpoint:", f.goals["older"]))
+            })
+            .ok_or("missing paused Work direction")?;
+        assert!(paused.text.contains("Verify the later change"));
+        let checkpoint = projection
+            .checkpoint_timeline
+            .iter()
+            .find(|entry| entry.checkpoint.id == f.checkpoints["later_change"])
+            .ok_or("missing paused Checkpoint witness")?;
+        assert_eq!(paused.source_basis, checkpoint.checkpoint.source_basis);
+        assert!(paused.identity.ends_with(&format!(
+            "{}@{}",
+            checkpoint.checkpoint.id, checkpoint.checkpoint.revision
+        )));
+        assert!(!paused.text.contains("Investigate the failed verification"));
+        let goal_only = next_steps
+            .claims
+            .iter()
+            .find(|claim| claim.identity == format!("work-nextstep:{}", f.goals["goal_only"]))
+            .ok_or("missing Goal-only Work availability")?;
+        assert!(goal_only.text.contains(if language == "en" {
+            "has no Checkpoint"
+        } else {
+            "Checkpoint가 없습니다"
+        }));
+        assert!(!next_steps
+            .claims
+            .iter()
+            .any(|claim| claim.text.contains("Finish publishing this handoff")));
+        let timeline = document
+            .body
+            .sections
+            .iter()
+            .find(|section| section.key == "timeline")
+            .ok_or("missing timeline")?;
+        assert!(timeline
+            .claims
+            .iter()
+            .any(|claim| claim.text.contains("Finish publishing this handoff")));
+        for output in [document.markdown.content, document.html.content] {
+            assert!(output.contains(heading));
+            assert!(output.contains("Verify the later change"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn handoff_counts_omitted_unfinished_work_after_including_the_selected_work(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut scenario: serde_json::Value = serde_json::from_str(reading_fixture::SCENARIO)?;
+    scenario["prior_checkpoint_count"] = 0.into();
+    scenario["later_checkpoint_count"] = 0.into();
+    scenario["unassociated_checkpoint"] = false.into();
+    let works = scenario["works"].as_array_mut().ok_or("missing Works")?;
+    let goal_only = works[2].clone();
+    for index in 1..=10 {
+        let mut extra = goal_only.clone();
+        extra["key"] = format!("new-open-work-{index}").into();
+        extra["title"] = format!("New open Work {index}").into();
+        works.push(extra);
+    }
+    let f = reading_fixture::fixture_scenario(scenario)?;
+    let selected = f.goals["same_title"];
+    let projection = f.operations.project_projection(f.project)?;
+    let remaining = &projection.work_overview.remaining;
+    assert!(remaining.omitted > 1);
+    assert!(projection
+        .work_overview
+        .current
+        .items
+        .iter()
+        .any(|work| work.work_item_id == selected));
+    let document = generate_documents(
+        &projection,
+        &DocumentRequest {
+            requested_language: "en".into(),
+            fixed_locale: FixedLocale::English,
+            generated_at: TimestampMicros::from_unix_micros(1),
+            generator: GeneratorIdentity {
+                generator: "handoff-bound-control".into(),
+                agent: None,
+                model: None,
+            },
+            requested_destinations: vec![],
+        },
+    )?
+    .handoff_resume;
+    let claims = &document
+        .body
+        .sections
+        .iter()
+        .find(|section| section.key == "next-step")
+        .ok_or("missing next-step section")?
+        .claims;
+    let (omission, directions) = claims.split_last().ok_or("missing Work directions")?;
+    let selected_prefix = format!("work-nextstep:{selected}:checkpoint:");
+    assert!(directions[0].identity.starts_with(&selected_prefix));
+    assert_eq!(
+        directions
+            .iter()
+            .filter(|claim| claim.identity.starts_with(&selected_prefix))
+            .count(),
+        1
+    );
+    assert_eq!(omission.identity, "work-nextstep-omissions");
+    let omitted = remaining.omitted;
+    assert_eq!(
+        omission.text,
+        format!("This view omits {omitted} unfinished Work Items.")
+    );
+    assert_eq!(
+        directions.len() + omitted,
+        projection.work_overview.current.total + remaining.total
+    );
+    Ok(())
+}
+
 fn source_state(
     p: &mut ProjectProjection,
     id: SourceId,

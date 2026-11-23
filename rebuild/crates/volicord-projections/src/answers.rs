@@ -618,6 +618,80 @@ fn source_gap<'a>(
     }, sources.values().filter(|s| s.availability != Some(volicord_context::Availability::Available) || s.freshness != volicord_context::SourceFreshness::Current).map(|s| format!("source:{}:availability,freshness", s.source_id)).collect()))
 }
 
+pub(crate) fn work_next_action(work: &UnderstandingWork, locale: FixedLocale) -> QuestionAnswer {
+    let direction = &work.reading.next_step;
+    if let (ReadingRecord::Checkpoint(checkpoint_id), Some(recorded)) = (
+        &direction.basis.record,
+        direction
+            .original_text
+            .as_deref()
+            .filter(|s| !s.trim().is_empty()),
+    ) {
+        let mut answer = fact(
+            "RecordedNextStep",
+            format!(
+                "{}: {recorded}",
+                fixed(
+                    locale,
+                    "Recorded next action quotation (original language)",
+                    "기록된 다음 행동 인용 (원문 언어)"
+                )
+            ),
+            vec![format!(
+                "checkpoint:{checkpoint_id}@{}:next_step",
+                direction.basis.revision
+            )],
+        );
+        answer.recorded_action = Some(RecordedActionBasis {
+            work_item_id: work.work_item_id.to_string(),
+            checkpoint_id: checkpoint_id.to_string(),
+            revision: direction.basis.revision,
+            field: direction.basis.field.clone(),
+            recorded_text: recorded.into(),
+            source_ids: direction
+                .basis
+                .source_basis
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            source_status: direction
+                .basis
+                .source_status
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "source_id": s.source_id.to_string(),
+                        "availability": s.availability.map(|a| format!("{a:?}").to_lowercase()),
+                        "freshness": format!("{:?}", s.freshness).to_lowercase(),
+                        "snapshot_basis": s.snapshot_basis,
+                    })
+                })
+                .collect(),
+        });
+        answer
+    } else {
+        let mut answer = fact(
+            "NextStepAvailability",
+            fixed(
+                locale,
+                if work.reading.answers.latest_state.is_none() {
+                    "No next action is recorded: this Work has no Checkpoint."
+                } else {
+                    "No next action is recorded in the latest Checkpoint."
+                },
+                if work.reading.answers.latest_state.is_none() {
+                    "다음 행동이 기록되지 않았습니다. 이 작업에는 Checkpoint가 없습니다."
+                } else {
+                    "최신 Checkpoint에 다음 행동이 기록되지 않았습니다."
+                },
+            ),
+            Vec::new(),
+        );
+        answer.role = AnswerRole::Unavailable;
+        answer
+    }
+}
+
 pub fn work_answers(
     work: &UnderstandingWork,
     language: &str,
@@ -692,77 +766,7 @@ pub fn work_answers(
             vec![format!("source:{}@{}:execution", excerpt.citation.source_id, excerpt.citation.source_revision)],
         ));
     }
-    let direction = &work.reading.next_step;
-    if let (ReadingRecord::Checkpoint(checkpoint_id), Some(recorded)) = (
-        &direction.basis.record,
-        direction
-            .original_text
-            .as_deref()
-            .filter(|s| !s.trim().is_empty()),
-    ) {
-        let mut answer = fact(
-            "RecordedNextStep",
-            format!(
-                "{}: {recorded}",
-                fixed(
-                    locale,
-                    "Recorded next action quotation (original language)",
-                    "기록된 다음 행동 인용 (원문 언어)"
-                )
-            ),
-            vec![format!(
-                "checkpoint:{checkpoint_id}@{}:next_step",
-                direction.basis.revision
-            )],
-        );
-        answer.recorded_action = Some(RecordedActionBasis {
-            work_item_id: work.work_item_id.to_string(),
-            checkpoint_id: checkpoint_id.to_string(),
-            revision: direction.basis.revision,
-            field: direction.basis.field.clone(),
-            recorded_text: recorded.into(),
-            source_ids: direction
-                .basis
-                .source_basis
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            source_status: direction
-                .basis
-                .source_status
-                .iter()
-                .map(|s| {
-                    serde_json::json!({
-                        "source_id": s.source_id.to_string(),
-                        "availability": s.availability.map(|a| format!("{a:?}").to_lowercase()),
-                        "freshness": format!("{:?}", s.freshness).to_lowercase(),
-                        "snapshot_basis": s.snapshot_basis,
-                    })
-                })
-                .collect(),
-        });
-        result.facts.push(answer);
-    } else {
-        let mut answer = fact(
-            "NextStepAvailability",
-            fixed(
-                locale,
-                if work.reading.answers.latest_state.is_none() {
-                    "No next action is recorded: this Work has no Checkpoint."
-                } else {
-                    "No next action is recorded in the latest Checkpoint."
-                },
-                if work.reading.answers.latest_state.is_none() {
-                    "다음 행동이 기록되지 않았습니다. 이 작업에는 Checkpoint가 없습니다."
-                } else {
-                    "최신 Checkpoint에 다음 행동이 기록되지 않았습니다."
-                },
-            ),
-            Vec::new(),
-        );
-        answer.role = AnswerRole::Unavailable;
-        result.facts.push(answer);
-    }
+    result.facts.push(work_next_action(work, locale));
     if let Some(gap) = source_gap(work.reading.evidence_source_status.iter(), locale) {
         result.facts.push(gap);
     }

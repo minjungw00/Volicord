@@ -1126,8 +1126,14 @@ Resume Brief의 minimum meaning을 다른 agent/session/environment가 독립적
 있는 형태로 제공한다. Recent Checkpoint, open Question/frontier basis, unfinished work,
 verification state, omissions와 source availability를 포함한다.
 
-Work 요약과 Checkpoint에 기록된 다음 행동은 별도 section이다. 기록 당시의
-지시와 현재 독자에게 남은 행동을 구분한다.
+Work 요약 뒤의 다음 행동 section에는 미완료 Work마다 해당 Work의 최신
+Checkpoint에 기록된 원문을 인용한다. 선택한 미완료 Work를 먼저 표시하고,
+같은 Work를 한 번만 포함한다. 각 인용의 근거에는 해당 Work와 정확한 Checkpoint
+revision 및 Source가 연결된다. Checkpoint가 없거나 최신 Checkpoint에 다음 행동이
+비어 있으면 그 상태를 표시한다. 문서 범위에서 생략된 미완료 Work 수를 표시한다.
+완료된 Work의 당시 지시는 Checkpoint timeline에서 읽을 수 있다. Implementation
+Plan은 선택한 미완료 Work의 기록된 방향을 같은 근거로 인용한다. 이 기록은
+generated recommendation 및 작성할 계획과 구분된다.
 
 문서 유형 이름은 template/renderer 선택이 아니며 사용자가 요청한 natural language를
 인위적인 allowlist로 제한하지 않는다. Code identifier, path와 API name은 원문을

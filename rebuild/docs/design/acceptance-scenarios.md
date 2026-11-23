@@ -971,6 +971,8 @@ Volicord를 설치하고 현재 저장소를 Project로 초기화한 뒤 Codex�
 - Project Understanding required meaning과 fact/interpretation visual distinction
 - one-Project/multiple-Work fixture의 restart, portable bundle, CLI status, document와 Viewer
   projection에서 Work Item identity·state·Decision·Checkpoint 경계 보존
+- 전체 인수인계 문서에서 다른 Work의 더 최신 완료 Checkpoint가 있는 경우에도 일시
+  중단된 Work의 다음 행동을 자체 Checkpoint revision 및 Source와 함께 표시
 - diagram node/edge의 repository/Decision relation grounding
 - Viewer snapshot의 explicit-destination atomic publication, no-listener exit, read-only surface,
   self-contained asset, basis/freshness/degradation visibility와 Runtime-independent read
