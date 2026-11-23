@@ -69,7 +69,17 @@ class InteractionDiagnosticTests(unittest.TestCase):
                 natural["fresh_resume_user_task"] = None
                 natural["evidence"] = copy.deepcopy(natural["evidence"])
                 natural["evidence"]["captures"].pop("resume", None)
-                observation = h.real_session_evidence(natural, kind="volicord", cycle=label, repository_revision="ab" * 20)
+                options = {"kind": "volicord", "cycle": label, "repository_revision": "ab" * 20}
+                observation = h.real_session_evidence(natural, **options)
+                self.assertEqual(observation["checks"]["naturalistic_prompt_integrity"], "passed")
+                with_projection = h.real_session_evidence(natural, **options,
+                    journey_projection_context={"journey": {}})
+                self.assertEqual(with_projection["checks"]["naturalistic_prompt_integrity"], "passed")
+                self.assertEqual(observation["checks"]["engineering_choice_discovery"], "passed")
+                discovery = observation["work_evidence_basis"]["recorded_discovery"]
+                self.assertLess(discovery["completion_sequence"], discovery["boundary_sequence"])
+                changed = h.real_session_evidence({**natural, "work_user_task": "Unrelated task."}, **options)
+                self.assertEqual(changed["checks"]["naturalistic_prompt_integrity"], "failed")
                 self.assertFalse(any(f["disposition"] == "hard_blocking" for f in machine.from_observation(observation)))
 
                 summary = diagnostics.campaign_summary({label: result})

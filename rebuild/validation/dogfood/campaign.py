@@ -2963,7 +2963,7 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
             state = manifest["works"][work_key(kind, work)]
             descriptor_path = root / "tasks/descriptors" / f"{state['work_slot_id']}.json"
             descriptor = read_json(descriptor_path)
-            descriptor["_journey_projection_context"] = {
+            projection_context = {
                 "candidate_head": manifest["candidate_head"],
                 "journey": manifest["journeys"][journey_id(kind)],
                 "final_entries": manifest.get("journey_final_evidence", []),
@@ -2973,7 +2973,7 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
             descriptor["_evidence_file_sha256"] = harness.sha256(descriptor_path)
             observation = harness.real_session_evidence(descriptor, kind=kind, cycle=work,
                 repository_revision=state["repository_revision"], candidate_revision=manifest["candidate_head"],
-                target_repository=Path(state["repository_path"]))
+                target_repository=Path(state["repository_path"]), journey_projection_context=projection_context)
             resume_pair = "resume" in session_roles(kind, work)
             if not resume_pair:
                 for check in machine_findings.RESUME_RULES:

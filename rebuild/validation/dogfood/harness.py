@@ -8909,6 +8909,7 @@ def real_session_evidence(
     repository_revision: str | None,
     candidate_revision: str | None = None,
     target_repository: Path | None = None,
+    journey_projection_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {
@@ -8918,7 +8919,8 @@ def real_session_evidence(
             "basis": "externally supplied sanitized real-session evidence was absent",
         }
 
-    if raw.get("contract") == "naturalistic-observation-1":
+    naturalistic = raw.get("contract") == "naturalistic-observation-1"
+    if naturalistic:
         # Legacy semantic probes remain inspectable, but no expected behavior
         # class is assigned to an ordinary Work before execution.
         raw = {**raw, "materiality_obligations": [],
@@ -8974,7 +8976,7 @@ def real_session_evidence(
         candidate_revision=candidate_revision or git_head(ROOT),
         kind=kind,
         work_label=work_label,
-        journey_context=raw.get("_journey_projection_context"),
+        journey_context=journey_projection_context,
     )
     support_references_present = {
         name: isinstance(evidence.get(reference), dict)
@@ -9027,6 +9029,28 @@ def real_session_evidence(
     exploration = exploratory_no_write_evidence(work_capture, baseline_call) if (
         has_obligation(materiality_obligations, "exploratory_uncertainty") and first_work_change is None) else {}
     work_frontier = first_work_change if first_work_change is not None else exploration.get("frontier_sequence")
+    # A successfully recorded choice inventory is observable even when the
+    # evaluator has no preassigned behavior or materiality obligations.
+    discovery_observation = None
+    if (naturalistic and work_capture and bundle and baseline_call
+        and nonempty_string(goal_context_id) and nonempty_string(baseline_analysis_id)):
+        discovery_boundary = work_frontier if work_frontier is not None else (
+            checkpoint_call.sequence if checkpoint_call is not None else None)
+        if discovery_boundary is not None:
+            observed, _, _ = current_authority_frontier(
+                work_capture, project_id=bundle.project_id, goal_context_id=goal_context_id,
+                baseline_analysis_snapshot_id=baseline_analysis_id, before_sequence=discovery_boundary,
+            )
+            if (observed is not None and baseline_call.completion_sequence < observed.sequence
+                and observed.arguments.get("action") == "record"
+                and observed.result.get("project_id") == bundle.project_id
+                and nonempty_string(observed.result.get("discovery_candidate_id"))):
+                discovery_observation = {
+                    "discovery_candidate_id": observed.result["discovery_candidate_id"],
+                    "sequence": observed.sequence, "completion_sequence": observed.completion_sequence,
+                    "boundary": "work_frontier" if work_frontier is not None else "checkpoint",
+                    "boundary_sequence": discovery_boundary,
+                }
     (
         materiality_ok,
         review_candidate_id,
@@ -9060,7 +9084,7 @@ def real_session_evidence(
     )
     # Naturalistic Learning is conditional on runtime participation actually
     # recorded by Product operations, never inferred from a task label.
-    if raw.get("contract") == "naturalistic-observation-1":
+    if naturalistic:
         participation_states = sorted({
             call.arguments.get("learning_participation", {}).get("state")
             for call in (work_capture.successful_calls("materiality_review") if work_capture else [])
@@ -9619,7 +9643,7 @@ def real_session_evidence(
         ),
         "engineering_choice_discovery": evidence_check(
             references_present,
-            bool(
+            discovery_observation is not None if naturalistic else bool(
                 materiality_basis.get("engineering_choice_discovery", {}).get(
                     "discovery_candidate_id"
                 )
@@ -9747,6 +9771,7 @@ def real_session_evidence(
         "status": status_from_steps(checks),
         "checks": checks,
         "work_evidence_basis": {"turn_lifecycle": work_capture.turn_lifecycle.bounded_evidence() if work_capture else None,
+            "recorded_discovery": discovery_observation,
             "hidden_investigation_state": hidden_evidence["state"],
             "hidden_investigation_reasons": sorted({i.reason for i in hidden_evidence["issues"]}),
             "exploration_state": exploration.get("state"),
@@ -11196,6 +11221,7 @@ def real_session_fixture(
             discovery_call,
             "engineering_choice_discovery",
             {
+                "action": "record",
                 "project_id": project,
                 "goal_context_id": context,
                 "baseline_analysis_snapshot_id": baseline_analysis,
@@ -11214,6 +11240,7 @@ def real_session_fixture(
             discovery_call,
             {
                 "action": "record",
+                "project_id": project,
                 "discovery_candidate_id": discovery_candidate,
                 "revision": 1,
                 "goal_context_id": context,
@@ -11948,6 +11975,7 @@ def real_session_fixture(
             resume_discovery_call,
             "engineering_choice_discovery",
             {
+                "action": "record",
                 "project_id": project,
                 "goal_context_id": context,
                 "baseline_analysis_snapshot_id": resume_baseline_analysis,
@@ -11969,6 +11997,7 @@ def real_session_fixture(
             resume_discovery_call,
             {
                 "action": "record",
+                "project_id": project,
                 "discovery_candidate_id": resume_discovery_candidate,
                 "revision": 1,
                 "goal_context_id": context,
