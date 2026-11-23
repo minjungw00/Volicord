@@ -340,7 +340,7 @@ pub(super) fn overview(
             r,
             entry,
             None,
-            featured.is_none_or(|work| work.id != entry.id),
+            featured.is_none_or(|work| work.id != entry.id || work.summary.is_none()),
         );
     }
     html.push_str("</div></section>");

@@ -53,8 +53,11 @@ async function main(config) {
           const featured = page.locator('.continue-card [data-work-link]');
           const identity = await featured.getAttribute('data-work-link');
           const row = page.locator(`.work-list.recent .work-row[data-work-id="${identity}"]`);
-          assert.equal(await row.locator('.work-main p').textContent(),
-            await page.locator('.continue-card > p[lang]').textContent());
+          const summary = await page.locator('.continue-card > p[lang]').textContent();
+          assert.equal(await row.count(), 1, 'featured Work remains in Recent Work');
+          assert.equal(await row.locator('.work-main p').count(), 0, 'featured synopsis appears once');
+          await load(url(config.volicord, 'work'));
+          assert.equal(await page.locator(`.work-row[data-work-id="${identity}"] .work-main p`).textContent(), summary);
           await load(failedWork);
           assert.equal(await count.textContent(), '0');
           await warning.locator('summary').click();
