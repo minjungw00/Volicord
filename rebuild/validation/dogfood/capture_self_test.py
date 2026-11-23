@@ -357,6 +357,18 @@ class McpCompletionTests(unittest.TestCase):
         with self.assertRaises(EvidenceError):
             normalize_mcp_completion(payload)
 
+    def test_current_transport_error_is_bound_but_never_a_success_result(self):
+        base = self.payloads[0]
+        message = "Requested publication changed during reading"
+        failure = {"type": "item_completed", "thread_id": "fixture-session", "turn_id": "fixture-turn",
+            "item": {"type": "McpToolCall", "id": base["call_id"], **base["invocation"],
+                "status": "failed", "error": {"message": message}}}
+        self.assertEqual(normalize_current_mcp_completion(failure, "fixture-session")[3:],
+            ({}, "failed", message))
+        failure["item"]["status"] = "completed"
+        self.assertEqual(normalize_current_mcp_completion(failure, "fixture-session")[3:],
+            ({}, "failed", "malformed_mcp_completion"))
+
     def test_serialized_structured_result_with_display_text(self):
         for payload in self.payloads:
             expected = normalize_mcp_completion(payload)

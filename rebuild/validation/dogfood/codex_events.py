@@ -1362,6 +1362,11 @@ def normalize_current_mcp_completion(
     result = item.get("result")
     if status not in {"completed", "failed"}:
         return str(call_id), operation, arguments, {}, "failed", "unsupported_mcp_completion_status"
+    error = item.get("error")
+    if status == "failed" and result is None and isinstance(error, dict) and set(error) == {"message"}:
+        message = error["message"]
+        if nonempty(message) and len(message.encode("utf-8")) <= 16_384:
+            return str(call_id), operation, arguments, {}, "failed", message
     if not isinstance(result, dict):
         return str(call_id), operation, arguments, {}, "failed", "malformed_mcp_completion"
     is_error = result.get("isError")
