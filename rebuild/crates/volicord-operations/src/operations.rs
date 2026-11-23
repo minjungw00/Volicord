@@ -1302,19 +1302,7 @@ impl LocalOperations {
         self.initialize_runtime()?;
         let baseline = self
             .load_repository_change_basis(draft.project_id, draft.baseline_analysis_snapshot_id)?;
-        let excluded_paths = baseline
-            .inventory
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry
-                    .classifications
-                    .contains(&InventoryClassification::Excluded)
-            })
-            .map(|entry| entry.area.path.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let excluded_paths = change_basis_excluded_paths(&baseline);
         let current = self.analyze_repository_change_basis(
             draft.project_id,
             excluded_paths,
@@ -1475,19 +1463,7 @@ impl LocalOperations {
             })?;
         let baseline = self
             .load_repository_change_basis(draft.project_id, review.baseline_analysis_snapshot_id)?;
-        let excluded_paths = baseline
-            .inventory
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry
-                    .classifications
-                    .contains(&InventoryClassification::Excluded)
-            })
-            .map(|entry| entry.area.path.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let excluded_paths = change_basis_excluded_paths(&baseline);
         let current = self.analyze_repository_change_basis(
             draft.project_id,
             excluded_paths,
@@ -1559,19 +1535,7 @@ impl LocalOperations {
         }
         let baseline =
             self.load_repository_change_basis(project_id, baseline_analysis_snapshot_id)?;
-        let excluded_paths = baseline
-            .inventory
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry
-                    .classifications
-                    .contains(&InventoryClassification::Excluded)
-            })
-            .map(|entry| entry.area.path.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let excluded_paths = change_basis_excluded_paths(&baseline);
         // The Review already published a fresh, Source-bound Analysis Snapshot.
         // A scope inspection immediately after Review needs a new publication only
         // when the repository observation or Git worktree state has changed.
@@ -3777,19 +3741,7 @@ impl LocalOperations {
 
         let baseline = self
             .load_repository_change_basis(draft.project_id, draft.baseline_analysis_snapshot_id)?;
-        let excluded_paths = baseline
-            .inventory
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry
-                    .classifications
-                    .contains(&InventoryClassification::Excluded)
-            })
-            .map(|entry| entry.area.path.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let excluded_paths = change_basis_excluded_paths(&baseline);
         let current_analysis = self.analyze_repository_change_basis(
             draft.project_id,
             excluded_paths,
@@ -3844,35 +3796,11 @@ impl LocalOperations {
         let _mutation = self.layout.acquire_mutation_lock()?;
         let authority_canonical = self.canonical_basis(draft.project_id)?;
         let candidate_basis = self.candidate_basis(draft.project_id)?;
-        let latest_review = |exact: bool| {
-            candidate_basis
-                .candidates
-                .iter()
-                .filter(|candidate| {
-                    candidate.kind == CandidateKind::MaterialityReview
-                        && matches!(
-                            candidate.disposition,
-                            CandidateDisposition::PendingOrRetained
-                        )
-                        && candidate.content.is_some()
-                })
-                .filter(|candidate| {
-                    if !exact {
-                        return true;
-                    }
-                    candidate
-                        .content
-                        .as_ref()
-                        .and_then(|content| content.materiality_review.as_ref())
-                        .is_some_and(|review| {
-                            review.goal_context_id == draft.goal_context_id
-                                && review.baseline_analysis_snapshot_id
-                                    == draft.baseline_analysis_snapshot_id
-                        })
-                })
-                .max_by_key(|candidate| (candidate.created_at, candidate.id))
-        };
-        let review_candidate = latest_review(true).or_else(|| latest_review(false));
+        let review_candidate = checkpoint_review_candidate(
+            &candidate_basis.candidates,
+            draft.goal_context_id,
+            draft.baseline_analysis_snapshot_id,
+        );
         let discovery_candidate = review_candidate
             .and_then(|candidate| candidate.content.as_ref())
             .and_then(|content| content.materiality_review.as_ref())
@@ -5445,6 +5373,52 @@ fn learning_deliberation_outcome(
 
 // Shared by the ready workflow projection and Codex SessionStart so readiness
 // carries its continuation boundary wherever the active agent encounters it.
+fn change_basis_excluded_paths(baseline: &RepositoryChangeBasis) -> Vec<String> {
+    baseline
+        .inventory
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .classifications
+                .contains(&InventoryClassification::Excluded)
+        })
+        .map(|entry| entry.area.path.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn checkpoint_review_candidate(
+    candidates: &[CandidateRecord],
+    goal: ContextItemId,
+    baseline: AnalysisSnapshotId,
+) -> Option<&CandidateRecord> {
+    candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.kind == CandidateKind::MaterialityReview
+                && matches!(
+                    candidate.disposition,
+                    CandidateDisposition::PendingOrRetained
+                )
+                && candidate.content.is_some()
+        })
+        .max_by_key(|candidate| {
+            let exact = candidate
+                .content
+                .as_ref()
+                .and_then(|content| content.materiality_review.as_ref())
+                .is_some_and(|review| {
+                    review.goal_context_id == goal
+                        && review.baseline_analysis_snapshot_id == baseline
+                });
+            // A nonmatching candidate remains available to explain the Goal or
+            // baseline mismatch when no exact basis exists.
+            (exact, candidate.created_at, candidate.id)
+        })
+}
+
 pub(crate) const WORK_AUTHORITY_CONTINUATION: &str = "ready_for_work covers only current authority and bound executable scope. Check each new path, component, work context, or coupled artifact. Bind uncovered scope with materiality_review inspect before its first affected write. New material outcomes require Discovery/Materiality reevaluation. If Review/Discovery authority changes or binding becomes stale/invalid, stop affected writes and follow workflow.required_next_action until unblocked. Keep the original baseline: post-work analysis cannot replace pre-work authority or certify earlier writes. Covered edits need no new review.";
 
 fn workflow_from_authority(
