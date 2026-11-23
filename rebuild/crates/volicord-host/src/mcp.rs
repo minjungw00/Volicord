@@ -2603,6 +2603,36 @@ impl HostAdapter {
                     },
                 )
             }
+            "supersede_question" => {
+                let result = self
+                    .operations
+                    .supersede_work_question(
+                        project_id,
+                        parse_question(required_str(args, "question_id")?)?,
+                        required_u64(args, "question_revision")?,
+                        DecisionId::from_bytes(parse_identity(required_str(
+                            args,
+                            "replacement_decision_id",
+                        )?)?),
+                        required_str(args, "reason")?.to_owned(),
+                        Principal {
+                            kind: PrincipalKind::Agent,
+                            identity: self.host_session.clone(),
+                        },
+                    )
+                    .map_err(operation_error)?;
+                let question = result.value;
+                Ok(json!({
+                    "action": "supersede_question",
+                    "question_id": question.id.to_string(),
+                    "question_revision": question.revision,
+                    "outcome": "superseded",
+                    "replacement_question_id": question.terminal_disposition
+                        .and_then(|basis| basis.replacement_question_id)
+                        .map(|id| id.to_string()),
+                    "canonical_mutation": !result.replayed
+                }))
+            }
             "dismiss" => {
                 let candidate = self
                     .operations
@@ -4244,7 +4274,7 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
             ToolBehavior::ReadOnlyClosed,
         ),
         "candidate_manage" => (
-            "Own the Question Candidate lifecycle when material user authority remains unresolved: submit a Candidate, attach source-grounded repository research when required, mark sufficient research ready, explicitly promote a reviewed ready Candidate to a Question, or disposition Candidate-local content without creating a user Decision. A rejected or unavailable required transition leaves question_required blocking; retry/report that canonical path rather than substituting ordinary prose. Never use a Question Candidate to ask for a repository fact or to add ceremony to delegated, exploratory, or trivial choices.",
+            "Own the Question Candidate lifecycle when material user authority remains unresolved: submit a Candidate, attach source-grounded repository research when required, mark sufficient research ready, explicitly promote a reviewed ready Candidate to a Question, or disposition Candidate-local content without creating a user Decision. Use supersede_question only when a current Decision in the same Work fully replaces an earlier Question. Check remaining open Questions before completion; do not retire independent unresolved choices. A rejected or unavailable required transition leaves question_required blocking; retry/report that canonical path rather than substituting ordinary prose. Never use a Question Candidate to ask for a repository fact or to add ceremony to delegated, exploratory, or trivial choices.",
             json!({"oneOf": candidate_management_schemas()}),
             ToolBehavior::DestructiveClosed,
         ),
@@ -6030,6 +6060,17 @@ fn candidate_management_schemas() -> Vec<Value> {
                 "reason",
                 text_schema("Explicit non-promotion disposition reason", 1, 4096),
             ),
+        ),
+        object_schema(
+            vec![
+                ("action", enum_schema("Record supersession of an earlier promoted Question", &["supersede_question"])),
+                ("project_id", identity_schema("Project identity")),
+                ("question_id", identity_schema("Earlier open Question identity")),
+                ("question_revision", unsigned_schema("Exact earlier Question revision", 1)),
+                ("replacement_decision_id", identity_schema("Current Decision that resolves the reframed Question in the same Work")),
+                ("reason", text_schema("Why the reframed Question and its answer replace the earlier formulation completely", 1, 4096)),
+            ],
+            &["action", "project_id", "question_id", "question_revision", "replacement_decision_id", "reason"],
         ),
         candidate_action(
             "delete",

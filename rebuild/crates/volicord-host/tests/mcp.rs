@@ -8757,6 +8757,24 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                 &["action", "project_id", "candidate_id", "reason"],
             ),
             shape(
+                &[
+                    "action",
+                    "project_id",
+                    "question_id",
+                    "question_revision",
+                    "replacement_decision_id",
+                    "reason",
+                ],
+                &[
+                    "action",
+                    "project_id",
+                    "question_id",
+                    "question_revision",
+                    "replacement_decision_id",
+                    "reason",
+                ],
+            ),
+            shape(
                 &["action", "project_id", "candidate_id", "basis"],
                 &["action", "project_id", "candidate_id", "basis"],
             ),

@@ -3075,6 +3075,103 @@ impl LocalOperations {
         Ok(record_response_batch(&mut canonical, project_id, responses))
     }
 
+    /// Close a displaced formulation only after a replacement has its own
+    /// recorded user decision for the same Work. No user decision is inferred
+    /// for the older formulation.
+    pub fn supersede_work_question(
+        &self,
+        project: ProjectId,
+        question: volicord_context::QuestionId,
+        revision: u64,
+        replacement: DecisionId,
+        reason: String,
+        actor: Principal,
+    ) -> Result<OperationResult<volicord_context::Question>, Error> {
+        if actor.kind != PrincipalKind::Agent
+            || reason.trim().is_empty()
+            || reason.len() > 4096
+            || reason.contains('\0')
+        {
+            return Err(Error::new(
+                "Question supersession needs a bounded agent rationale",
+            ));
+        }
+        let _mutation = self.layout.acquire_mutation_lock()?;
+        let basis = self.canonical_basis(project)?;
+        let decision = basis
+            .active_decisions
+            .iter()
+            .find(|entry| entry.decision.id == replacement)
+            .map(|entry| &entry.decision)
+            .ok_or_else(|| {
+                Error::new("replacement must be a current recorded Decision in this Project")
+            })?;
+        let volicord_context::DecisionWorkScope::WorkItem(work) = decision.work_scope else {
+            return Err(Error::new(
+                "replacement Decision must identify the exact Work",
+            ));
+        };
+        if question == decision.question_id {
+            return Err(Error::new("a Question cannot supersede itself"));
+        }
+        let mut store = self.open_canonical()?;
+        let prior = store
+            .get_question(project, question)
+            .map_err(|error| Error::with_source("earlier Question unavailable", error))?;
+        if prior.revision != revision {
+            return Err(Error::new("earlier Question revision changed"));
+        }
+        let candidates = self.candidate_basis(project)?;
+        let same_work = candidates
+            .candidates
+            .iter()
+            .filter_map(|candidate| candidate.content.as_ref()?.materiality_review.as_ref())
+            .filter(|review| review.goal_context_id == work)
+            .flat_map(|review| &review.dimensions)
+            .any(|dimension| {
+                prior
+                    .material_scope
+                    .contains(&materiality_scope_token(&dimension.dimension_id))
+            });
+        if !same_work {
+            return Err(Error::new(
+                "earlier Question is not bound by Materiality to the replacement Decision's Work",
+            ));
+        }
+        if prior
+            .terminal_disposition
+            .as_ref()
+            .is_some_and(|disposition| {
+                disposition.outcome == volicord_context::QuestionTerminalOutcome::Superseded
+                    && disposition.replacement_question_id == Some(decision.question_id)
+                    && disposition.source_basis == [decision.user_turn_source_id]
+                    && disposition.reason == reason
+            })
+        {
+            return Ok(OperationResult {
+                value: prior,
+                replayed: true,
+            });
+        }
+        store
+            .dispose_question(
+                new_operation_id()?,
+                project,
+                volicord_context::QuestionDispositionDraft {
+                    expected_project_revision: basis.project.revision,
+                    question_id: question,
+                    question_revision: revision,
+                    outcome: volicord_context::NonUserQuestionOutcome::Superseded,
+                    source_basis: vec![decision.user_turn_source_id],
+                    reason,
+                    replacement_question_id: Some(decision.question_id),
+                    revisit_basis: Vec::new(),
+                    actor,
+                },
+            )
+            .map_err(|error| Error::with_source("Question supersession failed", error))
+    }
+
     pub fn record_user_source(
         &self,
         project_id: ProjectId,

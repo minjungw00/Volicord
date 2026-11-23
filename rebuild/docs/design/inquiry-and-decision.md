@@ -976,6 +976,11 @@ research 또는 disposition 처리의 bounded unit이다.
 - Required transition failure는 open Question requirement를 유지하고 ordinary 대화의 후속 문장을
   terminal response로 추론하지 않는다.
 - User가 pause하면 current canonical Question/Decision state를 먼저 보존한다.
+- 사용자의 답이 기존 대안에 포함되지 않아 질문을 다시 구성했다면 새 질문과 답변을
+  그 자체의 기록으로 남긴다. 후속 Decision이 같은 Work에 속하고 이전 질문을 완전히
+  대체할 때 호스트는 `candidate_manage`의 `supersede_question`으로 이전 revision과
+  근거를 명시한다. 새 Decision의 실제 응답 Source가 대체 전이의 근거다. 독립된 다른
+  질문은 열린 상태를 유지한다. 재시도는 같은 질문·revision·근거의 전이를 재생한다.
 - Resume은 persisted frontier list를 replay하지 않고 current canonical state에서
   frontier를 deterministic하게 재계산한다.
 - Already `answered`, `delegated` 또는 다른 terminal outcome인 material meaning을

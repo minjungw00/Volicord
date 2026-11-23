@@ -5281,6 +5281,23 @@ fn run_user_owned_policy_with_learning(mixed: bool) -> Result<(), Box<dyn std::e
     let retry_question = fixture
         .operations
         .promote_question_candidate(fixture.project_id, retry_candidate_id)?;
+    let displaced = bind_question_candidate_to_materiality(
+        &review_record,
+        "failure-policy",
+        material_question_draft(
+            &fixture,
+            source,
+            "Should the whole failure path follow one policy before we distinguish publication stages?",
+            3,
+        ),
+    )?;
+    let SubmissionOutcome::Stored(displaced) = fixture.operations.submit_candidate(displaced)?
+    else {
+        return Err("displaced Question Candidate was disabled".into());
+    };
+    let displaced = fixture
+        .operations
+        .promote_question_candidate(fixture.project_id, displaced.id)?;
     let initial_frontier = fixture
         .operations
         .inquiry_frontier(fixture.project_id, vec!["src/lib.rs".to_owned()])?;
@@ -5290,7 +5307,11 @@ fn run_user_owned_policy_with_learning(mixed: bool) -> Result<(), Box<dyn std::e
             .iter()
             .map(|question| question.question_id)
             .collect::<Vec<_>>(),
-        [failure_question.question_id, retry_question.question_id]
+        [
+            failure_question.question_id,
+            retry_question.question_id,
+            displaced.question_id
+        ]
     );
     let failure_response = fixture.operations.record_current_host_user_context(
         fixture.project_id,
@@ -5342,6 +5363,43 @@ fn run_user_owned_policy_with_learning(mixed: bool) -> Result<(), Box<dyn std::e
         .ok_or("failure Decision missing")?
         .decision
         .id;
+    let supersede = |revision, replacement| {
+        fixture.operations.supersede_work_question(
+            fixture.project_id,
+            displaced.question_id,
+            revision,
+            replacement,
+            "The more precise failure-policy Decision takes the place of the earlier framing."
+                .into(),
+            volicord_context::Principal {
+                kind: volicord_context::PrincipalKind::Agent,
+                identity: "work-authority-session".into(),
+            },
+        )
+    };
+    assert!(supersede(1, volicord_context::DecisionId::from_bytes([226; 16])).is_err());
+    assert!(supersede(2, failure_decision_id).is_err());
+    let recorded = supersede(1, failure_decision_id)?;
+    assert!(!recorded.replayed);
+    let closed = recorded.value;
+    assert_eq!(
+        closed.state,
+        volicord_context::QuestionState::Terminal(
+            volicord_context::QuestionTerminalOutcome::Superseded
+        )
+    );
+    let disposition = closed
+        .terminal_disposition
+        .as_ref()
+        .ok_or("supersession missing")?;
+    assert_eq!(
+        disposition.replacement_question_id,
+        Some(failure_question.question_id)
+    );
+    assert_eq!(disposition.source_basis, [failure_response.source_id]);
+    let replay = supersede(1, failure_decision_id)?;
+    assert!(replay.replayed);
+    assert_eq!(replay.value, closed);
     let remaining_frontier = fixture
         .operations
         .inquiry_frontier(fixture.project_id, vec!["src/lib.rs".to_owned()])?;
