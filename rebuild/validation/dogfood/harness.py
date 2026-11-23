@@ -8362,11 +8362,13 @@ def scoped_checkpoint_execution(
     """Connect a durable scoped execution to a terminal command with static argv."""
     if type(exit_code) is not int and exit_code is not None:
         return None
-    if invocation.lstrip().startswith("["):
+    if invocation.lstrip().startswith(("[", "{")):
         try:
             argv = strict_json(invocation)
         except (ValueError, RecursionError):
             return None
+        if isinstance(argv, dict) and set(argv) == {"program", "args"} and isinstance(argv["args"], list):
+            argv = [argv["program"], *argv["args"]]
         if not isinstance(argv, list) or not 1 <= len(argv) <= 129 or not all(
             isinstance(argument, str) and "\0" not in argument for argument in argv
         ):

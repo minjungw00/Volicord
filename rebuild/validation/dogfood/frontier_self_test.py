@@ -577,6 +577,20 @@ class FrontierTests(unittest.TestCase):
                              canonical_source={**source, "locator": "Later run"}, extra_scope=earlier_scope)
         self.assertFalse(ambiguous["valid"])
 
+        scoped_bundle = replace(bundle, tables={**bundle.tables,
+            "checkpoints": (*bundle.rows("checkpoints"), scoped),
+            "checkpoint_verifications": (*bundle.rows("checkpoint_verifications"), fact),
+            "sources": (*bundle.rows("sources"), source),
+        })
+        observed = replace(capture, native_scoped_source_receipts=(native,))
+        for specification, valid in (([program, *args], True), ({"program": program, "args": args}, True),
+                                     ({"program": program, "args": "wrong"}, False),
+                                     ({"program": program, "args": args, "extra": True}, False)):
+            with self.subTest(specification=specification):
+                match = h.scoped_checkpoint_execution(observed, scoped_bundle, terminal, terminal_id,
+                    json.dumps(specification), 0, "exited", label, set())
+                self.assertEqual(match is not None, valid)
+
     def facts(self, descriptor, capture, bundle, baseline=None):
         baseline = baseline or capture.successful_calls("repository_analyze")[0]
         first_write = min(x.sequence for x in h.meaningful_work_path_observations(capture))
