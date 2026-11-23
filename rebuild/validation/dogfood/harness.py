@@ -1624,6 +1624,68 @@ def checkpoint_baseline_is_pre_work(
     )
 
 
+def retained_continuation_baseline(
+    capture: CodexCapture | None,
+    recall: ToolCall | None,
+    checkpoints: list[ToolCall],
+    *,
+    project_id: str,
+    goal_id: str,
+    baseline_id: str,
+    review_id: str,
+    first_write: int | None,
+) -> bool:
+    """Witness retention of an independently verified origin baseline."""
+    if not capture or not recall or not checkpoints or not all(
+        nonempty_string(value) for value in (project_id, goal_id, baseline_id, review_id)
+    ):
+        return False
+    cutoff = min(call.sequence for call in checkpoints)
+    if first_write is not None:
+        cutoff = min(cutoff, first_write)
+    required = {
+        ("project", project_id),
+        ("goal_context", goal_id),
+        ("baseline_analysis_snapshot", baseline_id),
+        ("materiality_review_candidate", review_id),
+    }
+    continuation = any(
+        recall.completion_sequence < call.sequence
+        and call.completion_sequence < cutoff
+        and call.arguments.get("project_id") == call.result.get("project_id") == project_id
+        and call.arguments.get("goal_context_id") == call.result.get("context_item_id") == goal_id
+        and call.arguments.get("work_transition") == call.result.get("work_transition") == "continue"
+        and call.result.get("canonical_mutation") is False
+        and isinstance(workflow := call.result.get("workflow"), dict)
+        and workflow.get("disposition") == "ready_for_work"
+        and workflow.get("blocks_ordinary_work") is False
+        and isinstance(identities := workflow.get("satisfied_basis_identities"), list)
+        and required <= {
+            (item.get("kind"), item.get("identity"))
+            for item in identities
+            if isinstance(item, dict)
+            and isinstance(item.get("kind"), str) and isinstance(item.get("identity"), str)
+        }
+        for call in capture.successful_calls("context_record")
+    )
+    if first_write is not None and not any(
+        recall.completion_sequence < call.sequence and call.completion_sequence < cutoff
+        and call.arguments.get("project_id") == call.result.get("project_id") == project_id
+        and call.arguments.get("goal_context_id") == goal_id
+        and nonempty_string(call.result.get("analysis_snapshot_id"))
+        for call in capture.successful_calls("repository_analyze")
+    ):
+        return False
+    return continuation and all(
+        call.arguments.get("project_id") == project_id
+        and call.arguments.get("goal_context_id") == call.result.get("goal_context_id") == goal_id
+        and call.arguments.get("baseline_analysis_snapshot_id")
+            == call.result.get("baseline_analysis_snapshot_id") == baseline_id
+        and checkpoint_pre_existing_dirty_paths(call) is not None
+        for call in checkpoints
+    )
+
+
 def normalized_prompt_text(value: str) -> str:
     return " ".join(value.casefold().split())
 
@@ -9282,6 +9344,18 @@ def real_session_evidence(
         decision_evidence,
         resumed=True,
     )
+    if not resume_baseline_ok and bundle and baseline_ok and materiality_ok and retained_continuation_baseline(
+        resume_capture, recall_call, resume_checkpoint_calls,
+        project_id=bundle.project_id,
+        goal_id=goal_context_id,
+        baseline_id=baseline_analysis_id,
+        review_id=review_candidate_id,
+        first_write=first_resume_write,
+    ):
+        resume_baseline_analysis_id = baseline_analysis_id
+        resume_baseline_ok = True
+        resume_materiality_ok = True
+        resume_materiality_basis = {**materiality_basis, "continuation_basis": "verified_origin_and_retained_workflow"}
     turns_before_recall = (
         [turn for turn in resume_capture.user_turns if turn.sequence < recall_call.sequence]
         if resume_capture is not None and recall_call is not None

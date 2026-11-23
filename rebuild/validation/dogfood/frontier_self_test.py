@@ -62,6 +62,51 @@ class FrontierTests(unittest.TestCase):
         changed = replace(changed, tool_calls=tuple(sorted((*changed.tool_calls, stale), key=lambda c: c.sequence)))
         self.assertEqual(len(h.goal_creation_calls(changed)), 3)
 
+    def test_resumed_checkpoint_uses_the_verified_retained_baseline(self):
+        _descriptor, capture, bundle = self.fixture()
+        existing = capture.successful_calls("context_record")[0]
+        original_checkpoint = h.terminal_checkpoint_call(capture)
+        goal = existing.result["context_item_id"]
+        baseline, review = "b2" * 32, "c3" * 16
+        identities = [
+            {"kind": kind, "identity": identity} for kind, identity in (
+                ("project", bundle.project_id),
+                ("goal_context", goal),
+                ("baseline_analysis_snapshot", baseline),
+                ("materiality_review_candidate", review),
+            )
+        ]
+        workflow = {"disposition": "ready_for_work", "blocks_ordinary_work": False,
+                    "satisfied_basis_identities": identities}
+        recall = replace(existing, sequence=1, completion_sequence=2)
+        continued = replace(existing, sequence=3, completion_sequence=4,
+            arguments={"project_id": bundle.project_id, "goal_context_id": goal, "work_transition": "continue"},
+            result={**existing.result, "project_id": bundle.project_id, "work_transition": "continue",
+                "canonical_mutation": False, "workflow": workflow})
+        observed = replace(capture.successful_calls("repository_analyze")[0],
+            sequence=5, completion_sequence=6,
+            arguments={"project_id": bundle.project_id, "goal_context_id": goal})
+        terminal = replace(original_checkpoint, sequence=9,
+            arguments={**original_checkpoint.arguments, "baseline_analysis_snapshot_id": baseline},
+            result={**original_checkpoint.result, "baseline_analysis_snapshot_id": baseline, "goal_context_id": goal})
+
+        def check(continuation, checkpoints=(terminal,), write=None, observation=observed):
+            calls = (continuation, observation) if observation else (continuation,)
+            return h.retained_continuation_baseline(replace(capture, tool_calls=calls), recall,
+                list(checkpoints), project_id=bundle.project_id, goal_id=goal, baseline_id=baseline,
+                review_id=review, first_write=write)
+
+        self.assertTrue(check(continued))
+        self.assertTrue(check(continued, write=7))
+        self.assertFalse(check(continued, write=7, observation=None))
+        self.assertFalse(check(continued, write=4))
+        self.assertFalse(check(continued, (replace(terminal, arguments={
+            **terminal.arguments, "baseline_analysis_snapshot_id": "d4" * 32}),)))
+        for altered in (None, identities[:-1], [{**item, "identity": []} for item in identities]):
+            with self.subTest(identities=altered):
+                self.assertFalse(check(replace(continued, result={**continued.result,
+                    "workflow": {**workflow, "satisfied_basis_identities": altered}})))
+
     def test_continuation_is_current_at_its_call_before_later_work_creation(self):
         descriptor, capture, bundle = self.fixture()
         goal = capture.successful_calls("context_record")[0]
