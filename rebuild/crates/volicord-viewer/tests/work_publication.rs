@@ -237,9 +237,14 @@ fn same_work_independent_publications_reach_cli_mcp_http_documents_and_offline(
                         .split("class=\"work-list recent\"")
                         .nth(1)
                         .ok_or("recent Work")?;
+                    let row_id = format!("id=\"row-{id}\"");
+                    let row = recent
+                        .split_once(&row_id)
+                        .and_then(|(_, row)| row.split("</a>").next())
+                        .ok_or("featured Recent Work row")?;
                     assert!(
-                        recent.contains(text[1]),
-                        "featured Work has its synopsis in the Recent Work list"
+                        !row.contains(text[1]),
+                        "the Recent Work row stays navigable without repeating the featured synopsis"
                     );
                 }
             }
