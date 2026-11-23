@@ -311,54 +311,17 @@ pub fn generate_documents(
     projection: &ProjectProjection,
     request: &DocumentRequest,
 ) -> Result<DocumentSet, DocumentError> {
-    if projection.sections.code == crate::ReadSectionState::NotRequested
-        || projection.sections.inspection == crate::ReadSectionState::NotRequested
-    {
-        return Err(DocumentError::new("full document generation requires all projection sections; requested-section input is incomplete"));
-    }
-    validate_request(request)?;
-    let mut documents = BTreeMap::new();
-    for kind in DocumentKind::ALL {
-        let body = build_body(
-            kind,
-            projection,
-            request.fixed_locale,
-            &request.requested_language,
-        );
-        validate_claim_grounding(projection, &body)?;
+    validate_document_input(projection, request)?;
+    let generate = |kind| {
+        let body = build_grounded_body(kind, projection, request)?;
         let metadata = build_metadata(kind, projection, request, &body);
-        let markdown_content = render_markdown(&metadata, &body, request.fixed_locale);
-        let html_content = render_html(&metadata, &body, request.fixed_locale);
-        validate_rendered_size(OutputFormat::Markdown, &markdown_content)?;
-        validate_rendered_size(OutputFormat::Html, &html_content)?;
-        let document = GeneratedDocument {
-            markdown: PublicationArtifact {
-                format: OutputFormat::Markdown,
-                media_type: "text/markdown; charset=utf-8".to_owned(),
-                suggested_file_name: format!("{}.md", kind.slug()),
-                requested_destination: destination(request, kind, OutputFormat::Markdown),
-                content: markdown_content,
-            },
-            html: PublicationArtifact {
-                format: OutputFormat::Html,
-                media_type: "text/html; charset=utf-8".to_owned(),
-                suggested_file_name: format!("{}.html", kind.slug()),
-                requested_destination: destination(request, kind, OutputFormat::Html),
-                content: html_content,
-            },
-            metadata,
-            body,
-        };
-        documents.insert(kind, document);
-    }
+        generated_document(kind, request, metadata, body)
+    };
     Ok(DocumentSet {
-        project_architecture_guide: take_document(
-            &mut documents,
-            DocumentKind::ProjectArchitectureGuide,
-        )?,
-        decision_report: take_document(&mut documents, DocumentKind::DecisionReport)?,
-        implementation_plan: take_document(&mut documents, DocumentKind::ImplementationPlan)?,
-        handoff_resume: take_document(&mut documents, DocumentKind::HandoffResume)?,
+        project_architecture_guide: generate(DocumentKind::ProjectArchitectureGuide)?,
+        decision_report: generate(DocumentKind::DecisionReport)?,
+        implementation_plan: generate(DocumentKind::ImplementationPlan)?,
+        handoff_resume: generate(DocumentKind::HandoffResume)?,
     })
 }
 
@@ -370,19 +333,16 @@ pub fn prepare_narrative_plan(
     request: &DocumentRequest,
     kind: DocumentKind,
 ) -> Result<NarrativePlan, DocumentError> {
-    if projection.sections.code == crate::ReadSectionState::NotRequested
-        || projection.sections.inspection == crate::ReadSectionState::NotRequested
-    {
-        return Err(DocumentError::new("full document generation requires all projection sections; requested-section input is incomplete"));
-    }
-    validate_request(request)?;
-    let body = build_body(
-        kind,
-        projection,
-        request.fixed_locale,
-        &request.requested_language,
-    );
-    validate_claim_grounding(projection, &body)?;
+    prepare_grounded_narrative(projection, request, kind).map(|(plan, _)| plan)
+}
+
+fn prepare_grounded_narrative(
+    projection: &ProjectProjection,
+    request: &DocumentRequest,
+    kind: DocumentKind,
+) -> Result<(NarrativePlan, DocumentBody), DocumentError> {
+    validate_document_input(projection, request)?;
+    let body = build_grounded_body(kind, projection, request)?;
     let protected_candidates = protected_candidates(projection);
     let sections = body
         .sections
@@ -398,14 +358,15 @@ pub fn prepare_narrative_plan(
         })
         .collect::<Vec<_>>();
     let fingerprint = narrative_plan_fingerprint(kind, request, &body, &sections);
-    Ok(NarrativePlan {
+    let plan = NarrativePlan {
         document_kind: kind,
         requested_language: request.requested_language.clone(),
         plan_fingerprint: fingerprint,
-        source_title: body.title,
+        source_title: body.title.clone(),
         sections,
         generator: request.generator.clone(),
-    })
+    };
+    Ok((plan, body))
 }
 
 /// Validates and renders a host-supplied natural-language realization while
@@ -416,7 +377,7 @@ pub fn realize_narrative(
     kind: DocumentKind,
     realization: &NarrativeRealization,
 ) -> Result<GeneratedDocument, DocumentError> {
-    let plan = prepare_narrative_plan(projection, request, kind)?;
+    let (plan, source_body) = prepare_grounded_narrative(projection, request, kind)?;
     if realization.plan_fingerprint != plan.plan_fingerprint {
         return Err(DocumentError::new(
             "narrative realization does not match the current grounded plan",
@@ -455,12 +416,6 @@ pub fn realize_narrative(
         ));
     }
 
-    let source_body = build_body(
-        kind,
-        projection,
-        request.fixed_locale,
-        &request.requested_language,
-    );
     let mut body = DocumentBody {
         title: realization.title.clone(),
         sections: Vec::with_capacity(plan.sections.len()),
@@ -513,7 +468,6 @@ pub fn realize_narrative(
             claims,
         });
     }
-    validate_claim_grounding(projection, &body)?;
     let mut realized_request = request.clone();
     realized_request.generator = realization.generator.clone();
     let mut metadata = build_metadata(kind, projection, &realized_request, &body);
@@ -539,7 +493,15 @@ fn narrative_body_fingerprint(body: &DocumentBody) -> String {
     format!("sha256:{:x}", digest.finalize())
 }
 
-fn validate_request(request: &DocumentRequest) -> Result<(), DocumentError> {
+fn validate_document_input(
+    projection: &ProjectProjection,
+    request: &DocumentRequest,
+) -> Result<(), DocumentError> {
+    if projection.sections.code == crate::ReadSectionState::NotRequested
+        || projection.sections.inspection == crate::ReadSectionState::NotRequested
+    {
+        return Err(DocumentError::new("full document generation requires all projection sections; requested-section input is incomplete"));
+    }
     if request.requested_language.trim().is_empty() {
         return Err(DocumentError::new(
             "requested document language must not be empty",
@@ -578,12 +540,13 @@ fn validate_rendered_size(format: OutputFormat, content: &str) -> Result<(), Doc
     Ok(())
 }
 
-fn build_body(
+fn build_grounded_body(
     kind: DocumentKind,
     projection: &ProjectProjection,
-    locale: FixedLocale,
-    language: &str,
-) -> DocumentBody {
+    request: &DocumentRequest,
+) -> Result<DocumentBody, DocumentError> {
+    let locale = request.fixed_locale;
+    let language = &request.requested_language;
     let mut body = match kind {
         DocumentKind::ProjectArchitectureGuide => architecture_body(projection, locale, language),
         DocumentKind::DecisionReport => decision_body(projection, locale, language),
@@ -591,7 +554,8 @@ fn build_body(
         DocumentKind::HandoffResume => handoff_body(projection, locale, language),
     };
     bound_rendered_body(&mut body, locale);
-    body
+    validate_claim_grounding(projection, &body)?;
+    Ok(body)
 }
 
 fn architecture_body(
@@ -2688,15 +2652,6 @@ const fn output_format_key(format: OutputFormat) -> &'static str {
         OutputFormat::Markdown => "markdown",
         OutputFormat::Html => "html",
     }
-}
-
-fn take_document(
-    values: &mut BTreeMap<DocumentKind, GeneratedDocument>,
-    kind: DocumentKind,
-) -> Result<GeneratedDocument, DocumentError> {
-    values
-        .remove(&kind)
-        .ok_or_else(|| DocumentError::new("required generated document is missing"))
 }
 
 fn join_display<T: fmt::Display>(values: &[T]) -> String {
