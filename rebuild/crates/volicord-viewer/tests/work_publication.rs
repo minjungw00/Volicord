@@ -243,8 +243,8 @@ fn same_work_independent_publications_reach_cli_mcp_http_documents_and_offline(
                         .and_then(|(_, row)| row.split("</a>").next())
                         .ok_or("featured Recent Work row")?;
                     assert!(
-                        !row.contains(text[1]),
-                        "the Recent Work row stays navigable without repeating the featured synopsis"
+                        row.contains(text[1]),
+                        "the Recent Work row retains its synopsis even when a featured card is present"
                     );
                 }
             }

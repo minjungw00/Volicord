@@ -1665,10 +1665,10 @@ caveats kept near claims. Aim for two short card sentences, retaining any
 qualification that changes the result. New and revised Work synopses have a
 320 Unicode character and 520 UTF-8 byte admission bound. Existing publications
 keep their exact content. Keep hashes, check counts and methods in Work detail.
-Overview shows the featured Work synopsis once on its card. Its Recent Work row
-remains navigable and omits the duplicate synopsis. Other rows and the Work
-catalogue show their synopses. Entries without a synopsis preserve the existing
-reading fallback. A measured comparison includes relevant modes and actual
+Overview shows the featured Work synopsis on its card. Every Recent Work row and
+every row in the Work catalogue shows its own synopsis, including the featured
+Work. Entries without a synopsis preserve the existing reading fallback. A
+measured comparison includes relevant modes and actual
 conditions, separating observations from proposed causes. Examples never imply an
 execution; authors distinguish illustrative values from observed output.
 
