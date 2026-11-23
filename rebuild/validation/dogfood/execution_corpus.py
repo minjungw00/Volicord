@@ -99,7 +99,7 @@ def inspect(root, before):
         'evaluator_head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=campaign.ROOT).decode().strip(),
         'evaluator_worktree_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=campaign.ROOT)),
         'evaluator_source_sha256': {name: c.sha256_bytes(Path(__file__).with_name(name).read_bytes())
-            for name in ('campaign.py', 'codex_events.py', 'harness.py', 'explanation_evidence.py',
+            for name in ('campaign.py', 'codex_events.py', 'verification_reconciliation.py', 'harness.py', 'explanation_evidence.py',
                 'review_captures.py', 'interaction_diagnostics.py', 'machine-policy.json')},
         'role': 'read_only_support_not_measured_session_or_publication', 'captures': captures,
         'before_command_count': sum(value['before']['commands'] for value in captures),

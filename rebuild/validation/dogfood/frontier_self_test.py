@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import harness as h
+from verification_reconciliation import scoped_checkpoint_execution
 from codex_events import NativeCommandCompletion, NativeScopedSourceReceipt, ScopedCheckReceipt, canonical_json, sha256_bytes
 
 
@@ -435,7 +436,12 @@ class FrontierTests(unittest.TestCase):
             checkpoint,
             arguments={**checkpoint.arguments, "verification_basis": basis},
         )
-        expected = h.expected_canonical_verification_outcome(checkpoint, 0, claim)
+        expected = (
+            f"{claim['outcome']}\n"
+            "Compatibility surface public_result: The public result is unchanged.; "
+            "inspected paths: src/work.rs; coverage: The focused command exercises the result.; "
+            "preservation basis: The behavior remains unchanged."
+        )
         rows = tuple(
             {**row, "outcome": expected} if row.get("position") == 0 else row
             for row in bundle.rows("checkpoint_verifications")
@@ -587,7 +593,7 @@ class FrontierTests(unittest.TestCase):
                                      ({"program": program, "args": "wrong"}, False),
                                      ({"program": program, "args": args, "extra": True}, False)):
             with self.subTest(specification=specification):
-                match = h.scoped_checkpoint_execution(observed, scoped_bundle, terminal, terminal_id,
+                match = scoped_checkpoint_execution(observed, scoped_bundle, terminal, terminal_id,
                     json.dumps(specification), 0, "exited", label, set())
                 self.assertEqual(match is not None, valid)
 

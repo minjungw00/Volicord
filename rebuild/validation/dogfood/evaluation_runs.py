@@ -18,6 +18,7 @@ def policy_identity():
         "collector_provenance_sha256": harness.sha256(Path(__file__).with_name("collector_provenance.py")),
         "explanation_evidence_sha256": harness.sha256(Path(__file__).with_name("explanation_evidence.py")),
         "codex_events_sha256": harness.sha256(Path(__file__).with_name("codex_events.py")),
+        "verification_reconciliation_sha256": harness.sha256(Path(__file__).with_name("verification_reconciliation.py")),
         "answer_observations_sha256": harness.sha256(Path(__file__).with_name("answer_observations.py")),
         "recorded_action_evidence_sha256": harness.sha256(harness.ROOT / "rebuild/validation/shared/recorded_action_evidence.py"),
         "workload_intents_sha256": harness.sha256(Path(__file__).with_name("workload_intents.py")),

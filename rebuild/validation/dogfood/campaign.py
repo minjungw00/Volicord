@@ -3119,7 +3119,7 @@ def evaluate_campaign(root: Path, output: Path | None = None, previous: Path | N
         "evidence_purpose": manifest["evidence_purpose"],
         "evaluator_revision": harness.git_head(ROOT), "policy_version": machine_findings.POLICY_VERSION,
         "evaluator_files": {name: harness.sha256(Path(__file__).parent / name)
-            for name in ("harness.py", "codex_events.py", "machine_findings.py", "machine-policy.json", "campaign.py",
+            for name in ("harness.py", "codex_events.py", "verification_reconciliation.py", "machine_findings.py", "machine-policy.json", "campaign.py",
                 "authority_obligations.py", "document_realization.py", "identity_provenance.py", "evaluation_runs.py", "answer_observations.py", "explanation_evidence.py", "answer_projection.py", "review_captures.py", "review_explanations.py", "review_operations.py",
                 "../shared/recorded_action_evidence.py", "collector_provenance.py",
                 "evaluation.json", "collection_runs.py", "interaction_diagnostics.py", "workload_intents.py", "support_evidence.py", "evidence_purpose.py")},

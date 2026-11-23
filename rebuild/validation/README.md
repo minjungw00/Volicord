@@ -666,6 +666,13 @@ preserved independently of the process outcome. A conflicting direct execution,
 an ambiguous match, or a report without an observable receipt cannot establish
 the match.
 
+`codex_events.py` normalizes the host observations. `verification_reconciliation.py`
+matches them to the terminal Checkpoint and its canonical Sources. It keeps the
+fingerprint of the original command text separate from the fingerprint of the
+program and arguments sealed in a scoped receipt. The evaluator and collector
+record the reconciliation module in their producer inventories. The frontier
+suite tests both fingerprints, ambiguous receipts and conflicting outcomes.
+
 When a journey's exported bundle includes several Works, an earlier read-only
 Goal continuation is checked against the state at its recorded boundary.
 A later Goal can be excluded only when its creation is witnessed in the same
