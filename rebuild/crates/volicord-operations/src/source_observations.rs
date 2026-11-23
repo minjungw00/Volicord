@@ -547,14 +547,24 @@ impl LocalOperations {
                     (None, volicord_context::CommandTermination::Indeterminate)
                 }
             };
+            let started_at = command_window_start(
+                result.started_at_unix_micros,
+                result.ended_at_unix_micros,
+                result.duration_micros,
+            )?;
             let mut detail = json!({"kind":"command","operation_id":result.operation_id.to_string(),
-                "started_at_unix_micros":result.started_at_unix_micros,"ended_at_unix_micros":result.ended_at_unix_micros,
+                "started_at_unix_micros":started_at,"ended_at_unix_micros":result.ended_at_unix_micros,
                 "exit_code":exit_code,"termination":format!("{:?}",termination).to_lowercase(),
                 "operation_state":format!("{:?}",result.state).to_lowercase(),
                 "invocation_representation":"json_program_and_argv","signal_number":match outcome.termination {ProcessTermination::Signal(number)=>Some(number),_=>None},
                 "timeout_detected":outcome.timeout_detected,"cancellation_requested":outcome.cancellation_requested,
                 "process_tree_cleanup":format!("{:?}",outcome.cleanup),"stdout":stream(&outcome.stdout)?,"stderr":stream(&outcome.stderr)?,
                 "repository_state":"selected_analysis_only_not_rechecked","comparison":"not_applicable"});
+            if started_at != result.started_at_unix_micros {
+                detail["clock_basis"] = json!({"kind":"completion_anchored_monotonic_duration",
+                    "sampled_start_at_unix_micros":result.started_at_unix_micros,
+                    "process_duration_micros":result.duration_micros});
+            }
             if let Some(declaration) = &declaration {
                 let after = self.check_artifacts(&basis, &analysis, declaration);
                 detail["check_capture"] = json!({"declaration":declaration,"artifacts":artifacts,
@@ -796,6 +806,19 @@ impl LocalOperations {
             .transpose()
             .map(Option::flatten)
     }
+}
+
+fn command_window_start(start: i64, end: i64, duration: u64) -> Result<i64, Error> {
+    if start <= end {
+        return Ok(start);
+    }
+    // A wall-clock step does not reverse execution. Anchor the measured
+    // process interval at the sampled completion; retain the raw start too.
+    i64::try_from(duration)
+        .ok()
+        .and_then(|duration| end.checked_sub(duration))
+        .filter(|start| *start > 0)
+        .ok_or_else(|| Error::new("clock moved backwards; command interval cannot be represented"))
 }
 
 pub(crate) fn retention_until(
@@ -1051,4 +1074,24 @@ pub(crate) fn compatible_file_regions(before: &Value, after: &Value) -> bool {
     before["representation"] == after["representation"]
         && before["region"]["start_byte"] == after["region"]["start_byte"]
         && before["region"]["end_byte"] == after["region"]["end_byte"]
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn a_backward_utc_step_uses_the_measured_process_interval() -> Result<(), Error> {
+        assert_eq!(
+            command_window_start(2_000_000, 2_200_000, 50_000)?,
+            2_000_000
+        );
+        assert_eq!(
+            command_window_start(2_000_000, 1_800_000, 50_000)?,
+            1_750_000
+        );
+        assert!(command_window_start(2_000_000, 30_000, 50_000).is_err());
+        assert!(command_window_start(2_000_000, 1_800_000, u64::MAX).is_err());
+        Ok(())
+    }
 }

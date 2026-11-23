@@ -471,6 +471,9 @@ Local Work command는 호출자가 지정한 양수의 유한 monotonic deadline
 실제 종료와 cleanup 결과는 계속 독립적으로 보존한다. 저장소·이력 증가에 따른 비용은
 규모와 실행 환경을 기록해 별도로 평가하며, 실패 결과를 지우거나 작업 범위를 줄여
 기존 성능 검사를 통과시키지 않는다.
+Local command Source에서 UTC 종료 샘플이 시작 샘플보다 앞서면, 관측한 종료
+시각과 단조 시계로 잰 실행 시간으로 구간을 계산한다. 원래 UTC 시작 샘플과 계산
+근거를 같은 관측에 보존한다. 종료 상태와 실행 제한, 보존 기한은 별도로 유지한다.
 
 - Cancellation intent와 process termination 완료는 별도 사실이다.
 - Timeout은 종료 요청의 원인이며 actual exit/termination/child cleanup을 대신하지
