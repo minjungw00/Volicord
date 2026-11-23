@@ -9,7 +9,7 @@ from dataclasses import replace
 from codex_events import (
     EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS, load_codex_capture,
     normalize_current_mcp_completion, normalize_mcp_completion,
-    parse_custom_call,
+    parse_custom_call, scoped_check_receipts, TurnLifecycle, WorkTurn,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -64,6 +64,40 @@ class CaptureProvenanceTests(unittest.TestCase):
                 path.write_bytes(raw)
                 with self.assertRaises(EvidenceError):
                     load_codex_capture(path)
+
+    def test_scoped_check_observation_requires_native_receipt_and_same_work(self):
+        project, work, source, checkpoint = (value * 32 for value in ("1", "2", "3", "4"))
+        events = [
+            {"type": "event_msg", "timestamp": f"2026-01-01T00:00:0{i}Z", "payload": {}}
+            for i in range(3)
+        ]
+        item = {
+            "type": "McpToolCall", "server": "volicord", "tool": "work_source",
+            "id": "scoped-check", "status": "completed",
+            "arguments": {"action": "record_check", "project_id": project, "work_item_id": work,
+                "recording": {"work_item_id": work, "source_id": source}},
+            "result": {"isError": False, "content": [], "structuredContent": {"receipt": {
+                "checkpoint_id": checkpoint, "checkpoint_revision": 1,
+                "source_id": source, "work_item_id": work,
+            }}},
+        }
+        events[1]["payload"] = {
+            "type": "item_completed", "thread_id": "thread", "turn_id": "turn", "item": item,
+        }
+        lifecycle = TurnLifecycle("completed", (WorkTurn("turn", 0, 2, "completed"),), ())
+        observed = scoped_check_receipts(events, "thread", lifecycle)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].source_id, source)
+        self.assertEqual(observed[0].capture_window_micros[1] - observed[0].capture_window_micros[0], 1_000_000)
+        for key, value in (("status", "failed"), ("server", "untrusted"), ("tool", "other")):
+            with self.subTest(key=key):
+                modified = deepcopy(events)
+                modified[1]["payload"]["item"][key] = value
+                self.assertEqual(scoped_check_receipts(modified, "thread", lifecycle), ())
+        modified = deepcopy(events)
+        modified[1]["payload"]["item"]["arguments"]["recording"]["work_item_id"] = project
+        self.assertEqual(scoped_check_receipts(modified, "thread", lifecycle), ())
+        self.assertEqual(scoped_check_receipts(events, "other", lifecycle), ())
 
 
 class FailedTurnCompletionTests(unittest.TestCase):

@@ -39,6 +39,7 @@ from codex_events import (
     EvidenceError,
     EvidenceTransportIssue,
     ToolCall,
+    canonical_json,
     command_argvs,
     command_role,
     bounded_repository_observation,
@@ -56,6 +57,7 @@ from codex_events import (
     recalled_decision_ids,
     relevant_context_ids,
     repository_operation_is_inspection,
+    strict_json,
 )
 
 
@@ -8281,6 +8283,115 @@ def expected_canonical_verification_outcome(
     return outcome if not notes else f"{outcome}\n" + "\n".join(notes)
 
 
+def scoped_checkpoint_execution(
+    work: CodexCapture,
+    bundle: CanonicalBundle,
+    call: ToolCall,
+    checkpoint_id: str,
+    invocation: str,
+    exit_code: int | None,
+    termination: str,
+    used_source_ids: set[str],
+) -> dict[str, Any] | None:
+    """Connect a durable scoped execution to a terminal command with static argv."""
+    if invocation.lstrip().startswith("["):
+        try:
+            argv = strict_json(invocation)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(argv, list) or not 1 <= len(argv) <= 129 or not all(
+            isinstance(argument, str) and "\0" not in argument for argument in argv
+        ):
+            return None
+        program, *arguments = argv
+    else:
+        if re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation):
+            return None
+        commands = command_argvs(invocation)
+        if len(commands) != 1 or not commands[0]:
+            return None
+        program, *arguments = commands[0]
+    if not program:
+        return None
+    fingerprint = "sha256:" + hashlib.sha256(canonical_json([program, arguments])).hexdigest()
+    terminal = bundle.one("checkpoints", id=checkpoint_id, project_id=bundle.project_id)
+    work_id = terminal.get("work_item_id") if terminal else None
+    if not nonempty_string(work_id):
+        return None
+
+    matches: dict[str, dict[str, Any]] = {}
+    for receipt in work.scoped_check_receipts:
+        if (
+            receipt.sequence >= call.sequence
+            or receipt.project_id != bundle.project_id
+            or receipt.work_item_id != work_id
+            or receipt.checkpoint_id == checkpoint_id
+            or receipt.source_id in used_source_ids
+        ):
+            continue
+        checkpoint = bundle.one(
+            "checkpoints", project_id=bundle.project_id, id=receipt.checkpoint_id,
+            work_item_id=work_id, revision=receipt.checkpoint_revision, checkpoint_kind="pause",
+        )
+        fact = bundle.one(
+            "checkpoint_verifications", project_id=bundle.project_id,
+            checkpoint_id=receipt.checkpoint_id, source_id=receipt.source_id, position=0,
+        )
+        source = bundle.one(
+            "sources", project_id=bundle.project_id, id=receipt.source_id,
+            source_kind="command_execution", detail_one=fingerprint,
+            exit_code=exit_code, termination=termination, actor_kind="command", observer_kind="agent",
+        )
+        if checkpoint is None or source is None or fact is None:
+            continue
+        encoded_run = fact.get("scoped_run")
+        if not isinstance(encoded_run, str) or len(encoded_run) > 65_536:
+            continue
+        try:
+            run = strict_json(encoded_run)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            not isinstance(run, dict)
+            or run.get("work_item_id") != work_id
+            or run.get("invocation_fingerprint") != fingerprint
+        ):
+            continue
+        started, ended = run.get("started_at_unix_micros"), run.get("ended_at_unix_micros")
+        recorded = source.get("recorded_at")
+        earliest, latest = receipt.capture_window_micros
+        if (
+            not all(type(value) is int for value in (started, ended, recorded))
+            or not earliest <= started <= ended <= recorded <= latest
+        ):
+            continue
+        # The Product seals the execution before attaching operator assertions.
+        # Preserve the portable writer's field order when recomputing that seal.
+        assertion = run.get("assertion_state")
+        if not isinstance(assertion, str) or fact.get("verification_state") != {
+            "passed": "passed", "failed": "failed", "not_observed": "partial",
+        }.get(assertion, "unrecognized"):
+            continue
+        sealed_run = {**run, "assertion_state": "not_observed",
+            "assertion_evidence": None, "retest": None}
+        seal = "sha256:" + hashlib.sha256(
+            canonical_json(["volicord-scoped-command-capture", sealed_run])
+        ).hexdigest()
+        if source.get("detail_two") != seal:
+            continue
+        matches.setdefault(receipt.source_id, {
+            "sequence": receipt.sequence,
+            "receipt_call_id": receipt.call_id,
+            "checkpoint_id": receipt.checkpoint_id,
+            "checkpoint_revision": receipt.checkpoint_revision,
+            "source_id": receipt.source_id,
+            "invocation_fingerprint": fingerprint,
+            "capture_fingerprint": seal,
+            "assertion_state": assertion,
+        })
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def checkpoint_verification_evidence(
     work: CodexCapture,
     bundle: CanonicalBundle,
@@ -8310,6 +8421,7 @@ def checkpoint_verification_evidence(
             "declared_count": len(declared), "canonical_count": len(rows)})
     executed_ids: list[str] = []
     used_command_occurrences: set[tuple[int, int]] = set()
+    used_scoped_source_ids: set[str] = set()
     for position, claim in enumerate(declared):
         row = rows[position] if position < len(rows) else {}
         if not isinstance(claim, dict) or row.get("position") != position:
@@ -8402,7 +8514,14 @@ def checkpoint_verification_evidence(
             if command.exit_code == exit_code
             and command.termination == termination
         ]
-        if not commands:
+        scoped = (
+            scoped_checkpoint_execution(
+                work, bundle, call, checkpoint_id, invocation, exit_code,
+                termination, used_scoped_source_ids,
+            )
+            if not raw_commands else None
+        )
+        if not commands and scoped is None:
             coverage_limits = [dict(vars(item), raw_capture_sha256=work.source_sha256)
                 for item in work.execution_wrappers if item.sequence < call.sequence and item.state != 'normalized']
             conflicts.append({
@@ -8416,8 +8535,6 @@ def checkpoint_verification_evidence(
                     for command in raw_commands],
             })
             continue
-        command = min(commands, key=lambda value: (value.sequence, value.group_index))
-        used_command_occurrences.add((command.sequence, command.group_index))
         if state == "passed" and not (termination == "exited" and exit_code == 0):
             conflicts.append({"kind": "passed_state_outcome_conflict", "position": position})
             continue
@@ -8441,16 +8558,25 @@ def checkpoint_verification_evidence(
             conflicts.append({"kind": "canonical_source_identity_conflict", "position": position,
                 "source_id": source_id, "invocation_fingerprint": invocation_fingerprint})
             continue
+        if scoped is None:
+            command = min(commands, key=lambda value: (value.sequence, value.group_index))
+            used_command_occurrences.add((command.sequence, command.group_index))
+            execution = {"sequence": command.sequence, "group_index": command.group_index,
+                "execution_identity": command.execution_identity}
+            reconciliation = "exact_fingerprint_and_numeric_outcome"
+        else:
+            used_scoped_source_ids.add(scoped["source_id"])
+            execution = scoped
+            reconciliation = "exact_scoped_receipt_and_numeric_outcome"
         executed_ids.append(str(source_id))
         facts.append({
             "position": position,
             "state": state,
             "source_id": str(source_id),
             "invocation_fingerprint": invocation_fingerprint,
-            "raw_execution": {"sequence": command.sequence, "group_index": command.group_index,
-                "execution_identity": command.execution_identity},
+            "raw_execution": execution,
             "outcome": {"exit_code": exit_code, "termination": termination},
-            "reconciliation": "exact_fingerprint_and_numeric_outcome",
+            "reconciliation": reconciliation,
         })
     if returned_ids != executed_ids:
         conflicts.append({"kind": "returned_source_identity_conflict",

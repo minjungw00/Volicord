@@ -1791,6 +1791,107 @@ def capture_bounds(events):
 
 
 @dataclass(frozen=True)
+class ScopedCheckReceipt:
+    sequence: int
+    call_id: str
+    project_id: str
+    work_item_id: str
+    checkpoint_id: str
+    checkpoint_revision: int
+    source_id: str
+    capture_window_micros: tuple[int, int]
+
+
+def scoped_check_receipts(
+    events: list[dict[str, Any]], session_id: str, lifecycle: TurnLifecycle
+) -> tuple[ScopedCheckReceipt, ...]:
+    """Observe native check receipts without including command or Source bodies."""
+    def timestamp_micros(sequence: int) -> int | None:
+        timestamp = events[sequence].get("timestamp")
+        if not isinstance(timestamp, str):
+            return None
+        try:
+            value = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if value.tzinfo is not None:
+                elapsed = value - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+                return elapsed // dt.timedelta(microseconds=1)
+        except (ValueError, OverflowError):
+            pass
+        return None
+
+    def identity(value: Any) -> bool:
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+    turns = {turn.turn_id: turn for turn in lifecycle.turns}
+    receipts = []
+    seen_ids = set()
+    for sequence, event in enumerate(events):
+        payload = event["payload"]
+        item = payload.get("item")
+        if (
+            event["type"] != "event_msg"
+            or payload.get("type") != "item_completed"
+            or payload.get("thread_id") != session_id
+            or not isinstance(item, dict)
+            or item.get("type") != "McpToolCall"
+            or item.get("server") != "volicord"
+            or item.get("tool") != "work_source"
+            or not safe_execution_id(item.get("id"))
+        ):
+            continue
+        arguments = item.get("arguments")
+        if not isinstance(arguments, dict) or arguments.get("action") != "record_check":
+            continue
+        call_id = item["id"]
+        if call_id in seen_ids:
+            raise EvidenceError("Codex capture reuses a scoped check receipt item identity")
+        seen_ids.add(call_id)
+        turn_id = payload.get("turn_id")
+        turn = turns.get(turn_id) if isinstance(turn_id, str) else None
+        if (
+            turn is None
+            or turn.state != "completed"
+            or not turn.start_sequence < sequence < turn.end_sequence
+            or sequence <= lifecycle.last_interruption
+            or item.get("status") != "completed"
+        ):
+            continue
+        result = item.get("result")
+        recording = arguments.get("recording")
+        if (
+            not isinstance(result, dict)
+            or result.get("isError") is not False
+            or not isinstance(result.get("content"), list)
+            or not isinstance(recording, dict)
+        ):
+            continue
+        failed, structured = mcp_result_semantics(result)
+        receipt = structured.get("receipt") if isinstance(structured, dict) else None
+        if failed is not False or not isinstance(receipt, dict):
+            continue
+        project_id, work_id = arguments.get("project_id"), arguments.get("work_item_id")
+        checkpoint_id = receipt.get("checkpoint_id")
+        revision, source_id = receipt.get("checkpoint_revision"), receipt.get("source_id")
+        if (
+            not all(identity(value) for value in (project_id, work_id, checkpoint_id, source_id))
+            or type(revision) is not int
+            or revision <= 0
+            or receipt.get("work_item_id") != work_id
+            or recording.get("work_item_id") != work_id
+            or recording.get("source_id") != source_id
+        ):
+            continue
+        start = timestamp_micros(turn.start_sequence)
+        finish = timestamp_micros(sequence)
+        if start is not None and finish is not None and start <= finish:
+            receipts.append(ScopedCheckReceipt(
+                sequence, call_id, project_id, work_id, checkpoint_id,
+                revision, source_id, (start, finish),
+            ))
+    return tuple(receipts)
+
+
+@dataclass(frozen=True)
 class CodexCapture:
     source_sha256: str
     session_id: str
@@ -1817,6 +1918,7 @@ class CodexCapture:
     commands: tuple[CommandObservation, ...]
     async_question_requests: tuple[AsyncQuestionRequest, ...] = ()
     execution_wrappers: tuple[ExecutionWrapperObservation, ...] = ()
+    scoped_check_receipts: tuple[ScopedCheckReceipt, ...] = ()
 
     def execution_evidence(self) -> dict[str, Any]:
         observations = [dict(vars(item), raw_capture_sha256=self.source_sha256,
@@ -3278,6 +3380,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         commands=tuple(commands),
         async_question_requests=tuple(async_question_requests),
         execution_wrappers=tuple(execution_wrappers),
+        scoped_check_receipts=scoped_check_receipts(events, str(session_id), turn_lifecycle),
     )
 
 

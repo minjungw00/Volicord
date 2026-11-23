@@ -656,6 +656,15 @@ failed turn. `capture_self_test.py` challenges both event names, false-like erro
 values, earlier successful commands, and a later read-only completion; the full
 Dogfood self-test also accepts genuine recovered terminal work after such errors.
 
+A terminal Checkpoint can reconcile a command outcome through a native
+`work_source.record_check` completion. The evaluator checks the Project, Work,
+Checkpoint revision, sealed command Source, exact program and arguments, and
+numeric exit and termination. The source execution and receipt must be within
+the same completed turn after the last interruption. The assertion state is
+preserved independently of the process outcome. A conflicting direct execution,
+an ambiguous match, or a report without an observable receipt cannot establish
+the match.
+
 The shared recorded-action evidence inspector returns contradictions and scoped
 transport gaps separately. Naturalistic reads retain genuine facts-suffix and
 whole facts/basis omissions as indeterminate; a missing recorded action is never

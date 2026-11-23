@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import harness as h
+from codex_events import ScopedCheckReceipt, canonical_json, sha256_bytes
 
 
 class FrontierTests(unittest.TestCase):
@@ -419,6 +420,69 @@ class FrontierTests(unittest.TestCase):
             "canonical_verification_value_conflict",
             {conflict["kind"] for conflict in mismatch["conflicts"]},
         )
+
+    def test_scoped_execution_requires_the_exact_earlier_sealed_source(self):
+        _descriptor, capture, bundle = self.fixture()
+        terminal = h.terminal_checkpoint_call(capture)
+        terminal_id = terminal.result["checkpoint_id"]
+        work_id = bundle.one("checkpoints", id=terminal_id)["work_item_id"]
+        scoped_id, source_id = "a1" * 16, "b2" * 16
+        receipt = ScopedCheckReceipt(
+            terminal.sequence - 1, "scoped-check", bundle.project_id,
+            work_id, scoped_id, 1, source_id, (10, 40),
+        )
+        invocation = terminal.arguments["verification"][0]["command_invocation"]
+        program, *args = h.command_argvs(invocation)[0]
+        fingerprint = "sha256:" + sha256_bytes(canonical_json([program, args]))
+        run = {
+            "work_item_id": work_id, "invocation_fingerprint": fingerprint,
+            "started_at_unix_micros": 20, "ended_at_unix_micros": 30,
+            "assertion_state": "not_observed", "assertion_evidence": None, "retest": None,
+        }
+        seal = "sha256:" + sha256_bytes(
+            canonical_json(["volicord-scoped-command-capture", run])
+        )
+        scoped = {"project_id": bundle.project_id, "id": scoped_id,
+            "work_item_id": work_id, "revision": 1, "checkpoint_kind": "pause"}
+        fact = {"project_id": bundle.project_id, "checkpoint_id": scoped_id,
+            "source_id": source_id, "position": 0, "verification_state": "partial",
+            "scoped_run": canonical_json(run).decode()}
+        source = {"project_id": bundle.project_id, "id": source_id,
+            "source_kind": "command_execution", "detail_one": fingerprint,
+            "detail_two": seal, "exit_code": 0, "termination": "exited",
+            "actor_kind": "command", "observer_kind": "agent", "recorded_at": 31}
+
+        def evaluate(observed=receipt, canonical_source=source, *, capture_commands=()):
+            canonical = replace(bundle, tables={**bundle.tables,
+                "checkpoints": (*bundle.rows("checkpoints"), scoped),
+                "checkpoint_verifications": (*bundle.rows("checkpoint_verifications"), fact),
+                "sources": (*bundle.rows("sources"), canonical_source),
+            })
+            modified = replace(capture, commands=capture_commands, scoped_check_receipts=(observed,))
+            return h.checkpoint_verification_evidence(modified, canonical, terminal, terminal_id)
+
+        result = evaluate()
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["facts"][0]["reconciliation"], "exact_scoped_receipt_and_numeric_outcome")
+        self.assertEqual(result["facts"][0]["raw_execution"]["assertion_state"], "not_observed")
+        for changes in (
+            {"project_id": "c3" * 16}, {"work_item_id": "c3" * 16},
+            {"source_id": "c3" * 16}, {"checkpoint_revision": 2},
+            {"sequence": terminal.sequence}, {"capture_window_micros": (25, 40)},
+        ):
+            with self.subTest(changes=changes):
+                self.assertFalse(evaluate(replace(receipt, **changes))["valid"])
+        for changes in ({"exit_code": 1}, {"termination": "signaled"},
+                        {"detail_one": "wrong argv"}, {"detail_two": "wrong seal"}):
+            with self.subTest(changes=changes):
+                self.assertFalse(evaluate(canonical_source={**source, **changes})["valid"])
+
+        digest = "sha256:" + sha256_bytes(invocation.encode())
+        direct = next(item for item in capture.commands
+                      if h.command_invocation_fingerprint(item) == digest)
+        conflict = evaluate(capture_commands=(replace(direct, exit_code=1),))
+        self.assertFalse(conflict["valid"])
+        self.assertIn("raw_canonical_outcome_conflict", {item["kind"] for item in conflict["conflicts"]})
 
     def facts(self, descriptor, capture, bundle, baseline=None):
         baseline = baseline or capture.successful_calls("repository_analyze")[0]
