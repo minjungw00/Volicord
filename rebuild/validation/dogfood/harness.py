@@ -8354,6 +8354,7 @@ def scoped_checkpoint_execution(
     invocation: str,
     exit_code: int | None,
     termination: str,
+    command_label: str,
     used_source_ids: set[str],
     *,
     native_after: int | None = None,
@@ -8387,6 +8388,7 @@ def scoped_checkpoint_execution(
         return None
 
     matches: dict[str, dict[str, Any]] = {}
+    matching_labels: set[str] = set()
     assertion_states = {"passed": "passed", "failed": "failed", "not_observed": "partial"}
     receipts = []
     if native_after is None:
@@ -8430,6 +8432,8 @@ def scoped_checkpoint_execution(
             exit_code=exit_code, termination=termination, actor_kind="command", observer_kind="agent",
         )
         if checkpoint is None or source is None or fact is None:
+            continue
+        if observed_at is not None and source.get("locator") != receipt.command_label:
             continue
         encoded_run = fact.get("scoped_run")
         if not isinstance(encoded_run, str) or len(encoded_run) > 65_536:
@@ -8482,7 +8486,13 @@ def scoped_checkpoint_execution(
         if observed_at is not None:
             evidence["native_observed_at_unix_micros"] = observed_at
         matches.setdefault(receipt.source_id, evidence)
-    return next(iter(matches.values())) if len(matches) == 1 else None
+        if source.get("locator") == command_label:
+            matching_labels.add(receipt.source_id)
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    if len(matching_labels) == 1:
+        return matches[next(iter(matching_labels))]
+    return None
 
 
 def checkpoint_verification_evidence(
@@ -8618,7 +8628,7 @@ def checkpoint_verification_evidence(
         scoped = (
             scoped_checkpoint_execution(
                 work, bundle, call, checkpoint_id, invocation, exit_code,
-                termination, used_scoped_source_ids,
+                termination, label, used_scoped_source_ids,
                 native_after=raw_conflict if raw_commands else None,
             )
             if not commands and not native else None

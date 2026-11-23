@@ -71,7 +71,7 @@ class CaptureProvenanceTests(unittest.TestCase):
 
         route = ("/installed/volicord", "--runtime", "/runtime", "--repository", "/repo")
         project, work, source = (value * 32 for value in ("1", "2", "3"))
-        scoped = " ".join(route) + f" work source run --work {work} --check-input /tmp/check.json --json -- cargo test"
+        scoped = " ".join(route) + f" work source run --work {work} --label 'focused test' --check-input /tmp/check.json --json -- cargo test"
         minute = 1767225600000000
         body = {"operation": "work_source_capture", "source_id": source, "read_command": "read",
                 "observation": {"project_id": list(bytes.fromhex(project)), "work_item_id": list(bytes.fromhex(work)),
@@ -91,6 +91,7 @@ class CaptureProvenanceTests(unittest.TestCase):
         commands, sources = inspect()
         self.assertEqual(commands[0].invocation_fingerprint, "sha256:" + hashlib.sha256(scoped.encode()).hexdigest())
         self.assertEqual((sources[0].project_id, sources[0].source_id), (project, source))
+        self.assertEqual(sources[0].command_label, "focused test")
         self.assertEqual(sources[0].invocation_fingerprint, "sha256:" + hashlib.sha256(b'["cargo",["test"]]').hexdigest())
         self.assertEqual(inspect(authority=None), (commands, ()))
         for key, value in (("cwd", "file:///repo/%2E%2E/other"), ("cwd", "https://repo"),

@@ -1841,6 +1841,7 @@ class NativeScopedSourceReceipt:
     work_item_id: str
     source_id: str
     invocation_fingerprint: str
+    command_label: str
     observed_at_micros: int
     capture_window_micros: tuple[int, int]
 
@@ -1876,6 +1877,7 @@ def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, wind
             return None
         option = flags.index("--work")
         work = flags[option + 1]
+        label = flags[flags.index("--label") + 1]
         if "--check-input" not in flags or "--json" not in flags:
             return None
         body = strict_json(output)
@@ -1901,7 +1903,7 @@ def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, wind
         return None
     descriptor = json.dumps([program[0], list(program[1:])], separators=(",", ":"), ensure_ascii=False)
     fingerprint = "sha256:" + hashlib.sha256(descriptor.encode("utf-8")).hexdigest()
-    return NativeScopedSourceReceipt(sequence, call_id, project, work, source, fingerprint, observed, window)
+    return NativeScopedSourceReceipt(sequence, call_id, project, work, source, fingerprint, label, observed, window)
 
 
 def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):

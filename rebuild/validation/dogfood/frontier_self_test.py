@@ -505,11 +505,12 @@ class FrontierTests(unittest.TestCase):
             "actor_kind": "command", "observer_kind": "agent", "recorded_at": 31}
 
         def evaluate(observed=receipt, canonical_source=source, *, capture_commands=(),
-                     canonical_fact=fact, native_checks=(), native_commands=()):
+                     canonical_fact=fact, native_checks=(), native_commands=(), extra_scope=None):
+            other_checkpoint, other_fact, other_source = ((entry,) for entry in extra_scope) if extra_scope else ((), (), ())
             canonical = replace(bundle, tables={**bundle.tables,
-                "checkpoints": (*bundle.rows("checkpoints"), scoped),
-                "checkpoint_verifications": (*bundle.rows("checkpoint_verifications"), canonical_fact),
-                "sources": (*bundle.rows("sources"), canonical_source),
+                "checkpoints": (*bundle.rows("checkpoints"), scoped, *other_checkpoint),
+                "checkpoint_verifications": (*bundle.rows("checkpoint_verifications"), canonical_fact, *other_fact),
+                "sources": (*bundle.rows("sources"), canonical_source, *other_source),
             })
             modified = replace(capture, commands=capture_commands,
                 scoped_check_receipts=(observed,) if observed is not None else (),
@@ -548,8 +549,10 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(exact["facts"][0]["reconciliation"], "exact_native_command_and_numeric_outcome")
         self.assertFalse(evaluate(None, native_commands=(replace(completion, exit_code=1),))["valid"])
 
+        label = terminal.arguments["verification"][0]["command_label"]
+        source["locator"] = label
         native = NativeScopedSourceReceipt(terminal.sequence - 1, "native-scope", bundle.project_id,
-            work_id, source_id, fingerprint, 30, (10, 40))
+            work_id, source_id, fingerprint, label, 30, (10, 40))
         # A confirmed later scoped retest proves its own result after an earlier direct failure.
         earlier = replace(direct, exit_code=1, completion_sequence=terminal.sequence - 2)
         exact = evaluate(None, capture_commands=(earlier,), native_checks=(native,))
@@ -562,6 +565,17 @@ class FrontierTests(unittest.TestCase):
                 self.assertFalse(result["valid"])
         self.assertFalse(evaluate(None, canonical_source={**source, "detail_two": "incorrect seal"},
                                   native_checks=(native,))["valid"])
+
+        other_source_id, other_checkpoint_id = "d4" * 16, "e5" * 16
+        prior = replace(native, call_id="another-scope", source_id=other_source_id, command_label="Earlier run")
+        earlier_scope = ({**scoped, "id": other_checkpoint_id},
+                         {**fact, "checkpoint_id": other_checkpoint_id, "source_id": other_source_id},
+                         {**source, "id": other_source_id, "locator": prior.command_label})
+        exact = evaluate(None, native_checks=(native, prior), extra_scope=earlier_scope)
+        self.assertEqual(exact["facts"][0]["raw_execution"]["source_id"], source_id)
+        ambiguous = evaluate(None, native_checks=(replace(native, command_label="Later run"), prior),
+                             canonical_source={**source, "locator": "Later run"}, extra_scope=earlier_scope)
+        self.assertFalse(ambiguous["valid"])
 
     def facts(self, descriptor, capture, bundle, baseline=None):
         baseline = baseline or capture.successful_calls("repository_analyze")[0]
