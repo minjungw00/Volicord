@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shlex
 from typing import Any, Callable
+from urllib.parse import unquote, urlsplit
 
 
 MAX_CAPTURE_BYTES = 64 * 1024 * 1024
@@ -1824,24 +1825,142 @@ class ScopedCheckReceipt:
     capture_window_micros: tuple[int, int]
 
 
+@dataclass(frozen=True)
+class NativeCommandCompletion:
+    sequence: int
+    call_id: str
+    invocation_fingerprint: str
+    exit_code: int
+
+
+@dataclass(frozen=True)
+class NativeScopedSourceReceipt:
+    sequence: int
+    call_id: str
+    project_id: str
+    work_item_id: str
+    source_id: str
+    invocation_fingerprint: str
+    observed_at_micros: int
+    capture_window_micros: tuple[int, int]
+
+
+def event_timestamp_micros(event: dict[str, Any]) -> int | None:
+    timestamp = event.get("timestamp")
+    if not isinstance(timestamp, str):
+        return None
+    try:
+        value = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if value.tzinfo is not None:
+            elapsed = value - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+            return elapsed // dt.timedelta(microseconds=1)
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
+def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, window):
+    """Bind only a direct installed Product capture and its exact returned identity."""
+    if not isinstance(output, str) or len(output) > 4096 or cli_route is None:
+        return None
+    if re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation):
+        return None
+    try:
+        arguments = tuple(shlex.split(invocation))
+        if arguments[:len(cli_route)] != cli_route:
+            return None
+        suffix = arguments[len(cli_route):]
+        separator = suffix.index("--")
+        flags, program = suffix[:separator], suffix[separator + 1:]
+        if flags[:3] != ("work", "source", "run") or not program:
+            return None
+        option = flags.index("--work")
+        work = flags[option + 1]
+        if "--check-input" not in flags or "--json" not in flags:
+            return None
+        body = strict_json(output)
+    except (ValueError, IndexError, RecursionError):
+        return None
+    if (not isinstance(body, dict) or set(body) != {"operation", "source_id", "observation", "read_command"}
+            or body["operation"] != "work_source_capture" or not isinstance(body["observation"], dict)):
+        return None
+    observation = body["observation"]
+
+    def observation_id(name):
+        values = observation.get(name)
+        if isinstance(values, list) and len(values) == 16 and all(type(i) is int and 0 <= i <= 255 for i in values):
+            return bytes(values).hex()
+        return None
+
+    source = observation_id("source_id")
+    project = observation_id("project_id")
+    observed = observation.get("observed_at_unix_micros")
+    if (source is None or source != body["source_id"] or project is None or observation_id("work_item_id") != work
+            or type(observation.get("source_revision")) is not int or observation["source_revision"] != 1
+            or type(observed) is not int or not window[0] <= observed <= window[1]):
+        return None
+    descriptor = json.dumps([program[0], list(program[1:])], separators=(",", ":"), ensure_ascii=False)
+    fingerprint = "sha256:" + hashlib.sha256(descriptor.encode("utf-8")).hexdigest()
+    return NativeScopedSourceReceipt(sequence, call_id, project, work, source, fingerprint, observed, window)
+
+
+def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):
+    """Read host completions independently of the model-facing script result."""
+    turns = {turn.turn_id: turn for turn in lifecycle.turns if turn.state == "completed"}
+    commands, sources, seen = [], [], set()
+    for sequence, event in enumerate(events):
+        payload = event["payload"]
+        item = payload.get("item")
+        if (event["type"] != "event_msg" or payload.get("type") != "item_completed"
+                or payload.get("thread_id") != session_id or not isinstance(item, dict)
+                or item.get("type") != "CommandExecution" or item.get("source") != "unified_exec_startup"
+                or not safe_execution_id(item.get("id"))):
+            continue
+        call_id = item["id"]
+        if call_id in seen:
+            raise EvidenceError("Codex capture reuses a native command completion identity")
+        seen.add(call_id)
+        turn_id = payload.get("turn_id")
+        turn = turns.get(turn_id) if isinstance(turn_id, str) else None
+        if (turn is None or not turn.start_sequence < sequence < turn.end_sequence
+                or sequence <= lifecycle.last_interruption):
+            continue
+        command = item.get("command")
+        exit_code = item.get("exit_code")
+        directory = item.get("cwd")
+        if (not isinstance(command, list) or len(command) != 3 or not all(isinstance(x, str) for x in command)
+                or not Path(command[0]).is_absolute() or Path(command[0]).name not in {"bash", "sh", "zsh"}
+                or command[1] not in {"-c", "-lc"} or not 0 < len(command[2]) <= 64 * 1024
+                or type(exit_code) is not int or not 0 <= exit_code <= 2_147_483_647
+                or item.get("status") != ("completed" if exit_code == 0 else "failed")
+                or not isinstance(directory, str)):
+            continue
+        try:
+            uri = urlsplit(directory)
+            local_path = Path(unquote(uri.path))
+            if (uri.scheme != "file" or uri.netloc or uri.query or uri.fragment or not local_path.is_absolute()
+                    or ".." in local_path.parts or not local_path.is_relative_to(cwd)):
+                continue
+        except ValueError:
+            continue
+        invocation = command[2]
+        fingerprint = "sha256:" + hashlib.sha256(invocation.encode("utf-8")).hexdigest()
+        commands.append(NativeCommandCompletion(sequence, call_id, fingerprint, exit_code))
+        start, end = event_timestamp_micros(events[turn.start_sequence]), event_timestamp_micros(event)
+        if exit_code == 0 and start is not None and end is not None and start <= end:
+            # The public host timestamp has millisecond precision.
+            receipt = scoped_source_receipt(invocation, item.get("aggregated_output"), cli_route,
+                                            sequence, call_id, (start, end + 999))
+            if receipt is not None:
+                sources.append(receipt)
+    return tuple(commands), tuple(sources)
+
+
 def scoped_check_receipts(
     events: list[dict[str, Any]], session_id: str, lifecycle: TurnLifecycle,
     *, commands: tuple[CommandObservation, ...] = (), cli_route: tuple[str, ...] | None = None,
 ) -> tuple[ScopedCheckReceipt, ...]:
     """Observe native or directly forwarded CLI receipts without retaining bodies."""
-    def timestamp_micros(sequence: int) -> int | None:
-        timestamp = events[sequence].get("timestamp")
-        if not isinstance(timestamp, str):
-            return None
-        try:
-            value = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            if value.tzinfo is not None:
-                elapsed = value - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
-                return elapsed // dt.timedelta(microseconds=1)
-        except (ValueError, OverflowError):
-            pass
-        return None
-
     def identity(value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
@@ -1904,8 +2023,8 @@ def scoped_check_receipts(
             or recording.get("source_id") != source_id
         ):
             continue
-        start = timestamp_micros(turn.start_sequence)
-        finish = timestamp_micros(sequence)
+        start = event_timestamp_micros(events[turn.start_sequence])
+        finish = event_timestamp_micros(event)
         if start is not None and finish is not None and start <= finish:
             receipts.append(ScopedCheckReceipt(
                 sequence, call_id, project_id, work_id, checkpoint_id,
@@ -1955,7 +2074,8 @@ def scoped_check_receipts(
             revision = receipt.get("checkpoint_revision")
             if not all(identity(value) for value in (project, work, checkpoint, source)) or type(revision) is not int or revision <= 0:
                 continue
-            start, end = timestamp_micros(turn.start_sequence), timestamp_micros(command.completion_sequence)
+            start = event_timestamp_micros(events[turn.start_sequence])
+            end = event_timestamp_micros(events[command.completion_sequence])
             if start is not None and end is not None and start <= end:
                 receipts.append(ScopedCheckReceipt(
                     command.completion_sequence, command.raw_call_id, project, work,
@@ -1992,6 +2112,8 @@ class CodexCapture:
     async_question_requests: tuple[AsyncQuestionRequest, ...] = ()
     execution_wrappers: tuple[ExecutionWrapperObservation, ...] = ()
     scoped_check_receipts: tuple[ScopedCheckReceipt, ...] = ()
+    native_command_completions: tuple[NativeCommandCompletion, ...] = ()
+    native_scoped_source_receipts: tuple[NativeScopedSourceReceipt, ...] = ()
 
     def execution_evidence(self) -> dict[str, Any]:
         observations = [dict(vars(item), raw_capture_sha256=self.source_sha256,
@@ -3418,12 +3540,17 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         thread_source == "user"
         and meta.get("forked_from_id") in {None, ""}
     )
+    cli_route = next(iter(activation_cli_routes)) if len(activation_cli_routes) == 1 else None
+    native_commands, native_sources = native_execution_receipts(
+        events, str(session_id), cwd, turn_lifecycle, cli_route,
+    )
     activation_state = session_activation_state(
         events,
         activation_states,
         user_turns,
         {call.sequence for call in tool_calls}
         | {command.sequence for command in commands}
+        | {command.sequence for command in native_commands}
         | {observation.sequence for observation in path_observations}
         | {sequence for sequence, _, _ in calls.values()}
         | {sequence for sequence, _, _ in mcp_wrappers.values()},
@@ -3461,9 +3588,10 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         execution_wrappers=tuple(execution_wrappers),
         scoped_check_receipts=scoped_check_receipts(
             events, str(session_id), turn_lifecycle, commands=tuple(commands),
-            cli_route=(next(iter(activation_cli_routes))
-                if repository_scoped_activation_observed and len(activation_cli_routes) == 1 else None),
+            cli_route=cli_route if repository_scoped_activation_observed else None,
         ),
+        native_command_completions=native_commands if repository_scoped_activation_observed else (),
+        native_scoped_source_receipts=native_sources if repository_scoped_activation_observed else (),
     )
 
 

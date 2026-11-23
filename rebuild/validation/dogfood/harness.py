@@ -8355,6 +8355,8 @@ def scoped_checkpoint_execution(
     exit_code: int | None,
     termination: str,
     used_source_ids: set[str],
+    *,
+    native_after: int | None = None,
 ) -> dict[str, Any] | None:
     """Connect a durable scoped execution to a terminal command with static argv."""
     if type(exit_code) is not int and exit_code is not None:
@@ -8386,22 +8388,41 @@ def scoped_checkpoint_execution(
 
     matches: dict[str, dict[str, Any]] = {}
     assertion_states = {"passed": "passed", "failed": "failed", "not_observed": "partial"}
-    for receipt in work.scoped_check_receipts:
+    receipts = []
+    if native_after is None:
+        receipts.extend((receipt, receipt.checkpoint_id, receipt.checkpoint_revision, None)
+                        for receipt in work.scoped_check_receipts)
+    for receipt in work.native_scoped_source_receipts:
+        if (receipt.invocation_fingerprint != fingerprint or (native_after is not None and receipt.sequence <= native_after)
+                or receipt.sequence >= call.sequence or receipt.project_id != bundle.project_id
+                or receipt.work_item_id != work_id or receipt.source_id in used_source_ids):
+            continue
+        attached = [entry for entry in bundle.rows("checkpoint_verifications")
+                    if entry.get("project_id") == bundle.project_id and entry.get("position") == 0
+                    and entry.get("source_id") == receipt.source_id and isinstance(entry.get("scoped_run"), str)]
+        if len(attached) != 1:
+            continue
+        attached_id = attached[0].get("checkpoint_id")
+        anchor = bundle.one("checkpoints", project_id=bundle.project_id, id=attached_id,
+                            work_item_id=work_id, checkpoint_kind="pause")
+        if anchor is not None:
+            receipts.append((receipt, attached_id, anchor.get("revision"), receipt.observed_at_micros))
+    for receipt, scoped_id, scoped_revision, observed_at in receipts:
         if (
             receipt.sequence >= call.sequence
             or receipt.project_id != bundle.project_id
             or receipt.work_item_id != work_id
-            or receipt.checkpoint_id == checkpoint_id
+            or scoped_id == checkpoint_id
             or receipt.source_id in used_source_ids
         ):
             continue
         checkpoint = bundle.one(
-            "checkpoints", project_id=bundle.project_id, id=receipt.checkpoint_id,
-            work_item_id=work_id, revision=receipt.checkpoint_revision, checkpoint_kind="pause",
+            "checkpoints", project_id=bundle.project_id, id=scoped_id,
+            work_item_id=work_id, revision=scoped_revision, checkpoint_kind="pause",
         )
         fact = bundle.one(
             "checkpoint_verifications", project_id=bundle.project_id,
-            checkpoint_id=receipt.checkpoint_id, source_id=receipt.source_id, position=0,
+            checkpoint_id=scoped_id, source_id=receipt.source_id, position=0,
         )
         source = bundle.one(
             "sources", project_id=bundle.project_id, id=receipt.source_id,
@@ -8429,6 +8450,7 @@ def scoped_checkpoint_execution(
         if (
             not all(type(value) is int for value in (started, ended, recorded))
             or not earliest <= started <= ended <= recorded <= latest
+            or (observed_at is not None and ended != observed_at)
         ):
             continue
         # The Product seals the execution before attaching operator assertions.
@@ -8447,16 +8469,19 @@ def scoped_checkpoint_execution(
         ).hexdigest()
         if source.get("detail_two") != seal:
             continue
-        matches.setdefault(receipt.source_id, {
+        evidence = {
             "sequence": receipt.sequence,
             "receipt_call_id": receipt.call_id,
-            "checkpoint_id": receipt.checkpoint_id,
-            "checkpoint_revision": receipt.checkpoint_revision,
+            "checkpoint_id": scoped_id,
+            "checkpoint_revision": scoped_revision,
             "source_id": receipt.source_id,
             "invocation_fingerprint": fingerprint,
             "capture_fingerprint": seal,
             "assertion_state": assertion,
-        })
+        }
+        if observed_at is not None:
+            evidence["native_observed_at_unix_micros"] = observed_at
+        matches.setdefault(receipt.source_id, evidence)
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
@@ -8490,6 +8515,7 @@ def checkpoint_verification_evidence(
     executed_ids: list[str] = []
     used_command_occurrences: set[tuple[int, int]] = set()
     used_scoped_source_ids: set[str] = set()
+    used_native_commands: set[str] = set()
     for position, claim in enumerate(declared):
         row = rows[position] if position < len(rows) else {}
         if not isinstance(claim, dict) or row.get("position") != position:
@@ -8582,14 +8608,22 @@ def checkpoint_verification_evidence(
             if command.exit_code == exit_code
             and command.termination == termination
         ]
+        raw_conflict = max((command.completion_sequence for command in raw_commands if command.exit_code is not None), default=-1)
+        native = () if commands or termination != "exited" else tuple(
+            observation for observation in work.native_command_completions
+            if max(work.turn_lifecycle.last_interruption, raw_conflict) < observation.sequence < call.sequence
+            and observation.call_id not in used_native_commands
+            and observation.invocation_fingerprint == invocation_fingerprint and observation.exit_code == exit_code
+        )
         scoped = (
             scoped_checkpoint_execution(
                 work, bundle, call, checkpoint_id, invocation, exit_code,
                 termination, used_scoped_source_ids,
+                native_after=raw_conflict if raw_commands else None,
             )
-            if not raw_commands else None
+            if not commands and not native else None
         )
-        if not commands and scoped is None:
+        if not commands and not native and scoped is None:
             coverage_limits = [dict(vars(item), raw_capture_sha256=work.source_sha256)
                 for item in work.execution_wrappers if item.sequence < call.sequence and item.state != 'normalized']
             conflicts.append({
@@ -8626,16 +8660,26 @@ def checkpoint_verification_evidence(
             conflicts.append({"kind": "canonical_source_identity_conflict", "position": position,
                 "source_id": source_id, "invocation_fingerprint": invocation_fingerprint})
             continue
-        if scoped is None:
+        if commands:
             command = min(commands, key=lambda value: (value.sequence, value.group_index))
             used_command_occurrences.add((command.sequence, command.group_index))
+            used_native_commands.update(observation.call_id for observation in work.native_command_completions
+                                        if command.sequence <= observation.sequence <= command.completion_sequence
+                                        and observation.invocation_fingerprint == invocation_fingerprint
+                                        and observation.exit_code == exit_code)
             execution = {"sequence": command.sequence, "group_index": command.group_index,
                 "execution_identity": command.execution_identity}
             reconciliation = "exact_fingerprint_and_numeric_outcome"
+        elif native:
+            command = min(native, key=lambda value: value.sequence)
+            used_native_commands.add(command.call_id)
+            execution = {"sequence": command.sequence, "execution_identity": command.call_id}
+            reconciliation = "exact_native_command_and_numeric_outcome"
         else:
             used_scoped_source_ids.add(scoped["source_id"])
             execution = scoped
-            reconciliation = "exact_scoped_receipt_and_numeric_outcome"
+            reconciliation = ("exact_native_scoped_source_and_numeric_outcome"
+                              if "native_observed_at_unix_micros" in scoped else "exact_scoped_receipt_and_numeric_outcome")
         executed_ids.append(str(source_id))
         facts.append({
             "position": position,

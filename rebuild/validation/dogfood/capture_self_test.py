@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from codex_events import (
     CommandObservation, EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS,
-    activation_cli_route, load_codex_capture,
+    activation_cli_route, load_codex_capture, native_execution_receipts,
     normalize_current_mcp_completion, normalize_mcp_completion,
     parse_custom_call, scoped_check_receipts, TurnLifecycle, WorkTurn,
 )
@@ -65,6 +65,49 @@ class CaptureProvenanceTests(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 self.assertEqual(inspect(replace(observed, **change)), ())
+
+    def test_native_completion_and_scoped_capture_have_independent_identity(self):
+        import hashlib
+
+        route = ("/installed/volicord", "--runtime", "/runtime", "--repository", "/repo")
+        project, work, source = (value * 32 for value in ("1", "2", "3"))
+        scoped = " ".join(route) + f" work source run --work {work} --check-input /tmp/check.json --json -- cargo test"
+        minute = 1767225600000000
+        body = {"operation": "work_source_capture", "source_id": source, "read_command": "read",
+                "observation": {"project_id": list(bytes.fromhex(project)), "work_item_id": list(bytes.fromhex(work)),
+                                "source_id": list(bytes.fromhex(source)), "source_revision": 1,
+                                "observed_at_unix_micros": minute + 1_000_000}}
+        item = {"type": "CommandExecution", "id": "native-checked", "source": "unified_exec_startup",
+                "command": ["/bin/zsh", "-lc", scoped], "cwd": "file:///repo",
+                "status": "completed", "exit_code": 0, "aggregated_output": json.dumps(body)}
+        events = [{"type": "event_msg", "timestamp": f"2026-01-01T00:00:0{i}Z", "payload": {}}
+                  for i in range(4)]
+        events[2]["payload"] = {"type": "item_completed", "thread_id": "thread", "turn_id": "turn", "item": item}
+        lifecycle = TurnLifecycle("completed", (WorkTurn("turn", 0, 3, "completed"),), ())
+
+        def inspect(value=events, authority=route):
+            return native_execution_receipts(value, "thread", Path("/repo"), lifecycle, authority)
+
+        commands, sources = inspect()
+        self.assertEqual(commands[0].invocation_fingerprint, "sha256:" + hashlib.sha256(scoped.encode()).hexdigest())
+        self.assertEqual((sources[0].project_id, sources[0].source_id), (project, source))
+        self.assertEqual(sources[0].invocation_fingerprint, "sha256:" + hashlib.sha256(b'["cargo",["test"]]').hexdigest())
+        self.assertEqual(inspect(authority=None), (commands, ()))
+        for key, value in (("cwd", "file:///repo/%2E%2E/other"), ("cwd", "https://repo"),
+                           ("source", "raw_output"), ("exit_code", True), ("status", "failed")):
+            with self.subTest(key=key, value=value):
+                changed = deepcopy(events)
+                changed[2]["payload"]["item"][key] = value
+                self.assertEqual(inspect(changed), ((), ()))
+        for value in ("echo " + scoped, scoped + "; echo fabricated", scoped.replace("/runtime", "/other")):
+            changed = deepcopy(events)
+            changed[2]["payload"]["item"]["command"][2] = value
+            self.assertEqual(inspect(changed)[1], ())
+        changed = deepcopy(events)
+        changed[2]["payload"]["item"]["aggregated_output"] = json.dumps({**body, "source_id": project})
+        self.assertEqual(inspect(changed), (commands, ()))
+        changed[2]["payload"]["thread_id"] = "another-thread"
+        self.assertEqual(inspect(changed), ((), ()))
 
     def test_supported_surface_metadata_is_verbatim_not_ui_authority(self):
         for fixture in ("current-codex-execution-evidence.jsonl", "current-codex-cli-evidence.jsonl"):

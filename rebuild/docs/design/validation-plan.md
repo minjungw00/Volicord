@@ -3198,6 +3198,17 @@ Typed-schema selection gaps can be inspected against complete retained detail;
 actual missing/transport-truncated/privacy-omitted semantic evidence stays incomplete.
 Execution coverage and interaction semantic completeness remain separate facts.
 
+For terminal Checkpoint verification, a bounded native Codex command-completion
+event can supply an exact numeric exit for the same shell invocation when the
+model-facing wrapper omitted it. A directly executed, activated `work source run`
+can also bind a scoped execution through its returned Source identity. The
+collector requires the same Project, Work, invocation fingerprint, observed
+completion time and matching sealed canonical capture. That proof identifies a
+specific execution, including a later retest after a separately recorded failure.
+Unknown or conflicting results remain unsupported. Scoped Source receipts require
+the direct output of the installed route. The collector retains wrapper limitations
+even when a second representation proves an exit.
+
 Focused capture/projection/meaning controls cover numeric signal forwarding, output
 absence versus available empty/truncated output, failed-then-successful chronology,
 unsupported wrapper limits, Source detail privacy and rehashed invented Source bodies.

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import harness as h
-from codex_events import ScopedCheckReceipt, canonical_json, sha256_bytes
+from codex_events import NativeCommandCompletion, NativeScopedSourceReceipt, ScopedCheckReceipt, canonical_json, sha256_bytes
 
 
 class FrontierTests(unittest.TestCase):
@@ -504,14 +504,16 @@ class FrontierTests(unittest.TestCase):
             "detail_two": seal, "exit_code": 0, "termination": "exited",
             "actor_kind": "command", "observer_kind": "agent", "recorded_at": 31}
 
-        def evaluate(observed=receipt, canonical_source=source, *,
-                     capture_commands=(), canonical_fact=fact):
+        def evaluate(observed=receipt, canonical_source=source, *, capture_commands=(),
+                     canonical_fact=fact, native_checks=(), native_commands=()):
             canonical = replace(bundle, tables={**bundle.tables,
                 "checkpoints": (*bundle.rows("checkpoints"), scoped),
                 "checkpoint_verifications": (*bundle.rows("checkpoint_verifications"), canonical_fact),
                 "sources": (*bundle.rows("sources"), canonical_source),
             })
-            modified = replace(capture, commands=capture_commands, scoped_check_receipts=(observed,))
+            modified = replace(capture, commands=capture_commands,
+                scoped_check_receipts=(observed,) if observed is not None else (),
+                native_command_completions=native_commands, native_scoped_source_receipts=native_checks)
             return h.checkpoint_verification_evidence(modified, canonical, terminal, terminal_id)
 
         result = evaluate()
@@ -539,6 +541,27 @@ class FrontierTests(unittest.TestCase):
         conflict = evaluate(capture_commands=(replace(direct, exit_code=1),))
         self.assertFalse(conflict["valid"])
         self.assertIn("raw_canonical_outcome_conflict", {item["kind"] for item in conflict["conflicts"]})
+
+        completion = NativeCommandCompletion(terminal.sequence - 1, "native-run", digest, 0)
+        exact = evaluate(None, native_commands=(completion,))
+        self.assertTrue(exact["valid"], exact)
+        self.assertEqual(exact["facts"][0]["reconciliation"], "exact_native_command_and_numeric_outcome")
+        self.assertFalse(evaluate(None, native_commands=(replace(completion, exit_code=1),))["valid"])
+
+        native = NativeScopedSourceReceipt(terminal.sequence - 1, "native-scope", bundle.project_id,
+            work_id, source_id, fingerprint, 30, (10, 40))
+        # A confirmed later scoped retest proves its own result after an earlier direct failure.
+        earlier = replace(direct, exit_code=1, completion_sequence=terminal.sequence - 2)
+        exact = evaluate(None, capture_commands=(earlier,), native_checks=(native,))
+        self.assertTrue(exact["valid"], exact)
+        self.assertEqual(exact["facts"][0]["reconciliation"], "exact_native_scoped_source_and_numeric_outcome")
+        for change in ({"observed_at_micros": 29}, {"source_id": "c3" * 16}, {"sequence": earlier.completion_sequence},
+                       {"invocation_fingerprint": digest}):
+            with self.subTest(change=change):
+                result = evaluate(None, capture_commands=(earlier,), native_checks=(replace(native, **change),))
+                self.assertFalse(result["valid"])
+        self.assertFalse(evaluate(None, canonical_source={**source, "detail_two": "incorrect seal"},
+                                  native_checks=(native,))["valid"])
 
     def facts(self, descriptor, capture, bundle, baseline=None):
         baseline = baseline or capture.successful_calls("repository_analyze")[0]
