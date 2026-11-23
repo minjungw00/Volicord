@@ -10,6 +10,9 @@ pub const EXPLANATION_KIND: &str = "volicord_explanation";
 pub const EXPLANATION_VERSION: u32 = 10;
 /// Complete claim bindings and prose share this limit; retention stays independent.
 pub const EXPLANATION_BYTE_LIMIT: usize = 56_320;
+/// The synopsis is read on a compact choice surface. Admission never clips prose.
+pub const WORK_SUMMARY_CHARACTER_LIMIT: usize = 320;
+pub const WORK_SUMMARY_BYTE_LIMIT: usize = 520;
 /// Preserve the response space guaranteed before citation metadata grew.
 pub const EXPLANATION_MIN_RESPONSE_BYTE_CAPACITY: usize = 16_384;
 pub const EXPLANATION_PARAGRAPH_CHARACTER_LIMIT: usize = 16_384;
@@ -126,10 +129,10 @@ pub fn reader_review_obligations(subject: ExplanationSubject) -> &'static [&'sta
 /// fingerprint so guidance changes do not invalidate earlier publications.
 pub fn reader_review_guidance() -> serde_json::Value {
     serde_json::json!({
-        "state_and_next_action": "At final handoff compare the exact summary and same-language article with the latest recorded Work state and the actions already completed. Historical next actions stay in their original records and do not become outstanding instructions. Publish the finalized article before the final summary review. Explain a blocker as what the reader cannot do, why, and the remaining action; distinguish implementation, verification, and completion of the record. Link a concrete cause to its permitted original command or tool response when available. Otherwise attribute the cause to the report that states it and qualify direct confirmation.",
+        "state_and_next_action": "At every publication, including a resumed Work, reread the exact standalone card synopsis against the latest state and same-language article. Lead with the change and only the material current limitation or next action. Leave test counts, check names, environments and secondary limits in the article. Publish that article before reviewing the final summary. Preserve paused, failed and partial results and already completed actions. Attribute an outstanding blocker to the original evidence or the report that states it.",
         "purpose_and_journey": "During the first review, trace the representative journey through its cited public contracts and actual callers. For reuse of a prior object, incremental state, cached result or retry identifier, check what the caller has to update or supply first. Include necessary ordering and preconditions in the main narrative next to the supported benefit. Distinguish returning an already recorded result from running the operation again.",
-        "language_review": "Before first publication, review every unit in this language against its evidence. Preserve actor, receiver, operation, object, condition and time. For every identifier or operation named in the draft, name what it identifies or affects in ordinary language, compare the exact source contract, and check the same meaning in the summary and article and across languages. Explicitly distinguish rerunning an operation from returning its prior result. Retain the exact technical name where translation would merge meanings; use plain local wording for fixtures, test rejection and user approval. Check the scope of only, all, completed and missing. Name whose field is absent. A missing user reason still permits recorded choice and evidence. Distinguish user-owned records from regenerated artifacts and historical completion from present state.",
-        "grounding_and_limits": "Lead with final observed results and untested environments. Put observed results in Verification and what remains untested or limited in Limits. Use separate units for final outcomes, why earlier artifacts are cited and materially relevant failure history. Preserve original diagnostics and explain why a mechanism acts at that point when later information cannot recover the same distinction. Check each call and return receiver, including callback versus enclosing operation.",
+        "language_review": "Before first publication and every revision, review every unit against its evidence. Preserve actor, receiver, operation, object, condition and time. On first mention give the exact Source field/type name and plain role for easily confused identities, including request/operation IDs versus Viewer Work ID, then name that same object consistently. Distinguish rerunning an operation from returning its prior result. Use plain local wording for controlled tests and requested handoffs. Verify internal references and exact meaning across both languages. Preserve the scope of only, all, completed and missing, recorded choices and reasons, and historical completion versus present state.",
+        "grounding_and_limits": "Keep verification results, untested scope, and earlier failures distinct. A repository article describes the specific local analysis/code basis at authoring. Name the time or revision and compared scope when describing a check. Leave live comparison to the reader status, and never infer ongoing equality, semantic impact, or public release. Preserve original diagnostics. Check each call and return receiver, including callback versus enclosing operation.",
         "readable_structure": "Separate examples from observed executions. Give checks and limits distinct headings within the Viewer’s Verification and limits group. Put measured results and named checks in Verification. In comparison tables make the key values visible together: prefer brief column labels and define exact identifiers in nearby prose. Put long shell command arguments on separate readable lines, preserving the actual invocation. Keep the core direction, condition and result of each diagram relationship prominent. Check tables and examples at narrow width and avoid repeating adjacent results, cautions or status badges."
     })
 }
@@ -972,7 +975,7 @@ fn finish_plan(basis: ExplanationBasis) -> Result<ExplanationPlan, String> {
     let questions = match subject {
         ExplanationSubject::WorkName(_) => "Author exactly one heading naming this Work from its original Goal. Describe the requested problem/action, never claim an implementation or successful outcome. No technical Source is needed for a request-grounded name.",
         ExplanationSubject::WorkSummary(_) => "Write the card synopsis a reader uses to choose among Works. Start with the problem or user-visible change. Aim for two short sentences: what changed or was learned, then what still matters or needs action. Keep commits, test counts, methods, environment and secondary limits in Work detail. Keep the material qualification even when space is tight. Review the synopsis in isolation before compose; do not repeat status badges or turn it into a check ledger. Bind every required field key even when a qualification is expressed briefly. With no result, describe supported progress without inventing one. Preserve partial, failed, paused, abandoned and no-change outcomes, review and acceptance resets, result_limits and current next direction. Blank next_step has no older fallback. Verification is a reported fact; verification_coverage marks later change even with a blank report. Claims beyond canonical reports need permitted Source citations. Do not extract article prose; the synopsis has independent admission and lifetime.",
-        ExplanationSubject::Work(_) => "Explain the problem, change and why its timing or mechanism matters. Show a usable command with flags, scope, units and expected result. Name the rule corrected in docs or a representative case and proof for test-only changes. Read work_explanation action=verification or work verification --work ID. Put measured modes and named checks in trailing Verification (use a short table to compare); separate Limits. Keep passes, hashes and test comparability distinct; report not_comparable reasons.",
+        ExplanationSubject::Work(_) => "Explain the problem, mechanism and timing. Show a usable command (flags, scope, units, result), corrected doc rule or representative test proof as applicable. Define confusable IDs by exact Source name and object. Link an actually related Decision as [title](decision:32-lowercase-hex-id). Group selector differences and choice authority by topic; use plain labels for controlled tests and requested handoffs. Read work_explanation action=verification or work verification --work ID. Separate Verification (measures and checks) from Limits. Preserve passes, hashes and not_comparable reasons.",
         ExplanationSubject::Repository(_) => "Explain what the repository enables and connect its purpose to actual use, cooperating responsibilities, representative operations and supported reasons, independently of Work. Let reader questions set the order and detail. Include a concise same-language Synopsis for Overview. An explicit Purpose unit can serve as the introduction when it states what the repository enables. Keep canonical Project Purpose separate. repository_basis supports scope, identity and limitations; technical meaning needs actual retrieved Source evidence. Inventory/structural coverage is not complete semantic understanding.",
         ExplanationSubject::Decision(_) => "When available, open the synopsis with the recorded question or issue. In the body explain its context and stakes before alternatives, recommendation and selection. Do not reconstruct unavailable question context. Make recorded alternatives and their expected consequences easy to compare using section_heading and paired comparison_condition/comparison_result units where useful. Preserve actual options; invent no alternative. Explain recorded recommendation AND its rationale, actual user choice/delegation and only recorded user_rationale, scope/assumptions/revisit limits. Distinguish later interpretation. Missing technical Source limits verification, never erases recorded reasons. Selection proves no implementation or performance. Invent no user reason.",
     };
@@ -991,7 +994,10 @@ fn finish_plan(basis: ExplanationBasis) -> Result<ExplanationPlan, String> {
         plan.instructions = format!("{questions} Use the requested language, exact current fingerprint and format {EXPLANATION_VERSION}, and self-reported host/session/agent/model (unknown model null). Every unit needs the exact prepared evidence keys required above. Source/claim coordinates and hashes are bound by explicit compose from permitted selections. Never extract, relabel or rebind an earlier article or other publication. Record only this scope; sibling publications have separate provenance and validity. Structural admission establishes no semantic approval, verification or acceptance. Host authority is external; preparation grants no transmission or background permission. Ordinary reads never generate.");
     }
     if matches!(subject, ExplanationSubject::WorkSummary(_)) {
-        plan.instructions.push_str(" Verification entries count reports, not tests. Attribute explicitly reported test counts to their original report and scope; never parse free text into canonical totals or add repeated reports as distinct tests, executions, coverage or acceptance.");
+        plan.instructions.push_str(&format!(" First and revised synopses must fit {WORK_SUMMARY_CHARACTER_LIMIT} Unicode characters and {WORK_SUMMARY_BYTE_LIMIT} UTF-8 bytes. Preserve qualifications. Verification counts reports; attribute test counts to original evidence, never total or deduplicate them from prose."));
+    }
+    if matches!(subject, ExplanationSubject::Repository(_)) {
+        plan.instructions.push_str(" State repository comparison observations as of their actual recorded time/revision and scope. The reader supplies the latest local comparison separately. Describe the inspected basis and limitations without claiming present equality or verified semantic impact.");
     }
     if matches!(
         subject,
@@ -1152,6 +1158,15 @@ pub fn validate_explanation(
     if response.plan_fingerprint != plan.fingerprint || response.language != plan.requested_language
     {
         return Err("stale preparation or language mismatch; prepare again".into());
+    }
+    if matches!(plan.subject, ExplanationSubject::WorkSummary(_)) {
+        for unit in &response.paragraphs {
+            let characters = unit.text.chars().count();
+            let bytes = unit.text.len();
+            if characters > WORK_SUMMARY_CHARACTER_LIMIT || bytes > WORK_SUMMARY_BYTE_LIMIT {
+                return Err(format!("Work synopsis has {characters} characters and {bytes} UTF-8 bytes; limit {WORK_SUMMARY_CHARACTER_LIMIT} characters and {WORK_SUMMARY_BYTE_LIMIT} bytes. Keep the supported change and material next action; move detailed verification to the article."));
+            }
+        }
     }
     let response_bytes = serde_json::to_vec(response)
         .map_err(|e| e.to_string())?
@@ -1556,6 +1571,26 @@ mod retained_read_tests {
             assert!(validate_explanation(&current, &output).is_err());
             validate_explanation(&current, &response(&current))?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn synopsis_limits_apply_to_both_first_and_revised_admission() -> Result<(), String> {
+        let id = ContextItemId::from_bytes([2; 16]);
+        let basis = basis(ExplanationSubject::WorkSummary(id));
+        let plan = finish_plan(basis.clone())?;
+        let mut synopsis = response(&plan);
+        synopsis.paragraphs[0].text = "a".repeat(WORK_SUMMARY_CHARACTER_LIMIT);
+        validate_explanation(&plan, &synopsis)?;
+        synopsis.paragraphs[0].text.push('a');
+        assert!(validate_explanation(&plan, &synopsis)
+            .is_err_and(|error| error.contains("Work synopsis")));
+        synopsis.paragraphs[0].text = "한".repeat(WORK_SUMMARY_BYTE_LIMIT / 3 + 1);
+        assert!(validate_explanation(&plan, &synopsis)
+            .is_err_and(|error| error.contains("Work synopsis")));
+        let retained = retain_explanation(&plan, synopsis, 42);
+        validate_retained_explanation(&basis, &retained)?;
+        assert!(retained.realization.paragraphs[0].text.len() > WORK_SUMMARY_BYTE_LIMIT);
         Ok(())
     }
 

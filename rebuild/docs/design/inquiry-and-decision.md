@@ -699,6 +699,14 @@ agent가 credible alternatives의 material-consequence counterfactual과 exact a
 결정적으로 검증하며 keyword/regular-expression ownership detection, prompt classifier 또는 provider
 semantic classifier를 사용하지 않는다.
 
+When a user-visible default is a material dimension, compare the existing
+default with viable changed defaults and the explicit path to alternate
+behavior. Account for caller compatibility and measured evidence limits before
+presentation. A response that adds a new alternative retains its exact user
+statement and triggers reassessment of the affected scope. Its text cannot map
+to a different presented alternative. Separately assess meaningful agent-owned
+learning opportunities even when the same Work needs a public-contract Question.
+
 Active participation에서 agent-owned 또는 explicitly delegated agent choice가
 deliberation-worthy일 때만 exact review dimension에 bind된 `Learning Deliberation` Session
 Candidate가 필요하다. 최초 `awaiting_initial_response` state는 problem, established facts, discovered

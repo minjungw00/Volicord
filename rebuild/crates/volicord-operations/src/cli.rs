@@ -1202,7 +1202,8 @@ fn dispatch_explanation(
             let request = serde_json::from_value(read_bounded_input(path)?)
                 .map_err(|e| Error::with_source("invalid check recording", e))?;
             return Ok(
-                json!({"operation":"work_check_record", "receipt":operations.record_work_check(project,request)?}),
+                json!({"operation":"work_check_record", "project_id":project.to_string(),
+                    "receipt":operations.record_work_check(project,request)?}),
             );
         }
         if let Some(args) = matches.subcommand_matches("verification") {
@@ -1267,11 +1268,13 @@ fn dispatch_explanation_action(
         ),
         "production-review" => {
             let metadata = read_explanation_input(args)?;
-            if !metadata
-                .as_object()
-                .is_some_and(|o| o.len() == 1 && o.contains_key("checks"))
-            {
-                return Err(Error::new("reader review input requires checks only; supply the exact composed response separately with --realization"));
+            if !metadata.as_object().is_some_and(|o| {
+                o.contains_key("checks")
+                    && o.keys().all(|key| {
+                        matches!(key.as_str(), "checks" | "comparison_article_publication")
+                    })
+            }) {
+                return Err(Error::new("reader review input requires checks and accepts comparison_article_publication; supply the exact composed response separately with --realization"));
             }
             let realization = read_bounded_input(required_path(args, "realization")?)?;
             operations.assess_explanation_reader(
@@ -1280,7 +1283,8 @@ fn dispatch_explanation_action(
                 required(args, "language")?,
                 required(args, "production-id")?,
                 serde_json::from_value(
-                    json!({"realization":realization,"checks":metadata["checks"]}),
+                    json!({"realization":realization,"checks":metadata["checks"],
+                        "comparison_article_publication":metadata["comparison_article_publication"]}),
                 )
                 .map_err(|error| Error::explanation_input("invalid reader review", error))?,
             )

@@ -657,7 +657,8 @@ values, earlier successful commands, and a later read-only completion; the full
 Dogfood self-test also accepts genuine recovered terminal work after such errors.
 
 A terminal Checkpoint can reconcile a command outcome through a native
-`work_source.record_check` completion. The evaluator checks the Project, Work,
+`work_source.record_check` completion or the exact native SessionStart CLI
+route's directly forwarded `work check --json` result. The evaluator checks the Project, Work,
 Checkpoint revision, sealed command Source, exact program and arguments, and
 numeric exit and termination. The source execution and receipt must be within
 the same completed turn after the last interruption. The assertion state is

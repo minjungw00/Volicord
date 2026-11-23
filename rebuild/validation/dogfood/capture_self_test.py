@@ -7,7 +7,8 @@ import tempfile
 from dataclasses import replace
 
 from codex_events import (
-    EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS, load_codex_capture,
+    CommandObservation, EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS,
+    activation_cli_route, load_codex_capture,
     normalize_current_mcp_completion, normalize_mcp_completion,
     parse_custom_call, scoped_check_receipts, TurnLifecycle, WorkTurn,
 )
@@ -25,6 +26,45 @@ class CaptureProvenanceTests(unittest.TestCase):
             import hashlib
             self.assertEqual(capture.source_sha256, hashlib.sha256(raw).hexdigest())
             return capture
+
+    def test_scoped_cli_receipt_requires_the_activation_route_and_unmodified_output(self):
+        prefix = "/trusted/volicord --runtime /runtime --repository /repo"
+        route = activation_cli_route(f"CLI route: {prefix}. Use this prefix for CLI operations;",
+                                     Path("/repo/nested"))
+        self.assertIsNotNone(route)
+        events = [
+            {"type": "event_msg", "timestamp": f"2026-01-01T00:00:0{i}Z", "payload": {}}
+            for i in range(4)
+        ]
+        lifecycle = TurnLifecycle("completed", (WorkTurn("turn", 0, 3, "completed"),), ())
+        outcome = {
+            "operation": "work_check_record", "project_id": "1" * 32,
+            "receipt": {"work_item_id": "2" * 32, "checkpoint_id": "3" * 32,
+                        "checkpoint_revision": 1, "source_id": "4" * 32},
+        }
+        invocation = prefix + " --json work check --input /tmp/check.json"
+        observed = CommandObservation(
+            1, 2, "turn", 0, {"cmd": invocation}, 0, "exited", json.dumps(outcome), False,
+            evidence_state="completed", raw_call_id="actual-call", output_state="retained",
+        )
+        def inspect(command, authority=route):
+            return scoped_check_receipts(events, "session", lifecycle,
+                                         commands=(command,), cli_route=authority)
+
+        receipt, = inspect(observed)
+        self.assertEqual(receipt.source_id, "4" * 32)
+        self.assertEqual(receipt.sequence, 2)
+        self.assertEqual(inspect(observed, authority=None), ())
+        for change in (
+            {"parsed_command": {"cmd": "echo " + invocation}},
+            {"parsed_command": {"cmd": invocation.replace("/runtime", "/another-runtime")}},
+            {"parsed_command": {"cmd": invocation + "\ntrue"}},
+            {"output": json.dumps({"result": outcome})},
+            {"exit_code": 1},
+            {"output_state": "truncated"},
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(inspect(replace(observed, **change)), ())
 
     def test_supported_surface_metadata_is_verbatim_not_ui_authority(self):
         for fixture in ("current-codex-execution-evidence.jsonl", "current-codex-cli-evidence.jsonl"):

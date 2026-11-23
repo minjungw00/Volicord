@@ -1827,6 +1827,14 @@ fn render_document_body(
         "</div></article>"
     });
     insert_contents(html, article_start, r, answers, grouped, work.is_some());
+    if work.is_some()
+        && html[article_start..].contains(crate::authored_text::DECISION_REFERENCE_MARKER)
+    {
+        let article = html.split_off(article_start);
+        html.push_str(&crate::authored_text::resolve_decision_links(
+            &article, r.locale, true,
+        ));
+    }
     // Every Source pane is a sibling of the reading article. On narrow
     // screens the article becomes inert while its selected pane is open.
     // This includes independently admitted summaries in the header or audit.
@@ -2805,6 +2813,17 @@ fn render_applicability(
         ));
     }
     html.push_str("</div></div>");
+    if matches!(
+        answers
+            .provenance
+            .as_ref()
+            .map(|provenance| provenance.subject),
+        Some(volicord_projections::ExplanationSubject::Repository(_))
+    ) {
+        html.push_str(&format!("<p class=\"source-note comparison-basis-note\">{}</p>", text(r.locale,
+            "The article describes the code inspected for this publication. The status above shows the latest available comparison with the local repository.",
+            "본문은 설명을 작성할 때 살펴본 코드를 다룹니다. 위 상태는 로컬 저장소와의 최신 비교 결과를 보여줍니다.")));
+    }
 }
 
 fn explanation_diagnostic(html: &mut String, r: &ViewerRequest, answers: &ReaderAnswers<'_>) {
@@ -3461,7 +3480,8 @@ fn decision_detail(
     html.push_str(&format!("<details class=\"record-box related-decision\"><summary id=\"{heading_id}\"><h3 data-toc-entry data-toc-target=\"{body_id}\"><span class=\"decision-title\" lang=\"{}\"{}>{}</span><span class=\"record-strip\">{}</span></h3>",
         escape(&content_language_tag(&r.requested_language)),publication_scope(&reader),escape(&title),brief_decision_state_label(d.decision.state,r.locale)));
     html.push_str(&format!(
-        "</summary><div class=\"related-decision-body\" id=\"{body_id}\" tabindex=\"-1\">"
+        "</summary><div class=\"related-decision-body\" data-related-decision=\"{}\" id=\"{body_id}\" tabindex=\"-1\">",
+        d.decision.decision_id
     ));
     if let Some(question) = &d.decision.question_context {
         html.push_str(&format!(

@@ -4336,11 +4336,13 @@ without widening the cited claim or Source range. Byte checks use the original
 raw string, not rendered table text. Cached DOM templates are request-local safe
 presentation only and retain the publication's removal boundary.
 
-Explicit `work:ID` references in generated prose are local navigation hints with
-an authored displayed label, not canonical relations or code-effect evidence.
-The Viewer fixes Project/language scope from the current request and delegates
-target admission to the ordinary exact Work read. Offline targets must exist in
-that export; other/malformed link syntax remains escaped. No borrowed Work
+Explicit `work:ID` and `decision:ID` references in generated prose are local
+navigation hints with an authored displayed label. A Decision reference resolves
+only to a unique Related Decision body rendered in the same Work. A missing
+Decision target keeps the label with an unavailable indicator. The Viewer fixes
+Project/language scope from the current request and delegates Work target
+admission to the ordinary exact Work read. Offline targets must exist in that
+export; other/malformed link syntax remains escaped. No borrowed Work
 Source authority, inferred relation, separate lifetime or background lookup exists.
 Authorship checks every diagram relation kind and direction independently, and
 keeps next actions in a purposeful section instead of appending them to an
@@ -4352,8 +4354,9 @@ source-return links. Row actions name an explicitly selected cell claim when
 available; otherwise they identify the factual file/range without inventing a
 purpose. Both changes operate on existing admitted text and claim coordinates.
 Production review includes complete-unit rereading after edits in each language
-and recorded-time/scope wording for historical checks. Read/export does not fix
-editorial fragments or rewrite original verification records automatically.
+and recorded-time/scope wording for historical checks. The Repository article
+explains its inspected basis, while adjacent metadata identifies the latest
+available local comparison. Reading and export preserve the recorded prose.
 Embedding omissions are described within exact evidence inspection rather than
 under each reading action. Actual Source unavailability remains distinct. Live
 previous/next diagram-description navigation preserves the document/figure scroll

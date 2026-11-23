@@ -109,6 +109,59 @@ fn explicit_work_navigation_preserves_scope_and_native_target_availability(
 }
 
 #[test]
+fn authored_decision_links_target_the_related_work_disclosure_in_live_and_export(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let parent = tempfile::tempdir()?;
+    let f = reading_fixture::rich_fixture_in(parent.path())?;
+    let work = f.goals["older"];
+    let decision = f.decisions["project"];
+    let unrelated = DecisionId::from_bytes([0x97; 16]);
+    for (language, label) in [("en", "Earlier choice"), ("ko", "앞선 선택")] {
+        let subject = ExplanationSubject::Work(work);
+        let plan = f
+            .operations
+            .prepare_explanation(f.project, subject, language)?;
+        let mut response = fake(&plan);
+        response.paragraphs[0].text =
+            format!("Read [{label}](decision:{decision}) and [elsewhere](decision:{unrelated}).");
+        f.operations
+            .record_explanation(f.project, subject, language, response)?;
+        let live = get(
+            &f,
+            &format!("/?view=work&work={work}&language={language}&locale={language}"),
+        );
+        let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+        let request = volicord_viewer::ViewerRequest {
+            project_id: f.project,
+            locale: if language == "ko" {
+                ViewerLocale::Korean
+            } else {
+                ViewerLocale::English
+            },
+            requested_language: language.into(),
+            view: ViewerView::Overview,
+            guarded_request: None,
+        };
+        let export = viewer
+            .render_snapshot(&request, TimestampMicros::from_unix_micros(123))?
+            .html;
+        for page in [&live, &export] {
+            let body = page
+                .split_once(&format!("data-related-decision=\"{decision}\" id=\""))
+                .ok_or("rendered related Decision body")?
+                .1;
+            let anchor = body.split_once('"').ok_or("Decision body ID")?.0;
+            assert!(page.contains(&format!(
+                "class=\"authored-decision-link\" href=\"#{anchor}\">{label}</a>"
+            )));
+            assert!(page.contains("class=\"unavailable-decision-reference\""));
+            assert!(!page.contains("](decision:"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn grounded_examples_and_tables_keep_original_units_and_withhold_after_deletion(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let parent = tempfile::tempdir()?;

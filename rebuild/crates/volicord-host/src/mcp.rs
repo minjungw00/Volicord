@@ -83,7 +83,7 @@ pub const HOST_TOOL_NAMES: [&str; 28] = [
     "guarded_interaction",
 ];
 
-const PUBLIC_CONTRACT_REVIEW: &str = "For a new or changed machine-readable contract, enumerate caller-visible presence, null/empty/default meanings, exact names and values, and failure or partial-result behavior where applicable. A human-readable precedent or an existing internal representation settles the new contract only when an exact applicable Source says so. Before edits, apply the exact prior user choice if available. Otherwise route materially different unresolved caller behavior through Materiality Review and Question. Leave private, equivalent or fully specified cases in ordinary work.";
+const PUBLIC_CONTRACT_REVIEW: &str = "For a changed caller-visible contract, enumerate presence, null/empty/default meanings, exact names and values, and failure or partial results. For a material default, compare retaining it with each credible changed default and explicit access to the alternative behavior. Compare measured cost, caller compatibility and limitations before presenting choices. Vary the material behavior in the options themselves, not just ancillary features. Internal representation or another interface settles the exact contract only with applicable Source authority. Apply an exact prior user choice when available. For a new option supplied in Other, preserve the exact user statement, reassess the changed scope and obtain any still-required presentation and authority. Never map it to a different recorded option. Route unresolved public outcomes through Materiality Review and Question.";
 
 fn repository_production_followup(project: ProjectId) -> Value {
     json!({
@@ -6375,7 +6375,7 @@ fn checkpoint_verification_basis_schema() -> Value {
 fn checkpoint_verification_schema() -> Value {
     json!({
         "type": "array",
-        "description": "Independent verification observations; verified completion/pause after changes requires verification after the final meaningful mutation. Use a standalone bounded verifier with exact transient invocation and numeric terminal outcome from the same execution; earlier verification or prose success cannot certify later changes",
+        "description": "Independent verification after the final meaningful mutation. Use standalone verifiers and forward each original execution result and its terminal poll separately. For typed work source run checks, attach work_source record_check or forward work check --json directly; use its exact child [program,arg1,...] JSON as command_invocation and the child's observed exit/termination. Outer CLI exit, scripts that repackage tool results, earlier checks and prose cannot establish the child outcome.",
         "minItems": 1,
         "items": {
             "oneOf": [
@@ -8671,8 +8671,8 @@ fn authority_learning_routing_json() -> Value {
         "assessment_owner":"active_agent",
         "independence_rule":"Learning participation and learning value are independent of authority ownership.",
         "participation_rule":learning_participation_schema()["description"],
-        "interruption_counterfactual":"If the user does not participate in this choice, what meaningful transferable understanding requested by the user would be lost?",
-        "scope_rule":"A deliberation-worthy assessment must be consistent with the user's full bounded learning and non-interruption scope from the current Goal/Source; generic alternative count is not enough.",
+        "interruption_counterfactual":"If the user does not participate, what requested, transferable understanding would be lost? Compare measured trade-offs and their consequences. Look for a distinct agent-owned fork even when a user-owned contract Question also exists.",
+        "scope_rule":"Assess the user's full bounded learning and non-interruption scope from the current Goal/Source. Identify a meaningful agent-owned trade-off and use Learning Deliberation when warranted, or explain the evidence for routine treatment. A public contract Question and its Decision do not settle a separate learning-worthy implementation fork.",
         "learning_requests_not_user_ownership":[
             "ask_to_learn",
             "ask_to_compare_alternatives",

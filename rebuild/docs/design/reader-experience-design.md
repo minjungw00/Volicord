@@ -1662,9 +1662,12 @@ problem, supported current result and remaining action/material state. Do not cl
 existing prose, infer a summary from a prefix or turn the card into a verification
 ledger. Detailed methods and limits remain in their explicit roles, with material
 caveats kept near claims. Aim for two short card sentences, retaining any
-qualification that changes the result. Keep hashes, check counts and methods in
-Work detail. Overview shows the featured Work's synopsis on its card and in
-its Recent Work row, using the same summary as the Work catalogue. A measured comparison includes relevant modes and actual
+qualification that changes the result. New and revised Work synopses have a
+320 Unicode character and 520 UTF-8 byte admission bound. Existing publications
+keep their exact content. Keep hashes, check counts and methods in Work detail.
+Overview shows the featured Work synopsis once on its card. Its Recent Work row
+remains navigable and omits the duplicate synopsis. Other rows and the Work
+catalogue show their synopses. A measured comparison includes relevant modes and actual
 conditions, separating observations from proposed causes. Examples never imply an
 execution; authors distinguish illustrative values from observed output.
 

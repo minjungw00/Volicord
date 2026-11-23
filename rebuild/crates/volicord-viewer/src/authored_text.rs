@@ -289,7 +289,7 @@ fn json_newline(output: &mut String, depth: usize) {
     output.extend(std::iter::repeat_n(' ', depth * 2));
 }
 
-/// Only explicit same-Project Work references are navigation. Everything else,
+/// Only explicit local Work and related Decision references are navigation. Everything else,
 /// including HTTP/HTML/JavaScript and malformed references, stays literal text.
 /// Resolution is a final presentation pass, never a canonical relation/write.
 pub(crate) fn inline(text: &str) -> String {
@@ -301,7 +301,7 @@ pub(crate) fn code_only(text: &str) -> String {
     render_inline(text, false)
 }
 
-fn render_inline(text: &str, work_links: bool) -> String {
+fn render_inline(text: &str, references: bool) -> String {
     if text
         .lines()
         .any(|line| line.trim_start().starts_with("```"))
@@ -310,7 +310,7 @@ fn render_inline(text: &str, work_links: bool) -> String {
     }
     let mut out = String::new();
     let mut rest = text;
-    while let Some(start) = rest.find(|c| c == '`' || (work_links && c == '[')) {
+    while let Some(start) = rest.find(|c| c == '`' || (references && c == '[')) {
         out.push_str(&escape(&rest[..start]));
         rest = &rest[start..];
         if rest.starts_with('`') {
@@ -335,20 +335,26 @@ fn render_inline(text: &str, work_links: bool) -> String {
             }
             continue;
         }
-        if let Some((label, tail)) = rest[1..].split_once("](work:") {
+        if let Some((label, reference)) = rest[1..].split_once("](") {
             if !label.is_empty() && !label.contains(['[', ']', '\n', '\r']) {
-                if let Some(id) = tail.get(..32).filter(|id| {
-                    id.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                let reference = reference
+                    .strip_prefix("work:")
+                    .map(|tail| ("work", tail))
+                    .or_else(|| {
+                        reference
+                            .strip_prefix("decision:")
+                            .map(|tail| ("decision", tail))
+                    });
+                if let Some((kind, id, remainder)) = reference.and_then(|(kind, tail)| {
+                    let (id, remainder) = tail.split_once(')')?;
+                    is_reference_id(id).then_some((kind, id, remainder))
                 }) {
-                    if let Some(tail) = tail[32..].strip_prefix(')') {
-                        out.push_str(&format!(
-                            "<span data-authored-work=\"{id}\">{}</span>",
-                            escape(label)
-                        ));
-                        rest = tail;
-                        continue;
-                    }
+                    out.push_str(&format!(
+                        "<span data-authored-{kind}=\"{id}\">{}</span>",
+                        escape(label)
+                    ));
+                    rest = remainder;
+                    continue;
                 }
             }
         }
@@ -357,6 +363,77 @@ fn render_inline(text: &str, work_links: bool) -> String {
     }
     out.push_str(&escape(rest));
     out
+}
+
+fn is_reference_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(crate) const DECISION_REFERENCE_MARKER: &str = "<span data-authored-decision=\"";
+
+/// Resolve against Decision bodies rendered in this Work article only. The
+/// generated labels are already escaped and carry no authority or lookup.
+pub(crate) fn resolve_decision_links(
+    html: &str,
+    locale: crate::ViewerLocale,
+    within_work: bool,
+) -> String {
+    let mut targets = std::collections::BTreeMap::new();
+    if within_work {
+        for (start, marker) in html.match_indices(" data-related-decision=\"") {
+            let Some((id, tail)) = html[start + marker.len()..].split_once("\" id=\"") else {
+                continue;
+            };
+            let Some((fragment, _)) = tail.split_once('"') else {
+                continue;
+            };
+            if is_reference_id(id)
+                && fragment.starts_with("reader-")
+                && fragment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            {
+                targets
+                    .entry(id)
+                    .and_modify(|target| *target = None)
+                    .or_insert(Some(fragment));
+            }
+        }
+    }
+    let mut output = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(DECISION_REFERENCE_MARKER) {
+        output.push_str(&rest[..start]);
+        let tail = &rest[start + DECISION_REFERENCE_MARKER.len()..];
+        let Some((id, tail)) = tail.split_once("\">") else {
+            output.push_str(&rest[start..]);
+            return output;
+        };
+        let Some((label, tail)) = tail.split_once("</span>") else {
+            output.push_str(&rest[start..]);
+            return output;
+        };
+        if let Some(Some(fragment)) = targets.get(id) {
+            output.push_str(&format!(
+                "<a class=\"authored-decision-link\" href=\"#{fragment}\">{label}</a>"
+            ));
+        } else {
+            let note = if locale == crate::ViewerLocale::Korean {
+                "이 화면에서 관련 결정 확인 불가"
+            } else {
+                "Related Decision unavailable here"
+            };
+            output.push_str(&format!(
+                "<span class=\"unavailable-decision-reference\" title=\"{note}\">{label}</span>"
+            ));
+        }
+        rest = tail;
+    }
+    output.push_str(rest);
+    output
 }
 
 pub(crate) fn resolve_work_links(
@@ -409,7 +486,11 @@ pub(crate) fn resolve_work_links(
         rest = tail;
     }
     out.push_str(rest);
-    out
+    if out.contains(DECISION_REFERENCE_MARKER) {
+        resolve_decision_links(&out, request.locale, false)
+    } else {
+        out
+    }
 }
 
 fn work_id(id: &str) -> Option<volicord_context::ContextItemId> {
@@ -515,6 +596,32 @@ mod tests {
         ] {
             assert!(!inline(text).contains("data-authored-work"));
         }
+    }
+    #[test]
+    fn related_decision_references_resolve_only_to_unique_bodies_in_this_work() {
+        let id = "00000000000000000000000000000001";
+        let other = "00000000000000000000000000000002";
+        let prose = inline(&format!(
+            "Read [선택 <이유>](decision:{id}) or [elsewhere](decision:{other})."
+        ));
+        let body = format!(
+            "<div data-related-decision=\"{id}\" id=\"reader-exact-decision\" tabindex=\"-1\"></div>"
+        );
+        let page = format!("{prose}{body}");
+        let local = resolve_decision_links(&page, crate::ViewerLocale::Korean, true);
+        assert!(local.contains("href=\"#reader-exact-decision\">선택 &lt;이유&gt;</a>"));
+        assert!(local.contains("unavailable-decision-reference"));
+        assert!(!local.contains("](decision:"));
+        let outside = resolve_decision_links(&page, crate::ViewerLocale::English, false);
+        assert!(!outside.contains("href=\"#reader-exact-decision\""));
+        let ambiguous =
+            resolve_decision_links(&format!("{page}{body}"), crate::ViewerLocale::English, true);
+        assert!(!ambiguous.contains("authored-decision-link"));
+        assert!(!inline(&format!("[bad](decision:{id}?scope=other)"))
+            .contains(DECISION_REFERENCE_MARKER));
+        assert!(
+            !code_only(&format!("[summary](decision:{id})")).contains(DECISION_REFERENCE_MARKER)
+        );
     }
     #[test]
     fn explicit_examples_escape_code_without_interpreting_or_executing_it() {

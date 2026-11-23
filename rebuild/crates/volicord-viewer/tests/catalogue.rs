@@ -7,6 +7,34 @@ use volicord_projections::*;
 use volicord_viewer::*;
 
 #[test]
+fn overview_shows_each_synopsis_once_and_catalogue_keeps_every_synopsis() -> TestResult<()> {
+    let f = fixture(3)?;
+    let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+    let mut request = ViewerRequest {
+        project_id: f.project,
+        locale: ViewerLocale::English,
+        requested_language: "en".into(),
+        view: ViewerView::Overview,
+        guarded_request: None,
+    };
+    let (overview, _) = viewer.render_profiled(&request, "test")?;
+    request.view = ViewerView::WorkQuery {
+        query: WorkCatalogueQuery::default(),
+    };
+    let (catalogue, _) = viewer.render_profiled(&request, "test")?;
+    for (i, keyword) in ["needle", "other", "needle"].iter().enumerate() {
+        let synopsis = format!("Synthetic summary {keyword} {i:03}.");
+        let id = f.goals[&format!("control-{i:03}")];
+        let row = format!("id=\"row-{id}\"");
+        for html in [&overview.html, &catalogue.html] {
+            assert_eq!(html.matches(&synopsis).count(), 1, "{synopsis}");
+            assert!(html.contains(&row), "{row}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn catalogue_failure_warning_matches_detail_without_materializing_work() -> TestResult<()> {
     use serde_json::json;
     for historical in [false, true] {

@@ -57,6 +57,28 @@ def activation_evidence(text: str, cwd: Path, session_id: str) -> str:
     return "valid" if lines[0] == activation_identity(cwd, session_id) else "binding_mismatch"
 
 
+def activation_cli_route(text: str, cwd: Path) -> tuple[str, ...] | None:
+    routes = [
+        line.removeprefix("CLI route: ").partition(". Use this prefix for CLI operations;")[0]
+        for line in text.splitlines() if line.startswith("CLI route: ")
+    ]
+    if len(routes) != 1:
+        return None
+    try:
+        values = tuple(shlex.split(routes[0], comments=False))
+    except ValueError:
+        return None
+    if (
+        len(values) != 5
+        or values[1] != "--runtime"
+        or values[3] != "--repository"
+        or not all(Path(values[i]).is_absolute() for i in (0, 2, 4))
+        or not cwd.is_relative_to(Path(values[4]))
+    ):
+        return None
+    return values
+
+
 def message_text_segments(payload: dict[str, Any]) -> list[str] | None:
     content = payload.get("content")
     if not isinstance(content, list) or not 0 < len(content) <= MAX_USER_MESSAGE_CONTENT_ITEMS:
@@ -1803,9 +1825,10 @@ class ScopedCheckReceipt:
 
 
 def scoped_check_receipts(
-    events: list[dict[str, Any]], session_id: str, lifecycle: TurnLifecycle
+    events: list[dict[str, Any]], session_id: str, lifecycle: TurnLifecycle,
+    *, commands: tuple[CommandObservation, ...] = (), cli_route: tuple[str, ...] | None = None,
 ) -> tuple[ScopedCheckReceipt, ...]:
-    """Observe native check receipts without including command or Source bodies."""
+    """Observe native or directly forwarded CLI receipts without retaining bodies."""
     def timestamp_micros(sequence: int) -> int | None:
         timestamp = events[sequence].get("timestamp")
         if not isinstance(timestamp, str):
@@ -1888,7 +1911,57 @@ def scoped_check_receipts(
                 sequence, call_id, project_id, work_id, checkpoint_id,
                 revision, source_id, (start, finish),
             ))
-    return tuple(receipts)
+    if cli_route is not None:
+        for command in commands:
+            turn = turns.get(command.turn_id)
+            if (
+                turn is None or turn.state != "completed"
+                or not turn.start_sequence < command.sequence <= command.completion_sequence < turn.end_sequence
+                or command.sequence <= lifecycle.last_interruption
+                or command.evidence_state != "completed" or command.exit_code != 0
+                or command.termination != "exited" or command.output_state != "retained"
+                or not safe_execution_id(command.raw_call_id) or len(command.output) > 4096
+            ):
+                continue
+            parsed = command.parsed_command
+            invocation = parsed.get("cmd") if isinstance(parsed, dict) else None
+            if not isinstance(invocation, str) or re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation):
+                continue
+            argv = command_argvs(invocation)
+            if len(argv) != 1 or argv[0][:len(cli_route)] != cli_route:
+                continue
+            suffix = argv[0][len(cli_route):]
+            if suffix[:1] == ("--json",):
+                suffix = (*suffix[1:], "--json")
+            if (
+                len(suffix) != 5 or suffix[:3] != ("work", "check", "--input")
+                or suffix[4] != "--json" or not suffix[3]
+            ):
+                continue
+            try:
+                result = strict_json(command.output)
+            except (ValueError, RecursionError):
+                continue
+            if (
+                not isinstance(result, dict)
+                or set(result) != {"operation", "project_id", "receipt"}
+                or result["operation"] != "work_check_record"
+                or not isinstance(result["receipt"], dict)
+            ):
+                continue
+            receipt = result["receipt"]
+            project, work = result["project_id"], receipt.get("work_item_id")
+            checkpoint, source = receipt.get("checkpoint_id"), receipt.get("source_id")
+            revision = receipt.get("checkpoint_revision")
+            if not all(identity(value) for value in (project, work, checkpoint, source)) or type(revision) is not int or revision <= 0:
+                continue
+            start, end = timestamp_micros(turn.start_sequence), timestamp_micros(command.completion_sequence)
+            if start is not None and end is not None and start <= end:
+                receipts.append(ScopedCheckReceipt(
+                    command.completion_sequence, command.raw_call_id, project, work,
+                    checkpoint, revision, source, (start, end),
+                ))
+    return tuple(sorted(receipts, key=lambda receipt: receipt.sequence))
 
 
 @dataclass(frozen=True)
@@ -2652,6 +2725,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
     evidence_transport_issues: list[EvidenceTransportIssue] = []
     raw_path_observations: list[_PathObservationEvidence] = []
     activation_states: list[tuple[int, str]] = []
+    activation_cli_routes: set[tuple[str, ...]] = set()
     async_calls: dict[str, list[tuple[int, dict[str, Any]]]] = {}
     async_outputs: dict[str, list[tuple[int, dict[str, Any]]]] = {}
     shell_wrappers = []
@@ -2669,9 +2743,14 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         ):
             segments = message_text_segments(payload)
             if segments is not None:
-                state = activation_evidence("\n".join(segments), cwd, str(session_id))
+                guidance = "\n".join(segments)
+                state = activation_evidence(guidance, cwd, str(session_id))
                 if state != "absent":
                     activation_states.append((sequence, state))
+                if state == "valid":
+                    route = activation_cli_route(guidance, cwd)
+                    if route is not None:
+                        activation_cli_routes.add(route)
         if envelope == "event_msg" and payload_type == "task_started":
             turn_id = payload.get("turn_id")
             if nonempty(turn_id):
@@ -3380,7 +3459,11 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         commands=tuple(commands),
         async_question_requests=tuple(async_question_requests),
         execution_wrappers=tuple(execution_wrappers),
-        scoped_check_receipts=scoped_check_receipts(events, str(session_id), turn_lifecycle),
+        scoped_check_receipts=scoped_check_receipts(
+            events, str(session_id), turn_lifecycle, commands=tuple(commands),
+            cli_route=(next(iter(activation_cli_routes))
+                if repository_scoped_activation_observed and len(activation_cli_routes) == 1 else None),
+        ),
     )
 
 
