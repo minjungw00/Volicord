@@ -186,6 +186,14 @@ Current campaign preparation freezes five ordinary Works and eight task bytes be
 activation. Post-hoc review consumes observed Work and journey evidence without any
 pre-execution semantic profile or provisional classification.
 
+For identifiers that a reader could confuse, compare the first available and
+latest admitted prose in each selected language with the cited contract and the
+actual Viewer surface. Check that the rendered first reference gives the exact
+source field or type and names the object it identifies. When a nearby Work ID
+names a different object, the prose must make the distinction understandable.
+Retain distinct findings for the original and any later editorial publication.
+An absent first edition leaves that phase unknown.
+
 ## Dedicated CLI observation
 
 CLI usability evidence is collected separately from the eight uncoached naturalistic
