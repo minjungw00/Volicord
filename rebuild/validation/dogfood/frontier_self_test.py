@@ -452,10 +452,11 @@ class FrontierTests(unittest.TestCase):
             "detail_two": seal, "exit_code": 0, "termination": "exited",
             "actor_kind": "command", "observer_kind": "agent", "recorded_at": 31}
 
-        def evaluate(observed=receipt, canonical_source=source, *, capture_commands=()):
+        def evaluate(observed=receipt, canonical_source=source, *,
+                     capture_commands=(), canonical_fact=fact):
             canonical = replace(bundle, tables={**bundle.tables,
                 "checkpoints": (*bundle.rows("checkpoints"), scoped),
-                "checkpoint_verifications": (*bundle.rows("checkpoint_verifications"), fact),
+                "checkpoint_verifications": (*bundle.rows("checkpoint_verifications"), canonical_fact),
                 "sources": (*bundle.rows("sources"), canonical_source),
             })
             modified = replace(capture, commands=capture_commands, scoped_check_receipts=(observed,))
@@ -476,6 +477,9 @@ class FrontierTests(unittest.TestCase):
                         {"detail_one": "wrong argv"}, {"detail_two": "wrong seal"}):
             with self.subTest(changes=changes):
                 self.assertFalse(evaluate(canonical_source={**source, **changes})["valid"])
+        unrecognized = {**fact, "verification_state": "unrecognized",
+            "scoped_run": canonical_json({**run, "assertion_state": "unknown"}).decode()}
+        self.assertFalse(evaluate(canonical_fact=unrecognized)["valid"])
 
         digest = "sha256:" + sha256_bytes(invocation.encode())
         direct = next(item for item in capture.commands

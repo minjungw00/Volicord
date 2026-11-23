@@ -8294,6 +8294,8 @@ def scoped_checkpoint_execution(
     used_source_ids: set[str],
 ) -> dict[str, Any] | None:
     """Connect a durable scoped execution to a terminal command with static argv."""
+    if type(exit_code) is not int and exit_code is not None:
+        return None
     if invocation.lstrip().startswith("["):
         try:
             argv = strict_json(invocation)
@@ -8320,6 +8322,7 @@ def scoped_checkpoint_execution(
         return None
 
     matches: dict[str, dict[str, Any]] = {}
+    assertion_states = {"passed": "passed", "failed": "failed", "not_observed": "partial"}
     for receipt in work.scoped_check_receipts:
         if (
             receipt.sequence >= call.sequence
@@ -8368,9 +8371,11 @@ def scoped_checkpoint_execution(
         # The Product seals the execution before attaching operator assertions.
         # Preserve the portable writer's field order when recomputing that seal.
         assertion = run.get("assertion_state")
-        if not isinstance(assertion, str) or fact.get("verification_state") != {
-            "passed": "passed", "failed": "failed", "not_observed": "partial",
-        }.get(assertion, "unrecognized"):
+        if (
+            not isinstance(assertion, str)
+            or assertion not in assertion_states
+            or fact.get("verification_state") != assertion_states[assertion]
+        ):
             continue
         sealed_run = {**run, "assertion_state": "not_observed",
             "assertion_evidence": None, "retest": None}
