@@ -9032,16 +9032,24 @@ def real_session_evidence(
     # A successfully recorded choice inventory is observable even when the
     # evaluator has no preassigned behavior or materiality obligations.
     discovery_observation = None
-    if (naturalistic and work_capture and bundle and baseline_call
-        and nonempty_string(goal_context_id) and nonempty_string(baseline_analysis_id)):
+    if naturalistic and work_capture and bundle and nonempty_string(goal_context_id):
+        discovery_baseline_id = baseline_analysis_id
+        if (baseline_call is None and checkpoint_call is not None
+            and checkpoint_call.outcome == "succeeded"
+            and checkpoint_call.arguments.get("project_id") == bundle.project_id):
+            # The accepted Checkpoint can identify the baseline named by this
+            # Work even when the separate analyzer response was not retained.
+            # It does not establish successful pre-work analysis or coverage.
+            discovery_baseline_id = checkpoint_call.result.get("baseline_analysis_snapshot_id")
         discovery_boundary = work_frontier if work_frontier is not None else (
             checkpoint_call.sequence if checkpoint_call is not None else None)
-        if discovery_boundary is not None:
+        if discovery_boundary is not None and nonempty_string(discovery_baseline_id):
             observed, _, _ = current_authority_frontier(
                 work_capture, project_id=bundle.project_id, goal_context_id=goal_context_id,
-                baseline_analysis_snapshot_id=baseline_analysis_id, before_sequence=discovery_boundary,
+                baseline_analysis_snapshot_id=discovery_baseline_id, before_sequence=discovery_boundary,
             )
-            if (observed is not None and baseline_call.completion_sequence < observed.sequence
+            if (observed is not None
+                and (baseline_call is None or baseline_call.completion_sequence < observed.sequence)
                 and observed.arguments.get("action") == "record"
                 and observed.result.get("project_id") == bundle.project_id
                 and nonempty_string(observed.result.get("discovery_candidate_id"))):
@@ -9050,6 +9058,7 @@ def real_session_evidence(
                     "sequence": observed.sequence, "completion_sequence": observed.completion_sequence,
                     "boundary": "work_frontier" if work_frontier is not None else "checkpoint",
                     "boundary_sequence": discovery_boundary,
+                    "baseline_identity_basis": "analysis" if baseline_call is not None else "checkpoint",
                 }
     (
         materiality_ok,

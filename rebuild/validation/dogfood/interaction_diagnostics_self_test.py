@@ -3,6 +3,7 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import harness as h
 import interaction_diagnostics as diagnostics
@@ -78,6 +79,12 @@ class InteractionDiagnosticTests(unittest.TestCase):
                 self.assertEqual(observation["checks"]["engineering_choice_discovery"], "passed")
                 discovery = observation["work_evidence_basis"]["recorded_discovery"]
                 self.assertLess(discovery["completion_sequence"], discovery["boundary_sequence"])
+                with patch.object(h, "selected_checkpoint_baseline_call", return_value=None):
+                    no_analysis = h.real_session_evidence(natural, **options)
+                self.assertEqual(no_analysis["checks"]["engineering_choice_discovery"], "passed")
+                self.assertEqual(no_analysis["checks"]["grounded_pre_work_repository_baseline"], "failed")
+                self.assertEqual(no_analysis["work_evidence_basis"]["recorded_discovery"]
+                    ["baseline_identity_basis"], "checkpoint")
                 changed = h.real_session_evidence({**natural, "work_user_task": "Unrelated task."}, **options)
                 self.assertEqual(changed["checks"]["naturalistic_prompt_integrity"], "failed")
                 self.assertFalse(any(f["disposition"] == "hard_blocking" for f in machine.from_observation(observation)))
