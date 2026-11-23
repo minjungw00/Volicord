@@ -296,7 +296,7 @@ pub(crate) fn inline(text: &str) -> String {
     render_inline(text, true)
 }
 
-/// Catalogue summaries render identifiers without creating nested links.
+/// Compact cards render identifiers and reference labels without nested links.
 pub(crate) fn code_only(text: &str) -> String {
     render_inline(text, false)
 }
@@ -310,7 +310,7 @@ fn render_inline(text: &str, references: bool) -> String {
     }
     let mut out = String::new();
     let mut rest = text;
-    while let Some(start) = rest.find(|c| c == '`' || (references && c == '[')) {
+    while let Some(start) = rest.find(['`', '[']) {
         out.push_str(&escape(&rest[..start]));
         rest = &rest[start..];
         if rest.starts_with('`') {
@@ -349,10 +349,14 @@ fn render_inline(text: &str, references: bool) -> String {
                     let (id, remainder) = tail.split_once(')')?;
                     is_reference_id(id).then_some((kind, id, remainder))
                 }) {
-                    out.push_str(&format!(
-                        "<span data-authored-{kind}=\"{id}\">{}</span>",
-                        escape(label)
-                    ));
+                    if references {
+                        out.push_str(&format!(
+                            "<span data-authored-{kind}=\"{id}\">{}</span>",
+                            escape(label)
+                        ));
+                    } else {
+                        out.push_str(&escape(label));
+                    }
                     rest = remainder;
                     continue;
                 }
@@ -619,9 +623,7 @@ mod tests {
         assert!(!ambiguous.contains("authored-decision-link"));
         assert!(!inline(&format!("[bad](decision:{id}?scope=other)"))
             .contains(DECISION_REFERENCE_MARKER));
-        assert!(
-            !code_only(&format!("[summary](decision:{id})")).contains(DECISION_REFERENCE_MARKER)
-        );
+        assert_eq!(code_only(&format!("[summary](decision:{id})")), "summary");
     }
     #[test]
     fn explicit_examples_escape_code_without_interpreting_or_executing_it() {

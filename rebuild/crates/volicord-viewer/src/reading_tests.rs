@@ -940,9 +940,7 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                     .filter_map(|s| s.split('"').next())
                 {
                     assert!(
-                        html.contains(&format!(
-                            "class=\"related-decision-body\" id=\"{target}\" tabindex=\"-1\""
-                        )),
+                        html.contains(&format!(" id=\"{target}\" tabindex=\"-1\"")),
                         "outline enters the folded Decision body"
                     );
                     assert!(

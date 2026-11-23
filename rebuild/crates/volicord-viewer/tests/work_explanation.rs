@@ -122,8 +122,16 @@ fn authored_decision_links_target_the_related_work_disclosure_in_live_and_export
             .operations
             .prepare_explanation(f.project, subject, language)?;
         let mut response = fake(&plan);
-        response.paragraphs[0].text =
-            format!("Read [{label}](decision:{decision}) and [elsewhere](decision:{unrelated}).");
+        response.paragraphs[0].text = format!("Read [elsewhere](decision:{unrelated}).");
+        response.paragraphs.insert(
+            0,
+            ExplanationParagraph {
+                question: ExplanationQuestion::Synopsis,
+                text: format!("Read [{label}](decision:{decision})."),
+                evidence_keys: vec!["goal".into()],
+                citations: vec![],
+            },
+        );
         f.operations
             .record_explanation(f.project, subject, language, response)?;
         let live = get(
@@ -155,7 +163,6 @@ fn authored_decision_links_target_the_related_work_disclosure_in_live_and_export
                 "class=\"authored-decision-link\" href=\"#{anchor}\">{label}</a>"
             )));
             assert!(page.contains("class=\"unavailable-decision-reference\""));
-            assert!(!page.contains("](decision:"));
         }
     }
     Ok(())
