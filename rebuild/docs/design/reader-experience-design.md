@@ -1594,15 +1594,14 @@ or paragraph roles. Work detail displays the exact Work ID as quiet, labelled,
 wrapping text above its title, including when an article is unavailable. It is
 the same identity used in the Work list, separate from authored names and status.
 
-The shared section index keeps every original unit position and claim anchor.
-The Work Viewer places every typed Verification and Limits section directly
-under Verification and limits, in their relative authored order. Narrative
-claims and next actions stay in Work explanation. Figures and citations follow
-their own units and keep their exact navigation. When a typed
-supporting heading repeats that reserved parent label, display its specific
+The Work Viewer uses the admitted section order and original unit positions from
+[the Projection contract](projections-and-documents.md#authored-order-across-explanation-figures-and-verification).
+The live and offline renderers share the same division into Work explanation,
+Verification and limits, and Original records and evidence. Figures and citations
+follow their own units and keep their exact navigation. When a typed supporting
+heading repeats the reserved checks label, display its specific
 Verification report or Explanation limits label. Preserve the authored unit,
-claim anchor, evidence controls, and caption associations. Other reader
-types retain their authored grouping. Short inline command tokens wrap as units when they
+claim anchor, evidence controls, and caption associations. Short inline command tokens wrap as units when they
 fit the reading width. At narrow widths two- and three-column tables keep the
 whole comparison in view, using ordinary boundaries before wrapping long
 identifiers. Larger tables still scroll locally. Shell example lines wrap

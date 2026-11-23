@@ -316,9 +316,38 @@ fn reserved_checks_heading_is_rendered_as_a_distinct_report_heading(
             &f,
             &format!("/?view=work&work={work}&language={language}&locale={language}"),
         );
-        assert_eq!(html.matches(&format!(">{parent}</h2>")).count(), 1);
-        assert!(html.contains(&format!(">{report}</h3>")));
-        assert!(!html.contains(&format!(">{parent}</h3>")));
+        let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+        let snapshot = viewer
+            .render_snapshot(
+                &volicord_viewer::ViewerRequest {
+                    project_id: f.project,
+                    locale: if language == "ko" {
+                        ViewerLocale::Korean
+                    } else {
+                        ViewerLocale::English
+                    },
+                    requested_language: language.into(),
+                    view: ViewerView::Overview,
+                    guarded_request: None,
+                },
+                TimestampMicros::from_unix_micros(123),
+            )?
+            .html;
+        let work_marker = format!("data-work-layout=\"grouped\" data-work-id=\"{work}\"");
+        for page in [&html, &snapshot] {
+            let article = page
+                .split_once(&work_marker)
+                .and_then(|(_, rest)| rest.split_once("</article>"))
+                .ok_or("selected Work article")?
+                .0;
+            let (reading, supporting) = article
+                .split_once("data-reading-group=\"checks\"")
+                .ok_or("checks group")?;
+            assert!(!reading.contains(&format!(">{report}</h3>")));
+            assert_eq!(supporting.matches(&format!(">{parent}</h2>")).count(), 1);
+            assert_eq!(supporting.matches(&format!(">{report}</h3>")).count(), 1);
+            assert!(!supporting.contains(&format!(">{parent}</h3>")));
+        }
         let retained = f
             .operations
             .read_explanation_page(f.project, subject, language, 0, None)?;

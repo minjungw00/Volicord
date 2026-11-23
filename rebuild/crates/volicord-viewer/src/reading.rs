@@ -1,6 +1,7 @@
 //! Purpose-oriented sections shared by live and whole-snapshot rendering.
 use super::*;
 use crate::ViewerView;
+use volicord_projections::{ArticleLayer, ArticleSection};
 
 pub(crate) fn url(request: &ViewerRequest, view: &ViewerView) -> String {
     let mut fields = view.fields();
@@ -1141,20 +1142,20 @@ fn diagram_source_contexts(
     }
 }
 
-fn render_article_sections(
+fn render_article_sections<'a>(
     html: &mut String,
     r: &ViewerRequest,
     answers: &ReaderAnswers<'_>,
-    sections: &[volicord_projections::ArticleSection],
+    sections: impl IntoIterator<Item = &'a ArticleSection>,
     work: bool,
     snapshot: bool,
     heading_level: Option<u8>,
 ) {
     for section in sections {
         let role = match section.layer {
-            volicord_projections::ArticleLayer::Article => "",
-            volicord_projections::ArticleLayer::Verification => " verification-reading",
-            volicord_projections::ArticleLayer::Limits => " limits-section",
+            ArticleLayer::Article => "",
+            ArticleLayer::Verification => " verification-reading",
+            ArticleLayer::Limits => " limits-section",
         };
         html.push_str(&format!("<section class=\"article-section{role}\">"));
         if let Some(index) = section.heading_index {
@@ -1163,13 +1164,11 @@ fn render_article_sections(
             let heading_label = if heading_level.is_some() && authored.eq_ignore_ascii_case(parent)
             {
                 match section.layer {
-                    volicord_projections::ArticleLayer::Verification => {
+                    ArticleLayer::Verification => {
                         Some(text(r.locale, "Verification report", "검증 보고"))
                     }
-                    volicord_projections::ArticleLayer::Limits => {
-                        Some(text(r.locale, "Explanation limits", "설명 한계"))
-                    }
-                    volicord_projections::ArticleLayer::Article => None,
+                    ArticleLayer::Limits => Some(text(r.locale, "Explanation limits", "설명 한계")),
+                    ArticleLayer::Article => None,
                 }
             } else {
                 None
@@ -1296,11 +1295,8 @@ fn render_document(
     );
 }
 
-fn work_supporting_section(
-    answers: &ReaderAnswers<'_>,
-    section: &volicord_projections::ArticleSection,
-) -> bool {
-    use volicord_projections::{ArticleLayer, ExplanationSubject};
+fn work_supporting_section(answers: &ReaderAnswers<'_>, section: &ArticleSection) -> bool {
+    use volicord_projections::ExplanationSubject;
     matches!(
         answers.provenance.as_ref().map(|p| p.subject),
         Some(ExplanationSubject::Work(_))
@@ -1319,27 +1315,7 @@ fn render_document_body(
     snapshot: bool,
 ) {
     let grouped = decision.is_none();
-    let has_verification = work.is_some()
-        || answers
-            .sections
-            .iter()
-            .any(|s| s.layer == volicord_projections::ArticleLayer::Verification);
-    let supporting_start = volicord_projections::article_supporting_start(&answers.sections);
-    let reading_sections: Vec<_> = answers.sections[..supporting_start]
-        .iter()
-        .filter(|section| !work_supporting_section(answers, section))
-        .cloned()
-        .collect();
-    let supporting_sections: Vec<_> = answers
-        .sections
-        .iter()
-        .enumerate()
-        .filter(|(index, section)| {
-            *index >= supporting_start || work_supporting_section(answers, section)
-        })
-        .map(|(_, section)| section.clone())
-        .collect();
-    let authored_verification = answers.prose.iter().any(|a| a.question == "Verification");
+    let (reading_sections, supporting_sections) = split_document_sections(answers);
     let current = answers.provenance.is_some();
     let (back_view, back_id, back_label, kind) = if work.is_some() {
         (
@@ -1471,59 +1447,7 @@ fn render_document_body(
     }
     html.push_str("</header>");
     if let Some(w) = work {
-        let earlier_completed = w
-            .reading
-            .states
-            .iter()
-            .any(|s| s.work_state == WorkState::Completed);
-        let state_label = understanding_work_state_label(w.state, r.locale);
-        let statement = if r.locale == ViewerLocale::Korean {
-            format!(
-                "{}최신 작업 기록의 상태는 {state_label}입니다.",
-                if earlier_completed && w.state != UnderstandingWorkState::Completed {
-                    "이전에 완료로 기록된 이력이 있으며, "
-                } else {
-                    ""
-                }
-            )
-        } else if earlier_completed && w.state != UnderstandingWorkState::Completed {
-            format!("An earlier work record says completed; the latest recorded state is {state_label}.")
-        } else {
-            format!("The latest recorded Work state is {state_label}.")
-        };
-        html.push_str(&format!(
-            "<p class=\"work-situation\" data-statement-role=\"deterministic-derived\">{}",
-            escape(&statement)
-        ));
-        if w.reading
-            .answers
-            .acceptance
-            .as_ref()
-            .is_none_or(|s| s.user_acceptance.state == UserAcceptanceState::NotRequested)
-        {
-            html.push_str(text(
-                r.locale,
-                " User acceptance is not recorded.",
-                " 사용자 수락은 기록되지 않았습니다.",
-            ));
-        }
-        if let Some((index, _)) = answers
-            .prose
-            .iter()
-            .enumerate()
-            .find(|(_, unit)| unit.question == "NextStep")
-        {
-            html.push_str(&format!(
-                " <a href=\"#{}\">{}</a>",
-                reader_claim_anchor(answers, index),
-                text(
-                    r.locale,
-                    "Next action at publication",
-                    "설명 게시 당시의 다음 행동"
-                )
-            ));
-        }
-        html.push_str("</p>");
+        render_work_situation(html, r, answers, w);
     }
     opening_context(html, r, answers, work, decision);
     explanation_diagnostic(html, r, answers);
@@ -1556,7 +1480,7 @@ fn render_document_body(
         html,
         r,
         answers,
-        &reading_sections,
+        reading_sections,
         work.is_some(),
         snapshot,
         grouped.then_some(3),
@@ -1581,6 +1505,140 @@ fn render_document_body(
     if grouped {
         html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"checks\" id=\"{}\" tabindex=\"-1\" aria-label=\"{}\"><h2 class=\"reading-group-heading\" data-toc-group-heading>{}</h2>",document_anchor(answers,"checks"),text(r.locale,"Verification and limits","검증과 한계"),text(r.locale,"Verification and limits","검증과 한계")));
     }
+    render_document_checks(
+        html,
+        r,
+        answers,
+        work,
+        decision,
+        &supporting_sections,
+        snapshot,
+    );
+    if grouped {
+        html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"records\" id=\"{}\" tabindex=\"-1\" aria-label=\"{}\"><h2 class=\"reading-group-heading\" data-toc-group-heading>{}</h2>",document_anchor(answers,"records"),text(r.locale,"Original records and evidence","원문과 근거"),text(r.locale,"Original records and evidence","원문과 근거")));
+    } else {
+        html.push_str("<div class=\"audit\">");
+    }
+    render_document_records(html, r, answers, work, records, grouped, snapshot);
+    html.push_str(if grouped {
+        "</section></article>"
+    } else {
+        "</div></article>"
+    });
+    insert_contents(html, article_start, r, answers, grouped, work.is_some());
+    if work.is_some()
+        && html[article_start..].contains(crate::authored_text::DECISION_REFERENCE_MARKER)
+    {
+        let article = html.split_off(article_start);
+        html.push_str(&crate::authored_text::resolve_decision_links(
+            &article, r.locale, true,
+        ));
+    }
+    // Every Source pane is a sibling of the reading article. On narrow
+    // screens the article becomes inert while its selected pane is open.
+    // This includes independently admitted summaries in the header or audit.
+    if let Some(summary) = &answers.work_summary {
+        render_source_excerpts(html, r, &answers.publication(summary, "summary"), snapshot);
+    }
+    render_source_excerpts(html, r, answers, snapshot);
+}
+
+fn split_document_sections<'a>(
+    answers: &'a ReaderAnswers<'_>,
+) -> (Vec<&'a ArticleSection>, Vec<&'a ArticleSection>) {
+    let supporting_start = volicord_projections::article_supporting_start(&answers.sections);
+    // Keep the admitted sections in order and retain their original unit indices.
+    let mut reading = Vec::new();
+    let mut supporting = Vec::new();
+    for (index, section) in answers.sections.iter().enumerate() {
+        if index < supporting_start && !work_supporting_section(answers, section) {
+            reading.push(section);
+        } else {
+            supporting.push(section);
+        }
+    }
+    (reading, supporting)
+}
+
+fn render_work_situation(
+    html: &mut String,
+    r: &ViewerRequest,
+    answers: &ReaderAnswers<'_>,
+    w: &UnderstandingWork,
+) {
+    let earlier_completed = w
+        .reading
+        .states
+        .iter()
+        .any(|s| s.work_state == WorkState::Completed);
+    let state_label = understanding_work_state_label(w.state, r.locale);
+    let statement = if r.locale == ViewerLocale::Korean {
+        format!(
+            "{}최신 작업 기록의 상태는 {state_label}입니다.",
+            if earlier_completed && w.state != UnderstandingWorkState::Completed {
+                "이전에 완료로 기록된 이력이 있으며, "
+            } else {
+                ""
+            }
+        )
+    } else if earlier_completed && w.state != UnderstandingWorkState::Completed {
+        format!(
+            "An earlier work record says completed; the latest recorded state is {state_label}."
+        )
+    } else {
+        format!("The latest recorded Work state is {state_label}.")
+    };
+    html.push_str(&format!(
+        "<p class=\"work-situation\" data-statement-role=\"deterministic-derived\">{}",
+        escape(&statement)
+    ));
+    if w.reading
+        .answers
+        .acceptance
+        .as_ref()
+        .is_none_or(|s| s.user_acceptance.state == UserAcceptanceState::NotRequested)
+    {
+        html.push_str(text(
+            r.locale,
+            " User acceptance is not recorded.",
+            " 사용자 수락은 기록되지 않았습니다.",
+        ));
+    }
+    if let Some((index, _)) = answers
+        .prose
+        .iter()
+        .enumerate()
+        .find(|(_, unit)| unit.question == "NextStep")
+    {
+        html.push_str(&format!(
+            " <a href=\"#{}\">{}</a>",
+            reader_claim_anchor(answers, index),
+            text(
+                r.locale,
+                "Next action at publication",
+                "설명 게시 당시의 다음 행동"
+            )
+        ));
+    }
+    html.push_str("</p>");
+}
+
+fn render_document_checks(
+    html: &mut String,
+    r: &ViewerRequest,
+    answers: &ReaderAnswers<'_>,
+    work: Option<&UnderstandingWork>,
+    decision: Option<&volicord_projections::UnderstandingDecision>,
+    supporting_sections: &[&ArticleSection],
+    snapshot: bool,
+) {
+    let grouped = decision.is_none();
+    let has_verification = work.is_some()
+        || answers
+            .sections
+            .iter()
+            .any(|s| s.layer == volicord_projections::ArticleLayer::Verification);
+    let authored_verification = answers.prose.iter().any(|a| a.question == "Verification");
     if let Some(work) = work {
         verification::render_pass_comparison_limits(
             html,
@@ -1602,7 +1660,7 @@ fn render_document_body(
             .position(|s| s.layer != layer)
             .map_or(supporting_sections.len(), |n| offset + n);
         let (class, anchor, title, count) = match layer {
-            volicord_projections::ArticleLayer::Verification => {
+            ArticleLayer::Verification => {
                 verification_groups += 1;
                 (
                     "verification-reading",
@@ -1611,7 +1669,7 @@ fn render_document_body(
                     verification_groups,
                 )
             }
-            volicord_projections::ArticleLayer::Limits => {
+            ArticleLayer::Limits => {
                 limit_groups += 1;
                 (
                     "limits-section",
@@ -1620,12 +1678,12 @@ fn render_document_body(
                     limit_groups,
                 )
             }
-            volicord_projections::ArticleLayer::Article => {
+            ArticleLayer::Article => {
                 render_article_sections(
                     html,
                     r,
                     answers,
-                    &supporting_sections[offset..end],
+                    supporting_sections[offset..end].iter().copied(),
                     work.is_some(),
                     snapshot,
                     grouped.then_some(3),
@@ -1655,7 +1713,7 @@ fn render_document_body(
             html,
             r,
             answers,
-            &supporting_sections[offset..end],
+            supporting_sections[offset..end].iter().copied(),
             work.is_some(),
             snapshot,
             grouped.then_some(if authored_heading { 3 } else { 4 }),
@@ -1691,11 +1749,18 @@ fn render_document_body(
             )
         ));
     }
-    if grouped {
-        html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"records\" id=\"{}\" tabindex=\"-1\" aria-label=\"{}\"><h2 class=\"reading-group-heading\" data-toc-group-heading>{}</h2>",document_anchor(answers,"records"),text(r.locale,"Original records and evidence","원문과 근거"),text(r.locale,"Original records and evidence","원문과 근거")));
-    } else {
-        html.push_str("<div class=\"audit\">");
-    }
+}
+
+fn render_document_records(
+    html: &mut String,
+    r: &ViewerRequest,
+    answers: &ReaderAnswers<'_>,
+    work: Option<&UnderstandingWork>,
+    records: &str,
+    grouped: bool,
+    snapshot: bool,
+) {
+    let current = answers.provenance.is_some();
     if let Some(w) = work {
         html.push_str(&format!("<details class=\"record-box\"><summary>{}</summary><div id=\"{}\" tabindex=\"-1\"><blockquote class=\"goal\" lang=\"\" data-statement-role=\"verified-canonical\">{}</blockquote><details class=\"raw-disclosure\"><summary>{}</summary><pre>{}</pre></details></div></details>",text(r.locale,"Original instructions","원래 지시"),document_anchor(answers,"original"),escape(w.reading.goal.original_text.as_deref().unwrap_or(&w.title)),text(r.locale,"Original record data","원문 데이터"),escape(&format!("{:?}",w.reading.goal.basis))));
     }
@@ -1864,27 +1929,6 @@ fn render_document_body(
 
         html.push_str("</div></details>");
     }
-    html.push_str(if grouped {
-        "</section></article>"
-    } else {
-        "</div></article>"
-    });
-    insert_contents(html, article_start, r, answers, grouped, work.is_some());
-    if work.is_some()
-        && html[article_start..].contains(crate::authored_text::DECISION_REFERENCE_MARKER)
-    {
-        let article = html.split_off(article_start);
-        html.push_str(&crate::authored_text::resolve_decision_links(
-            &article, r.locale, true,
-        ));
-    }
-    // Every Source pane is a sibling of the reading article. On narrow
-    // screens the article becomes inert while its selected pane is open.
-    // This includes independently admitted summaries in the header or audit.
-    if let Some(summary) = &answers.work_summary {
-        render_source_excerpts(html, r, &answers.publication(summary, "summary"), snapshot);
-    }
-    render_source_excerpts(html, r, answers, snapshot);
 }
 
 /// Reads the actual rendered heading sequence, retaining existing publication anchors.
@@ -2121,12 +2165,8 @@ fn render_evidence_index(html: &mut String, r: &ViewerRequest, answers: &ReaderA
             .and_then(|s| s.heading_index)
             .map(|i| answers.prose[i].text.as_str())
             .unwrap_or_else(|| match section.map(|s| s.layer) {
-                Some(volicord_projections::ArticleLayer::Verification) => {
-                    text(r.locale, "Verification", "검증")
-                }
-                Some(volicord_projections::ArticleLayer::Limits) => {
-                    text(r.locale, "Limitations", "한계")
-                }
+                Some(ArticleLayer::Verification) => text(r.locale, "Verification", "검증"),
+                Some(ArticleLayer::Limits) => text(r.locale, "Limitations", "한계"),
                 _ => text(r.locale, "Article statement", "설명 문장"),
             });
         html.push_str(&format!("<details class=\"record-box evidence-entry record-item\"><summary><span><small>{}</small><span>{}{}</span></span></summary><a class=\"button\" href=\"#{}\">{}</a>",

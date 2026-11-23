@@ -378,6 +378,34 @@ fn is_reference_id(value: &str) -> bool {
 
 pub(crate) const DECISION_REFERENCE_MARKER: &str = "<span data-authored-decision=\"";
 
+// Both passes consume markers emitted by render_inline. The labels are already escaped.
+fn rewrite_references(
+    html: &str,
+    marker: &str,
+    mut write_reference: impl FnMut(&mut String, &str, &str),
+) -> (String, bool) {
+    let mut output = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(marker) {
+        output.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let parsed = rest[marker.len()..]
+            .split_once("\">")
+            .and_then(|(id, tail)| {
+                tail.split_once("</span>")
+                    .map(|(label, tail)| (id, label, tail))
+            });
+        let Some((id, label, tail)) = parsed else {
+            output.push_str(rest);
+            return (output, false);
+        };
+        write_reference(&mut output, id, label);
+        rest = tail;
+    }
+    output.push_str(rest);
+    (output, true)
+}
+
 /// Resolve against Decision bodies rendered in this Work article only. The
 /// generated labels are already escaped and carry no authority or lookup.
 pub(crate) fn resolve_decision_links(
@@ -407,19 +435,7 @@ pub(crate) fn resolve_decision_links(
             }
         }
     }
-    let mut output = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find(DECISION_REFERENCE_MARKER) {
-        output.push_str(&rest[..start]);
-        let tail = &rest[start + DECISION_REFERENCE_MARKER.len()..];
-        let Some((id, tail)) = tail.split_once("\">") else {
-            output.push_str(&rest[start..]);
-            return output;
-        };
-        let Some((label, tail)) = tail.split_once("</span>") else {
-            output.push_str(&rest[start..]);
-            return output;
-        };
+    rewrite_references(html, DECISION_REFERENCE_MARKER, |output, id, label| {
         if let Some(Some(fragment)) = targets.get(id) {
             output.push_str(&format!(
                 "<a class=\"authored-decision-link\" href=\"#{fragment}\">{label}</a>"
@@ -434,10 +450,8 @@ pub(crate) fn resolve_decision_links(
                 "<span class=\"unavailable-decision-reference\" title=\"{note}\">{label}</span>"
             ));
         }
-        rest = tail;
-    }
-    output.push_str(rest);
-    output
+    })
+    .0
 }
 
 pub(crate) fn resolve_work_links(
@@ -454,19 +468,7 @@ pub(crate) fn resolve_work_links(
                 .filter(|_| tail.as_bytes().get(32) == Some(&b'"'))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find(MARKER) {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start + MARKER.len()..];
-        let Some((id, tail)) = tail.split_once("\">") else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
-        let Some((label, tail)) = tail.split_once("</span>") else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
+    let (out, complete) = rewrite_references(html, MARKER, |out, id, label| {
         let known = targets.contains(id);
         if snapshot && !known {
             let note = if request.locale == crate::ViewerLocale::Korean {
@@ -487,10 +489,8 @@ pub(crate) fn resolve_work_links(
         } else {
             out.push_str(label);
         }
-        rest = tail;
-    }
-    out.push_str(rest);
-    if out.contains(DECISION_REFERENCE_MARKER) {
+    });
+    if complete && out.contains(DECISION_REFERENCE_MARKER) {
         resolve_decision_links(&out, request.locale, false)
     } else {
         out
