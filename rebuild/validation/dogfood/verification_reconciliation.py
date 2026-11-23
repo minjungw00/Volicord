@@ -344,33 +344,57 @@ def checkpoint_verification_evidence(
             if command.exit_code == exit_code
             and command.termination == termination
         ]
-        raw_conflict = max((command.completion_sequence for command in raw_commands if command.exit_code is not None), default=-1)
-        native = () if commands or termination != "exited" else tuple(
-            observation for observation in work.native_command_completions
-            if max(work.turn_lifecycle.last_interruption, raw_conflict) < observation.sequence < call.sequence
+        raw_conflict = max(
+            (command.completion_sequence for command in raw_commands if command.exit_code is not None),
+            default=-1,
+        )
+        native_reports = [
+            observation
+            for observation in work.native_command_completions
+            if work.turn_lifecycle.last_interruption < observation.sequence < call.sequence
             and observation.call_id not in used_native_commands
-            and observation.invocation_fingerprint == invocation_fingerprint and observation.exit_code == exit_code
+            and observation.invocation_fingerprint == invocation_fingerprint
+        ]
+        native_conflict = max(
+            (report.sequence for report in native_reports if termination != "exited" or report.exit_code != exit_code),
+            default=-1,
+        )
+        latest_conflict = max(raw_conflict, native_conflict)
+        native = () if commands or termination != "exited" else tuple(
+            report for report in native_reports
+            if report.sequence > latest_conflict and report.exit_code == exit_code
         )
         scoped = (
             scoped_checkpoint_execution(
                 work, bundle, call, checkpoint_id, invocation, exit_code,
                 termination, label, used_scoped_source_ids,
-                native_after=raw_conflict if raw_commands else None,
+                native_after=latest_conflict if raw_commands or native_conflict >= 0 else None,
             )
             if not commands and not native else None
         )
         if not commands and not native and scoped is None:
             coverage_limits = [dict(vars(item), raw_capture_sha256=work.source_sha256)
                 for item in work.execution_wrappers if item.sequence < call.sequence and item.state != 'normalized']
+            raw_outcomes = [
+                {"sequence": command.sequence, "group_index": command.group_index,
+                 "exit_code": command.exit_code, "termination": command.termination}
+                for command in raw_commands
+            ]
+            raw_outcomes.extend(
+                {"sequence": report.sequence, "execution_identity": report.call_id,
+                 "exit_code": report.exit_code, "termination": "exited"}
+                for report in native_reports
+            )
+            kind = "raw_execution_unresolvable" if coverage_limits else "raw_execution_missing"
+            if raw_outcomes:
+                kind = "raw_canonical_outcome_conflict"
             conflicts.append({
-                "kind": "raw_canonical_outcome_conflict" if raw_commands else 'raw_execution_unresolvable' if coverage_limits else "raw_execution_missing",
+                "kind": kind,
                 'execution_coverage_limits': coverage_limits,
                 "position": position,
                 "invocation_fingerprint": invocation_fingerprint,
                 "canonical_outcome": {"exit_code": exit_code, "termination": termination},
-                "raw_outcomes": [{"sequence": command.sequence, "group_index": command.group_index,
-                    "exit_code": command.exit_code, "termination": command.termination}
-                    for command in raw_commands],
+                "raw_outcomes": raw_outcomes,
             })
             continue
         if state == "passed" and not (termination == "exited" and exit_code == 0):

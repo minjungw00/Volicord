@@ -559,6 +559,22 @@ class FrontierTests(unittest.TestCase):
         source["locator"] = label
         native = NativeScopedSourceReceipt(terminal.sequence - 1, "native-scope", bundle.project_id,
             work_id, source_id, fingerprint, label, 30, (10, 40))
+        native_failure = replace(completion, exit_code=1)
+        early_scope = replace(native, sequence=terminal.sequence - 2)
+        blocked = evaluate(None, native_commands=(native_failure,), native_checks=(early_scope,))
+        self.assertFalse(blocked["valid"], blocked)
+        conflict = next(item for item in blocked["conflicts"] if item["kind"] == "raw_canonical_outcome_conflict")
+        self.assertEqual(conflict["raw_outcomes"], [{
+            "sequence": native_failure.sequence, "execution_identity": native_failure.call_id,
+            "exit_code": 1, "termination": "exited",
+        }])
+        self.assertFalse(evaluate(replace(receipt, sequence=terminal.sequence - 2),
+                                  native_commands=(native_failure,))["valid"])
+        previous_failure = replace(native_failure, sequence=terminal.sequence - 2)
+        later_pass = evaluate(None, native_commands=(previous_failure, completion))
+        self.assertTrue(later_pass["valid"], later_pass)
+        self.assertEqual(later_pass["facts"][0]["raw_execution"]["sequence"], completion.sequence)
+        self.assertTrue(evaluate(None, native_commands=(previous_failure,), native_checks=(native,))["valid"])
         # A confirmed later scoped retest proves its own result after an earlier direct failure.
         earlier = replace(direct, exit_code=1, completion_sequence=terminal.sequence - 2)
         exact = evaluate(None, capture_commands=(earlier,), native_checks=(native,))

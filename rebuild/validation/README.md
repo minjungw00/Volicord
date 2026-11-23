@@ -664,7 +664,10 @@ numeric exit and termination. The source execution and receipt must be within
 the same completed turn after the last interruption. The assertion state is
 preserved independently of the process outcome. A conflicting direct execution,
 an ambiguous match, or a report without an observable receipt cannot establish
-the match.
+the match. A later native command report with a different numeric exit blocks
+an earlier scoped receipt for the same invocation. Reconciliation retains the
+native sequence, execution identity, numeric exit and termination in the conflict.
+A later exact native command or native scoped receipt can establish its own result.
 
 `codex_events.py` normalizes the host observations. `verification_reconciliation.py`
 matches them to the terminal Checkpoint and its canonical Sources. It keeps the
