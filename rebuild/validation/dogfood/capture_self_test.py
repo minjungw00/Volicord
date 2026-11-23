@@ -808,6 +808,15 @@ class CurrentExecutionTests(unittest.TestCase):
         self.assertIsNone(self.command(wrong, [json.dumps({'output': 'start', 'session_id': 73}),
             json.dumps({'output': 'unrelated', 'exit_code': 0}), json.dumps({'output': '', 'exit_code': 0})]).commands[0].exit_code)
 
+    def test_patch_output_slot_cannot_supply_a_validation_result(self):
+        source = ('text(await tools.apply_patch("*** Begin Patch\\n*** End Patch"));'
+            'text(await tools.exec_command({cmd:"cargo test"}));')
+        capture = self.command(source, ['{"output":"not a command","exit_code":0}',
+            '{"output":"test failed","exit_code":101}'])
+        self.assertEqual([(c.exit_code, c.group_index) for c in capture.commands], [(101, 1)])
+        missing = self.command(source, ['{"output":"ambiguous","exit_code":0}'])
+        self.assertEqual([(c.exit_code, c.group_index) for c in missing.commands], [(None, 1)])
+
     def test_wrapper_completion_cannot_supply_inner_success(self):
         source = 'text(await tools.exec_command({cmd:"cargo test"}));'
         for part in ('tests passed', '{"output":"passed"}',

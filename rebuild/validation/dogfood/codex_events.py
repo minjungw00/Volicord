@@ -1157,7 +1157,7 @@ def parse_direct_execution_sequence(value: str) -> tuple[ParsedCustomCall, ...] 
     No expressions, callbacks, comments, dynamic bindings or extra output. Parsing
     consumes literals and punctuation only; JavaScript is never executed.
     """
-    prefix = re.compile(r'\s*text\s*\(\s*await\s+tools\.(exec_command|write_stdin)\s*\(')
+    prefix = re.compile(r'\s*text\s*\(\s*await\s+tools\.(exec_command|write_stdin|apply_patch)\s*\(')
     suffix = re.compile(r'\s*\)\s*\)\s*;')
     offset, calls = 0, []
     while offset < len(value) and value[offset:].strip():
@@ -1170,9 +1170,11 @@ def parse_direct_execution_sequence(value: str) -> tuple[ParsedCustomCall, ...] 
         except (EvidenceError, RecursionError):
             return None
         closing = suffix.match(value, match.end() + parser.offset)
-        if closing is None or not isinstance(arguments, dict):
+        tool = match[1]
+        argument_type = str if tool == 'apply_patch' else dict
+        if closing is None or not isinstance(arguments, argument_type):
             return None
-        calls.append(ParsedCustomCall(match[1], arguments, 'result'))
+        calls.append(ParsedCustomCall(tool, arguments, 'patch' if tool == 'apply_patch' else 'result'))
         offset = closing.end()
     return tuple(calls) if calls else None
 
@@ -2771,6 +2773,8 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
             correlated = bool(parts and len(parts) == len(parsed.arguments) + 1
                 and header and not header['body'])
             for index, child in enumerate(parsed.arguments):
+                if child.tool_name == 'apply_patch':
+                    continue  # Preserve the output position; never treat an edit as execution.
                 child_completion = (completion[0], completion[1],
                     [{'type': 'input_text', 'text': part} for part in (parts[0], parts[index + 1])]) if correlated else None
                 executions.append((call_id, sequence, turn_id, child, child_completion, index))
