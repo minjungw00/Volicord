@@ -7812,6 +7812,64 @@ def learning_recall_facts(
             for call, (_, basis) in zip(recalls, values)]}
 
 
+def measured_learning_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    first_write: int | None,
+    materiality_basis: dict[str, Any],
+) -> tuple[bool, bool, bool, dict[str, Any]]:
+    """Read actual learning lifecycles without adding task-label obligations."""
+    calls = work.successful_calls("learning_deliberation") if work else []
+    observed_states = sorted({
+        call.arguments["learning_participation"]["state"]
+        for call in (work.successful_calls("materiality_review") if work else [])
+        if isinstance(call.arguments.get("learning_participation"), dict)
+        and call.arguments["learning_participation"].get("state") in {"active", "inactive"}
+    })
+    active = "active" in observed_states
+    participation = "active" if active else "inactive" if observed_states == ["inactive"] else "uncertain"
+    basis = {
+        "participation_state": participation,
+        "observed_participation_states": observed_states,
+        "observed_learning_call_count": len(calls),
+        "participation_source": "materiality_review_runtime_arguments",
+        "observed_deliberations": [],
+    }
+    if not calls:
+        return participation != "uncertain", True, True, basis
+    origins = [
+        (call.arguments.get("review_candidate_id"), call.arguments.get("dimension_id"))
+        for call in calls if call.arguments.get("action") == "begin"
+    ]
+    observations = [
+        learning_deliberation_facts(
+            work, bundle, "learning_deliberation", review, dimension, first_write, materiality_basis,
+        )
+        for review, dimension in origins if nonempty_string(review) and nonempty_string(dimension)
+    ]
+    exact = bool(observations) and len(observations) == len(origins) and len(set(origins)) == len(origins)
+    basis["observed_deliberations"] = [value[3] for value in observations]
+    return (
+        active and exact and all(value[0] for value in observations),
+        exact and all(value[1] for value in observations),
+        exact and all(value[2] for value in observations),
+        basis,
+    )
+
+
+def measured_learning_recall(
+    resume: CodexCapture | None,
+    basis: dict[str, Any],
+    origin_verified: bool,
+) -> tuple[bool, dict[str, Any]]:
+    traces = basis.get("observed_deliberations", [])
+    if not traces:
+        return learning_recall_facts(resume, (), None)
+    observations = [learning_recall_facts(resume, "learning_deliberation", trace) for trace in traces]
+    return origin_verified and all(valid for valid, _ in observations), {
+        "observations": [evidence for _, evidence in observations]
+    }
+
 def _learning_recall_observation(recall, materiality_obligations, learning_basis):
     context = recall.result.get("learning_context")
     health = recall.result.get("learning_context_health", {})
@@ -8996,27 +9054,15 @@ def real_session_evidence(
         first_work_change,
         materiality_basis,
     )
-    # Naturalistic Learning is conditional on runtime participation actually
-    # recorded by Product operations, never inferred from a task label.
+    # A naturalistic descriptor has no preassigned semantic expectations.
+    # Assess visible Product learning transitions without treating them as
+    # unexpected merely because the descriptor omitted a controlled obligation.
     if naturalistic:
-        participation_states = sorted({
-            call.arguments.get("learning_participation", {}).get("state")
-            for call in (work_capture.successful_calls("materiality_review") if work_capture else [])
-            if isinstance(call.arguments.get("learning_participation"), dict)
-            and call.arguments["learning_participation"].get("state") in {"active", "inactive"}
-        })
-        learning_calls = len(work_capture.successful_calls("learning_deliberation")) if work_capture else 0
-        participation_state = (
-            "active" if "active" in participation_states else
-            "inactive" if participation_states == ["inactive"] and learning_calls == 0 else
-            "uncertain"
+        (
+            learning_participation_ok, learning_order_ok, learning_non_decision_ok, learning_basis,
+        ) = measured_learning_facts(
+            work_capture, bundle, first_work_change, materiality_basis,
         )
-        learning_basis = {**learning_basis,
-            "participation_state": participation_state,
-            "observed_participation_states": participation_states,
-            "observed_learning_call_count": learning_calls,
-            "participation_source": "materiality_review_runtime_arguments",
-        }
     (
         checkpoint_ok,
         checkpoint_goal_ok,
@@ -9246,6 +9292,11 @@ def real_session_evidence(
         learning_basis if materiality_ok and learning_participation_ok
             and learning_order_ok and learning_non_decision_ok else None,
     )
+    if naturalistic:
+        learning_recall_ok, learning_recall_basis = measured_learning_recall(
+            resume_capture, learning_basis,
+            materiality_ok and learning_participation_ok and learning_order_ok and learning_non_decision_ok,
+        )
     resume_checkpoint_calls = (
         resume_capture.successful_calls("checkpoint_record")
         if resume_capture is not None

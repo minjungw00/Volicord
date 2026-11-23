@@ -727,6 +727,12 @@ ordinary tasks under this topology, without semantic expected outcomes. It is
 regression support, not qualifying real-use evidence or a substitute for selecting
 tasks against the actual pinned repositories before preparation.
 
+Naturalistic evaluation derives Learning participation and candidate identities
+from the observed Product calls. Each observed deliberation is checked against its
+own Review, dimension, response order and pre-write boundary, then matched to the
+same candidate in fresh Recall. A workload label alone supplies no requirement,
+successful transition or user response.
+
 ## Historical Phase 8 result record
 
 The maintained Phase 8 candidate-authority summary is `phase-8-summary.md`.

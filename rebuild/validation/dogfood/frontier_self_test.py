@@ -1325,6 +1325,26 @@ class FrontierTests(unittest.TestCase):
             "user_turn_source_id": source["id"]})
         self.assertFalse(h.learning_deliberation_facts(*arguments)[2])
 
+    def test_naturalistic_learning_runs_without_a_preassigned_task_obligation(self):
+        descriptor, capture, bundle = self.fixture("learning_deliberation")
+        first_write = min(change.sequence for change in h.meaningful_work_path_observations(capture))
+        materiality = {"learning_participation": {"state": "active"}}
+        participation, ordered, separate, basis = h.measured_learning_facts(
+            capture, bundle, first_write, materiality,
+        )
+        self.assertTrue(participation and ordered and separate, basis)
+        self.assertEqual(len(basis["observed_deliberations"]), 1)
+        saved = descriptor["evidence"]["captures"]["resume"]["file"]
+        resume = h.load_codex_capture(self.root / saved)
+        self.assertTrue(h.measured_learning_recall(resume, basis, True)[0])
+        self.assertFalse(h.measured_learning_recall(resume, basis, False)[0])
+
+        uncompleted = replace(capture, tool_calls=tuple(
+            call for call in capture.tool_calls
+            if not (call.operation == "learning_deliberation" and call.arguments.get("action") == "complete")
+        ))
+        self.assertFalse(h.measured_learning_facts(uncompleted, bundle, first_write, materiality)[1])
+
     def test_learning_revision_rejects_missing_malformed_and_inappropriate_bases(self):
         descriptor, capture, bundle, revision = self.learning_revision()
         basis = revision.arguments["learning_value_revision_bases"][0]
