@@ -1791,6 +1791,7 @@ fn decision_context_is_exact_scoped_and_shared_with_documents_and_recall(
     );
     let mut response = fake(&plan);
     response.paragraphs = [
+        (ExplanationQuestion::Synopsis, vec!["question_context"], "Which boundary should support the recorded work?"),
         (ExplanationQuestion::UserRationale, vec!["user_rationale", "choice", "question_context"], "The recorded question asks about the boundary. The user chose local; no user rationale is recorded."),
         (ExplanationQuestion::Recommendation, vec!["recommendation"], "The agent recommended remote. The recorded rationale says: Prefer a bounded local boundary. The fields are retained separately without inferring another intended recommendation."),
         (ExplanationQuestion::Consequences, vec!["consequences"], "These are expected alternative consequences; selecting local is not proof of implementation."),
@@ -1835,6 +1836,16 @@ fn decision_context_is_exact_scoped_and_shared_with_documents_and_recall(
     assert!(page.contains("Recorded question context quotation"));
     assert!(page.contains("no user rationale is recorded"));
     assert!(page.contains("The agent recommended remote."));
+    let decision = page
+        .split_once(&format!("data-related-decision=\"{id}\""))
+        .ok_or("rendered Decision")?
+        .1;
+    let (reading, originals) = decision
+        .split_once("class=\"record-box decision-originals\"")
+        .ok_or("Decision reading and originals")?;
+    assert!(reading.contains("Which boundary should support the recorded work?"));
+    assert!(!reading.contains("decision-opening-question"));
+    assert!(originals.contains("Original question"));
     assert_eq!(
         selected.decision.recommended_alternative_key.as_deref(),
         Some("remote")

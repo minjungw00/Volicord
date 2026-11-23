@@ -1672,6 +1672,18 @@ measured comparison includes relevant modes and actual
 conditions, separating observations from proposed causes. Examples never imply an
 execution; authors distinguish illustrative values from observed output.
 
+Review every published synopsis and next-action unit together. State who still
+needs to act at the time of the edition. Preparing or reading back the current
+publication is a producer action and does not become a reader instruction.
+Label historical Checkpoint directions with their recorded basis in generated
+handoff documents. Present a Decision's localized question or issue in the
+opening synopsis, and retain the exact original Question under its records;
+show that original directly when no authored synopsis is available. For a diagram
+element that shares the caption's claim, show its scoped passage or admitted
+relationship and keep the full repeated claim inspectable. An unresolved single
+failure may expose a short intact original outcome before inspection; it remains
+an attributed quotation and does not change retest or warning state.
+
 Generated narrative units may mix prose and explicitly fenced code examples or
 pipe comparison tables (header, separator, consistent columns) on blank-line
 boundaries. Viewer presents the blocks as escaped non-executable code or accessible

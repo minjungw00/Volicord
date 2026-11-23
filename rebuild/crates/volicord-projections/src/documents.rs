@@ -1025,7 +1025,11 @@ fn handoff_body(
             ),
             section(
                 "next-step",
-                fixed(locale, "Next meaningful step", "다음 의미 있는 단계"),
+                fixed(
+                    locale,
+                    "Next action in the Checkpoint",
+                    "Checkpoint에 기록된 다음 행동",
+                ),
                 vec![GeneratedDocumentClaim {
                     identity: "next-meaningful-step".to_owned(),
                     class: ClaimClass::CanonicalContext,

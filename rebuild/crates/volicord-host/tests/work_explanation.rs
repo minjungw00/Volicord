@@ -3181,7 +3181,7 @@ fn normal_article_production_requires_an_actual_diagram_assessment_and_preserves
     let mut reader = f.args("review");
     reader["generation_id"] = generation["generation_id"].clone();
     reader["realization"] = serde_json::to_value(&realized)?;
-    reader["checks"] = json!(generation["reader_review_obligations"].as_array().ok_or("reader inventory")?.iter().map(|id|json!({"obligation":id,"outcome":"addressed","rationale":"Controlled single-expression Source fixture; this active-host declaration is not an independent meaning or Human verdict.","unit_indices":if id == "language_review" {(0..realized.paragraphs.len()).collect::<Vec<_>>()}else{vec![0]}})).collect::<Vec<_>>());
+    reader["checks"] = json!(generation["reader_review_obligations"].as_array().ok_or("reader inventory")?.iter().map(|id|json!({"obligation":id,"outcome":"addressed","rationale":"Controlled single-expression Source fixture; this active-host declaration is not an independent meaning or Human verdict.","unit_indices":if id == "language_review" || id == "state_and_next_action" {(0..realized.paragraphs.len()).collect::<Vec<_>>()}else{vec![0]}})).collect::<Vec<_>>());
     success(&mut f.host, reader)?;
     success(&mut f.host, args)?;
     let status = production_status(&mut f, "article", "en")?;

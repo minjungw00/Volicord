@@ -2845,7 +2845,7 @@ fn selected_connections_keep_endpoints_guards_and_sequence_context_in_live_and_o
                 .split(&format!("data-connection=\"{id}\""))
                 .nth(1)
                 .ok_or("missing selected connection")?
-                .split("</div><details class=\"diagram-claim-context\">")
+                .split("</div><details class=\"diagram-claim-context raw-disclosure\">")
                 .next()
                 .ok_or("detail")?;
             assert!(detail.contains("connection-endpoint diagram-text-link"));

@@ -88,11 +88,27 @@ fn validate_checks(
         }
         if check.outcome == ReaderReviewOutcome::NotApplicable
             && check.obligation == "state_and_next_action"
-            && matches!(subject, ExplanationSubject::WorkSummary(_))
+            && matches!(
+                subject,
+                ExplanationSubject::Work(_) | ExplanationSubject::WorkSummary(_)
+            )
         {
             return Err(Error::new(
-                "current state and next action apply to every Work summary",
+                "current state and next action apply to every Work article and summary",
             ));
+        }
+        if let Some(units) = units.filter(|_| check.obligation == "state_and_next_action") {
+            let referenced = |question| {
+                units.iter().enumerate().all(|(index, unit)| {
+                    unit.question != question || check.unit_indices.contains(&index)
+                })
+            };
+            if check.outcome == ReaderReviewOutcome::Addressed
+                && (!referenced(ExplanationQuestion::NextStep)
+                    || !referenced(ExplanationQuestion::Synopsis))
+            {
+                return Err(Error::new("state and next-action review must include every exact Synopsis and NextStep unit"));
+            }
         }
         if check.rationale.trim().is_empty()
             || check.rationale.len() > 1536
@@ -198,6 +214,35 @@ impl LocalOperations {
             &review.checks,
             Some(&review.realization.paragraphs),
         )?;
+        if matches!(subject, ExplanationSubject::Decision(_))
+            && plan.evidence.iter().any(|item| {
+                item.key == "question_context" && item.content["availability"] == "Available"
+            })
+        {
+            let opening = review
+                .realization
+                .paragraphs
+                .iter()
+                .position(|unit| unit.question == ExplanationQuestion::Synopsis);
+            let compares_question = review.checks.iter().any(|check| {
+                check.obligation == "question_and_alternatives"
+                    && check.outcome == ReaderReviewOutcome::Addressed
+            });
+            if compares_question
+                && !opening.is_some_and(|index| {
+                    review.realization.paragraphs[index]
+                        .evidence_keys
+                        .iter()
+                        .any(|key| key == "question_context")
+                        && review.checks.iter().any(|check| {
+                            check.obligation == "question_and_alternatives"
+                                && check.unit_indices.contains(&index)
+                        })
+                })
+            {
+                return Err(Error::new("positive Decision review must name the opening Synopsis grounded in the exact Question context"));
+            }
+        }
         let canonical = self.canonical_basis(project)?;
         let comparison_article_publication =
             self.summary_comparison_article(&canonical, subject, language)?;
@@ -315,6 +360,38 @@ impl LocalOperations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_reader_review_covers_summary_and_next_action_independently() -> Result<(), Error> {
+        let subject =
+            ExplanationSubject::Work(volicord_context::ContextItemId::from_bytes([3; 16]));
+        let units =
+            [ExplanationQuestion::Synopsis, ExplanationQuestion::NextStep].map(|question| {
+                ExplanationParagraph {
+                    question,
+                    text: "Grounded review control".into(),
+                    evidence_keys: vec![],
+                    citations: vec![],
+                }
+            });
+        let mut checks: Vec<_> = reader_review_obligations(subject)
+            .iter()
+            .map(|obligation| ReaderReviewCheck {
+                obligation: (*obligation).into(),
+                outcome: ReaderReviewOutcome::Addressed,
+                rationale: "Review control".into(),
+                unit_indices: vec![0, 1],
+            })
+            .collect();
+        validate_checks(subject, &checks, Some(&units))?;
+        let direction = checks
+            .iter_mut()
+            .find(|check| check.obligation == "state_and_next_action")
+            .ok_or_else(|| Error::new("missing direction obligation"))?;
+        direction.unit_indices = vec![0];
+        assert!(validate_checks(subject, &checks, Some(&units)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn repository_review_names_the_intro_used_by_overview() -> Result<(), Error> {

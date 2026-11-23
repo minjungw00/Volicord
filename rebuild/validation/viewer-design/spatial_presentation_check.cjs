@@ -124,8 +124,13 @@ const {citationPoint,openEmbeddedCode,returnFromEmbeddedCode}=require('./product
         const claim=page.locator('[id="'+(await element.getAttribute('href')).slice(1)+'"]'),link=claim.locator('a.evidence-link').first();
         assert.equal(await claim.locator('.evidence-actions a').count(),1,'selected diagram claim has one complete-family evidence action');
         assert.deepEqual(await link.evaluate(actionStyle),paragraphStyle,'diagram evidence shares the paragraph-action design');
-        assert.equal(await claim.locator('details.diagram-claim-context').count(),0,'material conditions are directly readable with the selected claim');
-        assert.ok(await claim.locator('.diagram-claim-context p').isVisible());
+        const repeatedCaption=claim.locator('details.diagram-claim-context');
+        if(await repeatedCaption.count()){
+          assert.ok(await repeatedCaption.locator('summary').isVisible(),'the shared full claim remains inspectable under its disclosure');
+          assert.ok(await claim.locator('.diagram-selected-label').isVisible(),'the selected meaning stays visible without repeating the caption');
+        }else{
+          assert.ok(await claim.locator('.diagram-claim-context p').isVisible(),'element-specific conditions are directly readable');
+        }
         await link.focus();await link.press('Enter');
         const selected=page.locator('[id="'+decodeURIComponent(new URL(page.url()).hash.slice(1))+'"]');
         const picker=selected.locator(':scope > .paragraph-source-picker select');

@@ -600,7 +600,23 @@ fn reader_unit_at_level(
             escape(&answer.text)
         }
     });
-    html.push_str(&format!("<{outer} class=\"unit\" id=\"{}\" tabindex=\"-1\"{}{}><{tag} class=\"unit-text\"{} data-question=\"{}\" lang=\"{}\" data-content-language=\"{}\">{}</{tag}>",reader_claim_anchor(answers,index),publication_scope(answers),section_number,if heading_level.is_some() && answer.question == "SectionHeading" {" data-toc-entry"} else {""},escape(&answer.question),escape(&content_language_tag(language)),escape(language),content));
+    html.push_str(&format!(
+        "<{outer} class=\"unit\" id=\"{}\" tabindex=\"-1\"{}{}>",
+        reader_claim_anchor(answers, index),
+        publication_scope(answers),
+        section_number
+    ));
+    if answer.question == "NextStep" {
+        html.push_str(&format!(
+            "<p class=\"source-note\">{}</p>",
+            text(
+                r.locale,
+                "Next action at publication",
+                "설명 게시 당시의 다음 행동"
+            )
+        ));
+    }
+    html.push_str(&format!("<{tag} class=\"unit-text\"{} data-question=\"{}\" lang=\"{}\" data-content-language=\"{}\">{}</{tag}>",if heading_level.is_some() && answer.question == "SectionHeading" {" data-toc-entry"} else {""},escape(&answer.question),escape(&content_language_tag(language)),escape(language),content));
     reader_inline_citations(html, r, answers, index);
     html.push_str(&format!("</{outer}>"));
 }
@@ -904,7 +920,30 @@ fn render_diagrams(
                     html.push_str("</nav>");
                 }
                 diagram_connection_detail(html, r, d, &ns, &id, &texts);
-                html.push_str(&format!("<div class=\"diagram-claim-context\"><p class=\"source-note\">{}</p><p>{}</p></div><div class=\"evidence-actions\">",text(r.locale,"Original claim and material qualification","원래 주장과 중요한 조건"),escape(&unit.text)));
+                let original = text(
+                    r.locale,
+                    "Original claim and material qualification",
+                    "원래 주장과 중요한 조건",
+                );
+                if unit.text.trim() == texts.get(d.caption_unit).copied().unwrap_or("").trim() {
+                    // The full claim and its citation stay reachable. In the element
+                    // view give the selected span priority over a shared caption.
+                    let bound = unit
+                        .text
+                        .get(label.start_byte..label.end_byte)
+                        .unwrap_or("")
+                        .trim();
+                    if !bound.is_empty() && bound != unit.text.trim() && bound != selected.trim() {
+                        html.push_str(&format!(
+                            "<p class=\"diagram-claim-context\">{}</p>",
+                            escape(bound)
+                        ));
+                    }
+                    html.push_str(&format!("<details class=\"diagram-claim-context raw-disclosure\"><summary>{}</summary><p>{}</p></details>",escape(original),escape(&unit.text)));
+                } else {
+                    html.push_str(&format!("<div class=\"diagram-claim-context\"><p class=\"source-note\">{}</p><p>{}</p></div>",escape(original),escape(&unit.text)));
+                }
+                html.push_str("<div class=\"evidence-actions\">");
                 let covering = unit
                     .citations
                     .iter()
@@ -1477,7 +1516,11 @@ fn render_document_body(
             html.push_str(&format!(
                 " <a href=\"#{}\">{}</a>",
                 reader_claim_anchor(answers, index),
-                text(r.locale, "Recorded next action", "기록된 다음 행동")
+                text(
+                    r.locale,
+                    "Next action at publication",
+                    "설명 게시 당시의 다음 행동"
+                )
             ));
         }
         html.push_str("</p>");
@@ -2361,7 +2404,6 @@ fn opening_context(
                 w.work_item_id,
                 escape(&keys)
             ));
-            actions.push_str(&format!("<div class=\"notice-actions failure-check-links\"><details class=\"notice-report-picker\"><summary class=\"inspection-action\">{}</summary><div class=\"notice-report-options\">",text(r.locale,"Inspect failed reports","실패 보고 확인")));
             let unresolved = w
                 .reading
                 .verification_report
@@ -2373,6 +2415,22 @@ fn opening_context(
                         && !verification::historical_check(c, &w.reading.verification_report)
                 })
                 .collect::<Vec<_>>();
+            let short_original = match unresolved.as_slice() {
+                [(_, check)] => check.original_outcome.as_deref().filter(|original| {
+                    !original.trim().is_empty()
+                        && !original.contains(['\n', '\r'])
+                        && original.chars().count() <= 200
+                }),
+                _ => None,
+            };
+            if let Some(quote) = short_original {
+                actions.push_str(&format!(
+                    "<p class=\"source-note failure-notice-original\">{} <q lang=\"\">{}</q></p>",
+                    text(r.locale, "Original failed report:", "실패 보고 원문:"),
+                    escape(quote)
+                ));
+            }
+            actions.push_str(&format!("<div class=\"notice-actions failure-check-links\"><details class=\"notice-report-picker\"><summary class=\"inspection-action\">{}</summary><div class=\"notice-report-options\">",text(r.locale,"Inspect failed reports","실패 보고 확인")));
             for (_, check) in unresolved.iter().filter(|(index, _)| *index < 64) {
                 let target = verification::check_anchor(answers, check);
                 let name = match &check.intended_check {
@@ -2395,7 +2453,7 @@ fn opening_context(
                     if let Some(original) = check
                         .original_outcome
                         .as_deref()
-                        .filter(|text| !text.trim().is_empty())
+                        .filter(|text| !text.trim().is_empty() && Some(*text) != short_original)
                     {
                         // A labelled raw quotation, never an inferred test name
                         // or first-N semantic summary. The exact target below
@@ -3483,11 +3541,22 @@ fn decision_detail(
         "</summary><div class=\"related-decision-body\" data-related-decision=\"{}\" id=\"{body_id}\" tabindex=\"-1\">",
         d.decision.decision_id
     ));
-    if let Some(question) = &d.decision.question_context {
-        html.push_str(&format!(
-            "<blockquote class=\"decision-opening-question\" lang=\"\">{}</blockquote>",
-            escape(&question.prompt)
-        ));
+    let mut synopsis = reader
+        .prose
+        .iter()
+        .enumerate()
+        .filter(|(_, unit)| unit.question == "Synopsis")
+        .peekable();
+    if synopsis.peek().is_none() {
+        if let Some(question) = &d.decision.question_context {
+            html.push_str(&format!(
+                "<blockquote class=\"decision-opening-question\" lang=\"\">{}</blockquote>",
+                escape(&question.prompt)
+            ));
+        }
+    }
+    for (index, _) in synopsis {
+        reader_unit(html, r, &reader, index);
     }
     if let Some((index, _)) = heading {
         reader_inline_citations(html, r, &reader, index);
@@ -3502,7 +3571,7 @@ fn decision_detail(
         .prose
         .iter()
         .enumerate()
-        .filter(|(_, a)| matches!(a.question.as_str(), "Synopsis" | "ExplanationAvailability"))
+        .filter(|(_, a)| a.question == "ExplanationAvailability")
     {
         reader_unit(&mut content, r, &reader, index);
     }
@@ -3523,6 +3592,15 @@ fn decision_detail(
         .replace("</h2>", "</h4>");
     html.push_str(&content);
     html.push_str(&format!("<details class=\"record-box decision-originals\"><summary>{}</summary><div id=\"{}\" tabindex=\"-1\">",text(r.locale,"Decision originals and evidence","결정 원문과 근거"),document_anchor(&reader,"audit")));
+    if let Some(question) = &d.decision.question_context {
+        if reader.prose.iter().any(|unit| unit.question == "Synopsis") {
+            html.push_str(&format!(
+                "<p>{}</p><blockquote lang=\"\">{}</blockquote>",
+                text(r.locale, "Original question", "원래 질문"),
+                escape(&question.prompt)
+            ));
+        }
+    }
     let mut original_choice = String::new();
     render_recorded_choice(&mut original_choice, r, &reader, d);
     html.push_str(
