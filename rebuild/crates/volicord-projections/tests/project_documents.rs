@@ -1047,6 +1047,33 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
         &documents.implementation_plan,
         &documents.handoff_resume,
     ];
+    let decision_claim = format!("decision:{}", active_decision.id);
+    let decision_summary_claim = format!("decision-summary:{}", active_decision.id);
+    let decision_claims = all
+        .iter()
+        .map(|document| {
+            document
+                .body
+                .sections
+                .iter()
+                .flat_map(|section| &section.claims)
+                .find(|claim| {
+                    claim.identity == decision_claim || claim.identity == decision_summary_claim
+                })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("active Decision claim missing from a generated document")?;
+    let guide_claim = decision_claims[0];
+    for claim in &decision_claims[1..] {
+        assert_eq!(claim.text, guide_claim.text);
+        assert_eq!(claim.class, guide_claim.class);
+        assert_eq!(claim.source_basis, guide_claim.source_basis);
+        assert_eq!(claim.decision_basis, vec![active_decision.id]);
+        assert_eq!(
+            claim.historical_uncertainty,
+            guide_claim.historical_uncertainty
+        );
+    }
     let decision_markdown = &documents.decision_report.markdown.content;
     assert!(decision_markdown.contains("Remote \\[remote\\]"));
     assert!(decision_markdown.contains("Local \\[local\\]"));

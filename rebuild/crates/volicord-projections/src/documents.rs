@@ -689,29 +689,7 @@ fn architecture_body(
         .resume
         .decisions
         .iter()
-        .map(|decision| GeneratedDocumentClaim {
-            identity: format!("decision:{}", decision.decision_id),
-            class: if crate::decision_answers(decision, language, locale)
-                .provenance
-                .is_some()
-            {
-                ClaimClass::AgentInterpretation
-            } else {
-                ClaimClass::DeterministicDerived
-            },
-            text: crate::decision_answers(decision, language, locale).document_text(),
-            source_basis: decision.source_basis.clone(),
-            decision_basis: vec![decision.decision_id],
-            analysis_basis: Vec::new(),
-            explicit_inference: false,
-            historical_uncertainty: decision.question_uncertainty.clone(),
-            uncertainty: decision
-                .known_limits
-                .iter()
-                .chain(&decision.review_basis(locale))
-                .cloned()
-                .collect(),
-        })
+        .map(|decision| decision_document_claim(decision, locale, language, "decision"))
         .collect();
     DocumentBody {
         title: fixed(
@@ -817,33 +795,13 @@ fn decision_body(
                 .decision_context_code
                 .iter()
                 .find(|link| link.decision_id == decision.decision_id);
-            GeneratedDocumentClaim {
-                identity: format!("decision:{}", decision.decision_id),
-                class: if crate::decision_answers(decision, language, locale)
-                    .provenance
-                    .is_some()
-                {
-                    ClaimClass::AgentInterpretation
-                } else {
-                    ClaimClass::DeterministicDerived
-                },
-                text: crate::decision_answers(decision, language, locale).document_text(),
-                source_basis: decision.source_basis.clone(),
-                decision_basis: vec![decision.decision_id],
-                analysis_basis: Vec::new(),
-                explicit_inference: false,
-                historical_uncertainty: decision.question_uncertainty.clone(),
-                uncertainty: decision
-                    .known_limits
-                    .iter()
-                    .chain(&decision.review_basis(locale))
-                    .chain(
-                        link.into_iter()
-                            .flat_map(|value| value.missing_or_uncertain_links.iter()),
-                    )
-                    .cloned()
-                    .collect(),
+            let mut claim = decision_document_claim(decision, locale, language, "decision");
+            if let Some(link) = link {
+                claim
+                    .uncertainty
+                    .extend(link.missing_or_uncertain_links.iter().cloned());
             }
+            claim
         })
         .collect();
     DocumentBody {
@@ -899,17 +857,15 @@ fn implementation_body(
     if let Some(work) = &projection.selected_work {
         let mut next = work_summary_claim(work, locale, language);
         next.identity = format!("work-nextstep:{}", work.work_item_id);
-        next.class = if crate::work_answers(work, language, locale)
-            .recorded_next_action()
-            .is_some()
-        {
+        let answers = crate::work_answers(work, language, locale);
+        next.class = if answers.recorded_next_action().is_some() {
             ClaimClass::CanonicalContext
         } else {
             ClaimClass::DeterministicDerived
         };
         next.source_basis = work.reading.next_step.basis.source_basis.clone();
         next.explicit_inference = false;
-        next.text = crate::work_answers(work, language, locale)
+        next.text = answers
             .next_step_answer()
             .map_or_else(String::new, |a| a.text.clone());
         plan.push(next);
@@ -1023,53 +979,56 @@ fn handoff_body(
                 fixed(locale, "Open Questions", "열린 질문"),
                 questions,
             ),
-            section(
-                "next-step",
-                fixed(
-                    locale,
-                    "Next action in the Checkpoint",
-                    "Checkpoint에 기록된 다음 행동",
-                ),
-                vec![GeneratedDocumentClaim {
-                    identity: "next-meaningful-step".to_owned(),
-                    class: ClaimClass::CanonicalContext,
-                    text: projection
-                        .selected_work
-                        .as_ref()
-                        .map(|w| {
-                            crate::work_answers(w, language, locale)
-                                .next_step_answer()
-                                .map_or_else(String::new, |a| a.text.clone())
-                        })
-                        .unwrap_or_else(|| {
-                            fixed(
-                                locale,
-                                "No selected Work next step is recorded",
-                                "선택 작업의 다음 단계가 기록되지 않았습니다",
-                            )
-                            .into()
-                        }),
-                    source_basis: projection
-                        .resume
-                        .latest_meaningful_checkpoint
-                        .as_ref()
-                        .map(|checkpoint| checkpoint.source_basis.clone())
-                        .unwrap_or_default(),
-                    decision_basis: projection
-                        .resume
-                        .latest_meaningful_checkpoint
-                        .as_ref()
-                        .map(|checkpoint| checkpoint.applied_decisions.clone())
-                        .unwrap_or_default(),
-                    analysis_basis: Vec::new(),
-                    explicit_inference: projection.resume.next_meaningful_step.is_none(),
-                    historical_uncertainty: Vec::new(),
-                    uncertainty: projection.resume.known_limits.clone(),
-                }],
-            ),
+            handoff_checkpoint_direction(projection, locale, language),
             gap_section(projection, locale),
         ],
     }
+}
+
+fn handoff_checkpoint_direction(
+    projection: &ProjectProjection,
+    locale: FixedLocale,
+    language: &str,
+) -> DocumentSection {
+    let checkpoint = projection.resume.latest_meaningful_checkpoint.as_ref();
+    section(
+        "next-step",
+        fixed(
+            locale,
+            "Next action in the Checkpoint",
+            "Checkpoint에 기록된 다음 행동",
+        ),
+        vec![GeneratedDocumentClaim {
+            identity: "next-meaningful-step".to_owned(),
+            class: ClaimClass::CanonicalContext,
+            text: projection
+                .selected_work
+                .as_ref()
+                .map(|w| {
+                    crate::work_answers(w, language, locale)
+                        .next_step_answer()
+                        .map_or_else(String::new, |a| a.text.clone())
+                })
+                .unwrap_or_else(|| {
+                    fixed(
+                        locale,
+                        "No selected Work next step is recorded",
+                        "선택 작업의 다음 단계가 기록되지 않았습니다",
+                    )
+                    .into()
+                }),
+            source_basis: checkpoint
+                .map(|checkpoint| checkpoint.source_basis.clone())
+                .unwrap_or_default(),
+            decision_basis: checkpoint
+                .map(|checkpoint| checkpoint.applied_decisions.clone())
+                .unwrap_or_default(),
+            analysis_basis: Vec::new(),
+            explicit_inference: projection.resume.next_meaningful_step.is_none(),
+            historical_uncertainty: Vec::new(),
+            uncertainty: projection.resume.known_limits.clone(),
+        }],
+    )
 }
 
 fn work_summary_section(
@@ -1257,6 +1216,35 @@ fn decision_evidence_section(
     section
 }
 
+fn decision_document_claim(
+    decision: &BriefDecision,
+    locale: FixedLocale,
+    language: &str,
+    identity_prefix: &str,
+) -> GeneratedDocumentClaim {
+    let answers = crate::decision_answers(decision, language, locale);
+    GeneratedDocumentClaim {
+        identity: format!("{identity_prefix}:{}", decision.decision_id),
+        class: if answers.provenance.is_some() {
+            ClaimClass::AgentInterpretation
+        } else {
+            ClaimClass::DeterministicDerived
+        },
+        text: answers.document_text(),
+        source_basis: decision.source_basis.clone(),
+        decision_basis: vec![decision.decision_id],
+        analysis_basis: Vec::new(),
+        explicit_inference: false,
+        historical_uncertainty: decision.question_uncertainty.clone(),
+        uncertainty: decision
+            .known_limits
+            .iter()
+            .chain(&decision.review_basis(locale))
+            .cloned()
+            .collect(),
+    }
+}
+
 fn decision_summary_section(
     projection: &ProjectProjection,
     locale: FixedLocale,
@@ -1267,29 +1255,7 @@ fn decision_summary_section(
         .decisions
         .iter()
         .filter(|decision| decision.state != BriefDecisionState::Superseded)
-        .map(|decision| GeneratedDocumentClaim {
-            identity: format!("decision-summary:{}", decision.decision_id),
-            class: if crate::decision_answers(decision, language, locale)
-                .provenance
-                .is_some()
-            {
-                ClaimClass::AgentInterpretation
-            } else {
-                ClaimClass::DeterministicDerived
-            },
-            text: crate::decision_answers(decision, language, locale).document_text(),
-            source_basis: decision.source_basis.clone(),
-            decision_basis: vec![decision.decision_id],
-            analysis_basis: Vec::new(),
-            explicit_inference: false,
-            historical_uncertainty: decision.question_uncertainty.clone(),
-            uncertainty: decision
-                .known_limits
-                .iter()
-                .chain(&decision.review_basis(locale))
-                .cloned()
-                .collect(),
-        })
+        .map(|decision| decision_document_claim(decision, locale, language, "decision-summary"))
         .collect();
     section(
         "decision-summary",

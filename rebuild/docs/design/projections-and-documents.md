@@ -1109,6 +1109,11 @@ supersession trail을 구분한다. Chosen alternative와 recommended alternativ
 보존하고 expected consequence는 해당 alternative에 연결한다. User rationale가 없으면
 recommendation rationale로 채우지 않고 missing으로 표시한다.
 
+Decision Report, Architecture Guide, Implementation Plan, Handoff / Resume은
+같은 Decision 설명에서 본문과 근거를 가져온다. 각 문서는 표시할 Decision과
+배치할 section을 선택한다. Decision Report는 영향 코드 연결에서 관측한
+추가 불확실성도 보존한다.
+
 ### Implementation Plan
 
 Current goal과 active Decisions에서 도출한 ordered work, affected path/component,
@@ -1120,6 +1125,9 @@ prerequisite, verification, risk, known limit와 next step을 제시한다. Proj
 Resume Brief의 minimum meaning을 다른 agent/session/environment가 독립적으로 읽을 수
 있는 형태로 제공한다. Recent Checkpoint, open Question/frontier basis, unfinished work,
 verification state, omissions와 source availability를 포함한다.
+
+Work 요약과 Checkpoint에 기록된 다음 행동은 별도 section이다. 기록 당시의
+지시와 현재 독자에게 남은 행동을 구분한다.
 
 문서 유형 이름은 template/renderer 선택이 아니며 사용자가 요청한 natural language를
 인위적인 allowlist로 제한하지 않는다. Code identifier, path와 API name은 원문을
