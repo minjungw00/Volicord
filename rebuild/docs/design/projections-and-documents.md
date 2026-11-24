@@ -2779,6 +2779,10 @@ operator environment and declared coverage, same invocation/path scope, observed
 assertions, stable samples and measured same/changed-artifacts relation. Otherwise
 the linked run is NotComparable with a typed reason. Unlinked passes stay Unresolved.
 Original failures never change state, even when a later scoped rerun passes.
+Operators link an actual retry to its exact prior run even when conditions differ.
+Record sandbox or authorization changes in the declared environment and the
+reason for linking the runs. The relationship retains chronology and scope while
+the comparison verdict remains independent.
 
 CLI text/JSON, MCP verification, selected Work detail, live Viewer and script-free
 offline publication use the same independent typed report. Viewer discloses original

@@ -381,7 +381,7 @@ pub fn diagram_text_localized(
 
 /// Portable document reading retains all admitted roles without inspection IDs.
 /// The caller has already printed the caption at its admitted prose position.
-pub(crate) fn diagram_reading_text_localized(
+pub fn diagram_reading_text_localized(
     d: &GroundedDiagram,
     texts: &[&str],
     locale: crate::FixedLocale,

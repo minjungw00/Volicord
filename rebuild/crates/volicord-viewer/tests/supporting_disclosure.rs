@@ -96,12 +96,9 @@ fn unrelated_pass_keeps_failure_visible_and_exact_details_disclosed(
                         notice.contains("failure-check-links"),
                         "inspection actions stay inside the failure notice"
                     );
-                    let original = notice
-                        .find("failure-notice-original")
-                        .ok_or("short failure context")?;
                     let picker = notice.find("notice-report-picker").ok_or("report picker")?;
-                    assert!(original < picker);
-                    assert!(notice[original..picker].contains("missing &lt;generated module&gt;."));
+                    assert!(!notice[..picker].contains("missing &lt;generated module&gt;."));
+                    assert!(html.contains("missing &lt;generated module&gt;."));
                     assert!(
                         html.contains(&format!("data-checkpoint=\"{}\"", f.checkpoints["failure"]))
                     );

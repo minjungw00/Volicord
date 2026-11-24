@@ -138,6 +138,40 @@ pub(super) fn render_digest(
     ));
 }
 
+/// Surface explicitly linked passing retries without resolving their earlier failure.
+pub(super) fn render_linked_passing_retests(
+    html: &mut String,
+    r: &ViewerRequest,
+    answers: &ReaderAnswers<'_>,
+    report: &WorkVerificationReport,
+) {
+    let failures = unresolved_failures(report)
+        .map(|check| &check.original)
+        .collect::<Vec<_>>();
+    for (index, check) in report.checks.iter().enumerate() {
+        let RetestComparison::NotComparable { previous, reason } = &check.retest_comparison else {
+            continue;
+        };
+        if check.reported_state != ReportedCheckState::Passed || !failures.contains(&previous) {
+            continue;
+        }
+        let target = if index < 64 {
+            check_anchor(answers, check)
+        } else {
+            document_anchor(answers, "full-verification")
+        };
+        html.push_str(&format!(
+            "<p class=\"source-note linked-passing-retest\">{} <a href=\"#{target}\">{}</a></p>",
+            escape(comparison_limit(*reason, r.locale)),
+            text(
+                r.locale,
+                "Read the linked passing retry",
+                "연결된 통과 재시도 보기"
+            ),
+        ));
+    }
+}
+
 /// Preserve the structured comparison verdict beside the authored verification
 /// narrative, where a passing result or matching file samples can otherwise
 /// be mistaken for a comparable retest.

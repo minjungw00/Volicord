@@ -613,6 +613,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
             "작업은 완료로 기록됐습니다."
         )));
         assert!(html.contains("data-failure-review="));
+        assert!(!html.contains("linked-passing-retest"));
         assert!(
             html.contains("data-warning=\"failure\""),
             "an unrelated pass cannot erase the original failed report"
@@ -640,6 +641,14 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         work_detail(&mut html, &request, &p, &later_pass, snapshot);
         assert!(html.contains("Work is recorded as complete."));
         assert!(html.contains("data-warning=\"failure\" data-severity=\"caution\""));
+        let opening = html
+            .split("data-warning=\"failure\"")
+            .nth(1)
+            .ok_or("notice")?;
+        let opening = opening.split("</aside>").next().ok_or("notice end")?;
+        assert!(opening.contains("Read the linked passing retry"));
+        assert!(opening.contains("linked-passing-retest"));
+        assert!(!opening.contains("failure-notice-original"));
         let comparison = html
             .split("class=\"verification-comparison-note\"")
             .nth(1)
@@ -715,6 +724,11 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
     assert!(warning.contains("Recorded escaping fixture failure: "));
     assert!(warning.contains("Recorded documentation failure: "));
     assert!(warning.contains("Original report quotation"));
+    assert!(!warning
+        .split("<details")
+        .next()
+        .unwrap_or("")
+        .contains("fixture failure"));
     assert!(warning.contains("characters omitted"));
     assert!(!warning.contains("unique-complete-tail"));
     assert!(

@@ -782,6 +782,9 @@ rejections and other current limitations. Historical adversity alone belongs wit
 the folded original verification and record flow. Moving it there does not claim
 resolution: a later unrelated pass cannot remove an unresolved failure alert, and
 the original failure, comparison basis and historical applicability remain intact.
+When a recorded retry passes under different or unestablished conditions, show
+its exact report link and the typed comparison limit beside the unresolved
+failure. Keep original diagnostic prose in the report disclosure.
 
 D/AC wording above defines outcomes, not an API or crate taxonomy. The direct
 checks below establish only their stated scope. The ledger records earlier candidate observations, not current passes for superseded Viewer surfaces. AC-26–31 require fresh validation; human acceptance remains separate.
@@ -1766,12 +1769,18 @@ export does not revert to a purpose-missing message plus repository link alone.
 Both the introduction and article lead use the same escaped inline-code styling
 as the Work list. At narrow widths, catalogue rows give the title and synopsis
 the full row width and place wrapping status groups beneath them.
+Catalogue link names start with the Work title. Exact Work IDs remain available
+on Work detail and in links and inspection records.
 Repository articles identify their actually retained local
 Git basis when available. A match does not establish public-release availability:
 authors must ground and distinguish relevant local changes, baseline behavior and
 unestablished comparisons without inferring Work links from paths or chronology.
 At narrow widths, related Decision disclosures put the title and state above
 the synopsis, using the available width of the card for both.
+Narrow live and offline reading presents the admitted diagram's text before the
+pan-and-zoom figure. The text preserves connections, labels, and order without
+requiring horizontal movement. The exact figure and its Source navigation remain
+available.
 
 When the same Checkpoint or a later Checkpoint also reports passes, the
 failure notice and featured Work distinguish those reports from a comparable

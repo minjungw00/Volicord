@@ -9842,7 +9842,7 @@ fn work_check_recording_schema() -> Value {
                         (
                             "rationale",
                             text_schema(
-                                "Why this comparison is appropriate within declared coverage",
+                                "What relates the retry to the earlier execution and what changed in its conditions",
                                 1,
                                 4096,
                             ),
@@ -9881,7 +9881,7 @@ fn work_check_recording_schema() -> Value {
         json!("Inclusive UTF-8 byte offset in the retained stream");
     evidence["properties"]["end_byte"]["description"] =
         json!("Exclusive UTF-8 byte offset in the retained stream");
-    schema["properties"]["retest"]["description"] = json!("Explicit comparison with one exact earlier same-Work check, or null when no comparable rerun is claimed");
+    schema["properties"]["retest"]["description"] = json!("Link an actual retry to one exact earlier same-Work check even when conditions differ. Use null when there is no identified prior execution. Declare sandbox and permission changes in the check environment. The reader determines comparability.");
     let retest = &mut schema["properties"]["retest"]["oneOf"][0];
     retest["properties"]["checkpoint_revision"]["description"] =
         json!("Exact recorded revision of the prior Checkpoint");

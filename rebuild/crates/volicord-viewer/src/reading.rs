@@ -878,6 +878,14 @@ fn render_diagrams(
             ));
         }
         html.push_str(&caption);
+        if let Ok(reading) =
+            volicord_projections::diagram_reading_text_localized(d, &texts, r.locale.fixed())
+        {
+            html.push_str(&format!(
+                "<div class=\"diagram-narrow-reading\"><pre>{}</pre></div>",
+                escape(&reading)
+            ));
+        }
         html.push_str(&visual);
         html.push_str("<div class=\"diagram-claims\">");
         let connections = match &d.meaning {
@@ -2455,21 +2463,12 @@ fn opening_context(
                         && !verification::historical_check(c, &w.reading.verification_report)
                 })
                 .collect::<Vec<_>>();
-            let short_original = match unresolved.as_slice() {
-                [(_, check)] => check.original_outcome.as_deref().filter(|original| {
-                    !original.trim().is_empty()
-                        && !original.contains(['\n', '\r'])
-                        && original.chars().count() <= 200
-                }),
-                _ => None,
-            };
-            if let Some(quote) = short_original {
-                actions.push_str(&format!(
-                    "<p class=\"source-note failure-notice-original\">{} <q lang=\"\">{}</q></p>",
-                    text(r.locale, "Original failed report:", "실패 보고 원문:"),
-                    escape(quote)
-                ));
-            }
+            verification::render_linked_passing_retests(
+                &mut actions,
+                r,
+                answers,
+                &w.reading.verification_report,
+            );
             actions.push_str(&format!("<div class=\"notice-actions failure-check-links\"><details class=\"notice-report-picker\"><summary class=\"inspection-action\">{}</summary><div class=\"notice-report-options\">",text(r.locale,"Inspect failed reports","실패 보고 확인")));
             for (_, check) in unresolved.iter().filter(|(index, _)| *index < 64) {
                 let target = verification::check_anchor(answers, check);
@@ -2493,7 +2492,7 @@ fn opening_context(
                     if let Some(original) = check
                         .original_outcome
                         .as_deref()
-                        .filter(|text| !text.trim().is_empty() && Some(*text) != short_original)
+                        .filter(|text| !text.trim().is_empty())
                     {
                         // A labelled raw quotation, never an inferred test name
                         // or first-N semantic summary. The exact target below
@@ -2532,7 +2531,7 @@ fn opening_context(
                 if completed && pass_alongside_failure {
                     actions.push_str(&format!("<button type=\"button\" class=\"failure-review-button\" data-failure-review=\"{}\" hidden>{}</button>",
                         escape(&failed_report_key(&check.original)),
-                        text(r.locale,"Mark reviewed and hide warning","해결 확인 후 경고 숨기기")));
+                        text(r.locale,"Mark reviewed and hide warning","보고 확인 후 경고 숨기기")));
                 }
                 actions.push_str("</div>");
             }
