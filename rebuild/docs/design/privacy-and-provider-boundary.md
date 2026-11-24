@@ -902,7 +902,9 @@ Explicit local check execution reuses the existing bounded Work command authorit
 CLI `work source run --check-input FILE` adds a declared check and included artifact
 sampling; it does not grant ambient execution. CLI `work check --input FILE` and MCP
 `work_source action=record_check` only attach reports to already permitted retained
-local observations and execute nothing. Browser GET, ordinary readers, exports and
+local observations and execute nothing. Publication review retains original Sources
+and reads their exact evidence. Source-copy removal uses an explicit local operator
+action with the same Project, Work and Source binding. Browser GET, ordinary readers, exports and
 background actions cannot run commands. Environment is a bounded non-secret operator
 description, not captured variables. Raw argv/output remain disposable; canonical
 assertion evidence retains only coordinates/hash, declaration and measured run basis.

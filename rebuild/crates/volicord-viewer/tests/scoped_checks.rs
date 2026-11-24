@@ -4,11 +4,105 @@
 mod fixture;
 use serde_json::{json, Value};
 use std::{error::Error, fs};
-use volicord_context::TimestampMicros;
+use volicord_context::{
+    CheckpointDraft, CheckpointKind, OperationId, Store, TimestampMicros, UserAcceptanceFact,
+    UserAcceptanceState, UserReviewFact, UserReviewState, WorkState,
+};
 use volicord_host::HostAdapter;
 use volicord_operations::*;
 use volicord_projections::*;
 use volicord_viewer::*;
+
+#[test]
+fn check_reports_preserve_explicit_work_state_and_remain_in_verification(
+) -> Result<(), Box<dyn Error>> {
+    let f = fixture::fixture()?;
+    let selected = || {
+        f.ops
+            .project_projection_selected_profiled(f.project, WorkSelector::ExactWork(f.work))
+    };
+    assert_eq!(
+        selected()?.0.selected_work.ok_or("Work")?.state,
+        UnderstandingWorkState::Open
+    );
+
+    for (number, kind, work_state, shown) in [
+        (
+            1,
+            CheckpointKind::Completion,
+            WorkState::Completed,
+            UnderstandingWorkState::Completed,
+        ),
+        (
+            2,
+            CheckpointKind::Pause,
+            WorkState::Paused,
+            UnderstandingWorkState::Paused,
+        ),
+    ] {
+        let basis = f.ops.canonical_basis(f.project)?;
+        let observation = basis.latest_checkpoint.ok_or("initial report")?;
+        let mut store = Store::open(f.ops.layout().canonical_store())?;
+        let explicit = store
+            .record_checkpoint(
+                OperationId::from_bytes([number; 16]),
+                f.project,
+                CheckpointDraft {
+                    expected_project_revision: basis.project.revision,
+                    work_item_id: Some(f.work),
+                    kind,
+                    goal: observation.goal,
+                    work_state,
+                    state_change: Some("Explicit Work state from operator".into()),
+                    source_basis: observation.source_basis,
+                    changed_source_basis: vec![],
+                    changed_paths: vec![],
+                    applied_decisions: vec![],
+                    verification: vec![],
+                    user_review: UserReviewFact {
+                        state: UserReviewState::NotRequested,
+                        source_id: None,
+                    },
+                    user_acceptance: UserAcceptanceFact {
+                        state: UserAcceptanceState::NotRequested,
+                        source_id: None,
+                    },
+                    known_limits: vec![],
+                    non_goals: vec![],
+                    open_questions: vec![],
+                    next_step: "Read the recorded result".into(),
+                    handoff_to: None,
+                },
+            )?
+            .value;
+        drop(store);
+        let report = f.ops.record_work_check(
+            f.project,
+            fixture::recording(f.work, f.passed.source_id, true),
+        )?;
+        let work = selected()?.0.selected_work.ok_or("Work")?;
+        assert_eq!(work.state, shown);
+        assert_eq!(report.effective_work_state, work_state.as_str());
+        assert_eq!(
+            work.reading
+                .answers
+                .latest_state
+                .ok_or("explicit state")?
+                .checkpoint_id,
+            explicit.id
+        );
+        assert_eq!(
+            work.reading
+                .answers
+                .verification
+                .ok_or("verification")?
+                .checkpoint_id,
+            report.checkpoint_id
+        );
+        assert!(work.checkpoint_ids.contains(&report.checkpoint_id));
+    }
+    Ok(())
+}
 
 #[test]
 fn passing_repeat_preserves_report_provenance_without_inventing_a_failure(

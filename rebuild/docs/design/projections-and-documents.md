@@ -1300,7 +1300,9 @@ HTML은 상세 claim basis를 기본 closed audit disclosure에 둔다. 본문 �
 unavailable, partial, stale, known-limit와 omission을 숨기는 근거가 아니다.
 
 네 initial document는 stable Work identity에 연결된 bounded work summary를 공통으로
-제공한다. Current/open/paused Work를 completed Work보다 먼저 두고 state, latest change,
+제공한다. Decision Report는 현재 결정과 결과를, Implementation Plan은 작업 순서를,
+Handoff / Resume은 남은 방향과 질문을 공통 Work 본문보다 앞에 둔다.
+Current/open/paused Work를 completed Work보다 먼저 두고 state, latest change,
 next step, affected code와 verification을 사람이 읽을 수 있는 문장으로 설명한다.
 Project & Architecture Guide의 current-work architecture 본문은 arbitrary repository inventory를
 나열하지 않고 `ProjectUnderstanding`의 source-grounded deterministic explanation을 사용하며,

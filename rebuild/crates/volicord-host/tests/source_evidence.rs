@@ -2,7 +2,8 @@
 use serde_json::{json, Value};
 use std::{error::Error, fs, time::Duration};
 use volicord_context::{
-    CanonicalRecordId, ContextItemCorrectionDraft, ContextItemRole, CorrectionKind, SourceId,
+    CanonicalRecordId, ContextItemCorrectionDraft, ContextItemId, ContextItemRole, CorrectionKind,
+    SourceId,
 };
 use volicord_host::HostAdapter;
 use volicord_operations::{LocalOperations, RuntimeLayout, WorkCommandRequest};
@@ -173,11 +174,23 @@ fn scoped_source_metadata_keeps_explicit_work_binding_without_reading_copies(
         host.operations().privacy_status(project)?.managed_derived
     );
 
-    rpc(
+    denied(
         &mut host,
         "work_source",
         json!({"action":"delete_source_copy","project_id":project.to_string(),"work_item_id":work,"source_id":source.source_id.to_string()}),
     )?;
+    assert_eq!(
+        expired,
+        host.operations().privacy_status(project)?.managed_derived
+    );
+    assert_eq!(
+        host.operations().delete_work_source_observation(
+            project,
+            ContextItemId::from_bytes(identity(work)?),
+            source.source_id,
+        )?,
+        1
+    );
     let deleted = host.operations().privacy_status(project)?.managed_derived;
     assert_eq!(metadata, complete(&mut host, selector.clone())?);
     let mut body = selector;
@@ -363,12 +376,23 @@ fn normal_host_observation_is_exact_scoped_bounded_historical_and_deletable(
         complete(&mut host, selector.clone())?["detail"]["body"],
         original
     );
-    let deleted = rpc(
+    denied(
         &mut host,
         "work_source",
         json!({"action":"delete_source_copy","project_id":p.to_string(),"work_item_id":w,"source_id":source}),
     )?;
-    assert_eq!(deleted["canonical_source_deleted"], false);
+    assert_eq!(
+        complete(&mut host, selector.clone())?["detail"]["body"],
+        original
+    );
+    assert_eq!(
+        host.operations().delete_work_source_observation(
+            p,
+            ContextItemId::from_bytes(identity(&w)?),
+            SourceId::from_bytes(identity(&source)?),
+        )?,
+        1
+    );
     assert_eq!(
         rpc(&mut host, "canonical_inspect", selector.clone())?["reason"],
         "source_body_deleted"

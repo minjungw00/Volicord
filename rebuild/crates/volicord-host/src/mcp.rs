@@ -2000,7 +2000,7 @@ impl HostAdapter {
                                 result[field] = production[field].clone();
                             }
                         }
-                        result["next_action"] = json!("Compose the exact authorized summary. At final handoff read the final same-language article and check its publication against comparison_article_publication. Compare Work state, remaining action and terms with the article and records. Use review with this generation_id, exact composed realization, each returned obligation and the exact comparison_article_publication you reviewed (null before an article exists). Then record. A replaced article needs fresh comparison. Read back both and check content_complete. No background dispatch or new authority.");
+                        result["next_action"] = json!("Compose the exact authorized summary. At final handoff read the final same-language article and check its publication against comparison_article_publication. Read the card without its title or article. Confirm that its opening states the Work purpose or user-visible contract in terms a caller can use. If packaging, test or operational evidence leads the card, revise it so the actual result comes first. Compare Work state, remaining action and terms with the article and records. Use review with this generation_id, exact composed realization, each returned obligation and the exact comparison_article_publication you reviewed (null before an article exists). Then record. A replaced article needs fresh comparison. Read back both and check content_complete. No background dispatch or new authority.");
                     }
                     if matches!(subject, ExplanationSubject::Work(_)) {
                         let article = result["next_action"].as_str().unwrap_or_default();
@@ -2244,7 +2244,7 @@ impl HostAdapter {
                     .map_err(operation_error)?;
                 Ok(json!({
                     "receipt":receipt,
-                    "recorded_work_state":"paused",
+                    "effective_work_state":receipt.effective_work_state,
                     "explanation_production":work_production_followup(project,work,"boundary"),
                 }))
             }
@@ -2280,13 +2280,6 @@ impl HostAdapter {
                     "retained_until_unix_micros":receipt.retained_until_unix_micros,
                     "inspect":{"tool":"canonical_inspect","project_id":project.to_string(),"work_item_id":work.to_string(),
                         "record_kind":"source","record_id":receipt.source_id.to_string(),"revision":receipt.source_revision,"field":"body"}}),
-                )
-            }
-            "delete_source_copy" => {
-                let source = parse_source(required_str(args, "source_id")?)?;
-                Ok(
-                    json!({"deleted":self.operations.delete_work_source_observation(project,work,source).map_err(operation_error)?,
-                    "canonical_source_deleted":false,"provider_deletion":"not_requested"}),
                 )
             }
             _ => Err(HostError::new("unknown Work Source action")),
@@ -4257,7 +4250,7 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
             ToolBehavior::ReadOnlyClosed,
         ),
         "work_source" => (
-            "Explicitly observe one included repository-relative UTF-8 file (at most 16384 retained bytes); optional byte_range explicitly selects a half-open UTF-8 excerpt (at most 16384 bytes) from a file verified in full up to 16 MiB. Excerpts preserve absolute file byte/line coordinates and explicitly omit other context, for an exact Project/Work and Analysis Snapshot, within the current host's already authorized source scope. The observed hash must equal the selected inventory hash. Optional before_source_id must be an available strictly earlier observation of the same Work/path; absent before-state is not reconstructed. retain_seconds explicitly permits local disposable retention for 1..604800 seconds, never background transmission. Read through the returned canonical_inspect selector. delete_source_copy removes that exact managed body while preserving canonical Source and unrelated context. record_check attaches an explicit assertion report to one already retained declared local check run; recording includes Work/source, assertion_state (not_observed/passed/failed), optional assertion_evidence (stream, UTF-8 byte interval, sha256), optional exact prior Checkpoint/source retest basis, outcome and next_step. It creates a pause Checkpoint with paused Work state, independently of the assertion outcome, and returns explicit boundary explanation follow-up without generating content or renewing Sources. It executes nothing and creates no trusted-host attestation. This tool cannot execute commands or read URLs, arbitrary absolute paths, symlinks, excluded files or full user turns.",
+            "Explicitly observe one included repository-relative UTF-8 file (at most 16384 retained bytes); optional byte_range explicitly selects a half-open UTF-8 excerpt (at most 16384 bytes) from a file verified in full up to 16 MiB. Excerpts preserve absolute file byte/line coordinates and explicitly omit other context, for an exact Project/Work and Analysis Snapshot, within the current host's already authorized source scope. The observed hash must equal the selected inventory hash. Optional before_source_id must be an available strictly earlier observation of the same Work/path; absent before-state is not reconstructed. retain_seconds explicitly permits local disposable retention for 1..604800 seconds, never background transmission. Read through the returned canonical_inspect selector. This Work Source tool observes files and records checks. Use read-only inspection for publication review and retain original evidence. Source-copy removal is a separate explicit local operator action. record_check attaches an explicit assertion report to one already retained declared local check run; recording includes Work/source, assertion_state (not_observed/passed/failed), optional assertion_evidence (stream, UTF-8 byte interval, sha256), optional exact prior Checkpoint/source retest basis, outcome and next_step. It records a verification-only Checkpoint and reports the effective Work state from the last explicit Work-state record. It returns explicit boundary explanation follow-up without generating content or renewing Sources. It executes nothing and creates no trusted-host attestation. This tool cannot execute commands or read URLs, arbitrary absolute paths, symlinks, excluded files or full user turns.",
             json!({"oneOf":[object_schema(vec![
                 ("action",enum_schema("Explicit Source operation", &["record_check"])),
                 ("project_id",identity_schema("Project identity")),("work_item_id",identity_schema("Exact Work")),
@@ -4270,11 +4263,8 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
                 ("byte_range",file_byte_range_schema()),
                 ("before_source_id",identity_schema("Explicit earlier same-Work/path file Source")),
                 ("retain_seconds",json!({"type":"integer","minimum":1,"maximum":604800,"description":"Explicit local Source copy retention period in seconds"}))
-            ], &["action","project_id","work_item_id","analysis_snapshot_id","path","retain_seconds"]),
-            object_schema(vec![("action",enum_schema("Explicit Source operation", &["delete_source_copy"])),
-                ("project_id",identity_schema("Project identity")),("work_item_id",identity_schema("Exact Work association")),
-                ("source_id",identity_schema("Exact observed Source copy to delete"))], &["action","project_id","work_item_id","source_id"])]}),
-            ToolBehavior::DestructiveClosed,
+            ], &["action","project_id","work_item_id","analysis_snapshot_id","path","retain_seconds"])]}),
+            ToolBehavior::AdditiveClosed,
         ),
         "work_explanation" => (
             "Work publications use explicit scope=name|summary|article (default article), with independent preparation, currentness, provenance and replacement for the same canonical Work. Publish name and summary from their own plans; article prose never substitutes for card identity. For ordinary authorized Work, produce explicitly persists host production intent and starts request-local authorship; status reads exact scope/language and restart recovery, fail records an observed interruption. Unchanged current bases skip without renewal; reason=refinement requests another edition. At initiation produce useful names and summaries; update summaries after meaningful progress and assess needed articles at switch/pause/completion. This creates no Learning, user Decision, provider authority or per-turn quota. On an explicit current-user explanation request, generate connects the already authorized active host to exact Product Work facts and scoped Source inventory. It returns awaiting_host_interpretation, never claims model execution or complete prose. The host autonomously investigates relevant permitted callers/helpers/tests, retrieves selected observed bodies with read_source and paged canonical fields with read_evidence (exact generation/key, offset and continuation fingerprint), follows plan.instructions and question_grounding to select genuinely supporting canonical evidence_keys for EVERY paragraph alongside exact Source citations, and records its prose. Source citations never replace canonical keys; goal is not generic evidence for technical claims. Host-level transmission authorization is outside canonical Work facts: missing plan data does not prove absent consent. prepare is read-only and does not request generation. record requires a live request and exact retrieved citation bindings, revalidates current Work/repository/Source dependencies and retains only disposable local interpretation. Model/author identity stays self-reported; grounding is not semantic approval. delete removes retained explanations without canonical changes. Unavailable host/access means incomplete generation with read-only facts. No automatic background generation, provider transmission, canonical Decisions or Learning activation.",

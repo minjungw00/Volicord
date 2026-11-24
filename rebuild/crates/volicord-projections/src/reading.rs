@@ -352,8 +352,9 @@ impl<'a> WorkHistoryIndex<'a> {
                 .values()
                 .filter(|group| {
                     let latest = group.checkpoints.last();
-                    let state =
-                        latest.map_or(UnderstandingWorkState::Open, |cp| cp.work_state.into());
+                    let state = group
+                        .explicit_state()
+                        .map_or(UnderstandingWorkState::Open, |cp| cp.work_state.into());
                     match category {
                         0 => state == UnderstandingWorkState::InProgress,
                         1 => state == UnderstandingWorkState::Completed,
@@ -394,6 +395,14 @@ impl<'a> WorkHistoryIndex<'a> {
     }
 }
 impl WorkHistory<'_> {
+    fn explicit_state(&self) -> Option<&volicord_context::Checkpoint> {
+        self.checkpoints
+            .iter()
+            .rev()
+            .copied()
+            .find(|cp| !cp.is_scoped_check_report())
+    }
+
     pub fn materialize(&self, canonical: &CanonicalReadBasis) -> UnderstandingWork {
         let goal = self.goal;
         let checkpoints = &self.checkpoints;
@@ -474,7 +483,8 @@ impl WorkHistory<'_> {
             "statement",
             goal.source_basis.clone(),
         );
-        let state = latest.map_or(UnderstandingWorkState::Open, |cp| cp.work_state.into());
+        let explicit_state = self.explicit_state();
+        let state = explicit_state.map_or(UnderstandingWorkState::Open, |cp| cp.work_state.into());
         let changes: Vec<ReadingText> = checkpoints
             .iter()
             .map(|cp| {
@@ -496,17 +506,19 @@ impl WorkHistory<'_> {
                 .as_deref()
                 .is_some_and(|text| !text.trim().is_empty())
         });
+        let explicit_observation =
+            explicit_state.and_then(|cp| states.iter().find(|state| state.checkpoint_id == cp.id));
         let answers = WorkAnswers {
             result: result_index.map(|index| changes[index].clone()),
             result_observed_at: result_index.map(|index| checkpoints[index].recorded_at),
-            latest_state: states.last().cloned(),
+            latest_state: explicit_observation.cloned(),
             verification: states
                 .iter()
                 .rev()
                 .find(|s| !s.verification.is_empty())
                 .cloned(),
-            review: states.last().cloned(),
-            acceptance: states.last().cloned(),
+            review: explicit_observation.cloned(),
+            acceptance: explicit_observation.cloned(),
         };
         let mut next_step = latest.map_or_else(
             || quoted_reading(None, goal_basis.clone(), Some(canonical)),
@@ -549,12 +561,14 @@ impl WorkHistory<'_> {
                     record_identity: goal.id.to_string(),
                     revision: 1,
                 }),
-            latest_work_record_event: latest.map(|cp| crate::understanding::WorkRecordEvent {
-                kind: "checkpoint_recorded",
-                recorded_at_unix_micros: cp.recorded_at.as_unix_micros(),
-                record_kind: "checkpoint",
-                record_identity: cp.id.to_string(),
-                revision: cp.revision,
+            latest_work_record_event: explicit_state.map(|cp| {
+                crate::understanding::WorkRecordEvent {
+                    kind: "checkpoint_recorded",
+                    recorded_at_unix_micros: cp.recorded_at.as_unix_micros(),
+                    record_kind: "checkpoint",
+                    record_identity: cp.id.to_string(),
+                    revision: cp.revision,
+                }
             }),
             work_item_id: goal.id,
             title: goal.statement.clone(),

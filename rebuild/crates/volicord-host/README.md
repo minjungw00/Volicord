@@ -342,9 +342,11 @@ To discover all recorded Sources, inspect the Goal `context_item` field
 returned `fingerprint` as `expected_fingerprint`, then decode the compact JSON.
 Bodies are bounded historical envelopes; current files, HEAD and retained
 explanations never fill missing before-state. Generic privacy inspection supplies
-no bodies. Explicit `work_source` action `delete_source_copy` requires Project,
-Work and `source_id`, preserves canonical Source/context and permits safe retry
-if local sanitation reports incomplete cleanup. Expired, deleted, corrected or
+no bodies. The explicit local operator CLI action `work source delete` selects
+one Project, Work and Source copy. It preserves canonical Source/context and
+permits safe retry if local sanitation reports incomplete cleanup. Work Source
+MCP calls cover observation and check reporting. Publication review uses read-only
+inspection and retains original evidence. Expired, deleted, corrected or
 forbidden material remains unavailable after restart and continuation.
 
 A local API caller can explicitly execute `LocalOperations::run_work_command` to

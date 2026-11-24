@@ -953,7 +953,7 @@ pub enum WorkState {
 }
 
 impl WorkState {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::InProgress => "in_progress",
             Self::Paused => "paused",
@@ -1130,4 +1130,25 @@ pub struct Checkpoint {
     pub next_step: String,
     pub handoff_to: Option<String>,
     pub recorded_at: TimestampMicros,
+}
+
+impl Checkpoint {
+    /// A scoped check's historical checkpoint envelope records evidence alone.
+    pub fn is_scoped_check_report(&self) -> bool {
+        self.kind == CheckpointKind::Pause
+            && self.work_state == WorkState::Paused
+            && self.state_change.is_none()
+            && self.changed_source_basis.is_empty()
+            && self.changed_paths.is_empty()
+            && self.applied_decisions.is_empty()
+            && self.non_goals.is_empty()
+            && self.open_questions.is_empty()
+            && self.handoff_to.is_none()
+            && self.user_review.state == UserReviewState::NotRequested
+            && self.user_acceptance.state == UserAcceptanceState::NotRequested
+            && matches!(self.verification.as_slice(), [fact]
+                if matches!((&fact.scoped_run, fact.source_id), (Some(run), Some(source))
+                    if Some(run.work_item_id) == self.work_item_id
+                        && self.source_basis == [source, run.repository_source_id]))
+    }
 }

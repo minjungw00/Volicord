@@ -1075,6 +1075,29 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
         );
     }
     let decision_markdown = &documents.decision_report.markdown.content;
+    let section_precedes = |text: &str, first: &str, later: &str| {
+        assert!(
+            text.find(first)
+                .zip(text.find(later))
+                .is_some_and(|(a, b)| a < b),
+            "{first} must be before {later}"
+        );
+    };
+    section_precedes(
+        decision_markdown,
+        "## Current Decision and consequence",
+        "## Work state and handoff value",
+    );
+    section_precedes(
+        &documents.implementation_plan.markdown.content,
+        "## Ordered work",
+        "## Work state and handoff value",
+    );
+    section_precedes(
+        &documents.handoff_resume.markdown.content,
+        "## Recorded directions for unfinished Work",
+        "## Work state and handoff value",
+    );
     assert!(decision_markdown.contains("Remote \\[remote\\]"));
     assert!(decision_markdown.contains("Local \\[local\\]"));
     assert!(decision_markdown.contains("local structural evidence remains available"));

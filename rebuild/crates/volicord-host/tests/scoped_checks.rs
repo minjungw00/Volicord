@@ -116,7 +116,8 @@ fn recorded_check_exposes_pause_and_independent_reading_followup() -> Result<(),
             baseline.checkpoint_history.len() + index + 1
         );
         assert_eq!(result["receipt"]["checkpoint_id"], latest.id.to_string());
-        assert_eq!(result["recorded_work_state"], "paused");
+        assert_eq!(result["effective_work_state"], "open");
+        assert_eq!(result["receipt"]["effective_work_state"], "open");
         let production = &result["explanation_production"];
         assert_eq!(production["project_id"], f.project.to_string());
         assert_eq!(production["work_item_id"], f.work.to_string());

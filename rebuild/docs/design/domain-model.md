@@ -765,7 +765,11 @@ coverage. Missing environment/coverage remains absent.
 
 Explicit local `run_work_check` seals this declaration and measured target basis in
 the existing retained command observation. `record_work_check` admits only that
-available exact same-Work/revision observation into a new pause Checkpoint. Assertion
+available exact same-Work/revision observation into a verification-only Checkpoint.
+Its retained pause envelope is report evidence. The effective Work state, review
+and acceptance use the latest explicit Work-state Checkpoint, including before a
+verification-only record; with no explicit Checkpoint the Work is open. The report
+and its next direction remain individually readable. Assertion
 state is `not_observed`, `passed` or `failed`, separately from numeric process outcome.
 Observed assertions are operator reports with verified UTF-8 stream coordinates and
 hash; no output bytes enter Canonical Context. The operator is responsible for the

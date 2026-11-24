@@ -28,6 +28,7 @@ pub struct WorkCheckReceipt {
     pub source_id: SourceId,
     #[serde(with = "volicord_context::check_work_id")]
     pub work_item_id: ContextItemId,
+    pub effective_work_state: &'static str,
     pub process_outcome: WorkCheckProcessOutcome,
 }
 
@@ -50,6 +51,15 @@ impl LocalOperations {
             .iter()
             .find(|w| w.id == request.work_item_id && w.role == ContextItemRole::Goal)
             .ok_or_else(|| Error::new("Work unavailable in Project"))?;
+        let effective_work_state = basis
+            .checkpoint_history
+            .iter()
+            .chain(&basis.latest_checkpoint)
+            .filter(|checkpoint| {
+                checkpoint.work_item_id == Some(work.id) && !checkpoint.is_scoped_check_report()
+            })
+            .max_by_key(|checkpoint| (checkpoint.recorded_at, checkpoint.id))
+            .map_or("open", |checkpoint| checkpoint.work_state.as_str());
         let observation = self
             .retained_source_observation(&basis, work.id, request.source_id)?
             .ok_or_else(|| {
@@ -172,6 +182,7 @@ impl LocalOperations {
             checkpoint_revision: checkpoint.revision,
             source_id: request.source_id,
             work_item_id: work.id,
+            effective_work_state,
             process_outcome: WorkCheckProcessOutcome {
                 exit_code: outcome.exit_code,
                 termination: match outcome.termination {

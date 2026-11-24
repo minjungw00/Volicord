@@ -772,8 +772,6 @@ fn decision_body(
         title: fixed(locale, "Decision Report", "결정 보고서").to_owned(),
         sections: vec![
             goal_section(projection, locale),
-            work_summary_section(projection, locale, language),
-            decision_evidence_section(projection, locale),
             section(
                 "decisions",
                 fixed(
@@ -784,6 +782,8 @@ fn decision_body(
                 claims,
             ),
             open_questions_section(projection, locale),
+            work_summary_section(projection, locale, language),
+            decision_evidence_section(projection, locale),
             gap_section(projection, locale),
         ],
     }
@@ -840,10 +840,10 @@ fn implementation_body(
         title: fixed(locale, "Implementation Plan", "구현 계획").to_owned(),
         sections: vec![
             goal_section(projection, locale),
+            section("plan", fixed(locale, "Ordered work", "작업 순서"), plan),
+            decision_summary_section(projection, locale, language),
             work_summary_section(projection, locale, language),
             decision_evidence_section(projection, locale),
-            decision_summary_section(projection, locale, language),
-            section("plan", fixed(locale, "Ordered work", "작업 순서"), plan),
             timeline_section(projection, locale),
             gap_section(projection, locale),
         ],
@@ -925,16 +925,16 @@ fn handoff_body(
                 fixed(locale, "Goal and context", "목표와 맥락"),
                 context,
             ),
-            work_summary_section(projection, locale, language),
-            decision_evidence_section(projection, locale),
-            decision_summary_section(projection, locale, language),
-            timeline_section(projection, locale),
+            handoff_checkpoint_directions(projection, locale),
             section(
                 "questions",
                 fixed(locale, "Open Questions", "열린 질문"),
                 questions,
             ),
-            handoff_checkpoint_directions(projection, locale),
+            decision_summary_section(projection, locale, language),
+            work_summary_section(projection, locale, language),
+            decision_evidence_section(projection, locale),
+            timeline_section(projection, locale),
             gap_section(projection, locale),
         ],
     }

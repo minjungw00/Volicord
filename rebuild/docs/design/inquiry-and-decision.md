@@ -1211,10 +1211,11 @@ prospective capture guidance does not repair omitted historical reason fields.
 
 ### Source-bound local check Checkpoints
 
-An explicitly requested local check can be reported in a same-Work pause Checkpoint
-through `record_work_check`, independently of generated prose and without a new
-inquiry/Decision or ordinary-edit ceremony. This records an observed verification
-boundary only: no work completion, changed path, user review or acceptance is inferred.
+An explicitly requested local check can be reported through `record_work_check`,
+independently of generated prose and without a new inquiry/Decision or ordinary-edit
+ceremony. A verification-only Checkpoint records its observed boundary. Work state,
+review and acceptance remain the latest explicitly recorded ones; a check may supply
+its own next direction and never establishes changed paths.
 The existing grounded completion producer retains its original quotation-only
 verification meaning unless actual scoped evidence is supplied through the explicit
 capture path. Domain owns the scoped run and exact retest references; readers evaluate
