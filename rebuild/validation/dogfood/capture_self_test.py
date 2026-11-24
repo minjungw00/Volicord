@@ -9,6 +9,7 @@ from dataclasses import replace
 from codex_events import (
     CommandObservation, EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS,
     activation_cli_route, load_codex_capture, native_execution_receipts,
+    native_mcp_invocation_boundary,
     normalize_current_mcp_completion, normalize_mcp_completion,
     parse_custom_call, scoped_check_receipts, ScopedCheckReceipt, ToolCall, TurnLifecycle, WorkTurn,
 )
@@ -552,6 +553,17 @@ class McpCompletionTests(unittest.TestCase):
                        "item": {"type": "McpToolCall", "id": payload["call_id"],
                                 **payload["invocation"], "status": "completed", "result": both["result"]["Ok"]}}
             self.assertEqual(normalize_current_mcp_completion(current, "fixture-session")[1:], wrapped)
+
+    def test_native_mcp_time_boundary_is_conservative_at_equal_milliseconds(self):
+        timestamps = [0, 1100, 2000, 2250, 5001, 6000]
+        turn = WorkTurn("native", 0, 5, "completed")
+        timing = {"started_at_ms": 2, "completed_at_ms": 5}
+        self.assertEqual(native_mcp_invocation_boundary(timestamps, turn, 4, timing), 2)
+        for change in ({"started_at_ms": 0}, {"started_at_ms": True},
+                       {"completed_at_ms": 6}, {"completed_at_ms": 1}):
+            self.assertIsNone(native_mcp_invocation_boundary(timestamps, turn, 4, timing | change))
+        self.assertIsNone(native_mcp_invocation_boundary(None, turn, 4, timing))
+        self.assertIsNone(native_mcp_invocation_boundary(timestamps, turn, 5, timing))
 
     def test_conflicting_direct_nested_and_inner_results_fail(self):
         for field, value in (("isError", True), ("structuredContent", {"conflict": True})):

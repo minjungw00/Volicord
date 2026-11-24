@@ -3318,6 +3318,8 @@ def parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--campaign-root", required=True)
     evaluate.add_argument("--output", help="New immutable run directory outside the campaign")
     evaluate.add_argument("--previous-evaluation", help="Historical run to retain by identity/hash for comparison")
+    triage = sub.add_parser("triage-review", help="Group review findings and route missing evidence from a verified evaluation")
+    triage.add_argument("--machine-evaluation", required=True, type=Path)
     qualify = sub.add_parser("qualify", help="Combine verified candidate technical gate and evidence-bound qualitative reviews")
     qualify.add_argument("--campaign-root", required=True)
     qualify.add_argument("--candidate-head", required=True)
@@ -3444,6 +3446,12 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    if args.command == "triage-review":
+        import evaluation_runs
+        import review_triage
+        value = review_triage.build(evaluation_runs.load(args.machine_evaluation, for_review=True))
+        print(json.dumps(value, indent=2, sort_keys=True))
+        return 0
     if args.command == "verify-first-reader-delivery":
         import reader_delivery
         snapshots = {"en": args.snapshot_en.read_bytes(), "ko": args.snapshot_ko.read_bytes()}

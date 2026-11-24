@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import ast
+from bisect import bisect_left
 import datetime as dt
 import hashlib
 import json
@@ -1898,6 +1899,20 @@ def event_timestamp_micros(event: dict[str, Any]) -> int | None:
     return None
 
 
+def native_mcp_invocation_boundary(timestamps, turn, sequence, payload):
+    """Find the conservative first event at the host's native start millisecond."""
+    started = payload.get("started_at_ms")
+    completed = payload.get("completed_at_ms")
+    if (timestamps is None or turn is None or turn.end_sequence is None
+            or not turn.start_sequence < sequence < turn.end_sequence
+            or type(started) is not int or type(completed) is not int):
+        return None
+    start, end = started * 1000, completed * 1000
+    if not timestamps[turn.start_sequence] < start <= end <= timestamps[sequence]:
+        return None
+    return bisect_left(timestamps, start, turn.start_sequence + 1, sequence + 1)
+
+
 def direct_receipt_arguments(invocation, cli_route):
     """Read static CLI arguments while preserving the activation's exact path scope."""
     if (not isinstance(invocation, str) or cli_route is None
@@ -2906,6 +2921,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
     observed_metadata = {
         "capture_bounds": capture_bounds(events),
         "mcp_invocations": {},
+        "mcp_native_invocation_boundaries": {},
         "session_meta": {key: value for key, value in meta.items() if key in {
             "id", "session_id", "cwd", "source", "originator", "cli_version",
             "client_version", "thread_source", "source_metadata", "forked_from_id",
@@ -3513,6 +3529,11 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
             )
         )
 
+    native_timestamps = ([event_timestamp_micros(event) for event in events]
+                         if current_mcp_completions and observed_metadata['capture_bounds'] else None)
+    if native_timestamps and any(value is None for value in native_timestamps):
+        native_timestamps = None
+    native_turns = {turn.turn_id: turn for turn in turn_lifecycle.turns}
     for sequence, turn_id, payload in current_mcp_completions:
         normalized = normalize_current_mcp_completion(payload, str(session_id))
         if normalized is None:
@@ -3526,6 +3547,11 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
             and wrapper[2].operation == operation and wrapper[2].arguments == arguments]
         if len(candidates) == 1:
             observed_metadata['mcp_invocations'][call_id] = candidates[0][0]
+        elif not candidates and outcome == 'succeeded':
+            boundary = native_mcp_invocation_boundary(native_timestamps, native_turns.get(turn_id), sequence, payload)
+            if boundary is not None:
+                observed_metadata['mcp_invocations'][call_id] = boundary
+                observed_metadata['mcp_native_invocation_boundaries'][call_id] = boundary
         tool_call_evidence.append(
             _ToolCallEvidence(
                 sequence,

@@ -588,6 +588,13 @@ current claim needs its own supported assessment. `SAME AS ENGLISH` additionally
 real Korean inspection under the maintained capture rule. Preflight counts describe rubric
 fields, never remaining user questions. Preparation and qualification lists are operator
 scope, not a questionnaire; use the bounded changed-surface observation plan for the person.
+Run `dogfood-campaign triage-review --machine-evaluation EVALUATION` before
+requesting assessments. For each Work, read shared authority, Learning or resume
+evidence once and use it for the exact applicable criteria. Treat capture gaps,
+missing observations and optional opportunities as distinct review destinations.
+Use one bounded `inspect-agent-review --criterion-number` batch for selected
+criteria that share evidence. Triage does not change machine dispositions,
+reviewer responsibilities or qualification.
 
 Give the reviewer `REVIEW.md`, `preparation.json` and the indexed evidence files.
 Preparation contains the maintained rubric and its revision/hash, bounded initial

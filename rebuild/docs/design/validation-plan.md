@@ -1967,6 +1967,10 @@ content, prompt naturalness, interruption and source-grounding probes remain
 inspectable observations for post-hoc review. Parser uncertainty is
 `indeterminate`, not a confirmed Product violation. Raw underlying
 observations and numeric execution records remain available to reviewers.
+For native MCP observations, a successful host completion may supply a
+conservative invocation boundary from validated timestamps in the same turn.
+Events in the same start millisecond cannot establish prior authority. This
+supports dynamic host wrappers without executing them or inferring their arguments.
 A Naturalistic Work has no preassigned behavior classification. Without that
 controlled expectation, its behavior class is unobserved and its materiality
 and inquiry authority require independent review. Canonical Decision provenance
