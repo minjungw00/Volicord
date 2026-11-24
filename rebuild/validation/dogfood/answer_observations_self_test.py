@@ -1,5 +1,6 @@
 """Actual Naturalistic consumer controls for identity and shared answer substitution."""
 import copy
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -172,6 +173,36 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(observation['status'], 'confirmed_pass', observation)
         self.assertEqual(observation['lifecycle_basis']['expected_work'], '08' * 16)
         self.assertEqual(observation['lifecycle_basis']['checkpoint'], 'absent')
+
+    def test_scoped_check_record_is_an_observation_time_checkpoint_witness(self):
+        import answer_observations as answers
+        import codex_events as events
+
+        reference = self.descriptor['evidence']['captures']['work']
+        original = events.load_codex_capture(self.root / reference['file'])
+        calls = tuple(call for call in original.tool_calls if call.operation in ('project_initialize', 'context_record'))
+        boundary = max(call.completion_sequence for call in calls) + 10
+        project, work, checkpoint, source = ('01' * 16, '08' * 16, '33' * 16, '44' * 16)
+        returned = {'invocation_sequence': boundary, 'completion_sequence': boundary + 2,
+                    'requested_project': project}
+        receipt = events.ScopedCheckReceipt(boundary - 2, 'scoped', project, work, checkpoint,
+            1, source, (100, 200), process_succeeded=False, invocation_sequence=boundary - 4)
+
+        def evaluate(scoped):
+            capture = replace(original, tool_calls=calls, scoped_check_receipts=(scoped,))
+            return answers.lifecycle_at(capture, None, capture, returned, None, work, None)
+
+        lifecycle, latest = evaluate(receipt)
+        self.assertEqual(lifecycle['checkpoint'], 'required')
+        self.assertEqual(lifecycle['selector_basis'], 'latest_checkpoint')
+        self.assertEqual(latest.identity, checkpoint)
+        self.assertFalse(latest.next_step_known)
+        single_event, latest = evaluate(replace(receipt, invocation_sequence=receipt.sequence))
+        self.assertEqual((single_event['checkpoint'], latest.identity), ('required', checkpoint))
+        uncertain, unknown = evaluate(replace(receipt, invocation_sequence=None))
+        self.assertEqual((uncertain['checkpoint'], uncertain['selector_basis'], unknown), ('required', 'unknown', None))
+        future, _ = evaluate(replace(receipt, sequence=boundary + 6, invocation_sequence=boundary + 4))
+        self.assertEqual(future['checkpoint'], 'absent')
 
     def test_resume_absence_and_present_identity_conflicts_remain_hard(self):
         for field in ('selected_work', 'checkpoint', 'project_id', 'work', 'goal', 'revision'):

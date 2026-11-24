@@ -7,6 +7,7 @@ from pathlib import Path
 import datetime as dt
 import re
 import sys
+from typing import NamedTuple
 
 import codex_events as c
 
@@ -371,6 +372,19 @@ def goal_basis_at(work, resume, capture, returned, project, work_id, relationshi
         'recall_window': {k: returned[k] for k in ('invocation_sequence', 'completion_sequence')}}
 
 
+class CheckpointWitness(NamedTuple):
+    work_id: str
+    identity: str
+    revision: int
+    next_step: str | None
+    next_step_known: bool = True
+
+
+def checkpoint_witness(call):
+    return CheckpointWitness(call.arguments.get('goal_context_id'), call.result.get('checkpoint_id'),
+                             call.result.get('revision'), call.arguments.get('next_step'))
+
+
 def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship):
     """Resolve LatestWork from ordered observation-time receipts, checkpoint first.
 
@@ -391,7 +405,38 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
     identity = lambda value: isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) is not None
     for source in scopes:
         last_checkpoint_completion, last_goal_completion = -1, -1
-        for call in sorted(source.tool_calls, key=lambda call: call.completion_sequence):
+        records = [(call.completion_sequence, call) for call in source.tool_calls]
+        if source.repository_scoped_activation_observed:
+            records.extend((receipt.sequence, receipt) for receipt in source.scoped_check_receipts)
+        for sequence, call in sorted(records, key=lambda record: record[0]):
+            if isinstance(call, c.ScopedCheckReceipt):
+                invocation = call.invocation_sequence
+                if (call.project_id != project or (source is capture and invocation is not None
+                                                  and invocation > returned['completion_sequence'])):
+                    continue
+                witnesses.append({'operation': 'scoped_check_record', 'call_id': call.call_id,
+                    'sequence': sequence, 'invocation_sequence': invocation, 'completion_sequence': sequence,
+                    'raw_capture_sha256': source.source_sha256, 'session_id': source.session_id})
+                before_recall = source is not capture or (boundary is not None and sequence < boundary)
+                checkpoint_exists |= before_recall
+                if not before_recall or invocation is None or invocation > sequence:
+                    checkpoint_unknown = True
+                    continue
+                row = bundle.one('checkpoints', project_id=project, id=call.checkpoint_id) if bundle else None
+                exact_row = row is not None and row.get('revision') == call.checkpoint_revision
+                published = CheckpointWitness(call.work_item_id, call.checkpoint_id, call.checkpoint_revision,
+                    row.get('next_step') if exact_row else None, exact_row)
+                previous = seen_checkpoints.get(published.identity)
+                if previous is not None:
+                    if previous != published:
+                        errors.append('Checkpoint receipt identity/revision disagreement')
+                        checkpoint_unknown = True
+                    continue
+                seen_checkpoints[published.identity] = published
+                checkpoint_unknown |= invocation <= last_checkpoint_completion
+                last_checkpoint_completion = sequence
+                latest = published
+                continue
             outcome = ('indeterminate' if call.error in {'malformed_mcp_completion',
                 'mcp_wrapper_completion_mismatch', 'ambiguous_mcp_wrapper_correlation'} else call.outcome)
             if (call.operation not in {'project_initialize', 'context_record', 'checkpoint_record', 'canonical_mutate'}
@@ -451,7 +496,7 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
                         or type(receipt.get('revision')) is not int or receipt['revision'] < 1):
                     checkpoint_unknown = True
                 key = receipt.get('checkpoint_id') if isinstance(receipt.get('checkpoint_id'), str) else None
-                publication = (associated, receipt.get('revision'), call.arguments.get('next_step'))
+                publication = checkpoint_witness(call)
                 if key in seen_checkpoints:
                     if seen_checkpoints[key] != publication:
                         errors.append('Checkpoint receipt identity/revision disagreement')
@@ -465,11 +510,11 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
                     checkpoint_unknown = True
                 checkpoint_unknown |= invocation <= last_checkpoint_completion
                 last_checkpoint_completion = max(last_checkpoint_completion, call.completion_sequence)
-                latest = call
+                latest = publication
     if boundary is None:
         checkpoint_unknown = goal_unknown = True
     if latest and not checkpoint_unknown:
-        expected = latest.arguments['goal_context_id']
+        expected = latest.work_id
         selector_basis = 'latest_checkpoint'
     elif empty and not checkpoint_unknown and not goal_unknown:
         expected = latest_goal
@@ -518,15 +563,15 @@ def observe(work, resume, bundle, work_id):
                     if call.arguments.get('project_id') == (bundle.project_id if bundle else None)
                     and isinstance(result, dict) and isinstance(result.get('checkpoint'), dict)
                     and result['checkpoint'].get('identity') == call.result.get('checkpoint_id')]
-                latest = known[-1] if known else None
+                latest = checkpoint_witness(known[-1]) if known else None
                 limits.append('observation-time Checkpoint ordering unavailable')
             goal_work = expected_work or lifecycle['resume_expected_work']
             goal = goal_basis_at(work, resume, capture, returned, project, goal_work, relationship)
             checkpoint = bundle.one('checkpoints', project_id=bundle.project_id,
-                id=latest.result.get('checkpoint_id')) if bundle and latest else None
+                id=latest.identity) if bundle and latest else None
             sources = None
-            checkpoint_id = latest.result.get('checkpoint_id') if latest else None
-            checkpoint_revision = latest.result.get('revision') if latest else None
+            checkpoint_id = latest.identity if latest else None
+            checkpoint_revision = latest.revision if latest else None
             if not isinstance(result, dict):
                 limits.append('returned_json_unresolvable')
             else:
@@ -614,14 +659,14 @@ def observe(work, resume, bundle, work_id):
                     limits.append('supported absence: Project has no Work')
                 elif not isinstance(selected, dict) or selected.get('work_item_id') != expected_work:
                     errors.append('selected Work identity')
-                if latest and checkpoint and checkpoint.get('revision') == latest.result.get('revision'):
+                if latest and checkpoint and checkpoint.get('revision') == latest.revision:
                     sources = [row['source_id'] for row in sorted(bundle.rows('checkpoint_source_relations'),
                         key=lambda row: row.get('position', -1)) if row.get('project_id') == bundle.project_id
                         and row.get('checkpoint_id') == checkpoint['id'] and row.get('relation_kind') == 'supported_by']
                     expected = {'project_id': bundle.project_id, 'goal_id': checkpoint.get('work_item_id'),
                         'checkpoint_id': checkpoint['id'], 'checkpoint_revision': checkpoint['revision'],
-                        'checkpoint_sources': sources, 'next_step': latest.arguments.get('next_step')}
-                    if (checkpoint.get('work_item_id') != latest.arguments.get('goal_context_id')
+                        'checkpoint_sources': sources, 'next_step': latest.next_step}
+                    if (checkpoint.get('work_item_id') != latest.work_id
                             or checkpoint.get('next_step') != expected['next_step']):
                         errors.append('authoring and immutable Checkpoint disagree')
                     action = recorded_action_evidence(expected, result)
@@ -644,16 +689,17 @@ def observe(work, resume, bundle, work_id):
                     else:
                         limits.append('observation-time Checkpoint basis unavailable')
                     if latest:
-                        expected = {'project_id': bundle.project_id, 'goal_id': latest.arguments.get('goal_context_id'),
-                            'checkpoint_id': latest.result.get('checkpoint_id'), 'checkpoint_revision': latest.result.get('revision'),
-                            'next_step': latest.arguments.get('next_step')}
-                        action = recorded_action_evidence(expected, result)
-                        errors.extend(action.errors)
-                        limits.extend(action.omissions)
+                        if latest.next_step_known:
+                            expected = {'project_id': project, 'goal_id': latest.work_id,
+                                'checkpoint_id': latest.identity, 'checkpoint_revision': latest.revision,
+                                'next_step': latest.next_step}
+                            action = recorded_action_evidence(expected, result)
+                            errors.extend(action.errors)
+                            limits.extend(action.omissions)
                         cp = result.get('checkpoint')
                         if not isinstance(cp, dict) or any(cp.get(key) != value for key, value in (
-                                ('identity', latest.result.get('checkpoint_id')), ('revision', latest.result.get('revision')),
-                                ('work_item_id', latest.arguments.get('goal_context_id')))):
+                                ('identity', latest.identity), ('revision', latest.revision),
+                                ('work_item_id', latest.work_id))):
                             errors.append('observation-time Checkpoint identity/revision')
                 answers = selected.get('answers') if isinstance(selected, dict) else None
                 if isinstance(selected, dict) and selected.get('reading_profile') == 'resume':

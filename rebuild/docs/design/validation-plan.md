@@ -1979,6 +1979,10 @@ An owned native CommandExecution with numeric exit may corroborate a structured
 Checkpoint program and arguments when its shell text has one literal invocation
 with exactly those tokens. Preserve the declared fingerprint. Shell expansions,
 environment assignments and compound commands do not establish this equivalence.
+Actual scoped check receipts can establish a prior Checkpoint, including receipts
+for failed checks. Use a validated invocation/completion window to order it
+against Recall and other writes. Missing ordering evidence does not establish
+that the Project had no Checkpoint.
 A Naturalistic Work has no preassigned behavior classification. Without that
 controlled expectation, its behavior class is unobserved and its materiality
 and inquiry authority require independent review. Canonical Decision provenance

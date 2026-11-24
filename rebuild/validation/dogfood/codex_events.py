@@ -1864,6 +1864,7 @@ class ScopedCheckReceipt:
     source_id: str
     capture_window_micros: tuple[int, int]
     process_succeeded: bool = False
+    invocation_sequence: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2060,6 +2061,7 @@ def scoped_check_receipts(
     *, commands: tuple[CommandObservation, ...] = (),
     native_commands: tuple[NativeCommandCompletion, ...] = (),
     cli_route: tuple[str, ...] | None = None,
+    native_timestamps: list[int] | None = None,
 ) -> tuple[ScopedCheckReceipt, ...]:
     """Observe native or directly forwarded CLI receipts without retaining bodies."""
     def identity(value: Any) -> bool:
@@ -2073,7 +2075,7 @@ def scoped_check_receipts(
     turns = {turn.turn_id: turn for turn in lifecycle.turns}
     receipts = []
 
-    def retain_cli(invocation, output, sequence, call_id, turn):
+    def retain_cli(invocation, output, sequence, call_id, turn, invocation_sequence):
         if not isinstance(output, str) or len(output) > 4096:
             return
         parsed = direct_receipt_arguments(invocation, cli_route)
@@ -2101,7 +2103,8 @@ def scoped_check_receipts(
         end = event_timestamp_micros(events[sequence])
         if start is not None and end is not None and start <= end:
             receipts.append(ScopedCheckReceipt(sequence, call_id, project, work, checkpoint,
-                                               revision, source, (start, end), process_succeeded(receipt)))
+                                               revision, source, (start, end), process_succeeded(receipt),
+                                               invocation_sequence))
 
     seen_ids = set()
     for sequence, event in enumerate(events):
@@ -2166,6 +2169,7 @@ def scoped_check_receipts(
             receipts.append(ScopedCheckReceipt(
                 sequence, call_id, project_id, work_id, checkpoint_id,
                 revision, source_id, (start, finish), process_succeeded(receipt),
+                native_mcp_invocation_boundary(native_timestamps, turn, sequence, payload),
             ))
     if cli_route is not None:
         for command in native_commands:
@@ -2173,8 +2177,10 @@ def scoped_check_receipts(
                 continue
             payload = events[command.sequence]["payload"]
             item = payload["item"]
+            turn = turns[payload["turn_id"]]
             retain_cli(item["command"][2], item.get("aggregated_output"), command.sequence,
-                       command.call_id, turns[payload["turn_id"]])
+                       command.call_id, turn,
+                       native_mcp_invocation_boundary(native_timestamps, turn, command.sequence, payload))
         for command in commands:
             turn = turns.get(command.turn_id)
             if (
@@ -2188,7 +2194,7 @@ def scoped_check_receipts(
                 continue
             parsed = command.parsed_command
             invocation = parsed.get("cmd") if isinstance(parsed, dict) else None
-            retain_cli(invocation, command.output, command.completion_sequence, command.raw_call_id, turn)
+            retain_cli(invocation, command.output, command.completion_sequence, command.raw_call_id, turn, command.sequence)
     return tuple(sorted(receipts, key=lambda receipt: receipt.sequence))
 
 
@@ -3548,7 +3554,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         )
 
     native_timestamps = ([event_timestamp_micros(event) for event in events]
-                         if current_mcp_completions and observed_metadata['capture_bounds'] else None)
+                         if observed_metadata['capture_bounds'] else None)
     if native_timestamps and any(value is None for value in native_timestamps):
         native_timestamps = None
     native_turns = {turn.turn_id: turn for turn in turn_lifecycle.turns}
@@ -3718,6 +3724,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
             events, str(session_id), turn_lifecycle, commands=tuple(commands),
             native_commands=native_commands,
             cli_route=cli_route if repository_scoped_activation_observed else None,
+            native_timestamps=native_timestamps,
         ),
         native_command_completions=native_commands if repository_scoped_activation_observed else (),
         native_scoped_source_receipts=native_sources if repository_scoped_activation_observed else (),
