@@ -647,6 +647,9 @@ from post-session steward plans/responses/receipts/readbacks. Neither later mate
 nor a current final bundle proves what the Product returned earlier. Generator
 identity and response-input authorship remain explicitly unverified.
 
+Native `UserMessage` completion can identify the bounded text with its own
+item ID and matching thread/turn, even if the transport omits a client ID.
+The collector keeps these identities distinct from legacy client IDs.
 Host completion events can carry errors. A non-null `error` on `task_complete`
 or `task_completed` is an interruption and is excluded from successful completion
 sequences. Later success preserves that interruption and still requires the

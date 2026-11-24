@@ -12524,6 +12524,16 @@ def assert_user_turn_normalizer_regressions(directory: Path) -> None:
     if [turn.text for turn in current_capture.user_turns] != ["Current task"]:
         raise AssertionError("current UserMessage text segments did not normalize in order")
 
+    native = current("turn-native", "unused", "Native task", item_id="native-message")
+    del native["payload"]["item"]["client_id"]
+    native_capture = load_codex_capture(write("native-item-identity", [
+        started("turn-native"), native, copy.deepcopy(native),
+    ]))
+    if [(turn.turn_id, turn.user_turn_id, turn.text) for turn in native_capture.user_turns] != [
+        ("turn-native", "native-message", "Native task"),
+    ]:
+        raise AssertionError("native clientless item lost its exact message identity")
+
     two_turn_capture = load_codex_capture(
         write(
             "two-current",
@@ -12622,6 +12632,10 @@ def assert_user_turn_normalizer_regressions(directory: Path) -> None:
         raise AssertionError("non-UserMessage item_completed became a user turn")
 
     malformed_paths = [
+        write("native-item-identity-reused", [
+            started("turn-native"), native, started("different-turn"),
+            event("event_msg", {**native["payload"], "turn_id": "different-turn"}),
+        ]),
         write(
             "unsupported-content",
             [

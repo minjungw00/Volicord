@@ -493,7 +493,7 @@ def parse_async_question_replies(text: str) -> tuple[AsyncQuestionReply, ...] | 
 class _UserTurnEvidence:
     sequence: int
     turn_id: str
-    client_id: str
+    client_id: str | None
     text: str
     item_id: str | None
 
@@ -506,6 +506,7 @@ def current_user_turn_evidence(
     Codex's UserMessageItem::message() concatenates ordered text inputs without a
     separator. Dogfood accepts that same all-text representation and rejects
     attachments or malformed content rather than guessing at prompt identity.
+    A native item can carry its exact item ID without a legacy client ID.
     """
     if payload.get("type") != "item_completed":
         return None
@@ -521,7 +522,7 @@ def current_user_turn_evidence(
         thread_id != session_id
         or not nonempty(turn_id)
         or not nonempty(item_id)
-        or not nonempty(client_id)
+        or ("client_id" in item and not nonempty(client_id))
         or not isinstance(content, list)
         or not content
         or len(content) > MAX_USER_MESSAGE_CONTENT_ITEMS
@@ -542,7 +543,7 @@ def current_user_turn_evidence(
     return _UserTurnEvidence(
         sequence,
         str(turn_id),
-        str(client_id),
+        client_id,
         text,
         str(item_id),
     )
@@ -551,12 +552,15 @@ def current_user_turn_evidence(
 def normalize_user_turn_evidence(
     evidence: list[_UserTurnEvidence], known_turn_ids: set[str]
 ) -> tuple[UserTurn, ...]:
-    by_transport: dict[tuple[str, str], _UserTurnEvidence] = {}
-    current_item_transports: dict[str, tuple[str, str]] = {}
+    by_transport: dict[tuple[str, str, str], _UserTurnEvidence] = {}
+    current_item_transports: dict[str, tuple[str, str, str]] = {}
     for candidate in sorted(evidence, key=lambda value: value.sequence):
         if candidate.turn_id not in known_turn_ids:
             raise EvidenceError("Codex user turn refers to an unknown turn identity")
-        transport = (candidate.turn_id, candidate.client_id)
+        identity = candidate.client_id or candidate.item_id
+        if identity is None:
+            raise EvidenceError("Codex user turn has no transport identity")
+        transport = (candidate.turn_id, "client" if candidate.client_id else "item", identity)
         if candidate.item_id is not None:
             prior_transport = current_item_transports.get(candidate.item_id)
             if prior_transport is not None and prior_transport != transport:
@@ -581,8 +585,8 @@ def normalize_user_turn_evidence(
                 candidate.item_id,
             )
     return tuple(
-        UserTurn(value.sequence, value.turn_id, value.client_id, value.text)
-        for value in sorted(by_transport.values(), key=lambda item: item.sequence)
+        UserTurn(value.sequence, value.turn_id, transport[2], value.text)
+        for transport, value in sorted(by_transport.items(), key=lambda item: item[1].sequence)
     )
 
 
