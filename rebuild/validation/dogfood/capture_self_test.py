@@ -98,6 +98,8 @@ class CaptureProvenanceTests(unittest.TestCase):
             item["command"][2] = " ".join(route) + f" --project {selector} --json work check --input /tmp/check.json"
             with self.subTest(selector=selector):
                 self.assertEqual(inspect(), (receipt,) if selector == result["project_id"] else ())
+        item["command"][2] = invocation + f" --project={result['project_id']}"
+        self.assertEqual(inspect(), (receipt,))
         item["command"][2] = invocation
         self.assertEqual(inspect(authority=None), ())
         item["command"][2] = "echo " + invocation
@@ -112,7 +114,7 @@ class CaptureProvenanceTests(unittest.TestCase):
         import hashlib
 
         route = ("/installed/volicord", "--runtime", "/runtime", "--repository", "/repo")
-        project, work, source = (value * 32 for value in ("1", "2", "3"))
+        project, work, source = (value * 32 for value in ("a", "2", "3"))
         scoped = " ".join(route) + f" work source run --work {work} --label 'focused test' --check-input /tmp/check.json --json -- cargo test"
         minute = 1767225600000000
         body = {"operation": "work_source_capture", "source_id": source, "read_command": "read",
@@ -138,6 +140,7 @@ class CaptureProvenanceTests(unittest.TestCase):
         for options, expected in (
             (f"--project {project} --json", True),
             (f"--json --project {project}", True),
+            (f"--json --project={project.upper()}", True),
             ("--json --project " + "4" * 32, False),
             (f"--project {project} --project {project} --json", False),
             (f"--project {project} --runtime /other --json", False),
@@ -156,10 +159,17 @@ class CaptureProvenanceTests(unittest.TestCase):
                 changed = deepcopy(events)
                 changed[2]["payload"]["item"][key] = value
                 self.assertEqual(inspect(changed), ((), ()))
-        for value in ("echo " + scoped, scoped + "; echo fabricated", scoped.replace("/runtime", "/other")):
+        for value in ("echo " + scoped, scoped + "; echo fabricated", scoped.replace("/runtime", "/other"),
+                      scoped.replace(" --json -- cargo", " --runtime=/other --json -- cargo"),
+                      scoped.replace(" --json -- cargo", " --repository /other --json -- cargo")):
             changed = deepcopy(events)
             changed[2]["payload"]["item"]["command"][2] = value
             self.assertEqual(inspect(changed)[1], ())
+        changed = deepcopy(events)
+        changed[2]["payload"]["item"]["command"][2] = scoped + " --project example"
+        _, forwarded = inspect(changed)
+        self.assertEqual(forwarded[0].invocation_fingerprint,
+                         "sha256:" + hashlib.sha256(b'["cargo",["test","--project","example"]]').hexdigest())
         changed = deepcopy(events)
         changed[2]["payload"]["item"]["aggregated_output"] = json.dumps({**body, "source_id": project})
         self.assertEqual(inspect(changed), (commands, ()))

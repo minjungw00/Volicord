@@ -1909,17 +1909,27 @@ def direct_receipt_arguments(invocation, cli_route):
         return None
     if arguments[:len(cli_route)] != cli_route:
         return None
-    suffix = arguments[len(cli_route):]
+    remainder = arguments[len(cli_route):]
+    end = remainder.index("--") if "--" in remainder else len(remainder)
+    remaining = iter(remainder[:end])
+    suffix = []
     project, json_output = None, False
-    while suffix and suffix[0] in {"--project", "--json"}:
-        if suffix[0] == "--json" and not json_output:
-            json_output, suffix = True, suffix[1:]
-        elif (suffix[0] == "--project" and project is None and len(suffix) >= 2
-              and re.fullmatch(r"[0-9a-f]{32}", suffix[1])):
-            project, suffix = suffix[1], suffix[2:]
-        else:
+    for argument in remaining:
+        flag, equals, value = argument.partition("=")
+        if flag in {"--runtime", "--repository"}:
             return None
-    return suffix, project, json_output
+        if flag == "--project":
+            selected = value if equals else next(remaining, "")
+            if project is not None or not re.fullmatch(r"[0-9a-fA-F]{32}", selected):
+                return None
+            project = selected.lower()
+        elif flag == "--json":
+            if json_output or equals:
+                return None
+            json_output = True
+        else:
+            suffix.append(argument)
+    return (*suffix, *remainder[end:]), project, json_output
 
 
 def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, window):
@@ -1938,7 +1948,7 @@ def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, wind
         option = flags.index("--work")
         work = flags[option + 1]
         label = flags[flags.index("--label") + 1]
-        if "--check-input" not in flags or not (json_output or "--json" in flags):
+        if "--check-input" not in flags or not json_output:
             return None
         body = strict_json(output)
     except (ValueError, IndexError, RecursionError):
@@ -2045,10 +2055,7 @@ def scoped_check_receipts(
         if parsed is None:
             return
         suffix, explicit_project, json_output = parsed
-        if json_output:
-            suffix = (*suffix, "--json")
-        if (len(suffix) != 5 or suffix[:3] != ("work", "check", "--input")
-                or suffix[4] != "--json" or not suffix[3]):
+        if not json_output or len(suffix) != 4 or suffix[:3] != ("work", "check", "--input") or not suffix[3]:
             return
         try:
             result = strict_json(output)
