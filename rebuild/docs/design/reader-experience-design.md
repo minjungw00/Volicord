@@ -1671,10 +1671,14 @@ measured comparison includes relevant modes and actual
 conditions, separating observations from proposed causes. Examples never imply an
 execution; authors distinguish illustrative values from observed output.
 For a changed machine-facing contract, review the exact public field names,
-flags and status meanings in a minimal representative invocation and result.
-Retain the material output structure and point to the observed or specified
-basis. When a Work is paused or completion is refused, state the supported
-reason, the next actor and the available recovery action in the reading.
+flags and status meanings. Show a minimal representative invocation and result
+for each materially different output mode involved in the change or recovery.
+When the default display and an explicit structured format both apply, retain
+their distinct output streams, diagnostic prefixes, structure and exit status
+where they affect recovery. Ground each mode in observed output or the
+maintained contract. When a Work is paused or completion is refused, state
+the supported reason, the next actor and the available recovery action in the
+reading.
 
 Review every published synopsis and next-action unit together. State who still
 needs to act at the time of the edition. Preparing or reading back the current

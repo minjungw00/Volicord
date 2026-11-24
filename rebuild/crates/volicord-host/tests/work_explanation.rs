@@ -2717,6 +2717,22 @@ fn produce(
     args["reason"] = json!(reason);
     success(&mut f.host, args)
 }
+#[test]
+fn work_production_reviews_each_material_command_output_mode() -> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new()?;
+    for language in ["en", "ko"] {
+        let generation = produce(&mut fixture, "article", language, "initiation")?;
+        let instructions = generation["next_action"]
+            .as_str()
+            .ok_or("Work article production instructions")?;
+        assert!(instructions.contains("default display and flag-selected format"));
+        assert!(
+            instructions.contains("diagnostic prefixes, output streams, structure and exit status")
+        );
+    }
+    Ok(())
+}
+
 fn production_status(
     f: &mut Fixture,
     scope: &str,
