@@ -4892,6 +4892,7 @@ fn tool_annotations_match_the_pinned_mcp_effect_and_world_contract() {
         "context_record",
         "checkpoint_record",
         "guarded_interaction",
+        "work_source",
     ] {
         assert_eq!(
             tools[name]["annotations"],
@@ -4899,7 +4900,7 @@ fn tool_annotations_match_the_pinned_mcp_effect_and_world_contract() {
             "{name}"
         );
     }
-    for name in ["canonical_mutate", "candidate_manage", "work_source"] {
+    for name in ["canonical_mutate", "candidate_manage"] {
         assert_eq!(
             tools[name]["annotations"],
             json!({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}),
@@ -7904,10 +7905,6 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                     "path",
                     "retain_seconds",
                 ],
-            ),
-            shape(
-                &["action", "project_id", "work_item_id", "source_id"],
-                &["action", "project_id", "work_item_id", "source_id"],
             ),
         ],
         "work_explanation" => vec![
