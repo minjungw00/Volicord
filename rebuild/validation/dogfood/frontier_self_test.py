@@ -620,6 +620,36 @@ class FrontierTests(unittest.TestCase):
             {conflict["kind"] for conflict in mismatch["conflicts"]},
         )
 
+    def test_native_literal_command_matches_the_structured_verification_invocation(self):
+        _, capture, bundle = self.fixture()
+        terminal = h.terminal_checkpoint_call(capture)
+        checkpoint_id = terminal.result['checkpoint_id']
+        claim, = terminal.arguments['verification']
+        program, *args = h.command_argvs(claim['command_invocation'])[0]
+        invocation = canonical_json({'program': program, 'args': args}).decode()
+        digest = 'sha256:' + sha256_bytes(invocation.encode())
+        argv_digest = 'sha256:' + sha256_bytes(canonical_json([program, args]))
+        source_id, = terminal.result['verification_source_ids']
+        canonical = replace(bundle, tables={**bundle.tables, 'sources': tuple(
+            {**row, 'detail_one': digest} if row['id'] == source_id else row
+            for row in bundle.rows('sources'))})
+        call = replace(terminal, arguments={**terminal.arguments, 'verification': [
+            {**claim, 'command_invocation': invocation}]})
+        native = NativeCommandCompletion(terminal.sequence - 1, 'typed-native',
+            'sha256:' + sha256_bytes(claim['command_invocation'].encode()), 0,
+            direct_argv_fingerprint=argv_digest)
+
+        def evaluate(completion):
+            observed = replace(capture, commands=(), native_command_completions=(completion,))
+            return h.checkpoint_verification_evidence(observed, canonical, call, checkpoint_id)
+
+        result = evaluate(native)
+        self.assertTrue(result['valid'], result)
+        self.assertEqual(result['facts'][0]['reconciliation'], 'exact_native_command_and_numeric_outcome')
+        for conflict in ({'direct_argv_fingerprint': None}, {'exit_code': 1}, {'sequence': terminal.sequence}):
+            with self.subTest(conflict=conflict):
+                self.assertFalse(evaluate(replace(native, **conflict))['valid'])
+
     def test_scoped_execution_requires_the_exact_earlier_sealed_source(self):
         _descriptor, capture, bundle = self.fixture()
         terminal = h.terminal_checkpoint_call(capture)

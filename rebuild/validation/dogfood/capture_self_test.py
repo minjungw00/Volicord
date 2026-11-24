@@ -135,6 +135,18 @@ class CaptureProvenanceTests(unittest.TestCase):
 
         commands, sources = inspect()
         self.assertEqual(commands[0].invocation_fingerprint, "sha256:" + hashlib.sha256(scoped.encode()).hexdigest())
+        direct = deepcopy(events)
+        direct_item = direct[2]['payload']['item']
+        direct_item['command'][2] = "cargo fmt --manifest-path 'repo path/Cargo.toml' -- --check"
+        direct_commands, _ = inspect(direct)
+        self.assertEqual(direct_commands[0].direct_argv_fingerprint, 'sha256:' + hashlib.sha256(
+            b'["cargo",["fmt","--manifest-path","repo path/Cargo.toml","--","--check"]]').hexdigest())
+        for script in ('MODE=x cargo fmt', 'cd repo && cargo fmt', 'cargo fmt > log', 'cargo fmt "$flags"',
+                       'command cargo fmt', 'time cargo fmt'):
+            with self.subTest(script=script):
+                direct_item['command'][2] = script
+                direct_commands, _ = inspect(direct)
+                self.assertIsNone(direct_commands[0].direct_argv_fingerprint)
         self.assertEqual((sources[0].project_id, sources[0].source_id), (project, source))
         self.assertEqual(sources[0].command_label, "focused test")
         self.assertEqual(sources[0].invocation_fingerprint, "sha256:" + hashlib.sha256(b'["cargo",["test"]]').hexdigest())

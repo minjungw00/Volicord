@@ -12,7 +12,7 @@ from codex_events import (
     CommandObservation,
     ToolCall,
     canonical_json,
-    command_argvs,
+    literal_shell_argv,
     nonempty,
     strict_json,
 )
@@ -78,12 +78,10 @@ def _scoped_invocation_fingerprint(invocation: str) -> str | None:
             return None
         program, *arguments = argv
     else:
-        if re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation):
+        argv = literal_shell_argv(invocation)
+        if argv is None:
             return None
-        commands = command_argvs(invocation)
-        if len(commands) != 1 or not commands[0]:
-            return None
-        program, *arguments = commands[0]
+        program, *arguments = argv
     if not program:
         return None
     return "sha256:" + hashlib.sha256(canonical_json([program, arguments])).hexdigest()
@@ -333,6 +331,8 @@ def checkpoint_verification_evidence(
         invocation_fingerprint = "sha256:" + hashlib.sha256(
             invocation.encode("utf-8")
         ).hexdigest()
+        structured_argv = (_scoped_invocation_fingerprint(invocation)
+                           if invocation.lstrip().startswith(("[", "{")) else None)
         raw_commands = [
             command
             for command in work.commands
@@ -356,7 +356,8 @@ def checkpoint_verification_evidence(
             for observation in work.native_command_completions
             if work.turn_lifecycle.last_interruption < observation.sequence < call.sequence
             and observation.call_id not in used_native_commands
-            and observation.invocation_fingerprint == invocation_fingerprint
+            and (observation.invocation_fingerprint == invocation_fingerprint
+                 or (structured_argv is not None and observation.direct_argv_fingerprint == structured_argv))
         ]
         native_conflict = max(
             (report.sequence for report in native_reports if termination != "exited" or report.exit_code != exit_code),
@@ -440,9 +441,8 @@ def checkpoint_verification_evidence(
         if commands:
             command = min(commands, key=lambda value: (value.sequence, value.group_index))
             used_command_occurrences.add((command.sequence, command.group_index))
-            used_native_commands.update(observation.call_id for observation in work.native_command_completions
+            used_native_commands.update(observation.call_id for observation in native_reports
                                         if command.sequence <= observation.sequence <= command.completion_sequence
-                                        and observation.invocation_fingerprint == invocation_fingerprint
                                         and observation.exit_code == exit_code)
             execution = {"sequence": command.sequence, "group_index": command.group_index,
                 "execution_identity": command.execution_identity}

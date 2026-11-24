@@ -1872,6 +1872,7 @@ class NativeCommandCompletion:
     call_id: str
     invocation_fingerprint: str
     exit_code: int
+    direct_argv_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2036,7 +2037,14 @@ def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):
             continue
         invocation = command[2]
         fingerprint = "sha256:" + hashlib.sha256(invocation.encode("utf-8")).hexdigest()
-        commands.append(NativeCommandCompletion(sequence, call_id, fingerprint, exit_code))
+        argv = literal_shell_argv(invocation)
+        argv_fingerprint = None
+        if (argv is not None and re.fullmatch(r"[A-Za-z0-9_./][A-Za-z0-9_./+-]*", argv[0])
+                and argv[0] not in {"builtin", "case", "command", "coproc", "eval", "exec", "for",
+                                    "function", "if", "nocorrect", "noglob", "select", "time", "until", "while"}
+                and not re.search(r"[\x00!]", invocation)):
+            argv_fingerprint = "sha256:" + sha256_bytes(canonical_json([argv[0], list(argv[1:])]))
+        commands.append(NativeCommandCompletion(sequence, call_id, fingerprint, exit_code, argv_fingerprint))
         start, end = event_timestamp_micros(events[turn.start_sequence]), event_timestamp_micros(event)
         if exit_code == 0 and start is not None and end is not None and start <= end:
             # The public host timestamp has millisecond precision.
@@ -2469,6 +2477,14 @@ def command_argvs(value: Any) -> list[tuple[str, ...]]:
     ):
         result.append((program, *arguments))
     return result
+
+
+def literal_shell_argv(invocation: str) -> tuple[str, ...] | None:
+    """Read the tokens of one unexpanded shell command."""
+    if re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation):
+        return None
+    commands = command_argvs(invocation)
+    return commands[0] if len(commands) == 1 and commands[0] else None
 
 
 def command_is_clean_git_status(value: Any) -> bool:
