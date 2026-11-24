@@ -7950,7 +7950,8 @@ def unnecessary_question_repetitions(work: CodexCapture) -> list[dict[str, Any]]
     accepted response text or an exact, unique option key/label. The latter can
     precede a later clarification recorded for the same alternative.
     Multiple concurrently presented Questions and failed attempts are conservative
-    exclusions because the captured evidence cannot prove needless interruption.
+    exclusions because the capture cannot prove needless interruption. A new CLI
+    invocation needs a new session-local receipt even when it retains the thread.
     """
     repeated = []
     presentations = [(call, call.result["questions"][0])
@@ -7974,6 +7975,11 @@ def unnecessary_question_repetitions(work: CodexCapture) -> list[dict[str, Any]]
         if len(decisions) != 1 or any(first.sequence < c.sequence < later.sequence for c in attempts):
             continue
         decision = decisions[0]
+        if (original.get("presentation_receipt_id") != question.get("presentation_receipt_id")
+                == decision.arguments.get("presentation_receipt_id") and any(
+                    first.completion_sequence < activation < later.sequence
+                    for activation in work.exec_reactivation_sequences)):
+            continue
         if not any(q.get("presentation_receipt_id") == decision.arguments.get("presentation_receipt_id")
             and q.get("identity") == identity and q.get("revision") == revision
             and c.completion_sequence < decision.sequence for c, q in presentations):
@@ -9937,6 +9943,7 @@ def real_session_evidence(
         "status": status_from_steps(checks),
         "checks": checks,
         "work_evidence_basis": {"turn_lifecycle": work_capture.turn_lifecycle.bounded_evidence() if work_capture else None,
+            "exec_reactivation_sequences": list(work_capture.exec_reactivation_sequences) if work_capture else [],
             "recorded_discovery": discovery_observation,
             "hidden_investigation_state": hidden_evidence["state"],
             "hidden_investigation_reasons": sorted({i.reason for i in hidden_evidence["issues"]}),

@@ -525,6 +525,10 @@ observations remain available for post-hoc `prepare-qualitative-review`, agent/h
 review, and `qualify`; no evaluator-private profile, provisional review,
 reveal, reconciliation or Work seal is needed to execute.
 
+Question-repetition findings distinguish a repeated Question within one host
+invocation from a new session-local receipt used after a verified CLI restart
+of the same thread.
+
 A `not_observed` assessment records an optional opportunity that did not
 arise and is separate from satisfied, violated and insufficient evidence.
 Five frozen workload intents intentionally vary ordinary user requests without semantic

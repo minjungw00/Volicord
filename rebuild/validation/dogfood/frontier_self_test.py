@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 import harness as h
 from verification_reconciliation import scoped_checkpoint_execution
-from codex_events import NativeCommandCompletion, NativeScopedSourceReceipt, ScopedCheckReceipt, canonical_json, sha256_bytes
+from codex_events import (
+    NativeCommandCompletion, NativeScopedSourceReceipt, ScopedCheckReceipt, canonical_json,
+    exec_reactivations, normalize_turn_lifecycle, sha256_bytes,
+)
 
 
 class FrontierTests(unittest.TestCase):
@@ -1782,6 +1785,13 @@ class FrontierTests(unittest.TestCase):
             blocked = h.build_work_observation("0" * 40, descriptor, "0" * 64, capture)
         self.assertEqual(blocked["failed_checks"], ["unnecessary_question_repetition"])
         self.assertEqual(blocked["failure_attribution"]["domain"], "behavior_contract")
+        reactivated = replace(capture, exec_reactivation_sequences=(user.sequence - 1,))
+        self.assertEqual(h.unnecessary_question_repetitions(reactivated), [])
+        same_receipt_used = replace(decision, arguments={**decision.arguments,
+            "presentation_receipt_id": frontier.result["questions"][0]["presentation_receipt_id"]})
+        self.assertEqual(len(h.unnecessary_question_repetitions(replace(reactivated,
+            tool_calls=tuple(same_receipt_used if call is decision else call
+                             for call in reactivated.tool_calls)))), 1)
         for text in ("Please explain the alternatives first.", "Either option might work."):
             changed = replace(capture, user_turns=tuple(replace(t, text=text) if t is user else t for t in capture.user_turns))
             self.assertEqual(h.unnecessary_question_repetitions(changed), [])
@@ -1793,6 +1803,40 @@ class FrontierTests(unittest.TestCase):
             completion_sequence=repeat.sequence - 1, outcome="failed", result={"error": "stale_presentation"})
         self.assertEqual(h.unnecessary_question_repetitions(replace(capture,
             tool_calls=tuple(sorted((*capture.tool_calls, failed), key=lambda c: c.sequence)))), [])
+
+    def test_receipt_renewal_requires_bound_cli_reactivation(self):
+        _, capture, _ = self.fixture("explicit_user_owned_decision")
+        decision = capture.calls("decision_record")[0]
+        response = replace(capture.turn_for_call(decision), turn_id="second", sequence=6)
+        cwd = str(capture.cwd)
+        settings = {"cwd": cwd, "runtime_workspace_roots": [cwd], "permission_profile": {},
+            "collaboration_mode": {}, "disabled_plugin_ids": [], "model": "model",
+            "model_provider_id": "provider", "approval_policy": "on-request",
+            "approvals_reviewer": "auto_review", "reasoning_effort": "high"}
+        events = [
+            {"type": "session_meta", "payload": {"id": "session", "source": "exec", "cwd": cwd}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "first"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "first"}},
+            {"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                "thread_id": "session", "thread_settings": settings}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "second",
+                "turn_attribution": {"turn_trigger": "exec", "turn_id": "second", "root_turn_id": "second"}}},
+            {"type": "response_item", "payload": {}},
+            {"type": "event_msg", "payload": {"type": "user_message"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "second"}},
+        ]
+
+        def observe(rows, activation=(5, "valid")):
+            return exec_reactivations(rows, normalize_turn_lifecycle(rows), [activation], (response,))
+
+        self.assertEqual(observe(events), (5,))
+        self.assertEqual(observe(events, (5, "binding_mismatch")), ())
+        self.assertEqual(observe(events, (6, "valid")), ())
+        for index, changed in ((0, {"source": "vscode"}), (2, {"type": "turn_aborted"}),
+                               (3, {"thread_id": "other"}), (4, {"turn_attribution": {"turn_trigger": "exec"}})):
+            invalid = deepcopy(events)
+            invalid[index]["payload"].update(changed)
+            self.assertEqual(observe(invalid), (), changed)
 
     def test_exact_option_answer_repeat_before_later_clarification(self):
         descriptor, capture, bundle = self.fixture("explicit_user_owned_decision")

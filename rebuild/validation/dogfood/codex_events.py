@@ -1802,6 +1802,38 @@ def normalize_turn_lifecycle(events: list[dict[str, Any]]) -> TurnLifecycle:
     return TurnLifecycle(state, tuple(turns), tuple(sorted(set(issues))))
 
 
+def exec_reactivations(
+    events: list[dict[str, Any]], lifecycle: TurnLifecycle,
+    activation_states: list[tuple[int, str]], user_turns: tuple[UserTurn, ...],
+) -> tuple[int, ...]:
+    """Observe a new noninteractive CLI invocation in a retained thread."""
+    meta = events[0]["payload"]
+    if meta.get("source") != "exec" or lifecycle.issues:
+        return ()
+    reactivations = []
+    for previous, current in zip(lifecycle.turns, lifecycle.turns[1:]):
+        if previous.state != "completed" or previous.end_sequence is None:
+            continue
+        settings = events[previous.end_sequence + 1:current.start_sequence]
+        if not any(event.get("type") == "event_msg" and host_thread_settings(event["payload"], meta)
+                   for event in settings if isinstance(event.get("payload"), dict)):
+            continue
+        attribution = events[current.start_sequence]["payload"].get("turn_attribution")
+        if not isinstance(attribution, dict) or not (
+            attribution.get("turn_trigger") == "exec"
+            and attribution.get("turn_id") == attribution.get("root_turn_id") == current.turn_id
+            and attribution.get("parent_turn_id") is None
+            and attribution.get("initiating_agent_path") is None
+        ):
+            continue
+        first_user = min((turn.sequence for turn in user_turns if turn.turn_id == current.turn_id), default=-1)
+        sources = [(sequence, state) for sequence, state in activation_states
+                   if current.start_sequence < sequence < first_user]
+        if len(sources) == 1 and sources[0][1] == "valid":
+            reactivations.append(sources[0][0])
+    return tuple(reactivations)
+
+
 def capture_bounds(events):
     """Retain bounded host clock evidence; missing/backward clocks stay unknown."""
     values = []
@@ -2133,6 +2165,7 @@ class CodexCapture:
     scoped_check_receipts: tuple[ScopedCheckReceipt, ...] = ()
     native_command_completions: tuple[NativeCommandCompletion, ...] = ()
     native_scoped_source_receipts: tuple[NativeScopedSourceReceipt, ...] = ()
+    exec_reactivation_sequences: tuple[int, ...] = ()
 
     def execution_evidence(self) -> dict[str, Any]:
         observations = [dict(vars(item), raw_capture_sha256=self.source_sha256,
@@ -3612,6 +3645,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         ),
         native_command_completions=native_commands if repository_scoped_activation_observed else (),
         native_scoped_source_receipts=native_sources if repository_scoped_activation_observed else (),
+        exec_reactivation_sequences=exec_reactivations(events, turn_lifecycle, activation_states, user_turns),
     )
 
 
