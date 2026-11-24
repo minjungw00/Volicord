@@ -1434,7 +1434,9 @@ Existing Work Source and Work/Decision host/public consumer targets retain their
 coverage. `end-to-end/multi-repository/repository_reading.py --bin-dir PATH --output
 NEW_PRIVATE_DIRECTORY` exercises actual CLI initialization/binding, analysis,
 observation, preparation/composition/record, CLI/MCP readback, live loopback Viewer
-and script-free offline export. It retains child streams and exact operation exits,
+and script-free offline export. Overview must show the admitted synopsis once,
+and the repository destination must separately show the distinct article body
+and its ordered flow. The control retains child streams and exact operation exits,
 then cleans up its disposable Runtime and listener. The control's authored prose
 supplies contract/presentation evidence only. A separately host-produced repository
 document, source inspection, exact candidate identities and user comprehension are

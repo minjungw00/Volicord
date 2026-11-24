@@ -63,10 +63,11 @@ def main():
             assert read['observation']['detail']['body'] == source_text
             assert 'work_item_id' not in read['observation']
             # This authored support text checks presentation/retention, not A3 prose adequacy.
-            text = 'Authored control: greeting constructs a salutation from its input name.'
+            synopsis = 'The greeting function turns an input name into a salutation.'
+            observation = 'The function joins the Hello prefix and its parameter in the return expression.'
             paragraphs = [{'question': role, 'text': wording, 'evidence_keys': ['repository_basis'],
                            'sources': [{'source_id': source, 'start_byte': 0, 'end_byte': len(source_text.encode()), 'claim': None}]}
-                          for role, wording in [('heading', 'Authored repository reading'), ('synopsis', text), ('observation', text),
+                          for role, wording in [('heading', 'Authored repository reading'), ('synopsis', synopsis), ('observation', observation),
                                                 ('flow_step', 'Receive the supplied name as the greeting argument.'),
                                                 ('flow_step', 'Return the salutation joined to that name.'),
                                                 ('reading_point', 'Read greeting to inspect how the name enters the return value.')]]
@@ -77,7 +78,8 @@ def main():
             response_path = temporary / 'response.json'; response_path.write_text(json.dumps(response))
             call('record', 'repository', 'explain', 'record', '--analysis', analysis, '--input', response_path)
             answers = call('read', 'repository', 'explain', 'read')['answers']
-            assert answers['explanation_state'] == 'current' and answers['prose'][1]['text'] == text
+            assert answers['explanation_state'] == 'current' and answers['prose'][1]['text'] == synopsis
+            publication = answers['provenance']['publication_id']
             assert [unit['text'] for unit in answers['prose']] == [unit['text'] for unit in response['paragraphs']]
             steps = [unit for unit in answers['prose'] if unit['question'] == 'FlowStep']
             assert len(steps) == 2 and all(unit['citations'] for unit in steps)
@@ -114,14 +116,16 @@ def main():
                     assert 'No Work has been recorded' in page
                     continue
                 if name == 'overview':
-                    # Overview links to the repository destination; it does not
-                    # repeat a second repository-summary card (Reader D-28).
-                    assert text not in page
+                    assert page.count('class="repository-card"') == 1
+                    assert f'data-reader-publication="{publication}"' in page
+                    assert page.count(synopsis) == 1
+                    assert observation not in page
+                    assert all(step['text'] not in page for step in steps)
                     assert 'view=repository' in page
                     continue
                 assert 'Authored repository reading' in page
                 if name == 'repository':
-                    assert text in page
+                    assert synopsis in page and observation in page
                     assert '<ol class="article-flow">' in page
                     assert page.index(steps[0]['text']) < page.index(steps[1]['text'])
                 if name != 'overview':
@@ -133,7 +137,9 @@ def main():
                 assert 'repository-explanation' in page or 'view=repository' in page
             snapshot = output / 'offline.html'
             call('snapshot', 'viewer', 'export', '--output', snapshot)
-            html = snapshot.read_text(); assert text in html and '<script' not in html and '<form' not in html
+            html = snapshot.read_text()
+            assert synopsis in html and observation in html
+            assert '<script' not in html and '<form' not in html
             assert '<ol class="article-flow">' in html
             assert html.index(steps[0]['text']) < html.index(steps[1]['text'])
             fragments = Fragments(); fragments.feed(html)
@@ -145,7 +151,9 @@ def main():
             assert after['repository_explanation']['provenance'] == answers['provenance']
             run('human-cli', cli[:-1] + ['repository', 'explain', 'read'])
             # Rejection preserves the exact previous realization.
-            response['paragraphs'][2]['citations'][0]['claim_sha256'] = 'sha256:' + '0'*64
+            paragraph = response['paragraphs'][2]
+            assert paragraph['text'] == observation and paragraph['citations']
+            paragraph['text'] = observation.replace('Hello', 'Title')
             response_path.write_text(json.dumps(response))
             run('bad-record', cli + ['repository', 'explain', 'record', '--analysis', analysis, '--input', response_path], accepted=1)
             assert call('read-after-bad', 'repository', 'explain', 'read')['answers']['provenance'] == answers['provenance']
