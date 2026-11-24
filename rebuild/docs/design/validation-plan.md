@@ -1971,6 +1971,10 @@ For native MCP observations, a successful host completion may supply a
 conservative invocation boundary from validated timestamps in the same turn.
 Events in the same start millisecond cannot establish prior authority. This
 supports dynamic host wrappers without executing them or inferring their arguments.
+A yielded `exec` cell can emit named progress notifications under its original
+call identity. The collector preserves the original lifecycle output and accepts
+distinct notification items from the same known notifying call and turn.
+Neither a yield acknowledgement nor a progress message establishes command completion.
 A Naturalistic Work has no preassigned behavior classification. Without that
 controlled expectation, its behavior class is unobserved and its materiality
 and inquiry authority require independent review. Canonical Decision provenance

@@ -1567,7 +1567,9 @@ def custom_output_body(value: Any) -> str | None:
     return match.group("body") if match is not None else None
 
 
-def exec_terminal_output(value: Any) -> bool:
+def exec_lifecycle_output(value: Any, name: Any) -> bool:
+    if isinstance(value, str):
+        return name is None and custom_cell_without_command_completion(value)
     if not isinstance(value, list) or not value or not isinstance(value[0], dict):
         return False
     first = value[0]
@@ -3120,7 +3122,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
                 prior = completions.get(key)
                 if prior is not None:
                     # Codex emits notify() text as distinct named output items
-                    # carrying the exec call ID after its structured result.
+                    # after the original exec result or yield acknowledgement.
                     item_ids = notification_item_ids.get(key)
                     if (item_ids is not None and item_id and item_id not in item_ids
                             and payload.get("name") == "exec" and isinstance(output, str)
@@ -3133,7 +3135,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
                 invocation = notifying_cells.get(key)
                 if (invocation is not None and item_id and invocation[1] == turn_id
                         and turn_lifecycle.contains_completion(turn_id, invocation[0], sequence)
-                        and exec_terminal_output(output)):
+                        and exec_lifecycle_output(output, payload.get("name"))):
                     notification_item_ids[key] = {item_id}
         elif envelope == "event_msg" and payload_type == "mcp_tool_call_end":
             if current_turn is not None:

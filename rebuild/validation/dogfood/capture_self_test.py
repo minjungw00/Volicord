@@ -769,6 +769,19 @@ class CurrentExecutionTests(unittest.TestCase):
         self.assertEqual(wrapper.state, "unsupported")
         self.assertEqual(wrapper.completion_sequence, wrapper.sequence + 1)
 
+        yielded = deepcopy(terminal)
+        yielded["payload"]["output"] = "Script running with cell ID 47\nWall time 1.0 seconds\nOutput:\n"
+        capture = self.capture([call, yielded, progress, another_progress])
+        self.assertFalse(capture.commands)
+        self.assertEqual(len(capture.execution_wrappers), 1)
+        wrapper = capture.execution_wrappers[0]
+        self.assertEqual(wrapper.state, "unsupported")
+        self.assertEqual(wrapper.completion_sequence, wrapper.sequence + 1)
+        for change in ({"name": "exec"}, {"output": "still running"}):
+            with self.subTest(change=change), self.assertRaisesRegex(EvidenceError, "reuses a custom call output identity"):
+                malformed = yielded | {"payload": yielded["payload"] | change}
+                self.capture([call, malformed, progress])
+
         for change in ({"id": "ctco_terminal"}, {"id": None}, {"name": None},
                        {"output": terminal["payload"]["output"]},
                        {"internal_chat_message_metadata_passthrough": {"turn_id": "other-turn"}}):
