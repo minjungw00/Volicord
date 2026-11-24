@@ -31,6 +31,63 @@ class FrontierTests(unittest.TestCase):
         bundle = h.load_canonical_bundle(self.root / descriptor["evidence"]["canonical_bundle"]["file"])
         return descriptor, capture, bundle
 
+    def test_checkpoint_binds_changed_paths_to_current_repository_snapshot(self):
+        _, capture, bundle = self.fixture()
+        checkpoint = h.terminal_checkpoint_call(capture)
+        identity = checkpoint.result["checkpoint_id"]
+        paths = checkpoint.result["changed_paths"]
+        source = "ae" * 16
+        relation = {"project_id": bundle.project_id, "checkpoint_id": identity, "source_id": source}
+        tables = {**bundle.tables,
+            "sources": (*bundle.rows("sources"), {"id": source, "project_id": bundle.project_id,
+                "source_kind": "repository_snapshot", "actor_kind": "repository",
+                "snapshot_basis": "local-observation:sha256:" + "0" * 64}),
+            "checkpoint_source_relations": (
+                {**relation, "relation_kind": "changed_basis"},
+                {**relation, "relation_kind": "supported_by"},
+            )}
+        snapshot_bundle = replace(bundle, tables=tables)
+        receipt = {**checkpoint.result, "current_repository_source_id": source,
+                   "current_analysis_snapshot_id": "01" * 32, "current_repository_snapshot_id": "02" * 32}
+        self.assertTrue(h.checkpoint_changed_basis_matches(
+            snapshot_bundle, replace(checkpoint, result=receipt), identity, paths))
+        for mutation in ({"current_repository_source_id": "ff" * 16}, {"current_analysis_snapshot_id": None}):
+            self.assertFalse(h.checkpoint_changed_basis_matches(
+                snapshot_bundle, replace(checkpoint, result={**receipt, **mutation}), identity, paths))
+        self.assertFalse(h.checkpoint_changed_basis_matches(
+            replace(snapshot_bundle, tables={**tables, "checkpoint_source_relations":
+                tables["checkpoint_source_relations"][:1]}), replace(checkpoint, result=receipt), identity, paths))
+
+    def test_later_work_requires_exact_retained_start_revision_and_project_recall(self):
+        _, capture, bundle = self.fixture()
+        revision, descendant = "0" * 40, "1" * 40
+        capture = replace(capture, git_revision=descendant)
+        entry = {"session_slot_id": "journey-volicord-work-b-start", "revision": descendant}
+        lineage = {"baseline_revision": revision, "ordered_session_revisions": [entry]}
+        context = {"journey": {"repository_revision": revision, "repository_path": str(capture.cwd)},
+                   "final_entries": [{"journey_id": "journey-volicord", "repository_revision_lineage": lineage}]}
+        self.assertTrue(h.work_start_revision_matches(
+            capture, revision, kind="volicord", work_label="B", journey_context=context))
+        self.assertFalse(h.work_start_revision_matches(
+            capture, revision, kind="volicord", work_label="C", journey_context=context))
+        self.assertFalse(h.work_start_revision_matches(
+            capture, revision, kind="volicord", work_label="B", journey_context=None))
+
+        goal = capture.successful_calls("context_record")[0]
+        project = bundle.project_id
+        resolve = replace(goal, operation="project_resolve", sequence=1, completion_sequence=2,
+            arguments={"repository": str(capture.cwd)}, result={"project_id": project, "status": "found",
+                "binding": {"binding_id": "01" * 16, "revision": 1,
+                    "canonical_repository_path": str(capture.cwd), "availability": "available"}})
+        recall = replace(goal, operation="recall", sequence=3, completion_sequence=4,
+            arguments={"project_id": project}, result={"project_id": project, "read_only": True})
+        capture = replace(capture, tool_calls=(resolve, recall, goal))
+        self.assertTrue(h.work_project_entry_precedes_goal(capture, project, goal, allow_existing=True))
+        self.assertFalse(h.work_project_entry_precedes_goal(capture, project, goal, allow_existing=False))
+        foreign = replace(recall, result={**recall.result, "project_id": "ff" * 16})
+        self.assertFalse(h.work_project_entry_precedes_goal(
+            replace(capture, tool_calls=(resolve, foreign, goal)), project, goal, allow_existing=True))
+
     def test_continuation_requires_current_canonical_identity_and_prior_creation(self):
         descriptor, capture, bundle = self.fixture()
         goal = capture.successful_calls("context_record")[0]

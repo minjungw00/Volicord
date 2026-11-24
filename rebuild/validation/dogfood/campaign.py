@@ -3293,6 +3293,13 @@ def parser() -> argparse.ArgumentParser:
     reader_delivery = sub.add_parser("verify-reader-delivery", help="Check exact-language reading paths in a verified collection")
     reader_delivery.add_argument("--campaign-root", required=True)
     reader_delivery.add_argument("--language", action="append", choices=("en", "ko"), help="Required reading language (default: both)")
+    first_reader = sub.add_parser("verify-first-reader-delivery",
+        help="Check the original bilingual Viewer snapshots and first successful turn recovery")
+    first_reader.add_argument("--rollout", required=True, type=Path)
+    first_reader.add_argument("--bundle", required=True, type=Path)
+    first_reader.add_argument("--snapshot-en", required=True, type=Path)
+    first_reader.add_argument("--snapshot-ko", required=True, type=Path)
+    first_reader.add_argument("--role", required=True, choices=("start", "resume"))
     collect_b = sub.add_parser("collect-batch")
     prepare_explanations = sub.add_parser("prepare-explanations", help="Prepare private post-session Work/Decision explanation evidence before document realization")
     record_explanation = sub.add_parser("record-explanation", help="Record an active-host response through the existing Product CLI and retain readback")
@@ -3437,6 +3444,14 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    if args.command == "verify-first-reader-delivery":
+        import reader_delivery
+        snapshots = {"en": args.snapshot_en.read_bytes(), "ko": args.snapshot_ko.read_bytes()}
+        value = reader_delivery.verify_first_completion(
+            args.rollout.read_bytes(), harness.load_canonical_bundle(args.bundle), snapshots, args.role,
+        )
+        print(json.dumps(value, indent=2, sort_keys=True))
+        return int(value["state"] != "complete")
     if args.command == "rehearse-evidence":
         import sys
         argv = [sys.executable, "-B", str(Path(__file__).with_name("rehearsal.py")), "--candidate-head", args.candidate_head, "--output", args.output]

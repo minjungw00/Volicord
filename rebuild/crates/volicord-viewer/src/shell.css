@@ -19,7 +19,8 @@ body:not([data-initial-enhanced]):has(>[data-initial-ready]) > [data-initial-con
   .authored-table[data-table-fit="compact"]{table-layout:fixed}
   .authored-table[data-table-fit="compact"] :is(td,th){padding:8px 6px;overflow-wrap:anywhere}
   .authored-table[data-table-fit="compact"] code{white-space:normal;overflow-wrap:anywhere}
-  .authored-example code:is([data-example-language="sh" i],[data-example-language="bash" i],[data-example-language="zsh" i],[data-example-language="shell" i]){white-space:pre-wrap;overflow-wrap:anywhere}
+  /* Wrap the display only. Keep the exact command or output in the code node. */
+  .authored-example code{white-space:pre-wrap;overflow-wrap:anywhere}
 }
 .unavailable-work-reference{color:var(--muted)}
 .work-situation{margin:20px 0;color:var(--body)}

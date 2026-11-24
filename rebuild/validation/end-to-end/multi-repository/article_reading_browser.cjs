@@ -72,6 +72,12 @@ async function inspect(page,c,qa,url,width,mode,language) {
   }
   assert.equal(await doc.locator('.doc-head p.lead').count(),1,'one article lead');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no ordinary overflow');
+  if (width <= 390) {
+    for (const example of await doc.locator('.authored-example').all()) {
+      assert.ok(await example.evaluate(n => n.scrollWidth <= n.clientWidth + 1),
+        'authored examples fit the mobile article width');
+    }
+  }
   await page.goto(url);await page.screenshot({path:path.join(config.output,`${c.key}-${language}-${width}-${mode}.png`)});
   const tasks=sourceTasks(c,'work',qa,language);
   for(const task of tasks) {

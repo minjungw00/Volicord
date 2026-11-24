@@ -1698,9 +1698,10 @@ boundaries. Viewer presents the blocks as escaped non-executable code or accessi
 horizontally scrollable tables. Matched backticks mark literal inline code.
 Single-line complete JSON objects and arrays receive display-only indentation in
 fenced JSON examples. Keys, duplicate keys, string escapes, numeric spellings,
-and order stay intact. Existing multiline JSON keeps its authored layout;
-JSON can wrap locally at narrow widths. Exact originals and citations keep
-their authored bytes.
+and order stay intact. Existing multiline JSON keeps its authored layout.
+Fenced examples can wrap locally at narrow widths, including diagnostic text
+that contains a structured result. Exact originals and citations keep their
+authored bytes.
 Malformed blocks remain complete escaped text. Canonical quotations,
 Source bytes, headings and synopsis are never parsed this way. Unit identity, exact
 original text/claim coordinates, evidence actions and lifecycle do not change.

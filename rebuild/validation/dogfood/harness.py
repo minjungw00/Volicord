@@ -8704,6 +8704,45 @@ def terminal_checkpoint_call(work: CodexCapture | None) -> ToolCall | None:
     return call
 
 
+def checkpoint_changed_basis_matches(
+    bundle: CanonicalBundle, call: ToolCall, checkpoint_id: str, changed_paths: list[str],
+) -> bool:
+    relations = {
+        row.get("source_id") for row in bundle.rows("checkpoint_source_relations")
+        if row.get("project_id") == bundle.project_id
+        and row.get("checkpoint_id") == checkpoint_id
+        and row.get("relation_kind") == "changed_basis"
+    }
+    if not changed_paths:
+        return not relations
+    sources = [bundle.one("sources", id=identity, project_id=bundle.project_id)
+               for identity in relations if nonempty_string(identity)]
+    if len(sources) != len(relations) or any(source is None for source in sources):
+        return False
+    if "current_repository_source_id" not in call.result and all(
+        source.get("source_kind") == "file" for source in sources
+    ):
+        return {source.get("locator") for source in sources} == set(changed_paths)
+    if len(sources) != 1:
+        return False
+    source = sources[0]
+    source_id = source.get("id")
+    # Earlier native receipts exposed both snapshot IDs. Their canonical
+    # changed_basis relationship identifies the current snapshot Source.
+    return (
+        call.result.get("current_repository_source_id", source_id) == source_id
+        and nonempty_string(call.result.get("current_analysis_snapshot_id"))
+        and nonempty_string(call.result.get("current_repository_snapshot_id"))
+        and source.get("source_kind") == "repository_snapshot"
+        and source.get("actor_kind") == "repository"
+        and nonempty_string(source.get("snapshot_basis"))
+        and bundle.one(
+            "checkpoint_source_relations", project_id=bundle.project_id,
+            checkpoint_id=checkpoint_id, relation_kind="supported_by", source_id=source_id,
+        ) is not None
+    )
+
+
 def checkpoint_facts(
     work: CodexCapture | None,
     bundle: CanonicalBundle | None,
@@ -8747,18 +8786,6 @@ def checkpoint_facts(
         )
         else None
     )
-    changed_sources = {
-        row.get("source_id")
-        for row in bundle.rows("checkpoint_source_relations")
-        if row.get("project_id") == bundle.project_id
-        and row.get("checkpoint_id") == checkpoint_id
-        and row.get("relation_kind") == "changed_basis"
-    }
-    source_paths = {
-        row.get("locator")
-        for row in bundle.rows("sources")
-        if row.get("id") in changed_sources and row.get("source_kind") == "file"
-    }
     supported = bundle.one(
         "checkpoint_source_relations",
         project_id=bundle.project_id,
@@ -8798,7 +8825,7 @@ def checkpoint_facts(
         and terminal_after_last_meaningful_change
         and bounded_paths is not None
         and set(bounded_paths) == set(observed_paths)
-        and set(bounded_paths) == source_paths
+        and checkpoint_changed_basis_matches(bundle, call, checkpoint_id, bounded_paths)
         and call.result.get("changed_paths") == bounded_paths
         and supported is not None
         and decision_links
@@ -8866,6 +8893,70 @@ def interaction_cost_diagnostics(capture: CodexCapture | None) -> dict[str, Any]
             else None
         ),
     }
+
+
+def work_start_revision_matches(
+    capture: CodexCapture, revision: str | None, *, kind: str, work_label: str,
+    journey_context: dict[str, Any] | None,
+) -> bool:
+    if capture.git_revision == revision:
+        return True
+    if journey_context is None or not capture.git_revision:
+        return False
+    identity = journey_id(kind)
+    journey = journey_context["journey"]
+    if (
+        journey.get("repository_revision") != revision
+        or journey.get("repository_path") != str(capture.cwd)
+    ):
+        return False
+    # The collection validates descendant revisions and retains Git evidence
+    # before publication. Replay binds the exact slot to its verified revision.
+    lineages = [entry.get("repository_revision_lineage", {})
+                for entry in journey_context["final_entries"] if entry.get("journey_id") == identity]
+    if len(lineages) != 1 or lineages[0].get("baseline_revision") != revision:
+        return False
+    slot = session_slot_id(kind, work_label, "start")
+    revisions = [entry.get("revision") for entry in lineages[0].get("ordered_session_revisions", ())
+                 if entry.get("session_slot_id") == slot]
+    return revisions == [capture.git_revision]
+
+
+def work_project_entry_precedes_goal(
+    capture: CodexCapture, project_id: str, goal: ToolCall, *, allow_existing: bool,
+) -> bool:
+    initialize = unique_call(capture, "project_initialize")
+    if initialize is not None:
+        return (
+            initialize.result.get("project_id") == project_id
+            and initialize.completion_sequence < goal.sequence
+        )
+    if not allow_existing or capture.successful_calls("project_initialize"):
+        return False
+    for resolve in capture.successful_calls("project_resolve"):
+        binding = resolve.result.get("binding")
+        if (
+            resolve.arguments.get("repository") != str(capture.cwd)
+            or resolve.result.get("status") != "found"
+            or resolve.result.get("project_id") != project_id
+            or not isinstance(binding, dict)
+            or not nonempty_string(binding.get("binding_id"))
+            or type(binding.get("revision")) is not int
+            or binding["revision"] < 1
+            or binding.get("canonical_repository_path") != str(capture.cwd)
+            or binding.get("availability") != "available"
+        ):
+            continue
+        if any(
+            resolve.completion_sequence < recall.sequence
+            and recall.completion_sequence < goal.sequence
+            and recall.arguments.get("project_id") == project_id
+            and recall.result.get("project_id") == project_id
+            and recall.result.get("read_only") is True
+            for recall in capture.successful_calls("recall")
+        ):
+            return True
+    return False
 
 
 def real_session_evidence(
@@ -9204,6 +9295,10 @@ def real_session_evidence(
             for item in meaningful_work_path_observations(work_capture)
         )
     ) if work_capture else False
+    start_revision_matches = work_capture is not None and work_start_revision_matches(
+        work_capture, repository_revision, kind=kind, work_label=work_label,
+        journey_context=journey_projection_context if naturalistic else None,
+    )
     cycle_metadata_ok = (
         not descriptor_errors
         and raw.get("kind") == "phase8_work_descriptor"
@@ -9216,7 +9311,7 @@ def real_session_evidence(
         == work_slot_id(kind, work_label)
         and raw.get("repository_revision") == repository_revision
         and work_capture is not None
-        and (work_capture.git_revision is None or work_capture.git_revision == repository_revision)
+        and (work_capture.git_revision is None or start_revision_matches)
     )
     task_turns_ok = (
         work_capture is not None
@@ -9242,7 +9337,6 @@ def real_session_evidence(
         and not naturalistic_prompt_errors(work_user_task, resume_user_task, evaluation_basis)
         and task_turns_ok
     )
-    initialize_call = unique_call(work_capture, "project_initialize")
     authoritative_goal_calls = (
         [
             call
@@ -9263,15 +9357,16 @@ def real_session_evidence(
         bundle is not None
         and work_capture is not None
         and work_frontier is not None
-        and (work_capture.git_revision is None or work_capture.git_revision == repository_revision)
-        and initialize_call is not None
-        and initialize_call.result.get("project_id") == bundle.project_id
+        and (work_capture.git_revision is None or start_revision_matches)
         and goal_call is not None
+        and work_project_entry_precedes_goal(
+            work_capture, bundle.project_id, goal_call,
+            allow_existing=naturalistic and journey_projection_context is not None,
+        )
         and baseline_call is not None
         and baseline_call.arguments.get("project_id") == bundle.project_id
         and baseline_call.result.get("project_id") == bundle.project_id
         and nonempty_string(baseline_analysis_id)
-        and initialize_call.completion_sequence < goal_call.sequence
         and checkpoint_baseline_is_pre_work(
             work_capture,
             checkpoint_call,
@@ -9558,7 +9653,8 @@ def real_session_evidence(
     )
     task_revision_ok = (
         work_capture is not None
-        and raw.get("repository_revision") == work_capture.git_revision
+        and start_revision_matches
+        and work_capture.git_revision is not None
         and raw.get("repository_revision") == repository_revision
     )
     task_goal_ok = (

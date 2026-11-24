@@ -6,6 +6,7 @@ import json
 import re
 
 import collection_runs
+from codex_events import capture_events, normalize_turn_lifecycle, parse_codex_capture
 
 
 class ReadingPaths(HTMLParser):
@@ -112,6 +113,62 @@ class ReadingPaths(HTMLParser):
         if anchor in links:
             return True
         return section is not None and bool(links & self.verification_headings[section].get(publication, set()))
+
+
+def first_completed_capture(rollout: bytes):
+    """Retain only the original events through the first successful host turn."""
+    lifecycle = normalize_turn_lifecycle(capture_events(rollout))
+    turn = next((turn for turn in lifecycle.turns if turn.state == "completed"), None)
+    if turn is None:
+        raise collection_runs.api().CampaignError('host has no successful completion')
+    prefix = b''.join(rollout.splitlines(keepends=True)[:turn.end_sequence + 1])
+    capture = parse_codex_capture(prefix)
+    if capture.turn_lifecycle.state not in {'completed', 'completed_after_interruption'}:
+        raise collection_runs.api().CampaignError('first host completion has conflicting lifecycle evidence')
+    return capture
+
+
+def verify_first_completion(rollout: bytes, bundle, snapshots: dict[str, bytes], role: str):
+    """Qualify the original public reading and any recovery at the same boundary."""
+    c = collection_runs.api()
+    h = c.harness
+    capture = first_completed_capture(rollout)
+    if c.observed_project_ids(capture) != [bundle.project_id]:
+        raise c.CampaignError('first completion has a different Project from its canonical bundle')
+    work, = c.observed_work_item_ids(capture, role)
+    if set(snapshots) != {'en', 'ko'}:
+        raise c.CampaignError('first completion requires English and Korean Viewer snapshots')
+    rows = []
+    for language, content in sorted(snapshots.items()):
+        paths = ReadingPaths(language, [work])
+        paths.feed(content.decode('utf-8'))
+        paths.close()
+        if (paths.html_language != language
+                or paths.snapshot_identity != ('snapshot', bundle.project_id, language)):
+            raise c.CampaignError('first Viewer snapshot has the wrong Project or language')
+        rows.append({'language': language, 'snapshot_sha256': hashlib.sha256(content).hexdigest(),
+                     'missing': paths.missing()})
+
+    recovery = {'state': 'not_required'}
+    if capture.turn_lifecycle.last_interruption >= 0:
+        recovery = {'state': 'incomplete'}
+        try:
+            h.require_completed_work(capture)
+        except h.WorkCaptureContractError as error:
+            recovery['reason'] = str(error)
+        else:
+            checkpoint = h.terminal_checkpoint_call(capture)
+            checkpoint_id = checkpoint.result['checkpoint_id']
+            verification = h.checkpoint_verification_evidence(capture, bundle, checkpoint, checkpoint_id)
+            if verification['valid'] and any(fact['state'] == 'passed' for fact in verification['facts']):
+                recovery['state'] = 'complete'
+            recovery.update(checkpoint_id=checkpoint_id, verification=verification)
+    return {'kind': 'campaign_first_completion_reader_delivery', 'session_id': capture.session_id,
+            'project_id': bundle.project_id, 'work_item_id': work, 'role': role,
+            'rollout_prefix_sha256': capture.source_sha256,
+            'lifecycle': capture.turn_lifecycle.bounded_evidence(), 'recovery': recovery, 'rows': rows,
+            'state': 'incomplete' if recovery['state'] == 'incomplete' or any(row['missing'] for row in rows)
+            else 'complete', 'semantic_quality_verified': False}
 
 
 def verify(root: Path, languages):

@@ -1716,6 +1716,16 @@ The operator sends each exact task from the generated raw `.txt` artifact in
 its own fresh session and preserves eight raw rollouts. All task text is fixed
 before the first session.
 
+When first-publication reading is part of a campaign, include the authorized
+edition scope in each frozen user task. At the first successful turn, preserve
+the two Viewer exports and the canonical bundle together with the raw rollout.
+`verify-first-reader-delivery` binds the original turn to its Project and Work,
+checks the exact-language Work name, synopsis, body and Repository reading path,
+and verifies any recovered completion against the original interruption and
+fresh execution receipts. Recheck the same prefix against the final rollout.
+Keep missing editions or recovery evidence visible in the first-turn result
+even if a later turn supplies them.
+
 Current capture admission is Codex-only and recognizes the maintained JSONL rollout
 schema: one leading `session_meta`, consistent nonempty `id`/`session_id`, absolute
 cwd, typed source/originator/client-version/thread metadata and task lifecycle.

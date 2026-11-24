@@ -4074,6 +4074,7 @@ impl LocalOperations {
             current_analysis_snapshot_id: current_analysis.identity,
             baseline_repository_snapshot_id: baseline.repository_snapshot,
             current_repository_snapshot_id: current_analysis.repository_snapshot,
+            current_repository_source_id: current_analysis.repository_source.identity(),
             pre_existing_dirty_paths,
             changed_paths: checkpoint.changed_paths,
             applied_decisions: checkpoint.applied_decisions,

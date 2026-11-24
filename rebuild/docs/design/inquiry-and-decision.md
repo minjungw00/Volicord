@@ -1060,6 +1060,9 @@ bounded repository delta를 사용한다. Baseline dirty path는 별도 pre-exis
 이 관찰은 actor/process의 exclusive ownership을 주장하지 않는다. Exact baseline이
 missing, stale, freshness-unknown, wrong-Project 또는 incompatible-source이면 attribution을
 거부하며 current state나 post-work snapshot으로 추정하지 않는다.
+변경 경로가 있으면 current snapshot의 canonical Source를 Checkpoint의
+`changed_basis`로 기록한다. `checkpoint_record` 응답은 이 관찰을 대조할 수 있도록
+current Analysis Snapshot과 Repository Snapshot의 ID 및 `current_repository_source_id`를 함께 반환한다.
 
 Inventory-based attribution과 Work authority 검증은 exact retained Analysis Snapshot의
 identity, Source, inventory, repository worktree와 freshness를 보존한 typed change view를
