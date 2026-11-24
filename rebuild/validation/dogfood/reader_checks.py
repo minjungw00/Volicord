@@ -45,8 +45,22 @@ class WorkReading(HTMLParser):
                 block.append(text)
 
 
+def example_objects(documents):
+    for document in documents:
+        try:
+            parsed = json.loads(document)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            yield parsed
+
+
+def has_required_fields(objects, required):
+    return any(all(key in obj and obj[key] is not None for key in required) for obj in objects)
+
+
 def inspect(content, work, contract):
-    if set(contract) - {'json_examples', 'measurements'}:
+    if set(contract) - {'json_examples', 'json_lines', 'measurements'}:
         raise ValueError('unknown reader check')
     reader = WorkReading(work)
     reader.feed(content)
@@ -54,17 +68,19 @@ def inspect(content, work, contract):
     if not reader.found:
         return ['missing_work']
     issues = []
-    objects = []
-    for language, lines in reader.blocks:
-        if language == 'json':
-            try:
-                objects.append(json.loads(''.join(lines)))
-            except ValueError:
-                continue
+    objects = list(example_objects(''.join(lines) for language, lines in reader.blocks if language == 'json'))
     for index, required in enumerate(contract.get('json_examples', [])):
-        if not any(isinstance(obj, dict) and all(key in obj and obj[key] is not None for key in required)
-                   for obj in objects):
+        if not has_required_fields(objects, required):
             issues.append(f'missing_executable_example:{index}:{",".join(required)}')
+    text_lines = [line for language, lines in reader.blocks if language == 'text'
+                  for line in ''.join(lines).splitlines()]
+    for index, example in enumerate(contract.get('json_lines', [])):
+        prefix, required = example['prefix'], example['fields']
+        if not isinstance(prefix, str) or not prefix or prefix.splitlines() != [prefix]:
+            raise ValueError('expected an exact nonempty JSON example line prefix')
+        objects = example_objects(line[len(prefix):] for line in text_lines if line.startswith(prefix))
+        if not has_required_fields(objects, required):
+            issues.append(f'missing_prefixed_json_example:{index}:{",".join(required)}')
     text = re.sub(r'(?<=\d),(?=\d{3}(?:\D|$))', '', ' '.join(reader.text))
     for index, required in enumerate(contract.get('measurements', [])):
         if not all(re.search(r'(?<![\d.])' + re.escape(value) + r'(?![\d.])', text) for value in required):

@@ -42,6 +42,12 @@ reflect their individual publication times. It supplies neither a reconstruction
 of unseen drafts nor a native Viewer capture at the time of initial publishing.
 Keep the first-completed-turn receipts and final native Viewer snapshots separate.
 
+`dogfood/reader_checks.py` checks explicitly declared examples in the selected
+Work. Use `json_examples` for standalone JSON blocks and `json_lines` entries
+with an exact `prefix` and required `fields` for JSON carried on a line of a
+plain-text transcript. A transcript check parses the suffix from the rendered
+text block. It does not execute the extraction shown in the article.
+
 Recall uses a purpose-specific `reading_profile: resume` DTO. Run focused Host
 `--test resume_brief --test answer_consumers`, Operations transport controls and
 `dogfood/answer_observations_self_test.py`/`review_meaning_self_test.py` together for
