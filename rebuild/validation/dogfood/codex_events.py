@@ -1898,17 +1898,39 @@ def event_timestamp_micros(event: dict[str, Any]) -> int | None:
     return None
 
 
-def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, window):
-    """Bind only a direct installed Product capture and its exact returned identity."""
-    if not isinstance(output, str) or len(output) > 4096 or cli_route is None:
-        return None
-    if re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation):
+def direct_receipt_arguments(invocation, cli_route):
+    """Read static CLI arguments while preserving the activation's exact path scope."""
+    if (not isinstance(invocation, str) or cli_route is None
+            or re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation)):
         return None
     try:
         arguments = tuple(shlex.split(invocation))
-        if arguments[:len(cli_route)] != cli_route:
+    except ValueError:
+        return None
+    if arguments[:len(cli_route)] != cli_route:
+        return None
+    suffix = arguments[len(cli_route):]
+    project, json_output = None, False
+    while suffix and suffix[0] in {"--project", "--json"}:
+        if suffix[0] == "--json" and not json_output:
+            json_output, suffix = True, suffix[1:]
+        elif (suffix[0] == "--project" and project is None and len(suffix) >= 2
+              and re.fullmatch(r"[0-9a-f]{32}", suffix[1])):
+            project, suffix = suffix[1], suffix[2:]
+        else:
             return None
-        suffix = arguments[len(cli_route):]
+    return suffix, project, json_output
+
+
+def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, window):
+    """Bind only a direct installed Product capture and its exact returned identity."""
+    if not isinstance(output, str) or len(output) > 4096:
+        return None
+    parsed = direct_receipt_arguments(invocation, cli_route)
+    if parsed is None:
+        return None
+    suffix, explicit_project, json_output = parsed
+    try:
         separator = suffix.index("--")
         flags, program = suffix[:separator], suffix[separator + 1:]
         if flags[:3] != ("work", "source", "run") or not program:
@@ -1916,7 +1938,7 @@ def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, wind
         option = flags.index("--work")
         work = flags[option + 1]
         label = flags[flags.index("--label") + 1]
-        if "--check-input" not in flags or "--json" not in flags:
+        if "--check-input" not in flags or not (json_output or "--json" in flags):
             return None
         body = strict_json(output)
     except (ValueError, IndexError, RecursionError):
@@ -1935,7 +1957,9 @@ def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, wind
     source = observation_id("source_id")
     project = observation_id("project_id")
     observed = observation.get("observed_at_unix_micros")
-    if (source is None or source != body["source_id"] or project is None or observation_id("work_item_id") != work
+    if (source is None or source != body["source_id"] or project is None
+            or (explicit_project is not None and explicit_project != project)
+            or observation_id("work_item_id") != work
             or type(observation.get("source_revision")) is not int or observation["source_revision"] != 1
             or type(observed) is not int or not window[0] <= observed <= window[1]):
         return None
@@ -2015,15 +2039,14 @@ def scoped_check_receipts(
     receipts = []
 
     def retain_cli(invocation, output, sequence, call_id, turn):
-        if (not isinstance(invocation, str) or not isinstance(output, str) or len(output) > 4096
-                or re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation)):
+        if not isinstance(output, str) or len(output) > 4096:
             return
-        argv = command_argvs(invocation)
-        if len(argv) != 1 or argv[0][:len(cli_route)] != cli_route:
+        parsed = direct_receipt_arguments(invocation, cli_route)
+        if parsed is None:
             return
-        suffix = argv[0][len(cli_route):]
-        if suffix[:1] == ("--json",):
-            suffix = (*suffix[1:], "--json")
+        suffix, explicit_project, json_output = parsed
+        if json_output:
+            suffix = (*suffix, "--json")
         if (len(suffix) != 5 or suffix[:3] != ("work", "check", "--input")
                 or suffix[4] != "--json" or not suffix[3]):
             return
@@ -2038,7 +2061,9 @@ def scoped_check_receipts(
         project, work = result["project_id"], receipt.get("work_item_id")
         checkpoint, source = receipt.get("checkpoint_id"), receipt.get("source_id")
         revision = receipt.get("checkpoint_revision")
-        if not all(identity(value) for value in (project, work, checkpoint, source)) or type(revision) is not int or revision <= 0:
+        if (not all(identity(value) for value in (project, work, checkpoint, source))
+                or (explicit_project is not None and explicit_project != project)
+                or type(revision) is not int or revision <= 0):
             return
         start = event_timestamp_micros(events[turn.start_sequence])
         end = event_timestamp_micros(events[sequence])

@@ -529,6 +529,12 @@ Question-repetition findings distinguish a repeated Question within one host
 invocation from a new session-local receipt used after a verified CLI restart
 of the same thread.
 
+Direct CLI verification capture accepts `--project PROJECT_ID` and `--json`
+between the same binary, Runtime Home and repository prefix from SessionStart
+and the Work command. An explicit Project ID must match the returned receipt.
+The collector still requires the exact scoped invocation, attached Checkpoint,
+and numeric execution outcome to agree.
+
 For campaign screenshot delivery, run `node rebuild/validation/dogfood/reader_screenshots.cjs CONFIG OUTPUT`.
 The config supplies existing `chromium`, `playwright`, optional `fontconfig`, positive `widths`
 and `rows` with `key`, loopback `url`, `language`, `view` and optional exact `decisions`.

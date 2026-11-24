@@ -94,6 +94,11 @@ class CaptureProvenanceTests(unittest.TestCase):
         receipt, = inspect()
         self.assertEqual(receipt.source_id, "4" * 32)
         self.assertTrue(receipt.process_succeeded)
+        for selector in ("1" * 32, "5" * 32):
+            item["command"][2] = " ".join(route) + f" --project {selector} --json work check --input /tmp/check.json"
+            with self.subTest(selector=selector):
+                self.assertEqual(inspect(), (receipt,) if selector == result["project_id"] else ())
+        item["command"][2] = invocation
         self.assertEqual(inspect(authority=None), ())
         item["command"][2] = "echo " + invocation
         self.assertEqual(inspect(), ())
@@ -130,6 +135,20 @@ class CaptureProvenanceTests(unittest.TestCase):
         self.assertEqual((sources[0].project_id, sources[0].source_id), (project, source))
         self.assertEqual(sources[0].command_label, "focused test")
         self.assertEqual(sources[0].invocation_fingerprint, "sha256:" + hashlib.sha256(b'["cargo",["test"]]').hexdigest())
+        for options, expected in (
+            (f"--project {project} --json", True),
+            (f"--json --project {project}", True),
+            ("--json --project " + "4" * 32, False),
+            (f"--project {project} --project {project} --json", False),
+            (f"--project {project} --runtime /other --json", False),
+            ("--project --json", False),
+        ):
+            with self.subTest(options=options):
+                changed = deepcopy(events)
+                changed[2]["payload"]["item"]["command"][2] = (
+                    scoped.replace(" work", " " + options + " work", 1).replace(" --json -- cargo", " -- cargo")
+                )
+                self.assertEqual(inspect(changed)[1], sources if expected else ())
         self.assertEqual(inspect(authority=None), (commands, ()))
         for key, value in (("cwd", "file:///repo/%2E%2E/other"), ("cwd", "https://repo"),
                            ("source", "raw_output"), ("exit_code", True), ("status", "failed")):
