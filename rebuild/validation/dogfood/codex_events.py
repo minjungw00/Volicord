@@ -157,9 +157,10 @@ def host_thread_settings(payload: dict[str, Any], meta: dict[str, Any]) -> bool:
             or payload["thread_id"] != meta.get("id")):
         return False
     settings = payload["thread_settings"]
-    text_fields = {"model", "model_provider_id", "service_tier", "approval_policy",
+    text_fields = {"model", "model_provider_id", "approval_policy",
         "approvals_reviewer", "reasoning_effort"}
-    optional_text_fields = {"reasoning_summary", "personality", "requested_approvals_reviewer"}
+    optional_text_fields = {"service_tier", "reasoning_summary", "personality",
+        "requested_approvals_reviewer"}
     required_fields = text_fields | {"cwd", "runtime_workspace_roots",
         "permission_profile", "collaboration_mode", "disabled_plugin_ids"}
     if (not isinstance(settings, dict)

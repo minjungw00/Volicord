@@ -307,17 +307,18 @@ class ActivationBookkeepingTests(unittest.TestCase):
             events.insert(4, setup)
             self.assertEqual(self.state(events), "indeterminate")
 
-    def test_omitted_display_preferences_preserve_pre_work_activation(self):
+    def test_omitted_host_preferences_preserve_pre_work_activation(self):
         for omitted in ((), ("reasoning_summary",), ("personality",),
-                        ("reasoning_summary", "personality")):
+                        ("reasoning_summary", "personality"),
+                        ("reasoning_summary", "personality", "service_tier")):
             with self.subTest(omitted=omitted):
                 events = self.events()
                 for field in omitted:
                     del events[3]["payload"]["thread_settings"][field]
                 self.assertEqual(self.state(events), "valid")
 
-    def test_present_display_preferences_remain_typed_and_nonempty(self):
-        for field in ("reasoning_summary", "personality"):
+    def test_present_host_preferences_remain_typed_and_nonempty(self):
+        for field in ("reasoning_summary", "personality", "service_tier"):
             for value in (None, "", " ", 1, False, [], {}):
                 with self.subTest(field=field, value=value):
                     events = self.events()
@@ -358,19 +359,20 @@ class ActivationBookkeepingTests(unittest.TestCase):
             change(events[3]["payload"])
             self.assertEqual(self.state(events), "indeterminate")
 
-    def test_display_preference_omission_cannot_hide_missing_core_settings(self):
+    def test_host_preference_omission_cannot_hide_missing_core_settings(self):
+        preferences = ("reasoning_summary", "personality", "service_tier")
         for field in self.events()[3]["payload"]["thread_settings"]:
-            if field in {"reasoning_summary", "personality"}:
+            if field in preferences:
                 continue
             with self.subTest(field=field):
                 events = self.events()
-                for removed in ("reasoning_summary", "personality", field):
+                for removed in (*preferences, field):
                     del events[3]["payload"]["thread_settings"][removed]
                 self.assertEqual(self.state(events), "indeterminate")
 
     def test_omitted_preferences_keep_binding_marker_and_timing_checks(self):
         baseline = self.events()
-        for field in ("reasoning_summary", "personality"):
+        for field in ("reasoning_summary", "personality", "service_tier"):
             del baseline[3]["payload"]["thread_settings"][field]
         for change in (lambda p: p.update(thread_id="foreign-thread"),
                 lambda p: p["thread_settings"].update(cwd="/other/workspace"),
