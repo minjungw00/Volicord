@@ -1967,6 +1967,22 @@ content, prompt naturalness, interruption and source-grounding probes remain
 inspectable observations for post-hoc review. Parser uncertainty is
 `indeterminate`, not a confirmed Product violation. Raw underlying
 observations and numeric execution records remain available to reviewers.
+A Naturalistic Work has no preassigned behavior classification. Without that
+controlled expectation, its behavior class is unobserved and its materiality
+and inquiry authority require independent review. Canonical Decision provenance
+continues to be evaluated independently.
+A fresh Resume can be checked against the exact earlier successful Checkpoint
+even if other Recall calls leave observation-time ordering uncertain. Match the
+returned verification index, state, Source, outcome and scoped-run availability,
+and canonical detail locator. The bounded summary does not expose outcome text.
+The resumed attribution can retain the original Work baseline when the captured
+resume also inspected that Work before further edits and every new Checkpoint
+records the same baseline. This check does not establish materiality authority
+for the resumed change.
+Exact fresh execution reconciled to the resumed terminal Checkpoint can supply
+validation evidence even when standalone shell transport is incomplete.
+Meaningful continuation remains subject to independent scope review, and
+contradictory observed behavior remains a violation.
 Learning-specific machine findings use actual runtime participation:
 inactive/absent participation is `not_observed`; active participation requires
 post-hoc assessment of meaningful fork, alternatives and trade-offs, feedback

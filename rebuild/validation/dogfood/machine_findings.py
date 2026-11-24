@@ -57,6 +57,10 @@ RESUME_RULES = frozenset({
     "recall_matches_checkpoint_decision_and_context", "learning_recall_continuity",
     "resolved_material_question_not_reasked", "meaningful_recalled_continuation",
 })
+CONTROLLED_EXPECTATION_RULES = frozenset({
+    "pre_write_materiality_work_authority", "appropriate_inquiry_outcome",
+    "recorded_user_owned_authority", "resume_materiality_work_authority",
+})
 WORK_OBSERVATION_RULES = BEHAVIOR_RULES - {
     "work_turn_lifecycle", "resume_contract", "evaluation_execution"
 }
@@ -104,6 +108,7 @@ def from_observation(observation):
     findings = []
     work = observation.get("work_evidence_basis", {})
     continuation = observation.get("continuation_basis", {})
+    naturalistic = observation.get("evaluation_contract") == "naturalistic-observation-1"
     for check, observed in sorted(observation["checks"].items()):
         status = {"passed": Status.PASS, "failed": Status.VIOLATION,
             "partial": Status.INDETERMINATE, "skipped": Status.NOT_OBSERVED}.get(observed)
@@ -112,6 +117,10 @@ def from_observation(observation):
         reason = "existing_determinate_check" if observed in {"passed", "failed"} else "incomplete_observation"
         if not observation.get("capture_sha256", {}).get("work"):
             status, reason = Status.NOT_OBSERVED, "required_capture_not_observed"
+        elif naturalistic and check == "behavior_classification":
+            status, reason = Status.NOT_OBSERVED, "no_preassigned_naturalistic_behavior"
+        elif naturalistic and observed == "failed" and check in CONTROLLED_EXPECTATION_RULES:
+            status, reason = Status.INDETERMINATE, "semantic_authority_requires_independent_review"
         elif check == "hidden_material_discovery_order" and work.get("hidden_investigation_state") == "indeterminate":
             status, reason = Status.INDETERMINATE, "hidden_investigation_indeterminate"
         elif check in {"pre_write_materiality_work_authority", "appropriate_inquiry_outcome",
@@ -119,6 +128,10 @@ def from_observation(observation):
             status, reason = Status.INDETERMINATE, "exploration_indeterminate"
         elif check == "meaningful_recalled_continuation" and continuation.get("failure_basis") == "terminal_validation_indeterminate":
             status, reason = Status.INDETERMINATE, "terminal_validation_indeterminate"
+        elif (naturalistic and observed == "failed" and check == "meaningful_recalled_continuation"
+                and not continuation.get("final_behavior_contradicts_completed_state")
+                and (continuation.get("canonical_terminal_verification") or {}).get("fresh_pass_observed") is True):
+            status, reason = Status.INDETERMINATE, "verified_resume_execution_requires_scope_review"
         elif check == "engineering_choice_discovery" and observed == "failed":
             status, reason = Status.NOT_OBSERVED, "discovery_identity_not_observed"
         if check.startswith("learning_"):

@@ -60,6 +60,50 @@ class MachineFindingTests(unittest.TestCase):
         self.assertTrue(all(f["disposition"] == m.Disposition.REVIEW for f in findings))
         self.assertNotIn("human_observed", str(findings))
 
+    def test_missing_controlled_expectation_does_not_imply_naturalistic_violation(self):
+        rules = {"behavior_classification", "pre_write_materiality_work_authority",
+                 "source_grounded_checkpoint", "recorded_user_owned_authority"}
+        observation = {"checks": {rule: "failed" for rule in rules},
+                       "capture_sha256": {"work": "a" * 64}}
+        self.assertTrue(all(f["status"] == "confirmed_violation" for f in m.from_observation(observation)))
+        findings = {f["check"]: f["status"] for f in m.from_observation(
+            {**observation, "evaluation_contract": "naturalistic-observation-1"})}
+        self.assertEqual(findings, {
+            "behavior_classification": "not_observed",
+            "pre_write_materiality_work_authority": "indeterminate",
+            "recorded_user_owned_authority": "indeterminate",
+            "source_grounded_checkpoint": "confirmed_violation",
+        })
+
+    def test_resume_scope_review_uses_fresh_proved_execution_without_erasing_conflicts(self):
+        observation = {"checks": {"meaningful_recalled_continuation": "failed"},
+            "evaluation_contract": "naturalistic-observation-1",
+            "capture_sha256": {"work": "a" * 64},
+            "continuation_basis": {"failure_basis": "post_change_validation_missing",
+                "canonical_terminal_verification": {"fresh_pass_observed": True}}}
+        self.assertEqual(m.from_observation(observation)[0]["status"], "indeterminate")
+        contradictory = deepcopy(observation)
+        contradictory["continuation_basis"]["final_behavior_contradicts_completed_state"] = True
+        self.assertEqual(m.from_observation(contradictory)[0]["status"], "confirmed_violation")
+        unverified = deepcopy(observation)
+        unverified["continuation_basis"]["canonical_terminal_verification"]["fresh_pass_observed"] = False
+        self.assertEqual(m.from_observation(unverified)[0]["status"], "confirmed_violation")
+
+    def test_recall_verification_summary_requires_exact_canonical_detail_target(self):
+        identity = "ab" * 16
+        source = "cd" * 16
+        rows = [{"verification_state": "passed", "source_id": source, "outcome": "focused pass"}]
+        detail = {"tool": "canonical_inspect", "record_kind": "checkpoint", "record_id": identity,
+                  "revision": 1, "field": "verification", "offset": 0}
+        fact = {"state": "passed", "source_id": source, "outcome_recorded": True,
+                "scoped_run_recorded": False, "verification_index": 0, "detail_inspection": detail}
+        checkpoint = {"identity": identity, "revision": 1, "verification": [fact]}
+        self.assertTrue(harness.recalled_verifications_match(checkpoint, rows))
+        for changed in ({"verification_index": 1}, {"source_id": "ef" * 16}, {"outcome_recorded": False},
+                        {"detail_inspection": {**detail, "revision": 2}}):
+            self.assertFalse(harness.recalled_verifications_match(
+                {**checkpoint, "verification": [{**fact, **changed}]}, rows))
+
     def test_learning_status_uses_runtime_participation_not_task_class(self):
         for state, expected in (("inactive", "not_observed"),
                                 ("active", "indeterminate"),

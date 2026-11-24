@@ -1668,17 +1668,34 @@ def retained_continuation_baseline(
         }
         for call in capture.successful_calls("context_record")
     )
-    if first_write is not None and not any(
-        recall.completion_sequence < call.sequence and call.completion_sequence < cutoff
-        and call.arguments.get("project_id") == call.result.get("project_id") == project_id
-        and call.arguments.get("goal_context_id") == goal_id
-        and nonempty_string(call.result.get("analysis_snapshot_id"))
-        for call in capture.successful_calls("repository_analyze")
+    if first_write is not None and not resume_inspected_work_repository(
+        capture, recall, cutoff, project_id=project_id, work_id=goal_id,
     ):
         return False
-    return continuation and all(
+    return continuation and checkpoints_retain_work_baseline(
+        checkpoints, project_id=project_id, work_id=goal_id, baseline_id=baseline_id,
+    )
+
+
+def resume_inspected_work_repository(
+    capture: CodexCapture, recall: ToolCall, cutoff: int, *, project_id: str, work_id: str,
+) -> bool:
+    return any(
+        recall.completion_sequence < call.sequence
+        and call.completion_sequence < cutoff
+        and call.arguments.get("project_id") == call.result.get("project_id") == project_id
+        and call.arguments.get("goal_context_id") == work_id
+        and nonempty_string(call.result.get("analysis_snapshot_id"))
+        for call in capture.successful_calls("repository_analyze")
+    )
+
+
+def checkpoints_retain_work_baseline(
+    checkpoints: list[ToolCall], *, project_id: str, work_id: str, baseline_id: str,
+) -> bool:
+    return all(
         call.arguments.get("project_id") == project_id
-        and call.arguments.get("goal_context_id") == call.result.get("goal_context_id") == goal_id
+        and call.arguments.get("goal_context_id") == call.result.get("goal_context_id") == work_id
         and call.arguments.get("baseline_analysis_snapshot_id")
             == call.result.get("baseline_analysis_snapshot_id") == baseline_id
         and checkpoint_pre_existing_dirty_paths(call) is not None
@@ -8895,6 +8912,54 @@ def interaction_cost_diagnostics(capture: CodexCapture | None) -> dict[str, Any]
     }
 
 
+def observed_retained_resume_baseline(
+    capture: CodexCapture | None, recall: ToolCall | None, checkpoints: list[ToolCall],
+    *, project_id: str, work_id: str, baseline_id: str, first_write: int | None,
+) -> bool:
+    """Link carried-over attribution to fresh inspection before resumed work."""
+    if capture is None or recall is None or not checkpoints or not all(
+        nonempty_string(value) for value in (project_id, work_id, baseline_id)
+    ):
+        return False
+    cutoff = min(call.sequence for call in checkpoints)
+    if first_write is not None:
+        cutoff = min(cutoff, first_write)
+    return resume_inspected_work_repository(
+        capture, recall, cutoff, project_id=project_id, work_id=work_id,
+    ) and checkpoints_retain_work_baseline(
+        checkpoints, project_id=project_id, work_id=work_id, baseline_id=baseline_id,
+    )
+
+
+def recalled_verifications_match(checkpoint: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    facts = checkpoint.get("verification")
+    if not isinstance(facts, list) or len(facts) != len(rows):
+        return False
+    for position, (fact, row) in enumerate(zip(facts, rows)):
+        expected = {"state": row.get("verification_state"), "source_id": row.get("source_id")}
+        if fact == {**expected, "outcome": row.get("outcome")}:
+            continue
+        detail = {
+            "tool": "canonical_inspect", "record_kind": "checkpoint",
+            "record_id": checkpoint.get("identity"), "revision": checkpoint.get("revision"),
+            "field": "verification", "offset": 0,
+        }
+        if (
+            not isinstance(fact, dict)
+            or type(fact.get("verification_index")) is not int
+            or fact != {
+                **expected, "verification_index": position,
+                "outcome_recorded": row.get("outcome") is not None,
+                "scoped_run_recorded": row.get("scoped_run") is not None,
+                "detail_inspection": detail,
+            }
+            or type(fact["outcome_recorded"]) is not bool
+            or type(fact["scoped_run_recorded"]) is not bool
+        ):
+            return False
+    return True
+
+
 def work_start_revision_matches(
     capture: CodexCapture, revision: str | None, *, kind: str, work_label: str,
     journey_context: dict[str, Any] | None,
@@ -9522,6 +9587,12 @@ def real_session_evidence(
         resume_baseline_ok = True
         resume_materiality_ok = True
         resume_materiality_basis = {**materiality_basis, "continuation_basis": "verified_origin_and_retained_workflow"}
+    if (naturalistic and not resume_baseline_ok and baseline_ok and bundle is not None
+            and observed_retained_resume_baseline(resume_capture, recall_call, resume_checkpoint_calls,
+                project_id=bundle.project_id, work_id=goal_context_id,
+                baseline_id=baseline_analysis_id, first_write=first_resume_write)):
+        resume_baseline_analysis_id = baseline_analysis_id
+        resume_baseline_ok = True
     turns_before_recall = (
         [turn for turn in resume_capture.user_turns if turn.sequence < recall_call.sequence]
         if resume_capture is not None and recall_call is not None
@@ -9591,7 +9662,6 @@ def real_session_evidence(
         if bundle is not None and row.get("checkpoint_id") == checkpoint_id
     } if bundle else set()
     recall_checkpoint = recall_call.result.get("checkpoint") if recall_call is not None else None
-    recalled_verification = recall_checkpoint.get("verification") if isinstance(recall_checkpoint, dict) else None
     recalled_checkpoint_decisions = (
         recall_checkpoint.get("applied_decisions")
         if isinstance(recall_checkpoint, dict)
@@ -9607,17 +9677,13 @@ def real_session_evidence(
         ),
         key=lambda row: row.get("position") if isinstance(row.get("position"), int) else -1,
     ) if bundle is not None else []
-    expected_recalled_verification = [
-        {
-            "state": row.get("verification_state"),
-            "source_id": row.get("source_id"),
-            "outcome": row.get("outcome"),
-        }
-        for row in canonical_verification
-    ]
     shared_answer_fact = answer_observations.observe(work_capture, resume_capture, bundle, goal_context_id)
+    first_recall_fact = next((fact for fact in shared_answer_fact["basis"]["observations"]
+        if recall_call is not None and fact["call_id"] == recall_call.call_id
+        and fact.get("raw_capture_sha256") == resume_capture.source_sha256), None)
     recall_match_ok = (
-        shared_answer_fact["status"] == "confirmed_pass"
+        (shared_answer_fact["status"] == "confirmed_pass" or naturalistic
+         and first_recall_fact is not None and first_recall_fact["status"] != "confirmed_violation")
         and
         bundle is not None
         and recall_call is not None
@@ -9631,7 +9697,7 @@ def real_session_evidence(
         and recall_checkpoint.get("goal") == goal_statement
         and recall_checkpoint.get("changed_paths") == changed_paths
         and recall_checkpoint.get("next_step") == next_step
-        and recalled_verification == expected_recalled_verification
+        and recalled_verifications_match(recall_checkpoint, canonical_verification)
         and recalled_checkpoint_decisions is not None
         and set(recalled_checkpoint_decisions) == checkpoint_decisions
         and recalled_decisions is not None
@@ -9702,6 +9768,22 @@ def real_session_evidence(
     continuation_paths = continuation_facts["continuation_paths"]
     relevant_resume_paths = continuation_facts["relevant_paths"]
     resume_validation_ok = continuation_facts["change_numeric_exit_validation"]
+    resumed_verification = None
+    if (naturalistic and resume_capture is not None and bundle is not None
+            and recall_match_ok and continuation_facts["ordering_ok"]
+            and resume_baseline_ok and first_inspection is not None):
+        terminal = terminal_checkpoint_call(resume_capture)
+        if (terminal is not None and terminal.outcome == "succeeded"
+                and terminal.arguments.get("project_id") == bundle.project_id
+                and terminal.arguments.get("goal_context_id") == terminal.result.get("goal_context_id") == goal_context_id):
+            identity = terminal.result.get("checkpoint_id")
+            if bundle.one("checkpoints", id=identity, project_id=bundle.project_id, work_item_id=goal_context_id):
+                resumed_verification = checkpoint_verification_evidence(resume_capture, bundle, terminal, identity)
+                cutoff = max(first_inspection, continuation_facts["last_change_sequence"] or 0)
+                resumed_verification["fresh_pass_observed"] = resumed_verification["valid"] and any(
+                    fact["state"] == "passed" and fact["raw_execution"]["sequence"] > cutoff
+                    for fact in resumed_verification["facts"]
+                )
     ordering_ok = resolution_ok and continuation_facts["ordering_ok"]
     change_continuation_ok = continuation_facts["change_continuation_qualified"]
     verified_state_continuation_ok = continuation_facts[
@@ -9885,6 +9967,7 @@ def real_session_evidence(
             in {"change_continuation", "exploratory_continuation"},
             "pre_work_analysis_snapshot_id": resume_baseline_analysis_id,
             "materiality_work_authority": resume_materiality_basis,
+            "canonical_terminal_verification": resumed_verification,
             "checkpoint_supplied_next_meaningful_step": nonempty_string(next_step),
             "continuation_scope_paths": continuation_facts["declared_scope_paths"],
             "continuation_path_correlation_basis": continuation_facts[
@@ -10026,6 +10109,7 @@ def real_session_evidence(
             "resume": interaction_cost_diagnostics(resume_capture),
         },
         "evidence_origin": "repository_normalized_codex_rollout_and_canonical_bundle",
+        "evaluation_contract": "naturalistic-observation-1" if naturalistic else "controlled_fixture",
     }
 
     observation["machine_findings"] = machine_findings.from_observation(observation)

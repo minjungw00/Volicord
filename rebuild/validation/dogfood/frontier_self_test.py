@@ -88,6 +88,25 @@ class FrontierTests(unittest.TestCase):
         self.assertFalse(h.work_project_entry_precedes_goal(
             replace(capture, tool_calls=(resolve, foreign, goal)), project, goal, allow_existing=True))
 
+    def test_naturalistic_resume_reuses_only_freshly_inspected_origin_baseline(self):
+        _, capture, bundle = self.fixture()
+        origin = h.terminal_checkpoint_call(capture)
+        work_id = origin.arguments["goal_context_id"]
+        baseline_id = origin.arguments["baseline_analysis_snapshot_id"]
+        arguments = {"project_id": bundle.project_id, "goal_context_id": work_id}
+        recall = replace(origin, operation="recall", sequence=1, completion_sequence=2)
+        analysis = replace(origin, operation="repository_analyze", sequence=3, completion_sequence=4,
+            arguments=arguments, result={"project_id": bundle.project_id, "analysis_snapshot_id": "11" * 32})
+        resumed = replace(origin, sequence=8, completion_sequence=9)
+        capture = replace(capture, tool_calls=(recall, analysis, resumed))
+        keys = {"project_id": bundle.project_id, "work_id": work_id, "baseline_id": baseline_id}
+        self.assertTrue(h.observed_retained_resume_baseline(capture, recall, [resumed], first_write=6, **keys))
+        self.assertFalse(h.observed_retained_resume_baseline(capture, recall, [resumed], first_write=4, **keys))
+        self.assertFalse(h.observed_retained_resume_baseline(
+            capture, recall, [resumed], first_write=None, **{**keys, "baseline_id": "22" * 32}))
+        self.assertFalse(h.observed_retained_resume_baseline(
+            replace(capture, tool_calls=(recall, resumed)), recall, [resumed], first_write=None, **keys))
+
     def test_continuation_requires_current_canonical_identity_and_prior_creation(self):
         descriptor, capture, bundle = self.fixture()
         goal = capture.successful_calls("context_record")[0]

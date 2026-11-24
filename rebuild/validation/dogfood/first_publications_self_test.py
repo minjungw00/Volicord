@@ -1,14 +1,40 @@
 import hashlib
 import json
 import sqlite3
+from pathlib import Path
+import tempfile
 import unittest
 
+import campaign
 from first_publications import reading_html, retained_prose, select_first
+from reader_delivery import first_completed_capture
 
 
 class FirstPublicationTests(unittest.TestCase):
     project = '12' * 16
     work = '34' * 16
+
+    def test_first_successful_turn_keeps_original_prefix_and_prior_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            descriptor = campaign.harness.real_session_fixture(
+                "volicord", 1, "0" * 40, root, materiality_obligations="research_or_no_question",
+            )
+            raw = (root / descriptor["evidence"]["captures"]["work"]["file"]).read_bytes()
+        lines = raw.splitlines(keepends=True)
+        first_end = next(index for index, line in enumerate(lines)
+            if json.loads(line)["payload"].get("type") == "task_complete")
+        expected = hashlib.sha256(b"".join(lines[:first_end + 1])).hexdigest()
+        captured = first_completed_capture(raw)
+        self.assertEqual(captured.source_sha256, expected)
+        self.assertEqual(len(captured.turn_lifecycle.turns), 1)
+        interrupted = json.loads(lines[first_end])
+        interrupted["payload"]["error"] = {"message": "test interruption"}
+        lines[first_end] = (json.dumps(interrupted) + "\n").encode()
+        recovered = first_completed_capture(b"".join(lines))
+        self.assertEqual(recovered.turn_lifecycle.state, "completed_after_interruption")
+        self.assertEqual(recovered.turn_lifecycle.last_interruption, first_end)
+        self.assertNotEqual(recovered.source_sha256, expected)
 
     def test_selection_preserves_original_edition_across_replacements(self):
         records = [
