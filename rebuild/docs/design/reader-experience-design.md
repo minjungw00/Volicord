@@ -1670,13 +1670,20 @@ Work. Entries without a synopsis preserve the existing reading fallback. A
 measured comparison includes relevant modes and actual
 conditions, separating observations from proposed causes. Examples never imply an
 execution; authors distinguish illustrative values from observed output.
+When a comparison covers several workloads, include measurements that change
+its conclusion or limit its scope. Preserve representative input sizes and modes
+in the main reading, with the observed conditions.
 For a changed machine-facing contract, review the exact public field names,
 flags and status meanings. Show a minimal representative invocation and result
 for each materially different output mode involved in the change or recovery.
 When the default display and an explicit structured format both apply, retain
 their distinct output streams, diagnostic prefixes, structure and exit status
 where they affect recovery. Ground each mode in observed output or the
-maintained contract. When a Work is paused or completion is refused, state
+maintained contract. Before publishing, check each actionable example with the
+exact example input the reader is given, including required fields and extractor
+exit status. Use an inert fixture when a command would mutate state. Label short
+excerpts and provide a complete input for any runnable workflow. When a Work is
+paused or completion is refused, state
 the supported reason, the next actor and the available recovery action in the
 reading.
 

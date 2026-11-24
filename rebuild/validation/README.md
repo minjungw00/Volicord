@@ -529,6 +529,18 @@ Question-repetition findings distinguish a repeated Question within one host
 invocation from a new session-local receipt used after a verified CLI restart
 of the same thread.
 
+For campaign screenshot delivery, run `node rebuild/validation/dogfood/reader_screenshots.cjs CONFIG OUTPUT`.
+The config supplies existing `chromium`, `playwright`, optional `fontconfig`, positive `widths`
+and `rows` with `key`, loopback `url`, `language`, `view` and optional exact `decisions`.
+Chromium and the font inventory use the same environment. Korean captures require visible
+Korean samples rendered by registered Korean-capable fonts on the captured surface and
+the body of each opened Decision. Include the resulting `screenshots.json` in the package.
+
+`reader_checks.py --snapshot HTML --work ID --contract JSON` tests explicitly known
+reading requirements on first and final exports. `json_examples` lists required key sets
+for fenced JSON example objects. `measurements` lists expected numeric spellings from observed
+results. These checks establish selected content while semantic review uses the full explanation.
+
 A `not_observed` assessment records an optional opportunity that did not
 arise and is separate from satisfied, violated and insufficient evidence.
 Five frozen workload intents intentionally vary ordinary user requests without semantic
@@ -1060,6 +1072,13 @@ ignored files are outside this Git observation boundary. Publication
 rechecks the final target state and rolls back on change. Historical inspection verifies retained
 bytes without requiring the original workspace. This does not establish actor attribution or
 verification success. The Product candidate workspace remains strictly clean and exact-HEAD-bound.
+
+For independent checkout reconstruction, `repository_replay.py --attestation DIR
+--repository DIR --output ZIP` creates a private package from the verified staged and
+unstaged patches and repository-state attestation. Use `--include-untracked RELATIVE_PATH`
+for each approved non-ignored untracked file. Exact inventory, modes and hashes are
+checked against the current repository and frozen evidence. The package uses the attested
+Git commit as a base. Keep replay packages outside the Viewer distribution.
 
 Journey-final `git-observations.json` is inventory/hash-bound and selected as a
 `repository_state` reviewer surface even without a machine evaluation or raw-rollout
