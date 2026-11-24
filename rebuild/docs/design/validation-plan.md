@@ -1735,8 +1735,12 @@ A `task_complete` or `task_completed` event with a non-null `error` records an
 interruption, not successful completion, even when commands earlier in that turn
 passed. Original error bytes remain unchanged. A later successful turn uses the
 existing recovered-work contract: fresh verification and a successful terminal
-Checkpoint must follow the interruption. A terminal event name, a frontend exit
-or a later readback cannot upgrade the failed turn. Existing lifecycle states
+Checkpoint must follow the interruption. A scoped check can establish fresh
+verification when an exact native CLI or MCP receipt records a successful
+process for the same Work and the later Checkpoint names that Source. Full
+verification still reconciles the Source with the sealed canonical run. A
+terminal event name, a frontend exit or a later readback cannot upgrade the
+failed turn. Existing lifecycle states
 and capture formats suffice; no canonical or review wire schema changes follow.
 
 Naturalistic shared recorded-action inspection separates visible contradictions

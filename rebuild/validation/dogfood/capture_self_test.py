@@ -10,7 +10,7 @@ from codex_events import (
     CommandObservation, EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS,
     activation_cli_route, load_codex_capture, native_execution_receipts,
     normalize_current_mcp_completion, normalize_mcp_completion,
-    parse_custom_call, scoped_check_receipts, TurnLifecycle, WorkTurn,
+    parse_custom_call, scoped_check_receipts, ScopedCheckReceipt, ToolCall, TurnLifecycle, WorkTurn,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -65,6 +65,43 @@ class CaptureProvenanceTests(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 self.assertEqual(inspect(replace(observed, **change)), ())
+
+    def test_native_direct_check_receipt_survives_an_unsupported_execution_wrapper(self):
+        route = ("/installed/volicord", "--runtime", "/runtime", "--repository", "/repo")
+        result = {
+            "operation": "work_check_record", "project_id": "1" * 32,
+            "receipt": {"work_item_id": "2" * 32, "checkpoint_id": "3" * 32,
+                        "checkpoint_revision": 1, "source_id": "4" * 32,
+                        "process_outcome": {"exit_code": 0, "termination": "exited"}},
+        }
+        invocation = " ".join(route) + " --json work check --input /tmp/check.json"
+        item = {"type": "CommandExecution", "id": "native-checked", "source": "unified_exec_startup",
+                "command": ["/bin/zsh", "-lc", invocation], "cwd": "file:///repo",
+                "status": "completed", "exit_code": 0, "aggregated_output": json.dumps(result)}
+        events = [
+            {"type": "event_msg", "timestamp": f"2026-01-01T00:00:0{i}Z", "payload": {}}
+            for i in range(3)
+        ]
+        events[1]["payload"] = {"type": "item_completed", "thread_id": "session",
+                                "turn_id": "turn", "item": item}
+        lifecycle = TurnLifecycle("completed", (WorkTurn("turn", 0, 2, "completed"),), ())
+
+        def inspect(authority=route):
+            native, _ = native_execution_receipts(events, "session", Path("/repo"), lifecycle, authority)
+            return scoped_check_receipts(events, "session", lifecycle,
+                                         native_commands=native, cli_route=authority)
+
+        receipt, = inspect()
+        self.assertEqual(receipt.source_id, "4" * 32)
+        self.assertTrue(receipt.process_succeeded)
+        self.assertEqual(inspect(authority=None), ())
+        item["command"][2] = "echo " + invocation
+        self.assertEqual(inspect(), ())
+        item["command"][2] = invocation
+        result["receipt"]["process_outcome"]["exit_code"] = False
+        item["aggregated_output"] = json.dumps(result)
+        receipt, = inspect()
+        self.assertFalse(receipt.process_succeeded)
 
     def test_native_completion_and_scoped_capture_have_independent_identity(self):
         import hashlib
@@ -195,6 +232,29 @@ class FailedTurnCompletionTests(unittest.TestCase):
         events.append({"type": "event_msg", "payload": {
             "type": kind, "turn_id": "sanitized-execution-turn", "error": None}})
         return events
+
+    def test_recovered_turn_requires_a_matching_fresh_successful_scoped_receipt(self):
+        import harness
+
+        original = self.load(self.completed_events())
+        project, work, source, checkpoint = (value * 32 for value in ("1", "2", "3", "4"))
+        lifecycle = TurnLifecycle("completed_after_interruption",
+                                  (WorkTurn("interrupted", 0, 2, "interrupted"),
+                                   WorkTurn("recovered", 3, 8, "completed")), ())
+        claim = {"state": "passed", "captured_source_id": source, "exit_code": 0, "termination": "exited"}
+        terminal = ToolCall(6, 7, "recovered", "terminal", "volicord", "checkpoint_record",
+                            {"project_id": project, "verification": [claim]}, {"goal_context_id": work},
+                            "succeeded", None, ())
+        receipt = ScopedCheckReceipt(5, "raw", project, work, checkpoint, 1, source, (0, 1),
+                                     process_succeeded=True)
+        capture = replace(original, turn_lifecycle=lifecycle, commands=(), tool_calls=(terminal,),
+                          scoped_check_receipts=(receipt,))
+        harness.require_completed_work(capture)
+        for change in ({"sequence": 1}, {"sequence": 7}, {"work_item_id": project},
+                       {"project_id": work}, {"source_id": checkpoint}, {"process_succeeded": False}):
+            with self.subTest(change=change), self.assertRaisesRegex(
+                    harness.WorkCaptureContractError, "recovery_verification_missing"):
+                harness.require_completed_work(replace(capture, scoped_check_receipts=(replace(receipt, **change),)))
 
     def test_error_completion_cannot_qualify_even_after_successful_commands(self):
         import harness

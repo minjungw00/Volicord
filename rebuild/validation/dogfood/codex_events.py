@@ -1828,6 +1828,7 @@ class ScopedCheckReceipt:
     checkpoint_revision: int
     source_id: str
     capture_window_micros: tuple[int, int]
+    process_succeeded: bool = False
 
 
 @dataclass(frozen=True)
@@ -1965,14 +1966,54 @@ def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):
 
 def scoped_check_receipts(
     events: list[dict[str, Any]], session_id: str, lifecycle: TurnLifecycle,
-    *, commands: tuple[CommandObservation, ...] = (), cli_route: tuple[str, ...] | None = None,
+    *, commands: tuple[CommandObservation, ...] = (),
+    native_commands: tuple[NativeCommandCompletion, ...] = (),
+    cli_route: tuple[str, ...] | None = None,
 ) -> tuple[ScopedCheckReceipt, ...]:
     """Observe native or directly forwarded CLI receipts without retaining bodies."""
     def identity(value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
+    def process_succeeded(receipt: dict[str, Any]) -> bool:
+        outcome = receipt.get("process_outcome")
+        return (isinstance(outcome, dict) and type(outcome.get("exit_code")) is int
+                and outcome["exit_code"] == 0 and outcome.get("termination") == "exited")
+
     turns = {turn.turn_id: turn for turn in lifecycle.turns}
     receipts = []
+
+    def retain_cli(invocation, output, sequence, call_id, turn):
+        if (not isinstance(invocation, str) or not isinstance(output, str) or len(output) > 4096
+                or re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation)):
+            return
+        argv = command_argvs(invocation)
+        if len(argv) != 1 or argv[0][:len(cli_route)] != cli_route:
+            return
+        suffix = argv[0][len(cli_route):]
+        if suffix[:1] == ("--json",):
+            suffix = (*suffix[1:], "--json")
+        if (len(suffix) != 5 or suffix[:3] != ("work", "check", "--input")
+                or suffix[4] != "--json" or not suffix[3]):
+            return
+        try:
+            result = strict_json(output)
+        except (ValueError, RecursionError):
+            return
+        if (not isinstance(result, dict) or set(result) != {"operation", "project_id", "receipt"}
+                or result["operation"] != "work_check_record" or not isinstance(result["receipt"], dict)):
+            return
+        receipt = result["receipt"]
+        project, work = result["project_id"], receipt.get("work_item_id")
+        checkpoint, source = receipt.get("checkpoint_id"), receipt.get("source_id")
+        revision = receipt.get("checkpoint_revision")
+        if not all(identity(value) for value in (project, work, checkpoint, source)) or type(revision) is not int or revision <= 0:
+            return
+        start = event_timestamp_micros(events[turn.start_sequence])
+        end = event_timestamp_micros(events[sequence])
+        if start is not None and end is not None and start <= end:
+            receipts.append(ScopedCheckReceipt(sequence, call_id, project, work, checkpoint,
+                                               revision, source, (start, end), process_succeeded(receipt)))
+
     seen_ids = set()
     for sequence, event in enumerate(events):
         payload = event["payload"]
@@ -2035,9 +2076,16 @@ def scoped_check_receipts(
         if start is not None and finish is not None and start <= finish:
             receipts.append(ScopedCheckReceipt(
                 sequence, call_id, project_id, work_id, checkpoint_id,
-                revision, source_id, (start, finish),
+                revision, source_id, (start, finish), process_succeeded(receipt),
             ))
     if cli_route is not None:
+        for command in native_commands:
+            if command.exit_code != 0:
+                continue
+            payload = events[command.sequence]["payload"]
+            item = payload["item"]
+            retain_cli(item["command"][2], item.get("aggregated_output"), command.sequence,
+                       command.call_id, turns[payload["turn_id"]])
         for command in commands:
             turn = turns.get(command.turn_id)
             if (
@@ -2051,43 +2099,7 @@ def scoped_check_receipts(
                 continue
             parsed = command.parsed_command
             invocation = parsed.get("cmd") if isinstance(parsed, dict) else None
-            if not isinstance(invocation, str) or re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation):
-                continue
-            argv = command_argvs(invocation)
-            if len(argv) != 1 or argv[0][:len(cli_route)] != cli_route:
-                continue
-            suffix = argv[0][len(cli_route):]
-            if suffix[:1] == ("--json",):
-                suffix = (*suffix[1:], "--json")
-            if (
-                len(suffix) != 5 or suffix[:3] != ("work", "check", "--input")
-                or suffix[4] != "--json" or not suffix[3]
-            ):
-                continue
-            try:
-                result = strict_json(command.output)
-            except (ValueError, RecursionError):
-                continue
-            if (
-                not isinstance(result, dict)
-                or set(result) != {"operation", "project_id", "receipt"}
-                or result["operation"] != "work_check_record"
-                or not isinstance(result["receipt"], dict)
-            ):
-                continue
-            receipt = result["receipt"]
-            project, work = result["project_id"], receipt.get("work_item_id")
-            checkpoint, source = receipt.get("checkpoint_id"), receipt.get("source_id")
-            revision = receipt.get("checkpoint_revision")
-            if not all(identity(value) for value in (project, work, checkpoint, source)) or type(revision) is not int or revision <= 0:
-                continue
-            start = event_timestamp_micros(events[turn.start_sequence])
-            end = event_timestamp_micros(events[command.completion_sequence])
-            if start is not None and end is not None and start <= end:
-                receipts.append(ScopedCheckReceipt(
-                    command.completion_sequence, command.raw_call_id, project, work,
-                    checkpoint, revision, source, (start, end),
-                ))
+            retain_cli(invocation, command.output, command.completion_sequence, command.raw_call_id, turn)
     return tuple(sorted(receipts, key=lambda receipt: receipt.sequence))
 
 
@@ -3595,6 +3607,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         execution_wrappers=tuple(execution_wrappers),
         scoped_check_receipts=scoped_check_receipts(
             events, str(session_id), turn_lifecycle, commands=tuple(commands),
+            native_commands=native_commands,
             cli_route=cli_route if repository_scoped_activation_observed else None,
         ),
         native_command_completions=native_commands if repository_scoped_activation_observed else (),

@@ -4732,6 +4732,25 @@ class NoWorkObservation(ValueError):
     """Failure-only evaluation found no terminal behavior blocker."""
 
 
+def recovered_scoped_verification(capture: CodexCapture, checkpoint: ToolCall) -> bool:
+    facts = checkpoint.arguments.get("verification")
+    if not isinstance(facts, list):
+        return False
+    passed_sources = {
+        fact["captured_source_id"] for fact in facts
+        if isinstance(fact, dict) and nonempty_string(fact.get("captured_source_id"))
+        and fact.get("state") == "passed" and type(fact.get("exit_code")) is int
+        and fact["exit_code"] == 0 and fact.get("termination") == "exited"
+    }
+    return any(
+        capture.turn_lifecycle.last_interruption < receipt.sequence < checkpoint.sequence
+        and receipt.process_succeeded and receipt.source_id in passed_sources
+        and receipt.project_id == checkpoint.arguments.get("project_id")
+        and receipt.work_item_id == checkpoint.result.get("goal_context_id")
+        for receipt in capture.scoped_check_receipts
+    )
+
+
 def require_completed_work(capture: CodexCapture) -> None:
     lifecycle = capture.turn_lifecycle
     if lifecycle.state not in {"completed", "completed_after_interruption"}:
@@ -4740,7 +4759,7 @@ def require_completed_work(capture: CodexCapture) -> None:
         checkpoint = terminal_checkpoint_call(capture)
         if checkpoint is None or checkpoint.outcome != "succeeded":
             raise WorkCaptureContractError("recovery_terminal_checkpoint_missing")
-        if not any(
+        direct_verification = any(
             lifecycle.last_interruption < command.sequence
             and command.completion_sequence < checkpoint.sequence
             and command.evidence_state == "completed"
@@ -4748,7 +4767,8 @@ def require_completed_work(capture: CodexCapture) -> None:
             and not command_is_clean_git_status(command.parsed_command)
             and not command_is_repository_inspection(command.parsed_command)
             for command in capture.commands
-        ):
+        )
+        if not direct_verification and not recovered_scoped_verification(capture, checkpoint):
             raise WorkCaptureContractError("recovery_verification_missing")
 
 
