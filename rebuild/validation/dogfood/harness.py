@@ -2744,7 +2744,8 @@ def meaningful_resume_validation(
 
 
 def required_validation_machine_status(
-    validation: dict[str, Any], checkpoint_reconciliation: dict[str, Any]
+    validation: dict[str, Any], checkpoint_reconciliation: dict[str, Any],
+    checkpoint_executions: list[dict[str, Any]] | None = None,
 ) -> str:
     """Keep confirmed validator failure distinct from incomplete evidence."""
 
@@ -2752,7 +2753,7 @@ def required_validation_machine_status(
         return "confirmed_violation"
     if checkpoint_reconciliation["state"] == "conflict":
         return "indeterminate"
-    if validation["qualified"]:
+    if validation["qualified"] or checkpoint_executions:
         return "confirmed_pass"
     if validation["terminal_sequence"] is None:
         if validation.get('unsupported_execution_count'):
@@ -8728,6 +8729,31 @@ def terminal_checkpoint_call(work: CodexCapture | None) -> ToolCall | None:
     return call
 
 
+def checkpoint_validator_executions(capture, call, evidence):
+    """Use exact, post-change terminal witness facts for a recognized validator."""
+    if not capture or not call or not evidence.get("valid"):
+        return []
+    cutoff = max([capture.turn_lifecycle.last_interruption,
+                  *(item.sequence for item in meaningful_work_path_observations(capture))])
+    claims = call.arguments["verification"]
+    executions = []
+    for fact in evidence["facts"]:
+        raw = fact["raw_execution"]
+        invocation = claims[fact["position"]].get("command_invocation")
+        if not isinstance(invocation, str) or not cutoff < raw["sequence"] < call.sequence:
+            continue
+        if invocation.lstrip().startswith(("{", "[")):
+            try:
+                invocation = strict_json(invocation)
+            except (ValueError, RecursionError):
+                continue
+        if (fact["state"] == "passed" and fact["outcome"] == {"exit_code": 0, "termination": "exited"}
+                and command_role(invocation) == "validation"):
+            executions.append({"position": fact["position"], "source_id": fact["source_id"],
+                               "raw_execution": raw})
+    return executions
+
+
 def checkpoint_changed_basis_matches(
     bundle: CanonicalBundle, call: ToolCall, checkpoint_id: str, changed_paths: list[str],
 ) -> bool:
@@ -8844,11 +8870,10 @@ def checkpoint_facts(
         exploration.get("frontier_sequence") is not None or bool(meaningful_changes)
         and max(item.sequence for item in meaningful_changes) < call.sequence
     )
-    valid = (
+    checkpoint_structure_ok = (
         call.outcome == "succeeded"
         and terminal_after_last_meaningful_change
         and bounded_paths is not None
-        and set(bounded_paths) == set(observed_paths)
         and checkpoint_changed_basis_matches(bundle, call, checkpoint_id, bounded_paths)
         and call.result.get("changed_paths") == bounded_paths
         and supported is not None
@@ -8864,6 +8889,15 @@ def checkpoint_facts(
         and call.arguments.get("next_step") == next_step
         and nonempty_string(next_step)
     )
+    valid = checkpoint_structure_ok and set(bounded_paths) == set(observed_paths)
+    if (checkpoint_structure_ok and set(observed_paths) < set(bounded_paths)
+            and nonempty_string(call.result.get("current_repository_source_id"))):
+        verification_evidence["path_observation_gap"] = {
+            "checkpoint_id": checkpoint_id,
+            "reported_paths": bounded_paths,
+            "observed_paths": sorted(observed_paths),
+            "unobserved_reported_paths": sorted(set(bounded_paths) - set(observed_paths)),
+        }
     return (
         valid,
         goal_linked,
@@ -9682,7 +9716,7 @@ def real_session_evidence(
     first_recall_fact = next((fact for fact in shared_answer_fact["basis"]["observations"]
         if recall_call is not None and fact["call_id"] == recall_call.call_id
         and fact.get("raw_capture_sha256") == resume_capture.source_sha256), None)
-    recall_match_ok = (
+    recall_matches_other_basis = (
         (shared_answer_fact["status"] == "confirmed_pass" or naturalistic
          and first_recall_fact is not None and first_recall_fact["status"] != "confirmed_violation")
         and
@@ -9696,7 +9730,6 @@ def real_session_evidence(
         and isinstance(recall_checkpoint, dict)
         and recall_checkpoint.get("identity") == checkpoint_id
         and recall_checkpoint.get("goal") == goal_statement
-        and recall_checkpoint.get("changed_paths") == changed_paths
         and recall_checkpoint.get("next_step") == next_step
         and recalled_verifications_match(recall_checkpoint, canonical_verification)
         and recalled_checkpoint_decisions is not None
@@ -9709,6 +9742,7 @@ def real_session_evidence(
         and durable_context_source_ok
         and recalled_goal_retains_full_turn_source
     )
+    recall_match_ok = recall_matches_other_basis and recall_checkpoint.get("changed_paths") == changed_paths
     recall_goals = recall_call.result.get("goals") if recall_call is not None else None
     recalled_goal_ok = (
         nonempty_string(goal_statement)
@@ -9879,18 +9913,38 @@ def real_session_evidence(
             for name, passed in support_checks.items()
         },
     }
+    path_gap = checkpoint_verification_evidence_basis.get("path_observation_gap")
+    if naturalistic and path_gap:
+        path_dependent_checks = ["source_grounded_checkpoint"]
+        recall_agrees_with_checkpoint = (
+            recall_matches_other_basis
+            and recall_checkpoint.get("changed_paths") == path_gap["reported_paths"]
+        )
+        if recall_agrees_with_checkpoint:
+            path_dependent_checks.append("recall_matches_checkpoint_decision_and_context")
+            if (continuation_facts["failure_basis"] == "baseline_invalid" and fresh_ok and resolution_ok
+                    and continuation_facts["ordering_ok"] and (not resume_checkpoint_calls or resume_baseline_ok)
+                    and not contradictory_resume_behavior):
+                path_dependent_checks.append("meaningful_recalled_continuation")
+        if (cycle_metadata_ok and task_turns_ok and task_revision_ok and goal_ok and checkpoint_goal_ok
+                and invocations_ok and (not resume_required or fresh_ok and recall_agrees_with_checkpoint and recalled_goal_ok)):
+            path_dependent_checks.append("plain_task_goal_linkage")
+        path_gap["dependent_checks"] = [check for check in path_dependent_checks if checks[check] == "failed"]
     if exploration.get("state") == "indeterminate" and materiality_basis.get("exploration_semantics_valid"):
         for check in ("pre_write_materiality_work_authority", "appropriate_inquiry_outcome",
                       "recorded_user_owned_authority", "meaningful_ordinary_changes"):
             if checks[check] == "failed":
                 checks[check] = "partial"
     validation = continuation_facts["change_validation"] if continuation_facts["last_change_sequence"] is not None else continuation_facts["post_inspection_validation"]
+    checkpoint_executions = ([] if resume_required else checkpoint_validator_executions(
+        work_capture, terminal_checkpoint_call(work_capture), checkpoint_verification_evidence_basis))
     validation_basis = {
         **validation,
         "canonical_checkpoint_reconciliation": checkpoint_verification_evidence_basis,
+        "checkpoint_validator_executions": checkpoint_executions,
     }
     validation_status = required_validation_machine_status(
-        validation, checkpoint_verification_evidence_basis
+        validation, checkpoint_verification_evidence_basis, checkpoint_executions
     )
     observed_ids = {call.result.get("project_id") for capture in (work_capture, resume_capture) if capture
         for op in ("project_initialize", "project_resolve", "recall") for call in capture.successful_calls(op)

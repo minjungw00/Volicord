@@ -1983,6 +1983,14 @@ Actual scoped check receipts can establish a prior Checkpoint, including receipt
 for failed checks. Use a validated invocation/completion window to order it
 against Recall and other writes. Missing ordering evidence does not establish
 that the Project had no Checkpoint.
+When the sealed Checkpoint and Recall agree and the host observed only a strict
+subset of reported paths, retain the exact unobserved paths. Route dependent
+failures with no other known cause to one capture gap for that Work. Contradictory
+observed paths and independently supported failures retain their own findings.
+For a Work without a separate resume, exact terminal Checkpoint evidence can
+establish a recognized validator's successful execution after the last observed
+change or interruption. A stale run, a conflicting result or an unknown command
+does not supply this witness.
 A Naturalistic Work has no preassigned behavior classification. Without that
 controlled expectation, its behavior class is unobserved and its materiality
 and inquiry authority require independent review. Canonical Decision provenance

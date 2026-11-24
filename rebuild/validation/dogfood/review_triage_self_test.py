@@ -5,6 +5,25 @@ import review_triage
 
 
 class ReviewTriageTests(unittest.TestCase):
+    def test_confirmed_records_with_incomplete_host_path_coverage_share_one_followup(self):
+        dependent = ['source_grounded_checkpoint', 'plain_task_goal_linkage',
+                     'recall_matches_checkpoint_decision_and_context']
+        observation = {'capture_sha256': {'work': 'a' * 64},
+                       'evaluation_contract': 'naturalistic-observation-1',
+                       'checks': {check: 'failed' for check in [*dependent, 'meaningful_recalled_continuation']},
+                       'task_goal_basis': {'checkpoint_verification_reconciliation': {
+                           'path_observation_gap': {'unobserved_reported_paths': ['src/main.rs'],
+                                                    'dependent_checks': dependent}}}}
+        findings = machine.from_observation(observation)
+        result = review_triage.build({'works': [{'work_slot_id': 'work-a', 'findings': findings}],
+                                      'journeys': [], 'candidate_head': 'candidate', 'run_id': 'run',
+                                      'interaction_diagnostics': {'counts': {'canonical_decision_count': 0}}})
+        grouped = next(group for group in result['groups'] if group['route'] == 'capture_gap')
+        self.assertEqual({finding['check'] for finding in grouped['findings']}, set(dependent))
+        self.assertEqual({finding['status'] for finding in grouped['findings']}, {'indeterminate'})
+        self.assertEqual(next(group for group in result['groups'] if group['route'] == 'independent_judgment')
+                         ['findings'][0]['status'], 'confirmed_violation')
+
     def test_groups_shared_evidence_and_preserves_outcomes(self):
         authority = {'reason': 'semantic_authority_requires_independent_review'}
         scoped = {'execution_coverage_limits': [{'state': 'unsupported'}],

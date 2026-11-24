@@ -18,6 +18,8 @@ def route(finding):
     reason = basis.get('reason')
     if finding['disposition'] == machine.Disposition.HARD:
         return 'blocking_evidence', kind
+    if reason == 'checkpoint_path_observation_gap':
+        return 'capture_gap', 'checkpoint_path_observation_gap'
     if finding['status'] == machine.Status.NOT_OBSERVED:
         if reason in {'no_preassigned_naturalistic_behavior', 'runtime_learning_participation_not_active'}:
             return 'observation_scope', reason

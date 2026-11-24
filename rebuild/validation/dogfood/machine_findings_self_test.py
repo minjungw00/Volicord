@@ -189,6 +189,10 @@ class MachineFindingTests(unittest.TestCase):
             harness.required_validation_machine_status(passed, {"state": "conflict"}),
             m.Status.INDETERMINATE,
         )
+        witness = [{"position": 0, "source_id": "x", "raw_execution": {"sequence": 40}}]
+        self.assertEqual(harness.required_validation_machine_status(validation, {"state": "reconciled"}, witness), m.Status.PASS)
+        self.assertEqual(harness.required_validation_machine_status(confirmed, {"state": "reconciled"}, witness), m.Status.VIOLATION)
+        self.assertEqual(harness.required_validation_machine_status(validation, {"state": "conflict"}, witness), m.Status.INDETERMINATE)
 
     def test_append_only_evaluation_reads_exact_evidence_set(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(harness, "git_clean", return_value=True):
