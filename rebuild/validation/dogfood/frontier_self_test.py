@@ -247,13 +247,15 @@ class FrontierTests(unittest.TestCase):
             "context_item_sources": (*bundle.rows("context_item_sources"), relation),
         })
         early = replace(capture, tool_calls=(*capture.tool_calls, continuation),
-            observed_metadata={"capture_bounds": {"last": "1970-01-01T00:00:02+00:00"}})
+            observed_metadata={**capture.observed_metadata,
+                "capture_bounds": {"last": "1970-01-01T00:00:02+00:00"}})
         first = capture.user_turns[0]
         relay = replace(first, text="Separate local authorization",
             sequence=goal.sequence - 1, user_turn_id="local-authorization")
         later = replace(capture, session_id="separate-session", tool_calls=(created,),
             repository_scoped_activation_observed=True, user_turns=(first, relay),
-            observed_metadata={"capture_bounds": {"first": "1970-01-01T00:00:03+00:00"}})
+            observed_metadata={**capture.observed_metadata,
+                "capture_bounds": {"first": "1970-01-01T00:00:03+00:00"}})
 
         self.assertFalse(h.current_host_context_call_matches(later, created, first, bundle.project_id))
         witnessed = h.witnessed_later_session_goals(early, bundle, later)
@@ -266,6 +268,21 @@ class FrontierTests(unittest.TestCase):
             goal.result["context_item_id"], later_session_goal_ids=witnessed)
         self.assertTrue(facts[0])
         self.assertEqual(facts[5]["verified_goal_continuation_count"], 1)
+        work_reference = descriptor["evidence"]["captures"]["work"]
+        later_reference = descriptor["evidence"]["captures"]["resume"]
+        captures = {self.root / work_reference["file"]: early,
+            self.root / later_reference["file"]: later}
+        with (
+            patch.object(h, "load_codex_capture", side_effect=captures.__getitem__),
+            patch.object(h, "load_canonical_bundle", return_value=bundle),
+        ):
+            before = h.real_session_evidence(descriptor, kind="volicord", cycle=1,
+                repository_revision="0" * 40)
+            observed = h.real_session_evidence(descriptor, kind="volicord", cycle=1,
+                repository_revision="0" * 40,
+                journey_projection_context={"other_work_captures": [later_reference]})
+        self.assertEqual(before["checks"]["grounded_pre_work_repository_baseline"], "failed")
+        self.assertEqual(observed["checks"]["grounded_pre_work_repository_baseline"], "passed")
         for invalid in (
             replace(later, session_id=early.session_id),
             replace(later, cwd=Path("/foreign-repository")),

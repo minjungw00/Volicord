@@ -5572,9 +5572,9 @@ def goal_facts(
     authoritative_goal_context_id: Any,
     *,
     later_session_goal_ids: frozenset[str] = frozenset(),
-) -> tuple[bool, str | None, str | None, str | None, bool, dict[str, Any]]:
+) -> tuple[bool, str | None, str | None, str | None, bool, dict[str, Any], ToolCall | None]:
     if work is None or bundle is None or not work.user_turns:
-        return False, None, None, None, False, {}
+        return False, None, None, None, False, {}, None
     calls = work.successful_calls("context_record")
     goal_calls = goal_creation_calls(work, bundle, later_session_goal_ids=later_session_goal_ids)
     authoritative_calls = [
@@ -5719,6 +5719,7 @@ def goal_facts(
             ),
             "records": context_records,
         },
+        call,
     )
 
 
@@ -9114,6 +9115,7 @@ def real_session_evidence(
         evidence.get("activation_summary"), dict
     )
 
+    decision_diagnostics: list[dict[str, Any]] = []
     (
         decision_ok,
         primary_decision_id,
@@ -9121,7 +9123,7 @@ def real_session_evidence(
         primary_question_revision,
         primary_user_source_id,
         decision_evidence,
-    ) = decision_facts(work_capture, bundle)
+    ) = decision_facts(work_capture, bundle, diagnostics=decision_diagnostics)
     checkpoint_call = terminal_checkpoint_call(work_capture)
     authoritative_goal_context_id = (
         checkpoint_call.arguments.get("goal_context_id")
@@ -9150,6 +9152,7 @@ def real_session_evidence(
         goal_statement,
         caller_turn_matches_raw_host_turn,
         context_record_basis,
+        goal_call,
     ) = goal_facts(
         work_capture,
         bundle,
@@ -9317,8 +9320,12 @@ def real_session_evidence(
     recorded_user_owned_authority = (
         question_ok and decision_ok if declared_user_owned else materiality_ok and non_question_outcome_ok
     )
-    decision_calls_for_order = (
+    recorded_decisions = (
         work_capture.successful_calls("decision_record") if work_capture is not None else []
+    )
+    decision_provenance_ok = (
+        decision_ok if declared_user_owned or (naturalistic and decision_attempted)
+        else not decision_attempted
     )
     discovery_calls_for_order = [
         call for call in (work_capture.successful_calls("engineering_choice_discovery") if work_capture else [])
@@ -9348,7 +9355,7 @@ def real_session_evidence(
             not declared_user_owned
             or question_ok
             and first_work_change is not None
-            and all(call.completion_sequence < first_work_change for call in decision_calls_for_order)
+            and all(call.completion_sequence < first_work_change for call in recorded_decisions)
         )
     )
     ordinary_ok = (
@@ -9401,18 +9408,6 @@ def real_session_evidence(
         not descriptor_errors
         and not naturalistic_prompt_errors(work_user_task, resume_user_task, evaluation_basis)
         and task_turns_ok
-    )
-    authoritative_goal_calls = (
-        [
-            call
-            for call in goal_creation_calls(work_capture, bundle)
-            if call.result.get("context_item_id") == goal_context_id
-        ]
-        if work_capture is not None
-        else []
-    )
-    goal_call = (
-        authoritative_goal_calls[0] if len(authoritative_goal_calls) == 1 else None
     )
     goal_completion_sequence = (
         goal_call.completion_sequence if goal_call is not None else -1
@@ -9853,8 +9848,7 @@ def real_session_evidence(
         "meaningful_ordinary_changes": evidence_check(references_present, ordinary_ok),
         "source_grounded_checkpoint": evidence_check(references_present, checkpoint_ok),
         "decision_provenance_when_required": evidence_check(
-            references_present,
-            decision_ok if declared_user_owned else not decision_attempted,
+            references_present, decision_provenance_ok,
         ),
         "distinct_work_and_resume_invocations": evidence_check(references_present, invocations_ok),
         "fresh_resume_without_prior_context": evidence_check(references_present, fresh_ok),
@@ -9892,9 +9886,6 @@ def real_session_evidence(
     validation_status = required_validation_machine_status(
         validation, checkpoint_verification_evidence_basis
     )
-    decision_diagnostics: list[dict[str, Any]] = []
-    decision_facts(work_capture, bundle, diagnostics=decision_diagnostics)
-    recorded_decisions = work_capture.successful_calls("decision_record") if work_capture else []
     observed_ids = {call.result.get("project_id") for capture in (work_capture, resume_capture) if capture
         for op in ("project_initialize", "project_resolve", "recall") for call in capture.successful_calls(op)
         if nonempty_string(call.result.get("project_id"))}

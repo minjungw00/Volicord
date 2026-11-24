@@ -1,5 +1,6 @@
 """Raw-derived interaction facts; synthetic fixtures never qualify replacement."""
 import copy
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -43,6 +44,29 @@ class InteractionDiagnosticTests(unittest.TestCase):
             self.assertEqual(result["counts"]["canonical_decision_count"], 1)
             self.assertGreater(result["counts"]["current_host_response_count"], 0)
             self.assertNotIn("status", result)
+
+    def test_naturalistic_decision_provenance_uses_observed_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            descriptor, _, _, bundle = self.observed(
+                Path(directory), "explicit_user_owned_decision", "decision_rich", "B")
+            for key in ("materiality_obligations", "evaluation_basis", "behavior_review"):
+                descriptor.pop(key, None)
+            descriptor.update(contract="naturalistic-observation-1", evidence_purpose="naturalistic",
+                fresh_resume_user_task=None)
+            descriptor["evidence"]["captures"].pop("resume", None)
+            options = {"kind": "volicord", "cycle": "B", "repository_revision": "ab" * 20}
+            admitted = h.real_session_evidence(descriptor, **options)
+            self.assertEqual(admitted["checks"]["decision_provenance_when_required"], "passed")
+            self.assertEqual(admitted["machine_facts"]["recorded_decision_integrity"]["status"], "confirmed_pass")
+
+            decision, = bundle.rows("decisions")
+            invalid = replace(bundle, tables={**bundle.tables,
+                "decisions": ({**decision, "user_turn_source_id": "ef" * 16},)})
+            with patch.object(h, "load_canonical_bundle", return_value=invalid):
+                rejected = h.real_session_evidence(descriptor, **options)
+            self.assertEqual(rejected["checks"]["decision_provenance_when_required"], "failed")
+            self.assertEqual(rejected["machine_facts"]["recorded_decision_integrity"]["status"],
+                "confirmed_violation")
 
     def test_zero_questions_and_zero_learning_never_derive_a_hard_failure(self):
         with tempfile.TemporaryDirectory() as directory:

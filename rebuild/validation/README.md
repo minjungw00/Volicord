@@ -517,8 +517,11 @@ and preserves their raw rollouts. `activate-all` requires complete frozen
 preparation. `collect-batch` verifies candidate, task, repository/revision,
 session, Project/Work, resume and raw hash integrity, then publishes one
 immutable evidence set with journey-final bundle, documents, Viewer and Git
-state. `evaluate` appends factual machine findings. Semantic observations
-remain available for post-hoc `prepare-qualitative-review`, agent/human
+state. `evaluate` appends factual machine findings. The Work chronology uses
+the same proven Goal creation for both task linkage and the pre-work repository
+baseline. When a Decision is recorded, the evaluator checks its Question and
+response provenance even without a preassigned materiality expectation. Semantic
+observations remain available for post-hoc `prepare-qualitative-review`, agent/human
 review, and `qualify`; no evaluator-private profile, provisional review,
 reveal, reconciliation or Work seal is needed to execute.
 
