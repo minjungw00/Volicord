@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
+import shlex
 
 
 class WorkReading(HTMLParser):
@@ -59,6 +60,51 @@ def has_required_fields(objects, required):
     return any(all(key in obj and obj[key] is not None for key in required) for obj in objects)
 
 
+def has_paired_extraction(blocks, prefix, fields):
+    """Recognize the supported literal sed-to-jq example without executing prose."""
+    if not all(isinstance(field, str) and re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*', field) for field in fields):
+        raise ValueError('extract fields must be simple JSON member names')
+    expression = r'\[\s*' + r'\s*,\s*'.join(re.escape('.' + field) for field in fields) + r'\s*\]\s*\|\s*@tsv'
+    for language, text in blocks:
+        if language not in {'sh', 'bash'}:
+            continue
+        lines = text.splitlines()
+        for source, output in zip(lines, lines[1:]):
+            try:
+                sed, jq = shlex.split(source), shlex.split(output)
+            except ValueError:
+                continue
+            if (len(sed) == 6 and sed[:3] == ['sed', '-n', 's/^' + prefix + '//p'] and sed[4] == '>'
+                    and len(jq) == 4 and jq[:2] == ['jq', '-er'] and jq[3] == sed[5]
+                    and re.fullmatch(expression, jq[2])):
+                return True
+    return False
+
+
+def inspect_json_lines(blocks, examples):
+    issues = []
+    lines = [line for lang, text in blocks if lang == 'text' for line in text.splitlines()]
+    for index, example in enumerate(examples):
+        prefix, required = example['prefix'], example['fields']
+        if not isinstance(prefix, str) or not prefix or prefix.splitlines() != [prefix]:
+            raise ValueError('expected an exact nonempty JSON example line prefix')
+        if set(example) - {'prefix', 'fields', 'extract_fields'}:
+            raise ValueError('unknown JSON line check')
+        objects = list(example_objects(line[len(prefix):] for line in lines if line.startswith(prefix)))
+        extracted = example.get('extract_fields')
+        if not has_required_fields(objects, required):
+            issues.append(f'missing_prefixed_json_example:{index}:{",".join(required)}')
+        elif extracted is not None:
+            if (not isinstance(extracted, list) or not extracted or len(set(extracted)) != len(extracted)
+                    or not set(extracted) <= set(required) or re.search(r'[/\\^$.*\[\]]', prefix)):
+                raise ValueError('invalid literal extraction contract')
+            if (len(objects) != 1 or set(objects[0]) != set(required)
+                    or not all(isinstance(objects[0][key], str) and objects[0][key] for key in extracted)
+                    or not has_paired_extraction(blocks, prefix, extracted)):
+                issues.append(f'unusable_published_extraction:{index}:{",".join(extracted)}')
+    return issues
+
+
 def inspect(content, work, contract):
     if set(contract) - {'json_examples', 'json_lines', 'measurements'}:
         raise ValueError('unknown reader check')
@@ -72,15 +118,8 @@ def inspect(content, work, contract):
     for index, required in enumerate(contract.get('json_examples', [])):
         if not has_required_fields(objects, required):
             issues.append(f'missing_executable_example:{index}:{",".join(required)}')
-    text_lines = [line for language, lines in reader.blocks if language == 'text'
-                  for line in ''.join(lines).splitlines()]
-    for index, example in enumerate(contract.get('json_lines', [])):
-        prefix, required = example['prefix'], example['fields']
-        if not isinstance(prefix, str) or not prefix or prefix.splitlines() != [prefix]:
-            raise ValueError('expected an exact nonempty JSON example line prefix')
-        objects = example_objects(line[len(prefix):] for line in text_lines if line.startswith(prefix))
-        if not has_required_fields(objects, required):
-            issues.append(f'missing_prefixed_json_example:{index}:{",".join(required)}')
+    issues.extend(inspect_json_lines([(language, ''.join(lines)) for language, lines in reader.blocks],
+                                     contract.get('json_lines', [])))
     text = re.sub(r'(?<=\d),(?=\d{3}(?:\D|$))', '', ' '.join(reader.text))
     for index, required in enumerate(contract.get('measurements', [])):
         if not all(re.search(r'(?<![\d.])' + re.escape(value) + r'(?![\d.])', text) for value in required):

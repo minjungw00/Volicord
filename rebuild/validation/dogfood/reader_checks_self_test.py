@@ -35,3 +35,22 @@ class ReaderChecksTests(unittest.TestCase):
                       '<code data-example-language="text">Result: {"project_id":"p"}</code>'):
             with self.subTest(block=block):
                 self.assertEqual(check(block), ['missing_prefixed_json_example:0:project_id,snapshot'])
+
+    def test_checks_published_input_with_its_literal_extraction(self):
+        from html import escape
+
+        sample = 'Result: {"project_id":"p","snapshot":"s"}'
+        shell = "sed -n 's/^Result: //p' input.stderr > result.json\njq -er '[.project_id, .snapshot] | @tsv' result.json"
+        contract = {'json_lines': [{'prefix': 'Result: ', 'fields': ['project_id', 'snapshot'],
+                                    'extract_fields': ['project_id', 'snapshot']}]}
+
+        def check(data, expression=shell):
+            block = (f'<code data-example-language="text">{escape(data)}</code>'
+                     f'<code data-example-language="sh">{escape(expression)}</code>')
+            return inspect('<section id="work-w" data-reading-group="work">' + block + '</section>', 'w', contract)
+
+        self.assertEqual(check(sample), [])
+        self.assertEqual(check(sample.removeprefix('Result: ')), ['missing_prefixed_json_example:0:project_id,snapshot'])
+        for invalid in (shell.replace('.snapshot', '.missing'), shell.replace('Result:', 'Other:'),
+                        shell.replace('@tsv\' result.json', '@tsv\' other.json')):
+            self.assertEqual(check(sample, invalid), ['unusable_published_extraction:0:project_id,snapshot'])
