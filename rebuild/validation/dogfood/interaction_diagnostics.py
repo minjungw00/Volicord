@@ -60,7 +60,7 @@ def work_summary(descriptor, work, resume, bundle):
                     and source and source.get("source_kind") == "current_host_user_turn"
                     and source.get("actor_kind") == "user" and source.get("detail_one") == "codex"
                     and isinstance(source.get("detail_two"), str) and source["detail_two"]
-                    and source.get("locator") == call.arguments.get("user_turn")):
+                    and harness.response_origin_matches(call, source)):
                     response_ids.add((capture.session_id, turn.turn_id, turn.user_turn_id))
         sessions.append({"role": role, "session_id": capture.session_id,
             "capture_sha256": capture.source_sha256, "user_turn_count": len(capture.user_turns),

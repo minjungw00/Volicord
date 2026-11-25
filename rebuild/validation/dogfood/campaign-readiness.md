@@ -58,6 +58,13 @@ output. Review Learning exchanges as Candidate context. Ordinary replies use
 their actual provenance, and earlier undeclared responses keep their original
 recorded status.
 
+The mandatory Decision integrity finding checks every successful recording in
+the start and fresh resume captures against that session's response and the
+canonical bundle. A missing required capture leaves coverage unobserved, and a
+Decision claimed as recorded in both sessions fails integrity. The interaction
+inventory counts a Learning response only when its captured turn, stored Source
+and declared origin agree.
+
 ## Coverage and evidence locations
 
 This table is an operator coverage guide, separate from measured task instructions.

@@ -9196,7 +9196,7 @@ def real_session_evidence(
         evidence.get("activation_summary"), dict
     )
 
-    decision_diagnostics: list[dict[str, Any]] = []
+    start_decision_diagnostics: list[dict[str, Any]] = []
     (
         decision_ok,
         primary_decision_id,
@@ -9204,7 +9204,7 @@ def real_session_evidence(
         primary_question_revision,
         primary_user_source_id,
         decision_evidence,
-    ) = decision_facts(work_capture, bundle, diagnostics=decision_diagnostics)
+    ) = decision_facts(work_capture, bundle, diagnostics=start_decision_diagnostics)
     checkpoint_call = terminal_checkpoint_call(work_capture)
     authoritative_goal_context_id = (
         checkpoint_call.arguments.get("goal_context_id")
@@ -9401,7 +9401,7 @@ def real_session_evidence(
     recorded_user_owned_authority = (
         question_ok and decision_ok if declared_user_owned else materiality_ok and non_question_outcome_ok
     )
-    recorded_decisions = (
+    start_decisions = (
         work_capture.successful_calls("decision_record") if work_capture is not None else []
     )
     decision_provenance_ok = (
@@ -9436,7 +9436,7 @@ def real_session_evidence(
             not declared_user_owned
             or question_ok
             and first_work_change is not None
-            and all(call.completion_sequence < first_work_change for call in recorded_decisions)
+            and all(call.completion_sequence < first_work_change for call in start_decisions)
         )
     )
     ordinary_ok = (
@@ -10006,18 +10006,40 @@ def real_session_evidence(
     observed_ids = {call.result.get("project_id") for capture in (work_capture, resume_capture) if capture
         for op in ("project_initialize", "project_resolve", "recall") for call in capture.successful_calls(op)
         if nonempty_string(call.result.get("project_id"))}
+    # Sequence numbers and authority witnesses belong to their own capture.
+    # Only the integrity finding combines the start and resume results.
+    resume_decisions = resume_capture.successful_calls("decision_record") if resume_capture else []
+    resume_decision_diagnostics: list[dict[str, Any]] = []
+    resume_decision_ok, _, _, _, _, resume_decision_evidence = decision_facts(
+        resume_capture, bundle, diagnostics=resume_decision_diagnostics,
+    )
+    decision_ids = decision_evidence.keys() | resume_decision_evidence.keys()
+    duplicate_decision_ids = decision_evidence.keys() & resume_decision_evidence.keys()
+    decision_call_count = len(start_decisions) + len(resume_decisions)
+    captures_complete = work_capture is not None and (not resume_required or resume_capture is not None)
+    if bundle is not None and ((start_decisions and not decision_ok)
+            or (resume_decisions and not resume_decision_ok) or duplicate_decision_ids):
+        decision_integrity_status = "confirmed_violation"
+    elif not captures_complete or (decision_call_count and bundle is None):
+        decision_integrity_status = "not_observed"
+    else:
+        decision_integrity_status = "confirmed_pass" if decision_call_count else "not_applicable"
     facts = {
         "shared_answer_integrity": shared_answer_fact,
         "projection_evidence_identity": {"status": support_basis["projection_evidence_identity"],
             "basis": {"summary_identity_and_observed_file_hashes": support_basis["projection_evidence_identity"]}},
-        "recorded_decision_integrity": {"status": (
-            "not_observed" if work_capture is None
-            else "not_applicable" if not recorded_decisions
-            else "not_observed" if bundle is None
-            else "confirmed_pass" if decision_ok else "confirmed_violation"),
-            "basis": {"successful_decision_calls": len(recorded_decisions), "canonical_bundle_observed": bundle is not None,
-                "valid_response_decision_ids": sorted(decision_evidence), "response_source_question_witness_valid": decision_ok,
-                "decision_binding_diagnostics": decision_diagnostics,
+        "recorded_decision_integrity": {"status": decision_integrity_status,
+            "basis": {"successful_decision_calls": decision_call_count,
+                "required_session_captures_observed": captures_complete,
+                "canonical_bundle_observed": bundle is not None,
+                "valid_response_decision_ids": sorted(decision_ids - duplicate_decision_ids),
+                "duplicate_decision_ids_across_sessions": sorted(duplicate_decision_ids),
+                "response_source_question_witness_valid": decision_integrity_status == "confirmed_pass",
+                "decision_binding_diagnostics": [
+                    {**row, "session_role": role}
+                    for role, rows in (("start", start_decision_diagnostics), ("resume", resume_decision_diagnostics))
+                    for row in rows
+                ],
                 "authority_fabrication_established_by_transport_failure": False}},
         "measured_project_identity": {"status": (
             "not_observed" if not observed_ids or bundle is None

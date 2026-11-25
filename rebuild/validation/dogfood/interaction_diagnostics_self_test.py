@@ -22,6 +22,18 @@ class InteractionDiagnosticTests(unittest.TestCase):
         bundle = h.load_canonical_bundle(path / f"volicord-{label}-context.bundle.json")
         return descriptor, work, resume, bundle
 
+    @staticmethod
+    def append_response(capture, call, answer):
+        previous_turn = capture.user_turns[-1]
+        sequence = max(previous_turn.sequence, *(c.completion_sequence for c in capture.tool_calls)) + 1
+        turn = replace(previous_turn, sequence=sequence, text=answer,
+            user_turn_id="resumed-response")
+        response = replace(call, sequence=sequence + 1, completion_sequence=sequence + 2,
+            turn_id=turn.turn_id, call_id="resumed-" + call.call_id,
+            arguments={**call.arguments, "user_turn": answer})
+        return replace(capture, user_turns=(*capture.user_turns, turn),
+            tool_calls=(*capture.tool_calls, response))
+
     def test_learning_intent_reports_actual_participation_and_resume(self):
         with tempfile.TemporaryDirectory() as directory:
             args = self.observed(Path(directory), "learning_deliberation", "learning_collaborative")
@@ -67,6 +79,81 @@ class InteractionDiagnosticTests(unittest.TestCase):
             self.assertEqual(rejected["checks"]["decision_provenance_when_required"], "failed")
             self.assertEqual(rejected["machine_facts"]["recorded_decision_integrity"]["status"],
                 "confirmed_violation")
+
+    def test_recorded_decision_integrity_covers_fresh_resume_without_crediting_start_authority(self):
+        with tempfile.TemporaryDirectory() as directory:
+            descriptor, work, resume, bundle = self.observed(
+                Path(directory), "explicit_user_owned_decision", "learning_collaborative")
+            for key in ("materiality_obligations", "evaluation_basis", "behavior_review", "work_scope"):
+                descriptor.pop(key)
+            descriptor.update(contract="naturalistic-observation-1", evidence_purpose="naturalistic")
+            options = {"kind": "volicord", "cycle": "A", "repository_revision": "ab" * 20}
+            call, = work.successful_calls("decision_record")
+            decision, = bundle.rows("decisions")
+            work_without_decision = replace(work, tool_calls=tuple(c for c in work.tool_calls if c != call))
+            valid_resume = self.append_response(resume, call, call.arguments["user_turn"])
+            unbound_resume = self.append_response(resume, call,
+                "[delegated_test_operator]\r\n" + call.arguments["user_turn"])
+            self.assertTrue(h.decision_facts(valid_resume, bundle)[0])
+
+            for name, initial, resumed, status, count in (
+                ("start only", work, resume, "confirmed_pass", 1),
+                ("resume only", work_without_decision, valid_resume, "confirmed_pass", 1),
+                ("unbound resume", work, unbound_resume, "confirmed_violation", 2),
+                ("duplicate across sessions", work, valid_resume, "confirmed_violation", 2),
+                ("no decisions", work_without_decision, resume, "not_applicable", 0),
+                ("missing required capture", work, None, "not_observed", 1),
+            ):
+                with self.subTest(name=name):
+                    captures = {"volicord-A-work-events.jsonl": initial,
+                        "volicord-A-resume-events.jsonl": resumed}
+                    with patch.object(h, "load_codex_capture", side_effect=lambda path: captures[path.name]):
+                        observed = h.real_session_evidence(descriptor, **options)
+                    finding, = [f for f in machine.from_observation(observed)
+                        if f["check"] == "recorded_decision_integrity"]
+                    self.assertEqual(finding["status"], status)
+                    self.assertEqual(finding["basis"]["successful_decision_calls"], count)
+                    if name == "unbound resume":
+                        self.assertEqual(finding["disposition"], "hard_blocking")
+                        initial_binding, resumed_binding = finding["basis"]["decision_binding_diagnostics"]
+                        self.assertEqual(initial_binding["session_role"], "start")
+                        self.assertIsNone(initial_binding["failure_kind"])
+                        self.assertEqual(resumed_binding["session_role"], "resume")
+                        self.assertEqual(resumed_binding["failure_kind"], "response_origin_binding_invalid")
+                        self.assertTrue(resumed_binding["selected_answer_transport_valid"])
+                    if name == "resume only":
+                        self.assertEqual(finding["basis"]["valid_response_decision_ids"], [decision["id"]])
+                        self.assertEqual(observed["decision_ids"], [])
+                    if name == "duplicate across sessions":
+                        self.assertEqual(finding["basis"]["duplicate_decision_ids_across_sessions"], [decision["id"]])
+
+    def test_learning_response_count_requires_bound_origin_in_fresh_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            descriptor, work, resume, bundle = self.observed(
+                Path(directory), "learning_deliberation", "learning_collaborative")
+            call, = [c for c in work.successful_calls("learning_deliberation")
+                if c.arguments.get("action") == "respond_select"]
+            source_id = call.result["rounds"][0]["initial_response_source_id"]
+            work = replace(work, tool_calls=tuple(c for c in work.tool_calls if c != call))
+            answer = "[delegated_test_operator]\r\n" + call.arguments["user_turn"]
+            origin = {"response_origin": "delegated_test_operator"}
+            for declared, received, marked, count in (
+                (True, True, True, 1),
+                (False, True, True, 0),
+                (True, False, True, 0),
+                (True, True, False, 0),
+                (False, False, False, 0),
+            ):
+                with self.subTest(declared=declared, received=received, marked=marked):
+                    sources = tuple({**source, "locator": answer,
+                        "actor_identity": "current-host-delegated-test-operator" if marked else source["actor_identity"]}
+                        if source["id"] == source_id else source for source in bundle.rows("sources"))
+                    captured_bundle = replace(bundle, tables={**bundle.tables, "sources": sources})
+                    response = replace(call, arguments={**call.arguments, **(origin if declared else {})},
+                        result={**call.result, **(origin if received else {})})
+                    resumed = self.append_response(resume, response, answer)
+                    summary = diagnostics.work_summary(descriptor, work, resumed, captured_bundle)
+                    self.assertEqual(summary["counts"]["current_host_response_count"], count)
 
     def test_zero_questions_and_zero_learning_never_derive_a_hard_failure(self):
         with tempfile.TemporaryDirectory() as directory:
