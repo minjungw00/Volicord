@@ -1031,6 +1031,13 @@ For an interactive reader run, use `dogfood-campaign wait-reader-execution
 before collection. The operator records each host attempt's exit and turn result in
 its role directory, with a typed failure code when available. The wait stops at an
 unexpected terminal attempt even if earlier first-completion screens already exist.
+On a local Linux filesystem, launch the receipt-producing command through
+`dogfood-campaign supervise-reader-attempt --campaign-root SOURCE --execution-directory EXECUTIONS --slot SLOT --role start --attempt 1 -- PRODUCER ARGS`.
+Use the corresponding `SLOT.start/turn-1` directory for the producer's receipt.
+The supervisor holds a filesystem lease through receipt publication. If it disappears,
+the wait reports `supervisor_receipt_missing` without inferring the host's numeric exit
+or descendant cleanup. The wait can read this evidence after it restarts. Each retry
+uses a new attempt number and preserves the earlier attempt.
 An explicitly planned interruption stays pending until its follow-up. A non-ready
 result can preserve existing first-reader HTML, manifest hashes and the role status
 in a diagnostic ZIP. The normal complete collection starts only after exit zero.

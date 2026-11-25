@@ -1,6 +1,8 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -21,7 +23,7 @@ class ReaderExecutionTests(unittest.TestCase):
 
     def result(self, role, turn=1, **updates):
         directory = self.root / f'worked.{role}' / f'turn-{turn}'
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True, exist_ok=True)
         receipt = {'candidate': self.candidate, 'slot': 'worked', 'role': role,
                    'exit_code': 0, 'turn_completed': True, **updates}
         (directory / 'result.json').write_text(json.dumps(receipt))
@@ -71,3 +73,41 @@ class ReaderExecutionTests(unittest.TestCase):
         self.assertEqual(rows[1]['state'], 'ready')
         now = iter([0, 2]).__next__
         self.assertEqual(reader.wait(self.config, self.root, 1, now=now)['state'], 'deadline_elapsed')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux campaign supervisor locking')
+    def test_killed_supervisor_seals_diagnostic_without_inventing_a_numeric_receipt(self):
+        self.result('start')
+        original = self.preserve_capture()
+        attempt = self.root / 'worked.resume' / 'turn-1'
+        child = subprocess.Popen([sys.executable, '-Bu', '-c', '''
+import json
+from pathlib import Path
+import sys
+import reader_execution
+
+with reader_execution.supervise_attempt(json.loads(sys.argv[1]), Path(sys.argv[2]), 'worked', 'resume', 1):
+    print('ready', flush=True)
+    sys.stdin.read()
+''', json.dumps(self.config), str(self.root)], cwd=Path(reader.__file__).parent, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, text=True)
+        with child:
+            try:
+                self.assertEqual(child.stdout.readline(), 'ready\n')
+                self.assertEqual(reader.inspect_roles(self.config, self.root)[2]['state'], 'in_progress')
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+
+        report = reader.wait(self.config, self.root, 100, wait_for=lambda _: self.fail('should stop immediately'))
+        self.assertEqual(report['state'], 'interrupted')
+        row = report['executions'][2]
+        self.assertEqual(row['failure_code'], 'supervisor_receipt_missing')
+        self.assertNotIn('exit_code', row)
+        self.assertFalse((attempt / 'result.json').exists())
+        archive_path = self.root / 'interrupted.zip'
+        reader.capture_diagnostic(report, self.root, archive_path)
+        with zipfile.ZipFile(archive_path) as result:
+            self.assertEqual(result.read('worked.start/first-en.html'), (original / 'first-en.html').read_bytes())
+        with reader.supervise_attempt(self.config, self.root, 'worked', 'resume', 2):
+            self.result('resume', 2)
+        self.assertEqual(reader.inspect_roles(self.config, self.root)[2]['state'], 'awaiting_capture')

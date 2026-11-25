@@ -3075,6 +3075,13 @@ An exact scoped Source observed before an interrupted turn ended can substantiat
 the already recorded Checkpoint in that turn. The capture, Checkpoint and Source
 must agree on identity, invocation and numeric outcome. Historical reconciliation
 does not complete the interrupted turn or supply a fresh execution to a later one.
+An interactive reader producer on a local Linux filesystem can hold a lease bound
+to its campaign candidate, Work role and attempt until its terminal receipt is saved.
+If the lease closes with no valid receipt, the watcher stops and preserves the
+captured first-reader bytes in a diagnostic archive. The lease records loss of the
+supervisor only. The host exit code and descendant cleanup stay unknown without
+their own evidence. The diagnostic survives a watcher restart and does not qualify
+the campaign. A retry uses another attempt directory.
 Collection, review and copied-lineage validators recompute current verdict and frozen
 Runtime/repository binding. Historical campaign resource files are not decoded through
 a compatibility branch, relabeled or rewritten. Operator declarations are independent

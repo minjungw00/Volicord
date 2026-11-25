@@ -3310,6 +3310,13 @@ def parser() -> argparse.ArgumentParser:
     wait_reader.add_argument("--execution-directory", required=True, type=Path)
     wait_reader.add_argument("--timeout-seconds", type=int, default=14_400)
     wait_reader.add_argument("--diagnostic-archive", type=Path)
+    supervise_reader = sub.add_parser("supervise-reader-attempt", help="Track a local reader producer until it saves its terminal receipt")
+    supervise_reader.add_argument("--campaign-root", required=True, type=Path)
+    supervise_reader.add_argument("--execution-directory", required=True, type=Path)
+    supervise_reader.add_argument("--slot", required=True)
+    supervise_reader.add_argument("--role", required=True, choices=("start", "resume"))
+    supervise_reader.add_argument("--attempt", required=True, type=int)
+    supervise_reader.add_argument("producer", nargs=argparse.REMAINDER)
     collect_b = sub.add_parser("collect-batch")
     prepare_explanations = sub.add_parser("prepare-explanations", help="Prepare private post-session Work/Decision explanation evidence before document realization")
     record_explanation = sub.add_parser("record-explanation", help="Record an active-host response through the existing Product CLI and retain readback")
@@ -3458,6 +3465,17 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    if args.command == "supervise-reader-attempt":
+        import reader_execution
+        argv = args.producer
+        if argv[:1] == ["--"]:
+            argv = argv[1:]
+        if not argv:
+            raise SystemExit("supervise-reader-attempt requires a producer command after --")
+        with reader_execution.supervise_attempt(load_campaign(args.campaign_root.resolve()),
+                args.execution_directory.resolve(), args.slot, args.role, args.attempt):
+            status = subprocess.run(argv, check=False).returncode
+        return status if status >= 0 else 128 - status
     if args.command == "wait-reader-execution":
         import reader_execution
         value = reader_execution.wait(load_campaign(args.campaign_root.resolve()),
