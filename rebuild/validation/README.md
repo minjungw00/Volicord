@@ -1164,6 +1164,13 @@ set `FONTCONFIG_FILE` to an operator-prepared configuration with a local font
 directory. The runner records Korean font paths/hashes and any explicit configuration.
 The runner never installs tools, connects to providers or reads credentials.
 
+For campaign screenshot delivery, `dogfood/reader_fontconfig.py --output DIR`
+prepares the current run's Fontconfig and records the paths and hashes of the
+local Korean fonts it can use. Pass `--font-directory DIR` for an explicit
+system or operator-managed font directory. Use the generated `fonts.conf` for
+every browser check of those screenshots. The inventory records the rendering
+dependency; the Viewer archive does not distribute the host font files.
+
 If tools are absent, explicitly install them **before** the check, using an
 operator-authorized network/bootstrap step. One driver/browser setup is:
 
