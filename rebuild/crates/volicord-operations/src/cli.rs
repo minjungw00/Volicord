@@ -81,7 +81,19 @@ where
         matches.subcommand_name(),
         Some("work" | "decision" | "repository")
     );
-    match execute(matches, input, stdout) {
+    let runtime = matches
+        .get_one::<PathBuf>("runtime")
+        .map_or_else(RuntimeLayout::from_environment, |path| {
+            RuntimeLayout::new(path.clone())
+        });
+    let (result, runtime) = match runtime {
+        Ok(layout) => (
+            execute(matches, layout.clone(), input, stdout),
+            Some(layout),
+        ),
+        Err(error) => (Err(error), None),
+    };
+    match result {
         Ok(()) => CliExit::SUCCESS,
         Err(error) => {
             let _ = writeln!(stderr, "Error: {}", error.message());
@@ -102,6 +114,24 @@ where
                     "published_operation_state":diagnostic.published_operation_state.map(|state|format!("{state:?}").to_lowercase()),
                     "next_supported_action":"inspect status before retrying analysis"});
                 let _ = writeln!(stderr, "Analysis outcome: {detail}");
+                if let (Some(snapshot), Some(layout)) =
+                    (diagnostic.published_analysis_snapshot, &runtime)
+                {
+                    let project = diagnostic.project_id;
+                    if layout
+                        .root()
+                        .to_str()
+                        .is_some_and(|value| !value.chars().any(char::is_control))
+                    {
+                        let runtime = crate::codex::shell_quote(layout.root());
+                        let _ = writeln!(stderr,
+                            "Read the published analysis without rerunning it:\n  volicord --runtime {runtime} --project {project} --json repository explain evidence --analysis {snapshot}");
+                    } else {
+                        let _ = writeln!(stderr,
+                            "Read the published analysis with repository explain evidence in the original Runtime Home. Use Project {project} and --analysis {snapshot}.");
+                    }
+                    return CliExit::FAILURE;
+                }
             }
             if !explanation_operation {
                 let _ = writeln!(
@@ -114,12 +144,12 @@ where
     }
 }
 
-fn execute(matches: ArgMatches, input: &mut dyn Read, stdout: &mut dyn Write) -> Result<(), Error> {
-    let runtime = if let Some(value) = matches.get_one::<PathBuf>("runtime") {
-        RuntimeLayout::new(value.clone())?
-    } else {
-        RuntimeLayout::from_environment()?
-    };
+fn execute(
+    matches: ArgMatches,
+    runtime: RuntimeLayout,
+    input: &mut dyn Read,
+    stdout: &mut dyn Write,
+) -> Result<(), Error> {
     let mut format = OutputMode {
         json: matches.get_flag("json"),
         locale: match matches

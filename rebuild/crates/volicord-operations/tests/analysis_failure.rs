@@ -59,8 +59,83 @@ fn primary_analysis_failure_survives_receipt_storage_failure() -> Result<(), Box
     assert!(stderr.contains("bound repository is unavailable"));
     assert!(stderr.contains("analysis_attempt_receipt_unavailable"));
     assert!(stderr.contains("\"primary_failed\":true"));
+    assert!(!stderr.contains("repository explain evidence"));
     assert!(!stderr.contains("controlled receipt storage blocker"));
     assert_eq!(before, ops.canonical_basis(project)?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn printed_recovery_reads_the_original_runtime_in_both_output_modes() -> Result<(), Box<dyn Error>>
+{
+    use std::{env, path::Path, process::Command};
+
+    let temp = tempfile::tempdir()?;
+    let repo = temp.path().join("repository");
+    fs::create_dir(&repo)?;
+    fs::write(repo.join("main.py"), "def value():\n    return 7\n")?;
+    let runtime = temp.path().join("runtime space 'quote' $shell");
+    let ops = LocalOperations::new(RuntimeLayout::new(&runtime)?);
+    let project = ops
+        .initialize_project("Receipt recovery", Some(&repo))?
+        .project
+        .id
+        .to_string();
+    let attempts = ops.layout().artifacts_dir().join("analysis-attempts");
+    fs::create_dir_all(&attempts)?;
+    let blocker = attempts.join(&project);
+    fs::write(&blocker, b"fixture blocker")?;
+    let bin = Path::new(env!("CARGO_BIN_EXE_volicord"));
+    let search = env::join_paths(
+        bin.parent()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )?;
+    for structured in [false, true] {
+        let mut command = Command::new(bin);
+        command
+            .args(["--runtime"])
+            .arg(&runtime)
+            .args(["--project", &project]);
+        if structured {
+            command.arg("--json");
+        }
+        let failed = command.arg("analyze").output()?;
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let stderr = String::from_utf8(failed.stderr)?;
+        let json = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("Analysis outcome: "))
+            .ok_or("structured diagnostic missing")?;
+        let expected: serde_json::Value = serde_json::from_str(json)?;
+        assert_eq!(expected.as_object().ok_or("diagnostic object")?.len(), 7);
+        let action = stderr
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("volicord --runtime "))
+            .ok_or("copyable recovery command missing")?;
+        let read = Command::new("sh")
+            .args(["-c", action])
+            .env("PATH", &search)
+            .env("VOLICORD_RUNTIME_DIR", temp.path().join("other runtime"))
+            .current_dir(temp.path())
+            .output()?;
+        assert!(
+            read.status.success(),
+            "{}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&read.stdout)?;
+        assert_eq!(result["read_only"], true);
+        assert_eq!(
+            result["analysis_metadata"]["identity"],
+            expected["published_analysis_snapshot"]
+        );
+        assert_eq!(fs::read(&blocker)?, b"fixture blocker");
+    }
     Ok(())
 }
 

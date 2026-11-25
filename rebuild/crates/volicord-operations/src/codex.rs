@@ -362,7 +362,7 @@ fn hook_command(volicord: &Path, runtime: &Path, repository: &Path) -> String {
     )
 }
 
-fn shell_quote(path: &Path) -> String {
+pub(crate) fn shell_quote(path: &Path) -> String {
     let value = path.to_string_lossy();
     format!("'{}'", value.replace('\'', "'\\''"))
 }

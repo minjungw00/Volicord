@@ -609,7 +609,10 @@ inspectable. If analysis was published, the failed response retains its operatio
 and snapshot identities and completed/partial state; it never implies the published
 result is absent. CLI/MCP expose only these closed identities/states and an explicit
 receipt-unavailable diagnostic, not the storage error chain. Inspect stored analysis
-before retrying after a receipt failure. Missing/corrupt/non-current receipts cannot
+before retrying after a receipt failure. In both CLI output modes the human recovery
+line selects the actual Runtime Home, Project, and published snapshot for the
+read-only evidence command. The machine diagnostic keeps its existing fields and
+the failed attempt still exits nonzero with empty stdout. Missing/corrupt/non-current receipts cannot
 prove a latest attempt. The safe action remains explicit `volicord analyze` after restoring the
 reported repository/analyzer prerequisite, or `volicord doctor repair` for unreadable
 stored analysis. Ordinary reading performs neither action.
