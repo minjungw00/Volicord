@@ -20,7 +20,7 @@ def route(finding):
         return 'blocking_evidence', kind
     if reason == 'checkpoint_path_observation_gap':
         return 'capture_gap', 'checkpoint_path_observation_gap'
-    if reason == 'resume_validation_execution_transport':
+    if reason in {'resume_validation_execution_transport', 'checkpoint_execution_attribution_gap'}:
         return 'capture_gap', 'execution_transport'
     if reason == 'hidden_investigation_indeterminate':
         return 'capture_gap', 'investigation_completion'
@@ -37,7 +37,8 @@ def route(finding):
             return 'capture_gap', 'recall_invocation_binding'
         if any(item.get('status') == 'indeterminate' for item in observations):
             return 'missing_observation', 'recall_historical_basis'
-    if kind == 'required_validation_execution' and basis.get('execution_coverage_limits'):
+    if kind == 'required_validation_execution' and (basis.get('execution_coverage_limits')
+            or basis.get('canonical_checkpoint_reconciliation', {}).get('execution_attribution_gap')):
         return 'capture_gap', 'execution_transport'
     return 'independent_judgment', SEMANTIC_FAMILIES.get(reason, kind)
 

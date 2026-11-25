@@ -3071,6 +3071,10 @@ exit, pre-attachment exit, zero samples, active detachment and observer interrup
 The maintained lifecycle self-test additionally checks registration failure, PID reuse,
 restart, inaccessible identity and sample gaps. Simulations are negative support only;
 raw earlier samples, process exits and stop/interruption facts remain inspectable.
+An exact scoped Source observed before an interrupted turn ended can substantiate
+the already recorded Checkpoint in that turn. The capture, Checkpoint and Source
+must agree on identity, invocation and numeric outcome. Historical reconciliation
+does not complete the interrupted turn or supply a fresh execution to a later one.
 Collection, review and copied-lineage validators recompute current verdict and frozen
 Runtime/repository binding. Historical campaign resource files are not decoded through
 a compatibility branch, relabeled or rewritten. Operator declarations are independent

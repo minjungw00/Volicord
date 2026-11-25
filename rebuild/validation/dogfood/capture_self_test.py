@@ -172,6 +172,9 @@ class CaptureProvenanceTests(unittest.TestCase):
         self.assertEqual((sources[0].project_id, sources[0].source_id), (project, source))
         self.assertEqual(sources[0].command_label, "focused test")
         self.assertEqual(sources[0].invocation_fingerprint, "sha256:" + hashlib.sha256(b'["cargo",["test"]]').hexdigest())
+        interrupted = TurnLifecycle("terminal_incomplete", (WorkTurn("turn", 0, 3, "interrupted"),), ())
+        self.assertEqual(native_execution_receipts(events, "thread", Path("/repo"), interrupted, route),
+                         ((), sources))
         for options, expected in (
             (f"--project {project} --json", True),
             (f"--json --project {project}", True),

@@ -118,8 +118,9 @@ def from_observation(observation):
         and continuation.get("last_material_change_sequence", False) is None
         and continuation.get("final_behavior_contradicts_completed_state") is False
     )
-    path_gap = (observation.get("task_goal_basis", {}).get("checkpoint_verification_reconciliation", {})
-                .get("path_observation_gap", {}))
+    reconciliation = observation.get("task_goal_basis", {}).get("checkpoint_verification_reconciliation", {})
+    path_gap = reconciliation.get("path_observation_gap", {})
+    execution_gap = reconciliation.get("execution_attribution_gap", {})
     for check, observed in sorted(observation["checks"].items()):
         status = {"passed": Status.PASS, "failed": Status.VIOLATION,
             "partial": Status.INDETERMINATE, "skipped": Status.NOT_OBSERVED}.get(observed)
@@ -132,6 +133,8 @@ def from_observation(observation):
             status, reason = Status.NOT_OBSERVED, "no_preassigned_naturalistic_behavior"
         elif naturalistic and observed == "failed" and check in path_gap.get("dependent_checks", ()):
             status, reason = Status.INDETERMINATE, "checkpoint_path_observation_gap"
+        elif naturalistic and observed == "failed" and check == "source_grounded_checkpoint" and execution_gap:
+            status, reason = Status.INDETERMINATE, "checkpoint_execution_attribution_gap"
         elif verification_only_resume and check == "resume_pre_work_repository_baseline" and observed == "failed":
             status, reason = Status.NOT_OBSERVED, "pre_write_baseline_outside_verification_only_resume"
         elif (verification_only_resume and check == "meaningful_recalled_continuation" and observed == "failed"
@@ -164,7 +167,8 @@ def from_observation(observation):
                 status, reason = Status.INDETERMINATE, "runtime_learning_participation_uncertain"
         findings.append(finding(check, status, {"observed_check_status": observed,
             "reason": reason, "observation_pointer": "/observation",
-            **({"path_observation_gap": path_gap} if reason == "checkpoint_path_observation_gap" else {})}))
+            **({"path_observation_gap": path_gap} if reason == "checkpoint_path_observation_gap" else {}),
+            **({"execution_attribution_gap": execution_gap} if reason == "checkpoint_execution_attribution_gap" else {})}))
     for rule, fact in sorted(observation.get("machine_facts", {}).items()):
         if rule not in FACT_RULES:
             raise ValueError("unknown audited fact rule")

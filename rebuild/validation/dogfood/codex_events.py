@@ -1999,7 +1999,8 @@ def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, wind
 
 def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):
     """Read host completions independently of the model-facing script result."""
-    turns = {turn.turn_id: turn for turn in lifecycle.turns if turn.state == "completed"}
+    turns = {turn.turn_id: turn for turn in lifecycle.turns
+             if turn.state in {"completed", "interrupted"} and turn.end_sequence is not None}
     commands, sources, seen = [], [], set()
     for sequence, event in enumerate(events):
         payload = event["payload"]
@@ -2015,8 +2016,7 @@ def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):
         seen.add(call_id)
         turn_id = payload.get("turn_id")
         turn = turns.get(turn_id) if isinstance(turn_id, str) else None
-        if (turn is None or not turn.start_sequence < sequence < turn.end_sequence
-                or sequence <= lifecycle.last_interruption):
+        if turn is None or not turn.start_sequence < sequence < turn.end_sequence:
             continue
         command = item.get("command")
         exit_code = item.get("exit_code")
@@ -2045,7 +2045,8 @@ def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):
                                     "function", "if", "nocorrect", "noglob", "select", "time", "until", "while"}
                 and not re.search(r"[\x00!]", invocation)):
             argv_fingerprint = "sha256:" + sha256_bytes(canonical_json([argv[0], list(argv[1:])]))
-        commands.append(NativeCommandCompletion(sequence, call_id, fingerprint, exit_code, argv_fingerprint))
+        if turn.state == "completed" and sequence > lifecycle.last_interruption:
+            commands.append(NativeCommandCompletion(sequence, call_id, fingerprint, exit_code, argv_fingerprint))
         start, end = event_timestamp_micros(events[turn.start_sequence]), event_timestamp_micros(event)
         if exit_code == 0 and start is not None and end is not None and start <= end:
             # The public host timestamp has millisecond precision.

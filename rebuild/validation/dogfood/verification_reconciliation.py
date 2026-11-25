@@ -119,7 +119,14 @@ def scoped_checkpoint_execution(
     if native_after is None:
         receipts.extend((receipt, receipt.checkpoint_id, receipt.checkpoint_revision, None)
                         for receipt in work.scoped_check_receipts)
+    historical_turn = next((turn for turn in work.turn_lifecycle.turns
+                            if turn.end_sequence is not None
+                            and turn.start_sequence < call.sequence < turn.end_sequence), None)
     for receipt in work.native_scoped_source_receipts:
+        if receipt.sequence <= work.turn_lifecycle.last_interruption and (
+                required_source is None or historical_turn is None
+                or receipt.sequence <= historical_turn.start_sequence):
+            continue  # Never let a historical receipt qualify a later turn.
         if (receipt.invocation_fingerprint != fingerprint or (native_after is not None and receipt.sequence <= native_after)
                 or receipt.sequence >= call.sequence or receipt.project_id != bundle.project_id
                 or receipt.work_item_id != work_id or receipt.source_id in used_source_ids):
@@ -389,32 +396,6 @@ def checkpoint_verification_evidence(
             )
             if not commands and not native else None
         )
-        if not commands and not native and scoped is None:
-            coverage_limits = [dict(vars(item), raw_capture_sha256=work.source_sha256)
-                for item in work.execution_wrappers if item.sequence < call.sequence and item.state != 'normalized']
-            raw_outcomes = [
-                {"sequence": command.sequence, "group_index": command.group_index,
-                 "exit_code": command.exit_code, "termination": command.termination}
-                for command in raw_commands
-            ]
-            raw_outcomes.extend(
-                {"sequence": report.sequence, "execution_identity": report.call_id,
-                 "exit_code": report.exit_code, "termination": "exited"}
-                for report in native_reports
-            )
-            kind = "raw_execution_unresolvable" if coverage_limits else "raw_execution_missing"
-            if raw_outcomes:
-                kind = "raw_canonical_outcome_conflict"
-            conflicts.append({
-                "kind": kind,
-                'execution_coverage_limits': coverage_limits,
-                "position": position,
-                "invocation_fingerprint": invocation_fingerprint,
-                "canonical_outcome": {"exit_code": exit_code, "termination": termination},
-                "raw_outcomes": raw_outcomes,
-                **({"required_captured_source": required_source} if required_source is not None else {}),
-            })
-            continue
         if state == "passed" and not (termination == "exited" and exit_code == 0):
             conflicts.append({"kind": "passed_state_outcome_conflict", "position": position})
             continue
@@ -437,6 +418,33 @@ def checkpoint_verification_evidence(
         ):
             conflicts.append({"kind": "canonical_source_identity_conflict", "position": position,
                 "source_id": source_id, "invocation_fingerprint": invocation_fingerprint})
+            continue
+        if not commands and not native and scoped is None:
+            coverage_limits = [dict(vars(item), raw_capture_sha256=work.source_sha256)
+                for item in work.execution_wrappers if item.sequence < call.sequence and item.state != 'normalized']
+            raw_outcomes = [
+                {"sequence": command.sequence, "group_index": command.group_index,
+                 "exit_code": command.exit_code, "termination": command.termination}
+                for command in raw_commands
+            ]
+            raw_outcomes.extend(
+                {"sequence": report.sequence, "execution_identity": report.call_id,
+                 "exit_code": report.exit_code, "termination": "exited"}
+                for report in native_reports
+            )
+            kind = "raw_execution_unresolvable" if coverage_limits else "raw_execution_missing"
+            if raw_outcomes:
+                kind = "raw_canonical_outcome_conflict"
+            conflicts.append({
+                "kind": kind,
+                'execution_coverage_limits': coverage_limits,
+                "position": position,
+                "invocation_fingerprint": invocation_fingerprint,
+                "canonical_outcome": {"exit_code": exit_code, "termination": termination},
+                "canonical_verification_source": source_id,
+                "raw_outcomes": raw_outcomes,
+                **({"required_captured_source": required_source} if required_source is not None else {}),
+            })
             continue
         if commands:
             command = min(commands, key=lambda value: (value.sequence, value.group_index))
@@ -472,6 +480,25 @@ def checkpoint_verification_evidence(
             "returned_source_ids": returned_ids, "reconciled_source_ids": executed_ids})
     return {"valid": not conflicts, "state": "reconciled" if not conflicts else "conflict",
         "facts": facts, "conflicts": conflicts}
+
+
+def execution_attribution_gap(reconciliation: dict[str, Any]) -> list[int]:
+    """Identify missing executions only when there is no independent conflict."""
+    positions = []
+    canonical_sources = {fact["position"]: fact["source_id"] for fact in reconciliation.get("facts", ())}
+    returned = None
+    for conflict in reconciliation.get("conflicts", ()):
+        if conflict["kind"] == "returned_source_identity_conflict":
+            returned = conflict["returned_source_ids"]
+        elif conflict["kind"] == "raw_execution_unresolvable":
+            positions.append(conflict["position"])
+            canonical_sources[conflict["position"]] = conflict["canonical_verification_source"]
+        else:
+            return []
+    if not isinstance(returned, list) or len(returned) != len(canonical_sources):
+        return []
+    return positions if all(source is not None and canonical_sources.get(index) == source
+                            for index, source in enumerate(returned)) else []
 
 
 def command_invocation_fingerprint(command: CommandObservation) -> str | None:

@@ -11,7 +11,7 @@ import harness as h
 from verification_reconciliation import scoped_checkpoint_execution
 from codex_events import (
     NativeCommandCompletion, NativeScopedSourceReceipt, ScopedCheckReceipt, canonical_json,
-    exec_reactivations, normalize_turn_lifecycle, sha256_bytes,
+    TurnLifecycle, WorkTurn, exec_reactivations, normalize_turn_lifecycle, sha256_bytes,
 )
 
 
@@ -784,6 +784,17 @@ class FrontierTests(unittest.TestCase):
             "sources": (*bundle.rows("sources"), source),
         })
         observed = replace(capture, native_scoped_source_receipts=(native,))
+        interrupted = WorkTurn("interrupted", native.sequence - 1, terminal.sequence + 1, "interrupted")
+        historical = replace(observed, turn_lifecycle=TurnLifecycle("terminal_incomplete", (interrupted,), ()))
+        self.assertIsNotNone(scoped_checkpoint_execution(historical, scoped_bundle, terminal, terminal_id,
+            invocation, 0, "exited", label, set(), required_source=source_id))
+        self.assertIsNone(scoped_checkpoint_execution(historical, scoped_bundle, terminal, terminal_id,
+            invocation, 0, "exited", label, set()))
+        later = replace(terminal, sequence=terminal.sequence + 3)
+        resumed = WorkTurn("resumed", terminal.sequence + 2, terminal.sequence + 5, "completed")
+        recovered = replace(observed, turn_lifecycle=TurnLifecycle("completed_after_interruption", (interrupted, resumed), ()))
+        self.assertIsNone(scoped_checkpoint_execution(recovered, scoped_bundle, later, terminal_id,
+            invocation, 0, "exited", label, set(), required_source=source_id))
         for specification, valid in (([program, *args], True), ({"program": program, "args": args}, True),
                                      ({"program": program, "args": "wrong"}, False),
                                      ({"program": program, "args": args, "extra": True}, False)):

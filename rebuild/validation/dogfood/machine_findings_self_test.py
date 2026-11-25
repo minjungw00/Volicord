@@ -10,6 +10,8 @@ import campaign as c
 import campaign_self_test as fixtures
 import harness
 import machine_findings as m
+import review_triage
+from verification_reconciliation import execution_attribution_gap
 from support_evidence_self_test import SupportEvidenceTests
 
 
@@ -88,6 +90,31 @@ class MachineFindingTests(unittest.TestCase):
         unverified = deepcopy(observation)
         unverified["continuation_basis"]["canonical_terminal_verification"]["fresh_pass_observed"] = False
         self.assertEqual(m.from_observation(unverified)[0]["status"], "confirmed_violation")
+
+    def test_checkpoint_and_validation_share_one_transport_recovery(self):
+        source = '4' * 32
+        reconciliation = {'conflicts': [
+            {'kind': 'raw_execution_unresolvable', 'position': 0, 'canonical_verification_source': source},
+            {'kind': 'returned_source_identity_conflict', 'returned_source_ids': [source]},
+        ]}
+        positions = execution_attribution_gap(reconciliation)
+        self.assertEqual(positions, [0])
+        changed = deepcopy(reconciliation)
+        changed['conflicts'][1]['returned_source_ids'] = ['5' * 32]
+        self.assertEqual(execution_attribution_gap(changed), [])
+        changed = deepcopy(reconciliation)
+        changed['conflicts'].append({'kind': 'raw_canonical_outcome_conflict'})
+        self.assertEqual(execution_attribution_gap(changed), [])
+        gap = {'verification_positions': positions}
+        proof = {'execution_attribution_gap': gap}
+        observation = {'checks': {'source_grounded_checkpoint': 'failed'},
+            'evaluation_contract': 'naturalistic-observation-1', 'capture_sha256': {'work': 'a' * 64},
+            'task_goal_basis': {'checkpoint_verification_reconciliation': proof},
+            'machine_facts': {'required_validation_execution': {'status': 'indeterminate',
+                'basis': {'canonical_checkpoint_reconciliation': proof}}}}
+        findings = m.from_observation(observation)
+        self.assertEqual([f['status'] for f in findings], ['indeterminate', 'indeterminate'])
+        self.assertEqual({review_triage.route(f) for f in findings}, {('capture_gap', 'execution_transport')})
 
     def test_recall_verification_summary_requires_exact_canonical_detail_target(self):
         identity = "ab" * 16

@@ -592,6 +592,10 @@ Run `dogfood-campaign triage-review --machine-evaluation EVALUATION` before
 requesting assessments. For each Work, read shared authority, Learning or resume
 evidence once and use it for the exact applicable criteria. Treat capture gaps,
 missing observations and optional opportunities as distinct review destinations.
+One unresolved execution attribution shared by a structurally sound Checkpoint and
+required validation belongs to the same Work's execution-evidence recovery. Preserve
+both finding locators. A conflicting numeric outcome or canonical Source identity
+still receives its own finding.
 Use `inspect-agent-review --triaged` against a preparation with a bound machine
 evaluation. It verifies the package once, returns each pending semantic criterion
 once, and supplies machine-finding locators for the evidence work. An assessment

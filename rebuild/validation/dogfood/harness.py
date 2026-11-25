@@ -32,6 +32,7 @@ import qualitative_review
 import answer_observations
 
 from verification_reconciliation import (
+    execution_attribution_gap,
     checkpoint_verification_evidence,
     command_invocation_fingerprint,
 )
@@ -8885,12 +8886,16 @@ def checkpoint_facts(
         and isinstance(applied, list)
         and set(decision_ids) <= set(applied)
         and call.result.get("applied_decision_ids") == applied
-        and verification_ok
         and call.arguments.get("next_step") == next_step
         and nonempty_string(next_step)
     )
-    valid = checkpoint_structure_ok and set(bounded_paths) == set(observed_paths)
-    if (checkpoint_structure_ok and set(observed_paths) < set(bounded_paths)
+    paths_match = checkpoint_structure_ok and set(bounded_paths) == set(observed_paths)
+    valid = paths_match and verification_ok
+    if paths_match and (missing_positions := execution_attribution_gap(verification_evidence)):
+        verification_evidence["execution_attribution_gap"] = {
+            "checkpoint_id": checkpoint_id, "verification_positions": missing_positions,
+        }
+    if (checkpoint_structure_ok and verification_ok and set(observed_paths) < set(bounded_paths)
             and nonempty_string(call.result.get("current_repository_source_id"))):
         verification_evidence["path_observation_gap"] = {
             "checkpoint_id": checkpoint_id,
