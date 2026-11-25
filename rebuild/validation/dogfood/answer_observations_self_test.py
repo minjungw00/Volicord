@@ -254,6 +254,39 @@ class AnswerTests(unittest.TestCase):
         errors, _ = answers.resume_reading_observation(selected, project, work, 'en')
         self.assertIn('resume reading reference', errors)
 
+    def test_resume_summary_bound_preserves_visible_role_and_checks_question(self):
+        import answer_observations as answers
+
+        project, work = '01' * 16, '08' * 16
+        references = {name: {'explanation_state': 'current', 'role': 'generated_interpretation',
+            'publication_id': 'publication', 'plan_fingerprint': 'fingerprint',
+            'inspect': {'tool': 'explanation_read', 'arguments': {'project_id': project,
+                'subject_kind': kind, 'subject_id': work, 'language': 'ko', 'action': 'page', 'offset': 0}}}
+            for name, kind in (('name', 'work_name'), ('summary', 'work_summary'), ('article', 'work'))}
+        selected = {'reading_profile': 'resume', 'reading_references': references}
+        marker = {'reason': 'serialized_byte_budget', 'omitted_field_count': 3,
+            'basis': 'inspect the authoritative record at this identity'}
+        valid = {'role': 'generated_interpretation', 'citations': [], 'transport_omission': marker}
+        for summary, expected_errors, expected_limit in (
+                (valid, [], True),
+                ({**valid, 'role': 'canonical_fact'}, ['resume summary role'], True),
+                ({**valid, 'transport_omission': {**marker, 'omitted_field_count': 2}},
+                    ['resume summary question'], False),
+                ({**valid, 'question': 'Different question',
+                    'transport_omission': {**marker, 'omitted_field_count': 2}},
+                    ['resume summary question'], False),
+                ({**valid, 'question': {'transport_omission': {'reason': 'serialized_byte_budget',
+                    'basis': 'inspect the complete field on the authoritative parent record',
+                    'exact_json_bytes': 160}}}, [], True),
+                ({'role': 'generated_interpretation', 'question': 'Synopsis',
+                    'text': 'A returned summary.', 'evidence_keys': ['goal']}, [], False)):
+            with self.subTest(summary=summary):
+                selected['reading_summary'] = summary
+                errors, limits = answers.resume_reading_observation(selected, project, work, 'ko')
+                self.assertEqual(errors, expected_errors)
+                self.assertEqual('resume summary question unavailable through scoped transport omission' in limits,
+                                 expected_limit)
+
     def test_resume_absence_and_present_identity_conflicts_remain_hard(self):
         for field in ('selected_work', 'checkpoint', 'project_id', 'work', 'goal', 'revision'):
             with self.subTest(field=field):

@@ -80,8 +80,11 @@ def resume_reading_observation(selected, project, work, language):
                 errors.append('unusable resume interpretation revived')
     summary = selected.get('reading_summary')
     if isinstance(summary, dict) and not transport_omission(summary):
-        if summary.get('role') != 'generated_interpretation' or summary.get('question') != 'Synopsis':
-            errors.append('resume summary role')
+        for field, expected in (('role', 'generated_interpretation'), ('question', 'Synopsis')):
+            if bounded_field(summary, field, CLAIM):
+                limits.append(f'resume summary {field} unavailable through scoped transport omission')
+            elif summary.get(field) != expected:
+                errors.append(f'resume summary {field}')
     limits.append('generated reading reference/content adequacy requires qualitative review')
     return errors, limits
 

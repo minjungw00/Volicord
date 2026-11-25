@@ -1988,6 +1988,9 @@ identify an attribution gap without proving which command produced the receipt.
 Keep the Recall's independently checked record contents and report uncertain
 ordering separately. Resolve missing resume reading references only through a
 valid omission marker in the reference object or the exact enclosing field.
+Apply the same field-level check to a partially transported resume summary.
+A bounded missing role or question remains unobserved. A returned role or
+question that conflicts with the summary contract remains a violation.
 Use exact completion as well as handoff receipts for a fresh resume's immutable
 Goal basis. For the first Recall in another Work, include disjoint earlier
 sessions in the same sealed Project journey after successful current Project
