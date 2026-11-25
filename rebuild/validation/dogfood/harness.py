@@ -8799,6 +8799,8 @@ def checkpoint_validator_executions(capture, call, evidence, *, after_sequence=-
     claims = call.arguments["verification"]
     executions = []
     for fact in evidence["facts"]:
+        if fact["state"] != "passed":
+            continue
         raw = fact["raw_execution"]
         invocation = claims[fact["position"]].get("command_invocation")
         if not isinstance(invocation, str) or not cutoff < raw["sequence"] < call.sequence:
@@ -8808,7 +8810,7 @@ def checkpoint_validator_executions(capture, call, evidence, *, after_sequence=-
                 invocation = strict_json(invocation)
             except (ValueError, RecursionError):
                 continue
-        if (fact["state"] == "passed" and fact["outcome"] == {"exit_code": 0, "termination": "exited"}
+        if (fact["outcome"] == {"exit_code": 0, "termination": "exited"}
                 and command_role(invocation) == "validation"):
             executions.append({"position": fact["position"], "source_id": fact["source_id"],
                                "raw_execution": raw})

@@ -122,15 +122,20 @@ class ResumeTests(unittest.TestCase):
         capture = self.completed_no_write()
         closing = replace(capture.successful_calls('recall')[0], sequence=1000, arguments={
             'verification': [
+                {'state': 'not_run'},
                 {'command_invocation': '{"program":"cargo","args":["test"]}'},
                 {'command_invocation': '{"program":"git","args":["status"]}'},
             ],
         })
         fact = {'state': 'passed', 'outcome': {'exit_code': 0, 'termination': 'exited'},
-            'position': 0, 'source_id': 'f' * 32, 'raw_execution': {'sequence': 501}}
-        evidence = {'valid': True, 'facts': [fact, {**fact, 'position': 1}]}
+            'position': 1, 'source_id': 'f' * 32, 'raw_execution': {'sequence': 501}}
+        unexecuted = {'state': 'not_run', 'position': 0, 'source_id': None,
+            'reconciliation': 'canonical_not_run'}
+        evidence = {'valid': True, 'facts': [unexecuted, fact, {**fact, 'position': 2}]}
         self.assertEqual([row['position'] for row in h.checkpoint_validator_executions(
-            capture, closing, evidence, after_sequence=500)], [0])
+            capture, closing, evidence, after_sequence=500)], [1])
+        self.assertEqual(h.checkpoint_validator_executions(capture, closing,
+            {**evidence, 'facts': [unexecuted]}, after_sequence=500), [])
         self.assertEqual(h.checkpoint_validator_executions(capture, closing, evidence,
             after_sequence=501), [])
         self.assertEqual(h.checkpoint_validator_executions(capture, closing,
