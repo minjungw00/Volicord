@@ -1395,8 +1395,9 @@ Document 수정이 semantic meaning을 바꾸면 adopted Source의 새 revision/
   projection이나 repository 전체 크기의 상한이 아니며, 더 깊은 inspection은 source
   projection을 다시 읽는다.
 - Markdown 본문에는 opaque claim/source/Decision/analysis identity를 claim마다 interleave하지
-  않는다. 감사 부록에는 범위가 제한된 요약을 제공한다. 게시별 상세 JSON은 감사 JSON 내보내기와
-  HTML의 접힌 감사 부록에서 확인할 수 있다.
+  않는다. 감사 부록에는 범위가 제한된 요약과 문서의 생성기·에이전트·모델 출처를 표시한다.
+  호스트 작성 Markdown은 계획과 본문 fingerprint를 포함하며, 같은 두 fingerprint의
+  HTML을 찾아 접힌 감사 부록에서 상세 근거를 확인할 수 있다.
 - `volicord document export KIND --with-audit --output ABSOLUTE_NEW_DIRECTORY`는 Markdown과
   `audit.json`을 같은 admitted document에서 얻어 한 디렉터리로 게시한다. JSON에는 문서 이름,
   정확한 UTF-8 바이트 수와 SHA-256, 생성 식별 정보, 주장별 근거와 적용 가능한 게시 출처가

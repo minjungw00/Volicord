@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -409,6 +410,7 @@ class DocumentRealizationTests(unittest.TestCase):
         destination.parent.mkdir(parents=True)
         fixed = c.generate_document(binary, runtime, repository, "handoff-resume", "markdown", destination, "en", "en")
         self.assertEqual(fixed["status"], "passed")
+        self.assertIn("`--with-audit`", destination.read_text())
         unavailable = c.generate_document(binary, runtime, repository, "handoff-resume", "markdown",
             destination.with_name("unavailable.md"), "ko-KR", "en")
         self.assertEqual(unavailable["product_result"]["outcome"], "unavailable")
@@ -427,16 +429,27 @@ class DocumentRealizationTests(unittest.TestCase):
                 "sections": [{"key": s["key"], "title": "프로젝트 상태",
                     "claims": [{"identity": claim["identity"], "text": "확인할 프로젝트 근거: " + " ".join(claim["protected_terms"])}
                         for claim in s["claims"]]} for s in plan["sections"]]}
+            body_fingerprints = {}
             for format_name, _ in c.DOCUMENT_FORMATS:
                 content = r.consume(binary, runtime, preparation,
                     {"realization": {k: v for k, v in realization.items() if k != "generator"},
                      "requested_language": preparation["language"],
                      "all_generated_prose_realized": True,
                      "provenance": r.provenance_template(preparation["provenance_binding"])}, format_name)
-                self.assertIn("unknown (unverified)", content)
+                self.assertIn("model=unknown (unverified)", content)
                 self.assertIn("프로젝트 설명", content)
+                self.assertIn(f'plan={plan["plan_fingerprint"]}', content)
+                fingerprints = re.findall(r"body=(sha256:[0-9a-f]{64})", content)
+                self.assertEqual(len(fingerprints), 1)
+                body_fingerprints[format_name] = fingerprints[0]
                 if format_name == "html":
                     self.assertIn('lang="ko-kr"', content.lower())
+                    self.assertIn('<details class="audit" data-section="grounding-audit">', content)
+                else:
+                    self.assertIn("HTML audit disclosure with the matching plan and body fingerprints", content)
+                    self.assertNotIn("`--with-audit`", content)
+                    self.assertNotIn("Explanation grounding</summary>", content)
+            self.assertEqual(body_fingerprints["markdown"], body_fingerprints["html"])
             if kind != "project-architecture-guide":
                 continue
             invalid = []

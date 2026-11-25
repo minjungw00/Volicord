@@ -1243,14 +1243,22 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
         realized.metadata.generator.model.as_deref(),
         Some("fixture-realizer")
     );
-    assert!(matches!(
-        realized.metadata.narrative_realization,
-        NarrativeRealizationState::HostRealized {
-            ref requested_language,
-            ref body_fingerprint,
-            ..
-        } if requested_language == "fr-CA" && body_fingerprint.starts_with("sha256:")
-    ));
+    let NarrativeRealizationState::HostRealized {
+        requested_language,
+        plan_fingerprint,
+        body_fingerprint,
+    } = &realized.metadata.narrative_realization
+    else {
+        return Err("host realization metadata is missing".into());
+    };
+    assert_eq!(requested_language, "fr-CA");
+    assert_eq!(plan_fingerprint, &plan.plan_fingerprint);
+    assert!(body_fingerprint.starts_with("sha256:"));
+    for content in [&realized.markdown.content, &realized.html.content] {
+        assert!(content.contains("model=fixture-realizer"));
+        assert!(content.contains(&format!("plan={plan_fingerprint}; body={body_fingerprint}")));
+    }
+    assert!(!realized.markdown.content.contains("`--with-audit`"));
     for (realized_claim, plan_claim) in realized
         .body
         .sections

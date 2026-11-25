@@ -2516,6 +2516,14 @@ fn render_metadata_markdown(
             fixed(locale, "requested language", "요청 언어"),
             metadata.requested_language.clone(),
         ),
+        (
+            fixed(locale, "generator", "생성기"),
+            generator_label(&metadata.generator),
+        ),
+        (
+            fixed(locale, "narrative realization", "서술 실현"),
+            narrative_realization_label(&metadata.narrative_realization, locale),
+        ),
         (fixed(locale, "used Sources", "사용한 Source"), sources),
         (
             fixed(locale, "included Decisions", "포함된 결정"),
@@ -2603,11 +2611,19 @@ fn render_metadata_markdown(
         fixed(locale, "historical ambiguity records", "과거 모호성 기록"),
         historical,
     ));
-    output.push_str(fixed(
-        locale,
-        "- For detailed claim and publication evidence, use the HTML audit disclosure or export Markdown with `--with-audit`. The audit JSON includes the structured `GeneratedDocument.body` and its publication metadata.\n",
-        "- 주장별 상세 근거와 게시 이력은 HTML 감사 부록에서 확인하거나 `--with-audit`로 Markdown과 함께 내보낼 수 있습니다. 감사 JSON은 구조화된 `GeneratedDocument.body`와 게시 메타데이터를 담습니다.\n",
-    ));
+    let detail = match metadata.narrative_realization {
+        NarrativeRealizationState::HostRealized { .. } => fixed(
+            locale,
+            "- For detailed evidence, use the HTML audit disclosure with the matching plan and body fingerprints above.\n",
+            "- 상세 근거는 위의 계획 및 본문 지문이 일치하는 HTML의 감사 부록에서 확인할 수 있습니다.\n",
+        ),
+        _ => fixed(
+            locale,
+            "- For detailed claim and publication evidence, use the HTML audit disclosure or export Markdown with `--with-audit`. The audit JSON includes the structured `GeneratedDocument.body` and its publication metadata.\n",
+            "- 주장별 상세 근거와 게시 이력은 HTML 감사 부록에서 확인하거나 `--with-audit`로 Markdown과 함께 내보낼 수 있습니다. 감사 JSON은 구조화된 `GeneratedDocument.body`와 게시 메타데이터를 담습니다.\n",
+        ),
+    };
+    output.push_str(detail);
     output.push('\n');
 }
 
@@ -2754,12 +2770,7 @@ fn metadata_pairs(metadata: &DocumentMetadata, locale: FixedLocale) -> Vec<(&'st
         ),
         (
             fixed(locale, "generator", "생성기"),
-            format!(
-                "{}; agent={}; model={}",
-                metadata.generator.generator,
-                metadata.generator.agent.as_deref().unwrap_or("—"),
-                metadata.generator.model.as_deref().unwrap_or("—")
-            ),
+            generator_label(&metadata.generator),
         ),
         (
             fixed(locale, "requested language", "요청 언어"),
@@ -2806,6 +2817,15 @@ fn metadata_pairs(metadata: &DocumentMetadata, locale: FixedLocale) -> Vec<(&'st
             bounded_rendered_list(&metadata.requested_destination_basis, locale),
         ),
     ]
+}
+
+fn generator_label(generator: &GeneratorIdentity) -> String {
+    format!(
+        "{}; agent={}; model={}",
+        generator.generator,
+        generator.agent.as_deref().unwrap_or("—"),
+        generator.model.as_deref().unwrap_or("—"),
+    )
 }
 
 fn narrative_realization_label(state: &NarrativeRealizationState, locale: FixedLocale) -> String {
