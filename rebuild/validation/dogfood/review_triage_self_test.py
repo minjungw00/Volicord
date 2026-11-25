@@ -57,6 +57,45 @@ class ReviewTriageTests(unittest.TestCase):
         self.assertEqual(review_triage.route(unknown), ('capture_gap', 'scoped_check_receipt_attribution'))
         self.assertEqual(review_triage.route(conflict), ('blocking_evidence', 'shared_answer_integrity'))
 
+    def test_hard_findings_route_by_certainty_and_evidence(self):
+        decision = 'recorded_decision_integrity'
+        transport = {'decision_transport_issues': [{'session_role': 'resume'}]}
+        unclear = {'decision_attempts': [{'recording_outcome': 'indeterminate',
+            'canonical_result_conflict': False}]}
+        conflicting_result = {'decision_attempts': [{'recording_outcome': 'indeterminate',
+            'canonical_result_conflict': True}]}
+        cases = (
+            (decision, 'confirmed_violation', transport, 'blocking_evidence', decision,
+                'investigate_confirmed_violation'),
+            (decision, 'not_observed', {'required_session_captures_observed': False},
+                'missing_observation', decision, 'await_observation_evidence'),
+            (decision, 'indeterminate', transport, 'capture_gap', 'decision_recording_transport',
+                'recover_execution_evidence'),
+            (decision, 'indeterminate', unclear, 'capture_gap', 'decision_recording_transport',
+                'recover_execution_evidence'),
+            (decision, 'indeterminate', conflicting_result, 'missing_observation', decision,
+                'await_observation_evidence'),
+            ('raw_hash', 'indeterminate', {'expected': 'exact'}, 'missing_observation', 'raw_hash',
+                'await_observation_evidence'),
+        )
+        for check, status, basis, route, subject, action in cases:
+            with self.subTest(check=check, status=status, basis=basis):
+                finding = machine.finding(check, status, basis)
+                self.assertEqual(machine.evaluation_state([finding]), 'hard_blocked')
+                index = {'machine_findings': {f'work/{check}': {'sample_id': 'work', 'finding': finding}}}
+                group, = review_triage.prepared_plan(index, [], [], lambda _: False, lambda _: [])
+                self.assertEqual((group['route'], group['subject'], group['next_action']), (route, subject, action))
+                self.assertEqual(group['criterion_numbers'], [])
+                locator, = group['finding_locators']
+                self.assertEqual((locator['status'], locator['disposition']), (status, 'hard_blocking'))
+                result = review_triage.build({'works': [{'work_slot_id': 'work', 'findings': [finding]}],
+                    'journeys': [], 'candidate_head': 'candidate', 'run_id': 'run',
+                    'interaction_diagnostics': {'counts': {'canonical_decision_count': 0}}})
+                triage, = result['groups']
+                self.assertEqual((triage['route'], triage['subject']), (route, subject))
+                self.assertEqual(triage['findings'], [{'check': check, 'status': status, 'disposition': 'hard_blocking'}])
+                self.assertFalse(result['qualification_changed'])
+
     def test_confirmed_records_with_incomplete_host_path_coverage_share_one_followup(self):
         dependent = ['source_grounded_checkpoint', 'plain_task_goal_linkage',
                      'recall_matches_checkpoint_decision_and_context']

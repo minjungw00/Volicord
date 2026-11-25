@@ -1,6 +1,7 @@
 """Route verified evaluation findings to shared evidence or missing prerequisites."""
 from collections import Counter
 
+from codex_events import DecisionRecordingOutcome
 import machine_findings as machine
 
 
@@ -14,9 +15,11 @@ SEMANTIC_FAMILIES = {
 def route(finding):
     """Describe the next source of evidence without deciding any criterion."""
     kind = finding['check']
+    status = finding['status']
     basis = finding['basis']
     reason = basis.get('reason')
-    if finding['disposition'] == machine.Disposition.HARD:
+    hard_blocking = finding['disposition'] == machine.Disposition.HARD
+    if hard_blocking and status == machine.Status.VIOLATION:
         return 'blocking_evidence', kind
     if reason == 'checkpoint_path_observation_gap':
         return 'capture_gap', 'checkpoint_path_observation_gap'
@@ -24,11 +27,17 @@ def route(finding):
         return 'capture_gap', 'execution_transport'
     if reason == 'hidden_investigation_indeterminate':
         return 'capture_gap', 'investigation_completion'
-    if finding['status'] == machine.Status.NOT_OBSERVED:
-        if reason in {'no_preassigned_naturalistic_behavior', 'runtime_learning_participation_not_active',
-                      'pre_write_baseline_outside_verification_only_resume'}:
+    if status == machine.Status.NOT_OBSERVED:
+        if not hard_blocking and reason in {'no_preassigned_naturalistic_behavior',
+                'runtime_learning_participation_not_active', 'pre_write_baseline_outside_verification_only_resume'}:
             return 'observation_scope', reason
         return 'missing_observation', kind
+    if (kind == 'recorded_decision_integrity' and status == machine.Status.INDETERMINATE
+            and (basis.get('decision_transport_issues') or any(
+                attempt.get('recording_outcome') == DecisionRecordingOutcome.INDETERMINATE
+                and attempt.get('canonical_result_conflict') is False
+                for attempt in basis.get('decision_attempts', [])))):
+        return 'capture_gap', 'decision_recording_transport'
     if kind == 'shared_answer_integrity':
         observations = basis.get('observations', [])
         if any(item.get('lifecycle_basis', {}).get('scoped_check_receipt_attribution_gap') for item in observations):
@@ -40,6 +49,8 @@ def route(finding):
     if kind == 'required_validation_execution' and (basis.get('execution_coverage_limits')
             or basis.get('canonical_checkpoint_reconciliation', {}).get('execution_attribution_gap')):
         return 'capture_gap', 'execution_transport'
+    if hard_blocking:
+        return 'missing_observation', kind
     return 'independent_judgment', SEMANTIC_FAMILIES.get(reason, kind)
 
 
@@ -56,7 +67,8 @@ def prepared_plan(index, specs, assessments, human_only, missing_surfaces):
             'sample_id': sample, 'subject': subject, 'finding_locators': [], 'criterion_numbers': set(),
             'pending_evidence': {}})
         group['finding_locators'].append({'evidence_id': 'machine-findings',
-            'json_pointer': '/' + identity.replace('~', '~0').replace('/', '~1'), 'status': finding['status']})
+            'json_pointer': '/' + identity.replace('~', '~0').replace('/', '~1'),
+            'status': finding['status'], 'disposition': finding['disposition']})
         if route_name != 'independent_judgment':
             continue
         permitted = machine.review_groups(finding['check'])

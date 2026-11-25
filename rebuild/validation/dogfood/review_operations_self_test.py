@@ -1386,6 +1386,44 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(entry["projection"]["review_sha256"], ops.digest(projected))
                 self.assertTrue(entry["projection"]["semantic_complete"])
 
+    def test_triaged_inspection_routes_hard_findings_by_evidence_status(self):
+        check = "recorded_decision_integrity"
+        evaluate_works = c.evaluate_works
+
+        def works_with_controlled_findings(root, manifest):
+            works = evaluate_works(root, manifest)
+            for work, (status, basis) in zip(works[:2], (
+                ("indeterminate", {"decision_transport_issues": [{"session_role": "resume"}]}),
+                ("confirmed_violation", {"successful_decision_calls": 1}),
+            ), strict=True):
+                observation = work["observation"]
+                observation["machine_facts"][check] = {"status": status, "basis": basis}
+                work["findings"] = ops.machine.from_observation(observation)
+            return works
+
+        with patch.object(c, "evaluate_works", side_effect=works_with_controlled_findings):
+            evaluation = c.evaluate_campaign(self.root, self.parent / (self._testMethodName + "-evaluation"))
+        self.assertEqual(evaluation["finding_state"], "hard_blocked")
+        target = self.target()
+        ops.prepare(self.root, target, reviewer_kind="agent", session_id="hard-findings-reviewer",
+            evaluation_path=Path(evaluation["evaluation"]), include_raw=True)
+        before = snapshot(target)
+        report = subprocess.run(['python3', '-B', str(Path(c.__file__)), 'inspect-agent-review',
+            '--review-root', str(target), '--triaged'], capture_output=True, text=True)
+        self.assertEqual(report.returncode, 0, report.stderr)
+        plan = json.loads(report.stdout)['triage_plan']
+        groups = {locator['status']: (group, locator) for group in plan for locator in group['finding_locators']
+            if locator['json_pointer'].endswith('~1' + check)}
+        for status, route, action in (
+            ('indeterminate', 'capture_gap', 'recover_execution_evidence'),
+            ('confirmed_violation', 'blocking_evidence', 'investigate_confirmed_violation'),
+        ):
+            group, locator = groups[status]
+            self.assertEqual((group['route'], group['next_action']), (route, action))
+            self.assertEqual(group['criterion_numbers'], [])
+            self.assertEqual(locator['disposition'], 'hard_blocking')
+        self.assertEqual(snapshot(target), before)
+
     def test_candidate_bound_cli_observations_are_isolated_hash_checked_and_reviewer_safe(self):
         observation_root = self.parent / (self._testMethodName + "-observations")
         before = snapshot(self.root)

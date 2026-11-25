@@ -41,10 +41,13 @@ def main() -> int:
         ("dogfood-machine-findings",
          ["finite_machine_authority", "confirmed_failure_attribution",
           "immutable_evaluation_and_durable_result_lineage",
-          "raw_interaction_diagnostic_facts_without_count_verdicts"],
+          "raw_interaction_diagnostic_facts_without_count_verdicts",
+          "certainty_based_review_routing"],
          [sys.executable, "-B", "-m", "unittest", "-v",
           "machine_findings_self_test.MachineFindingTests",
-          "interaction_diagnostics_self_test.InteractionDiagnosticTests"], HERE),
+          "interaction_diagnostics_self_test.InteractionDiagnosticTests",
+          "review_triage_self_test.ReviewTriageTests",
+          "review_operations_self_test.WorkflowTests.test_triaged_inspection_routes_hard_findings_by_evidence_status"], HERE),
     ]
     results = [command(*definition) for definition in definitions]
     missing = sorted({item for result in results for item in result["coverage"]

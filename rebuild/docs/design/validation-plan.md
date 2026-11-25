@@ -145,7 +145,7 @@ Support failure는 `validation_failed`이며 Final을 시작하지 않는다.
 | realistic RI assertions | seven-language fixture matrix and absent/available external-corpus integration |
 | Dogfood assertions | maintained contract checks, review workflow and one transitive harness self-test |
 | Dogfood campaign self-test | collection/activation plus resume, realization, long-lived Project, repository state, task freezing and evidence controls |
-| remediation integration | distinct MachineFindingTests: finite authority, attribution and immutable evaluation/lineage |
+| remediation integration | finite machine authority, attribution, immutable evaluation/lineage and certainty-based review routing through the inspection command |
 | Dogfood rehearsal self-test | isolated stage/identity/privacy controls and actual child timeout/reaping; no full rehearsal |
 | provider qualification `--self-test` | provider evidence/degradation and source-boundary controls |
 | fixture checker | actual maintained fixture hashes/integrity |
