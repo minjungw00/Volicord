@@ -318,6 +318,51 @@ class DecisionTransportTests(unittest.TestCase):
         self.assertFalse(h.decision_facts(capture, replace(bundle, tables=tables), diagnostics=report)[0])
         self.assertEqual(report[0]["failure_kind"], "canonical_provenance_invalid")
 
+    def test_exact_delegated_marker_cannot_lose_its_origin_with_lf_or_crlf(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                answer = None
+
+                def mark_reply(events):
+                    nonlocal answer
+                    for event in events:
+                        item = event["payload"].get("item", {})
+                        if item.get("id") != "async-user-item":
+                            continue
+                        segment = item["content"][0]
+                        envelope = segment["text"]
+                        items = json.loads(envelope.removeprefix("<send_user_message_question_reply>")
+                            .removesuffix("</send_user_message_question_reply>"))
+                        answer = "[delegated_test_operator]" + newline + items[0]["answer"]
+                        items[0]["answer"] = answer
+                        segment["text"] = self.envelope(items)
+                        break
+                    self.assertIsNotNone(answer)
+                    rewrite_calls(events, "decision_record", argument_updates={"user_turn": answer})
+
+                capture, bundle = self.async_response_fixture(structured=True, mutate=mark_reply)
+                call = capture.successful_calls("decision_record")[0]
+                tables = deepcopy(bundle.tables)
+                source = next(row for row in tables["sources"]
+                    if row["id"] == call.result["user_response_source_id"])
+                source["locator"] = answer
+                marked_bundle = replace(bundle, tables=tables)
+                binding_diagnostics = []
+                self.assertFalse(h.decision_facts(capture, marked_bundle, diagnostics=binding_diagnostics)[0])
+                self.assertEqual(binding_diagnostics[0]["failure_kind"], "response_origin_binding_invalid")
+                self.assertTrue(binding_diagnostics[0]["selected_answer_transport_valid"])
+                source["actor_identity"] = "current-host-delegated-test-operator"
+                origin = "delegated_test_operator"
+                recorded = replace(call, arguments={**call.arguments, "response_origin": origin},
+                    result={**call.result, "response_origin": origin})
+                complete = replace(capture, tool_calls=tuple(recorded if item is call else item
+                    for item in capture.tool_calls))
+                facts = self.assert_response(complete, marked_bundle, True)
+                proof = facts[-1][facts[1]]
+                self.assertEqual(proof["response_origin"], origin)
+                self.assertEqual(proof["current_host_response_transport"]["caller_text_sha256"],
+                    hashlib.sha256(answer.encode()).hexdigest())
+
     def test_structured_identity_text_and_transport_fail_closed(self):
         capture, bundle = self.async_response_fixture(structured=True)
         turn = capture.user_turns[-1]

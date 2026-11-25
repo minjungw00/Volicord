@@ -5231,9 +5231,10 @@ def response_origin_matches(call: ToolCall, source: dict[str, Any] | None) -> bo
     received = call.result.get("response_origin")
     marked = (source or {}).get("actor_identity") == "current-host-delegated-test-operator"
     answer = call.arguments.get("user_turn")
-    # An optional operator-supplied first line makes a dropped declaration
-    # detectable even when the caller omitted it from every product field.
-    signalled = isinstance(answer, str) and answer.split("\n", 1)[0] == "[delegated_test_operator]"
+    # Recognize the marker line under LF and CRLF transport. The complete
+    # answer is still compared with its original bytes.
+    signalled = (isinstance(answer, str)
+        and answer.partition("\n")[0].removesuffix("\r") == "[delegated_test_operator]")
     if "response_origin" not in call.arguments and "response_origin" not in call.result and not marked:
         return not signalled
     return bool(declared == received == origin and marked

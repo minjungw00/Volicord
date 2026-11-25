@@ -10045,6 +10045,7 @@ fn decision_selected_answers_persist_without_host_envelopes(
         if asynchronous {
             args["async_reply"] = json!({"request_call_id":"request-actual", "question_index":0});
             args["response_origin"] = json!("delegated_test_operator");
+            args["user_turn"] = json!("[delegated_test_operator]\r\nChoose local storage");
         }
         let before = adapter.operations().canonical_basis(project_id)?;
         for wrapper in [
@@ -10098,7 +10099,7 @@ fn decision_selected_answers_persist_without_host_envelopes(
                 .ok_or("response Source")?],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert_eq!(answer, "Choose local storage");
+        assert_eq!(Some(answer.as_str()), args["user_turn"].as_str());
         assert_eq!(host, "codex");
         assert_eq!(session, adapter.host_session());
         assert_eq!(result["user_response_host_session"], session);
