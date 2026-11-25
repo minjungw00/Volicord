@@ -828,7 +828,10 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                 assert!(header.contains("class=\"work-identifier\""));
                 assert!(!body.contains("class=\"work-metadata\""));
                 assert!(primary.contains("class=\"work-situation\""));
-                assert_eq!(html.matches("class=\"record-box work-metadata\"").count(), 1);
+                assert_eq!(
+                    html.matches("class=\"record-box work-metadata\"").count(),
+                    1
+                );
                 assert!(!records.contains("class=\"work-identifier\""));
                 for scope in ["work", "publication"] {
                     assert_eq!(
