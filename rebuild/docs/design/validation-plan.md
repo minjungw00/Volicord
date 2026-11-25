@@ -1988,6 +1988,11 @@ identify an attribution gap without proving which command produced the receipt.
 Keep the Recall's independently checked record contents and report uncertain
 ordering separately. Resolve missing resume reading references only through a
 valid omission marker in the reference object or the exact enclosing field.
+After a completed Work is recalled and inspected without an observed material
+write, a pre-write baseline is outside the observed verification scope. If the
+same continuation cannot be established due to execution transport, group that
+unknown with the validator transport evidence. Observed failures and changes
+outside the recalled scope retain their own findings.
 When the sealed Checkpoint and Recall agree and the host observed only a strict
 subset of reported paths, retain the exact unobserved paths. Route dependent
 failures with no other known cause to one capture gap for that Work. Contradictory

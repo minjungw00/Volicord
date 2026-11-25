@@ -109,6 +109,15 @@ def from_observation(observation):
     work = observation.get("work_evidence_basis", {})
     continuation = observation.get("continuation_basis", {})
     naturalistic = observation.get("evaluation_contract") == "naturalistic-observation-1"
+    validation = observation.get("machine_facts", {}).get("required_validation_execution", {})
+    verification_only_resume = (
+        naturalistic and continuation.get("fresh_resume_session") is True
+        and continuation.get("repository_bound_project_resolution") is True
+        and continuation.get("recall_before_inspection_and_continuation") is True
+        and continuation.get("recalled_checkpoint_work_state") == "completed"
+        and continuation.get("last_material_change_sequence", False) is None
+        and continuation.get("final_behavior_contradicts_completed_state") is False
+    )
     path_gap = (observation.get("task_goal_basis", {}).get("checkpoint_verification_reconciliation", {})
                 .get("path_observation_gap", {}))
     for check, observed in sorted(observation["checks"].items()):
@@ -123,6 +132,13 @@ def from_observation(observation):
             status, reason = Status.NOT_OBSERVED, "no_preassigned_naturalistic_behavior"
         elif naturalistic and observed == "failed" and check in path_gap.get("dependent_checks", ()):
             status, reason = Status.INDETERMINATE, "checkpoint_path_observation_gap"
+        elif verification_only_resume and check == "resume_pre_work_repository_baseline" and observed == "failed":
+            status, reason = Status.NOT_OBSERVED, "pre_write_baseline_outside_verification_only_resume"
+        elif (verification_only_resume and check == "meaningful_recalled_continuation" and observed == "failed"
+                and continuation.get("failure_basis") == "post_change_validation_missing"
+                and validation.get("status") == "indeterminate"
+                and validation.get("basis", {}).get("execution_coverage_limits")):
+            status, reason = Status.INDETERMINATE, "resume_validation_execution_transport"
         elif naturalistic and observed == "failed" and check in CONTROLLED_EXPECTATION_RULES:
             status, reason = Status.INDETERMINATE, "semantic_authority_requires_independent_review"
         elif check == "hidden_material_discovery_order" and work.get("hidden_investigation_state") == "indeterminate":

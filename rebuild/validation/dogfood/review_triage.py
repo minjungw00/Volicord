@@ -20,8 +20,11 @@ def route(finding):
         return 'blocking_evidence', kind
     if reason == 'checkpoint_path_observation_gap':
         return 'capture_gap', 'checkpoint_path_observation_gap'
+    if reason == 'resume_validation_execution_transport':
+        return 'capture_gap', 'execution_transport'
     if finding['status'] == machine.Status.NOT_OBSERVED:
-        if reason in {'no_preassigned_naturalistic_behavior', 'runtime_learning_participation_not_active'}:
+        if reason in {'no_preassigned_naturalistic_behavior', 'runtime_learning_participation_not_active',
+                      'pre_write_baseline_outside_verification_only_resume'}:
             return 'observation_scope', reason
         return 'missing_observation', kind
     if kind == 'shared_answer_integrity':

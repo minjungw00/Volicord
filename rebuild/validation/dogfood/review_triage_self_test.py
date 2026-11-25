@@ -5,6 +5,32 @@ import review_triage
 
 
 class ReviewTriageTests(unittest.TestCase):
+    def test_verification_only_resume_reuses_the_execution_transport_review(self):
+        continuation = {'fresh_resume_session': True, 'repository_bound_project_resolution': True,
+            'recall_before_inspection_and_continuation': True, 'recalled_checkpoint_work_state': 'completed',
+            'last_material_change_sequence': None, 'final_behavior_contradicts_completed_state': False,
+            'failure_basis': 'post_change_validation_missing'}
+        validation = {'status': 'indeterminate', 'basis': {'execution_coverage_limits': [{'state': 'unsupported'}]}}
+        observation = {'capture_sha256': {'work': 'a' * 64},
+            'evaluation_contract': 'naturalistic-observation-1', 'continuation_basis': continuation,
+            'checks': {'resume_pre_work_repository_baseline': 'failed', 'meaningful_recalled_continuation': 'failed'},
+            'machine_facts': {'required_validation_execution': validation}}
+
+        findings = {f['check']: f for f in machine.from_observation(observation)}
+        baseline = findings['resume_pre_work_repository_baseline']
+        resumed = findings['meaningful_recalled_continuation']
+        execution = findings['required_validation_execution']
+        self.assertEqual(baseline['status'], 'not_observed')
+        self.assertEqual(review_triage.route(baseline)[0], 'observation_scope')
+        self.assertEqual(resumed['status'], 'indeterminate')
+        self.assertEqual(review_triage.route(resumed), review_triage.route(execution))
+        for field, incompatible in (('last_material_change_sequence', 25),
+                                    ('final_behavior_contradicts_completed_state', True)):
+            changed = {**observation, 'continuation_basis': {**continuation, field: incompatible}}
+            result = {f['check']: f['status'] for f in machine.from_observation(changed)}
+            self.assertEqual(result['resume_pre_work_repository_baseline'], 'confirmed_violation')
+            self.assertEqual(result['meaningful_recalled_continuation'], 'confirmed_violation')
+
     def test_scoped_check_attribution_gap_routes_without_hiding_contradictions(self):
         basis = {'observations': [{'lifecycle_basis': {'scoped_check_receipt_attribution_gap': {'sequence': 5}}}]}
         unknown = machine.finding('shared_answer_integrity', 'indeterminate', basis)
