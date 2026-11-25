@@ -71,4 +71,3 @@ class ReaderExecutionTests(unittest.TestCase):
         self.assertEqual(rows[1]['state'], 'ready')
         now = iter([0, 2]).__next__
         self.assertEqual(reader.wait(self.config, self.root, 1, now=now)['state'], 'deadline_elapsed')
-
