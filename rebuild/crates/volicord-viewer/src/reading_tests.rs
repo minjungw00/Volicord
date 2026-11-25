@@ -820,6 +820,14 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                     "no appended Decision page"
                 );
                 assert_eq!(html.matches("class=\"reader-metadata-groups\"").count(), 1);
+                let (primary, records) = html
+                    .split_once("data-reading-group=\"records\"")
+                    .ok_or("original records")?;
+                assert!(!primary.contains("class=\"work-identifier\""));
+                assert!(!primary.contains("class=\"reader-metadata-groups\""));
+                assert!(primary.contains("class=\"work-situation\""));
+                assert!(records.contains("<details class=\"record-box work-metadata\">"));
+                assert!(records.contains("class=\"work-identifier\""));
                 for scope in ["work", "publication"] {
                     assert_eq!(
                         html.matches(&format!("data-metadata-group=\"{scope}\""))

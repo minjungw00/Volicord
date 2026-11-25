@@ -1369,13 +1369,6 @@ fn render_document_body(
             if let ViewerView::WorkContext {work,..}=&r.view { if !target.contains("work=") { target.push_str(&format!("#row-{work}")); } }
             escape(&target)
         }, back_label, if grouped {"<section class=\"work-reading-group\" data-reading-group=\"work\">"} else {""}, if decision.is_some() {format!("<p class=\"eyebrow\">{kind} · {}</p>",text(r.locale,"interpretation and observations","해석과 관측"))} else {String::new()}));
-    if let Some(w) = work {
-        html.push_str(&format!(
-            "<p class=\"work-identifier\"><span>{}</span> <code>{}</code></p>",
-            text(r.locale, "Work ID", "작업 ID"),
-            w.work_item_id
-        ));
-    }
     if let Some(name) = answers
         .work_name
         .as_ref()
@@ -1421,34 +1414,15 @@ fn render_document_body(
             render_card_publication(html, r, &answers.publication(summary, "summary"), "summary");
         }
     }
-    if decision.is_none() {
-        html.push_str("<div class=\"reader-metadata-groups\">");
-    }
-    if let Some(w) = work {
-        html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"work\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Work record","작업 기록"),text(r.locale,"Work record","작업 기록")));
-        html.push_str(&format!(
-            "<p class=\"record-strip\"><span class=\"record-status-label sr-only\">{}</span><span class=\"work-badge work-state-badge\" data-state=\"{}\"><svg class=\"work-record-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M9 4H5v17h14V4h-4M9 3h6v4H9zM8 12h8m-8 4h6\"/></svg>{}</span>",
-            text(r.locale, "Recorded state", "기록된 상태"),
-            understanding_work_state_key(w.state),
-            understanding_work_state_label(w.state, r.locale)
-        ));
-        html.push_str(&failed_report_badge(
-            r.locale,
-            w.work_item_id,
-            verification::unresolved_failures(&w.reading.verification_report)
-                .map(|check| &check.original),
-            Some(&format!("#{}", document_anchor(answers, "checks"))),
-        ));
-        html.push_str("</p>");
-        work_event_times(html, r, w);
-        html.push_str("</section>");
-    }
-    if decision.is_none() {
-        html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"publication\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Explanation and repository","설명과 저장소"),text(r.locale,"Explanation and repository","설명과 저장소")));
-    }
-    render_applicability(html, r, answers, snapshot);
-    if decision.is_none() {
-        html.push_str("</section></div>");
+    if work.is_none() {
+        if decision.is_none() {
+            html.push_str("<div class=\"reader-metadata-groups\">");
+            html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"publication\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Explanation and repository","설명과 저장소"),text(r.locale,"Explanation and repository","설명과 저장소")));
+        }
+        render_applicability(html, r, answers, snapshot);
+        if decision.is_none() {
+            html.push_str("</section></div>");
+        }
     }
     if let Some(d) = decision {
         html.push_str(&format!("<p class=\"lead\" data-statement-role=\"verified-canonical\">{}</p><p class=\"record-strip\">{}</p>", escape(&decision_choice_attribution(&d.decision, r.locale)), brief_decision_state_label(d.decision.state, r.locale)));
@@ -1759,6 +1733,44 @@ fn render_document_checks(
     }
 }
 
+fn render_work_metadata(
+    html: &mut String,
+    r: &ViewerRequest,
+    answers: &ReaderAnswers<'_>,
+    w: &UnderstandingWork,
+    snapshot: bool,
+) {
+    html.push_str(&format!(
+        "<details class=\"record-box work-metadata\"><summary>{}</summary><div class=\"reader-metadata-groups\">",
+        text(r.locale, "Work and publication details", "작업과 게시 상세")
+    ));
+    html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"work\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Work record","작업 기록"),text(r.locale,"Work record","작업 기록")));
+    html.push_str(&format!(
+        "<p class=\"record-strip\"><span class=\"record-status-label sr-only\">{}</span><span class=\"work-badge work-state-badge\" data-state=\"{}\"><svg class=\"work-record-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M9 4H5v17h14V4h-4M9 3h6v4H9zM8 12h8m-8 4h6\"/></svg>{}</span>",
+        text(r.locale, "Recorded state", "기록된 상태"),
+        understanding_work_state_key(w.state),
+        understanding_work_state_label(w.state, r.locale)
+    ));
+    html.push_str(&failed_report_badge(
+        r.locale,
+        w.work_item_id,
+        verification::unresolved_failures(&w.reading.verification_report)
+            .map(|check| &check.original),
+        Some(&format!("#{}", document_anchor(answers, "checks"))),
+    ));
+    html.push_str("</p>");
+    work_event_times(html, r, w);
+    html.push_str(&format!(
+        "<p class=\"work-identifier\"><span>{}</span> <code>{}</code></p>",
+        text(r.locale, "Work ID", "작업 ID"),
+        w.work_item_id
+    ));
+    html.push_str("</section>");
+    html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"publication\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Explanation and repository","설명과 저장소"),text(r.locale,"Explanation and repository","설명과 저장소")));
+    render_applicability(html, r, answers, snapshot);
+    html.push_str("</section></div></details>");
+}
+
 fn render_document_records(
     html: &mut String,
     r: &ViewerRequest,
@@ -1770,6 +1782,7 @@ fn render_document_records(
 ) {
     let current = answers.provenance.is_some();
     if let Some(w) = work {
+        render_work_metadata(html, r, answers, w, snapshot);
         html.push_str(&format!("<details class=\"record-box\"><summary>{}</summary><div id=\"{}\" tabindex=\"-1\"><blockquote class=\"goal\" lang=\"\" data-statement-role=\"verified-canonical\">{}</blockquote><details class=\"raw-disclosure\"><summary>{}</summary><pre>{}</pre></details></div></details>",text(r.locale,"Original instructions","원래 지시"),document_anchor(answers,"original"),escape(w.reading.goal.original_text.as_deref().unwrap_or(&w.title)),text(r.locale,"Original record data","원문 데이터"),escape(&format!("{:?}",w.reading.goal.basis))));
     }
     html.push_str(&format!(
