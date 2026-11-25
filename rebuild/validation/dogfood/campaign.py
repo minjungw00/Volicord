@@ -3305,6 +3305,11 @@ def parser() -> argparse.ArgumentParser:
     first_reader.add_argument("--snapshot-en", required=True, type=Path)
     first_reader.add_argument("--snapshot-ko", required=True, type=Path)
     first_reader.add_argument("--role", required=True, choices=("start", "resume"))
+    wait_reader = sub.add_parser("wait-reader-execution", help="Wait for reader captures or preserve an interruption diagnostic")
+    wait_reader.add_argument("--campaign-root", required=True, type=Path)
+    wait_reader.add_argument("--execution-directory", required=True, type=Path)
+    wait_reader.add_argument("--timeout-seconds", type=int, default=14_400)
+    wait_reader.add_argument("--diagnostic-archive", type=Path)
     collect_b = sub.add_parser("collect-batch")
     prepare_explanations = sub.add_parser("prepare-explanations", help="Prepare private post-session Work/Decision explanation evidence before document realization")
     record_explanation = sub.add_parser("record-explanation", help="Record an active-host response through the existing Product CLI and retain readback")
@@ -3453,6 +3458,14 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    if args.command == "wait-reader-execution":
+        import reader_execution
+        value = reader_execution.wait(load_campaign(args.campaign_root.resolve()),
+                                      args.execution_directory.resolve(), args.timeout_seconds)
+        print(json.dumps(value, indent=2, sort_keys=True), flush=True)
+        if value['state'] != 'ready' and args.diagnostic_archive:
+            reader_execution.capture_diagnostic(value, args.execution_directory.resolve(), args.diagnostic_archive)
+        return {'ready': 0, 'interrupted': 1, 'deadline_elapsed': 2}[value['state']]
     if args.command == "triage-review":
         import evaluation_runs
         import review_triage
