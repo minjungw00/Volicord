@@ -1414,7 +1414,9 @@ fn render_document_body(
             render_card_publication(html, r, &answers.publication(summary, "summary"), "summary");
         }
     }
-    if work.is_none() {
+    if let Some(w) = work {
+        render_work_metadata(html, r, answers, w, snapshot);
+    } else {
         if decision.is_none() {
             html.push_str("<div class=\"reader-metadata-groups\">");
             html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"publication\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Explanation and repository","설명과 저장소"),text(r.locale,"Explanation and repository","설명과 저장소")));
@@ -1741,7 +1743,7 @@ fn render_work_metadata(
     snapshot: bool,
 ) {
     html.push_str(&format!(
-        "<details class=\"record-box work-metadata\"><summary>{}</summary><div class=\"reader-metadata-groups\">",
+        "<details class=\"record-box work-metadata\" open><summary>{}</summary><div class=\"reader-metadata-groups\">",
         text(r.locale, "Work and publication details", "작업과 게시 상세")
     ));
     html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"work\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Work record","작업 기록"),text(r.locale,"Work record","작업 기록")));
@@ -1782,7 +1784,6 @@ fn render_document_records(
 ) {
     let current = answers.provenance.is_some();
     if let Some(w) = work {
-        render_work_metadata(html, r, answers, w, snapshot);
         html.push_str(&format!("<details class=\"record-box\"><summary>{}</summary><div id=\"{}\" tabindex=\"-1\"><blockquote class=\"goal\" lang=\"\" data-statement-role=\"verified-canonical\">{}</blockquote><details class=\"raw-disclosure\"><summary>{}</summary><pre>{}</pre></details></div></details>",text(r.locale,"Original instructions","원래 지시"),document_anchor(answers,"original"),escape(w.reading.goal.original_text.as_deref().unwrap_or(&w.title)),text(r.locale,"Original record data","원문 데이터"),escape(&format!("{:?}",w.reading.goal.basis))));
     }
     html.push_str(&format!(

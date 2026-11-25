@@ -823,11 +823,13 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                 let (primary, records) = html
                     .split_once("data-reading-group=\"records\"")
                     .ok_or("original records")?;
-                assert!(!primary.contains("class=\"work-identifier\""));
-                assert!(!primary.contains("class=\"reader-metadata-groups\""));
+                let (header, body) = primary.split_once("</header>").ok_or("Work header")?;
+                assert!(header.contains("<details class=\"record-box work-metadata\" open>"));
+                assert!(header.contains("class=\"work-identifier\""));
+                assert!(!body.contains("class=\"work-metadata\""));
                 assert!(primary.contains("class=\"work-situation\""));
-                assert!(records.contains("<details class=\"record-box work-metadata\">"));
-                assert!(records.contains("class=\"work-identifier\""));
+                assert_eq!(html.matches("class=\"record-box work-metadata\"").count(), 1);
+                assert!(!records.contains("class=\"work-identifier\""));
                 for scope in ["work", "publication"] {
                     assert_eq!(
                         html.matches(&format!("data-metadata-group=\"{scope}\""))
