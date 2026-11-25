@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 import ast
 from bisect import bisect_left
 import datetime as dt
+from enum import StrEnum
 import hashlib
 import json
 from pathlib import Path
@@ -605,6 +606,41 @@ class ToolCall:
     outcome: str
     error: str | None
     transport_representations: tuple[str, ...]
+
+
+class DecisionRecordingOutcome(StrEnum):
+    RECORDED = "recorded"
+    NOT_RECORDED = "not_recorded"
+    CALL_FAILED = "call_failed"
+    INDETERMINATE = "indeterminate"
+
+
+def decision_recording_outcome(call: ToolCall) -> DecisionRecordingOutcome:
+    """A completed MCP call can return a rejected single-Question recording."""
+    if call.outcome == "succeeded":
+        flag = call.result.get("all_succeeded")
+        if flag is True:
+            return DecisionRecordingOutcome.RECORDED
+        if flag is False:
+            project_id = call.arguments.get("project_id")
+            question_id = call.arguments.get("question_id")
+            revision = call.arguments.get("question_revision")
+            outcomes = call.result.get("outcomes")
+            if (nonempty(project_id) and call.result.get("project_id") == project_id
+                and nonempty(question_id) and type(revision) is int and revision > 0
+                and nonempty(call.result.get("user_response_source_id"))
+                and isinstance(outcomes, list) and len(outcomes) == 1 and isinstance(outcomes[0], dict)
+                and outcomes[0].get("question_id") == question_id
+                and type(outcomes[0].get("revision")) is int and outcomes[0]["revision"] == revision
+                and nonempty(outcomes[0].get("outcome"))):
+                return DecisionRecordingOutcome.NOT_RECORDED
+        return DecisionRecordingOutcome.INDETERMINATE
+    if call.outcome == "failed" and call.error not in {
+        "malformed_mcp_completion", "unsupported_mcp_completion_status", "mcp_completion_status_mismatch",
+        "ambiguous_mcp_wrapper_correlation", "mcp_wrapper_completion_mismatch", "completion_outside_turn",
+    }:
+        return DecisionRecordingOutcome.CALL_FAILED
+    return DecisionRecordingOutcome.INDETERMINATE
 
 
 @dataclass(frozen=True)
@@ -2270,6 +2306,10 @@ class CodexCapture:
     def successful_calls(self, operation: str) -> list[ToolCall]:
         return [call for call in self.calls(operation) if call.outcome == "succeeded"]
 
+    def recorded_decision_calls(self) -> list[ToolCall]:
+        return [call for call in self.calls("decision_record")
+            if decision_recording_outcome(call) == DecisionRecordingOutcome.RECORDED]
+
     def transport_issues(self, *operations: str) -> list[EvidenceTransportIssue]:
         expected = set(operations)
         return [
@@ -2376,7 +2416,7 @@ class CodexCapture:
         reply, request = selected[0]
         if call.operation == "decision_record" and any(
             prior.sequence < call.sequence and prior.arguments.get("async_reply") == reference
-            for prior in self.successful_calls("decision_record")
+            for prior in self.recorded_decision_calls()
         ):
             return result
         comparison = compare(caller, reply.answer)

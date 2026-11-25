@@ -42,12 +42,14 @@ from codex_events import (
     activation_identity,
     CanonicalBundle,
     CodexCapture,
+    DecisionRecordingOutcome,
     EvidenceError,
     EvidenceTransportIssue,
     ToolCall,
     canonical_json,
     command_argvs,
     command_role,
+    decision_recording_outcome,
     bounded_repository_observation,
     command_is_clean_git_status,
     command_is_repository_inspection,
@@ -4201,7 +4203,7 @@ def origin_material_question_lifecycles(
         ]
         # Repeated presentation does not erase a valid response lifecycle. The
         # consumed receipt selects its presentation; interruption quality is separate.
-        receipts = {c.arguments.get("presentation_receipt_id") for c in capture.successful_calls("decision_record")
+        receipts = {c.arguments.get("presentation_receipt_id") for c in capture.recorded_decision_calls()
             if c.arguments.get("question_id") == question_id}
         selected_frontiers = [c for c in frontier_calls if any(q.get("identity") == question_id
             and q.get("presentation_receipt_id") in receipts for q in c.result.get("questions", []))]
@@ -4216,7 +4218,7 @@ def origin_material_question_lifecycles(
         ) if frontier else None
         decision_calls = [
             call
-            for call in capture.successful_calls("decision_record")
+            for call in capture.recorded_decision_calls()
             if call.arguments.get("question_id") == question_id
             and call.arguments.get("question_revision") == question_revision
         ]
@@ -4307,7 +4309,6 @@ def origin_material_question_lifecycles(
         decision_valid = bool(
             decision
             and response_turns
-            and decision.result.get("all_succeeded") is True
             and nonempty_string(decision.result.get("user_response_source_id"))
         )
         if bundle is not None:
@@ -5243,6 +5244,30 @@ def response_origin_matches(call: ToolCall, source: dict[str, Any] | None) -> bo
         and source.get("locator") == answer)
 
 
+def decision_attempt_observations(
+    capture: CodexCapture, bundle: CanonicalBundle | None,
+) -> list[dict[str, Any]]:
+    attempts = []
+    for call in capture.calls("decision_record"):
+        outcome = decision_recording_outcome(call)
+        source_id = call.result.get("user_response_source_id")
+        question_id = call.arguments.get("question_id")
+        revision = call.arguments.get("question_revision")
+        # A refusal with the exact Source of a canonical Decision is conflicting
+        # evidence. A later retry can legitimately record a different Source.
+        canonical_conflict = bool(outcome == DecisionRecordingOutcome.NOT_RECORDED
+            and bundle is not None and call.arguments.get("project_id") == bundle.project_id
+            and nonempty_string(source_id) and nonempty_string(question_id) and type(revision) is int
+            and any(row.get("project_id") == bundle.project_id and row.get("question_id") == question_id
+                and row.get("question_revision") == revision and row.get("user_turn_source_id") == source_id
+                for row in bundle.rows("decisions")))
+        attempts.append({"call_id": call.call_id, "sequence": call.sequence,
+            "raw_capture_sha256": capture.source_sha256, "transport_outcome": call.outcome,
+            "recording_outcome": DecisionRecordingOutcome.INDETERMINATE if canonical_conflict else outcome,
+            "canonical_result_conflict": canonical_conflict})
+    return attempts
+
+
 def decision_facts(
     work: CodexCapture | None,
     bundle: CanonicalBundle | None,
@@ -5257,7 +5282,7 @@ def decision_facts(
 ]:
     if work is None or bundle is None:
         return False, None, None, None, None, {}
-    calls = work.successful_calls("decision_record")
+    calls = work.recorded_decision_calls()
     if not calls:
         return False, None, None, None, None, {}
     evidence: dict[str, dict[str, Any]] = {}
@@ -5353,7 +5378,6 @@ def decision_facts(
             and nonempty_string(call.arguments.get("presentation_receipt_id"))
             and nonempty_string(user_text)
             and nonempty_string(source_id)
-            and call.result.get("all_succeeded") is True
             and call.arguments.get("project_id") == bundle.project_id
             and source is not None
             and response is not None
@@ -8005,7 +8029,7 @@ def unnecessary_question_repetitions(work: CodexCapture) -> list[dict[str, Any]]
             continue
         first, original = earlier[-1]
         attempts = [c for c in work.calls("decision_record") if c.arguments.get("question_id") == identity]
-        decisions = [c for c in attempts if c.outcome == "succeeded" and c.result.get("all_succeeded") is True
+        decisions = [c for c in work.recorded_decision_calls() if c.arguments.get("question_id") == identity
             and nonempty_string(c.result.get("user_response_source_id"))
             and c.arguments.get("project_id") == later.arguments.get("project_id")
             and c.arguments.get("question_revision") == revision
@@ -8077,7 +8101,7 @@ def question_review_facts(
         return False, {}
     decision_calls = [
         call
-        for call in work.successful_calls("decision_record")
+        for call in work.recorded_decision_calls()
         if call.arguments.get("question_id") == question_id
         and call.arguments.get("question_revision") == question_revision
     ]
@@ -9402,7 +9426,7 @@ def real_session_evidence(
         question_ok and decision_ok if declared_user_owned else materiality_ok and non_question_outcome_ok
     )
     start_decisions = (
-        work_capture.successful_calls("decision_record") if work_capture is not None else []
+        work_capture.recorded_decision_calls() if work_capture is not None else []
     )
     decision_provenance_ok = (
         decision_ok if declared_user_owned or (naturalistic and decision_attempted)
@@ -10008,7 +10032,7 @@ def real_session_evidence(
         if nonempty_string(call.result.get("project_id"))}
     # Sequence numbers and authority witnesses belong to their own capture.
     # Only the integrity finding combines the start and resume results.
-    resume_decisions = resume_capture.successful_calls("decision_record") if resume_capture else []
+    resume_decisions = resume_capture.recorded_decision_calls() if resume_capture else []
     resume_decision_diagnostics: list[dict[str, Any]] = []
     resume_decision_ok, _, _, _, _, resume_decision_evidence = decision_facts(
         resume_capture, bundle, diagnostics=resume_decision_diagnostics,
@@ -10016,12 +10040,21 @@ def real_session_evidence(
     decision_ids = decision_evidence.keys() | resume_decision_evidence.keys()
     duplicate_decision_ids = decision_evidence.keys() & resume_decision_evidence.keys()
     decision_call_count = len(start_decisions) + len(resume_decisions)
+    decision_captures = [(role, capture) for role, capture in (("start", work_capture), ("resume", resume_capture))
+        if capture is not None]
+    decision_attempts = [{**attempt, "session_role": role} for role, capture in decision_captures
+        for attempt in decision_attempt_observations(capture, bundle)]
+    decision_transport_issues = [dict(vars(issue), session_role=role) for role, capture in decision_captures
+        for issue in capture.transport_issues("decision_record")]
     captures_complete = work_capture is not None and (not resume_required or resume_capture is not None)
     if bundle is not None and ((start_decisions and not decision_ok)
             or (resume_decisions and not resume_decision_ok) or duplicate_decision_ids):
         decision_integrity_status = "confirmed_violation"
     elif not captures_complete or (decision_call_count and bundle is None):
         decision_integrity_status = "not_observed"
+    elif decision_transport_issues or any(attempt["recording_outcome"] == DecisionRecordingOutcome.INDETERMINATE
+            for attempt in decision_attempts):
+        decision_integrity_status = "indeterminate"
     else:
         decision_integrity_status = "confirmed_pass" if decision_call_count else "not_applicable"
     facts = {
@@ -10032,6 +10065,8 @@ def real_session_evidence(
             "basis": {"successful_decision_calls": decision_call_count,
                 "required_session_captures_observed": captures_complete,
                 "canonical_bundle_observed": bundle is not None,
+                "decision_attempts": decision_attempts,
+                "decision_transport_issues": decision_transport_issues,
                 "valid_response_decision_ids": sorted(decision_ids - duplicate_decision_ids),
                 "duplicate_decision_ids_across_sessions": sorted(duplicate_decision_ids),
                 "response_source_question_witness_valid": decision_integrity_status == "confirmed_pass",

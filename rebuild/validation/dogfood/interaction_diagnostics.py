@@ -1,6 +1,8 @@
 """Factual interaction inventory. Counts never supply semantic verdicts."""
 from collections import Counter
 
+from codex_events import DecisionRecordingOutcome, decision_recording_outcome
+
 COUNT_FIELDS = (
     "user_turn_count", "question_candidate_count", "promoted_question_count",
     "current_host_response_count", "canonical_decision_count",
@@ -20,7 +22,8 @@ def work_summary(descriptor, work, resume, bundle):
     for role, capture in (("start", work), ("resume", resume)):
         if capture is None:
             continue
-        calls = [c for c in capture.tool_calls if c.outcome == "succeeded"]
+        calls = [c for c in capture.tool_calls if c.outcome == "succeeded"
+            and (c.operation != "decision_record" or decision_recording_outcome(c) == DecisionRecordingOutcome.RECORDED)]
         decision_bindings = []
         decision_facts = harness.decision_facts(capture, bundle, diagnostics=decision_bindings)
         for evidence in decision_facts[-1].values():
@@ -68,6 +71,7 @@ def work_summary(descriptor, work, resume, bundle):
             "operation_outcome_counts": dict(sorted(Counter(c.outcome for c in capture.tool_calls).items())),
             "learning_participation_observations": participation,
             "learning_deliberation_activity": deliberations,
+            "decision_attempts": harness.decision_attempt_observations(capture, bundle),
             "decision_binding_diagnostics": decision_bindings,
             "recall_sequences": [c.sequence for c in calls if c.operation == "recall"],
             'project_resolve_sequences': [c.sequence for c in calls if c.operation == 'project_resolve'],

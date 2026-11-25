@@ -193,6 +193,17 @@ class DecisionTransportTests(unittest.TestCase):
         self.assertFalse(h.current_host_response_transport(consumed, call)["equivalent"])
         self.assertFalse(h.decision_facts(consumed, bundle)[0])
 
+    def test_rejected_decision_does_not_consume_selected_async_reply(self):
+        capture, bundle = self.async_response_fixture(structured=True, cross_turn=True)
+        accepted, = capture.successful_calls("decision_record")
+        rejected = replace(accepted, call_id="rejected-decision", sequence=accepted.sequence - 1,
+            completion_sequence=accepted.sequence - 1,
+            arguments={**accepted.arguments, "alternative_key": "not-displayed"},
+            result={**accepted.result, "all_succeeded": False, "user_response_source_id": "ef" * 16,
+                "outcomes": [{**outcome, "outcome": "Rejected"} for outcome in accepted.result["outcomes"]]})
+        retrieved = replace(capture, tool_calls=(*capture.tool_calls, rejected))
+        self.assert_response(retrieved, bundle, True)
+
     def test_cross_turn_transport_does_not_relax_canonical_authority(self):
         capture, bundle = self.async_response_fixture(structured=True, cross_turn=True, suffix="\n")
         call = capture.successful_calls("decision_record")[0]
@@ -754,6 +765,14 @@ def verify_product(config):
             tests.assertEqual(transport["invocation_turn_id"], transport["captured_turn_id"])
             tests.assertEqual(transport["envelope_terminal_ascii_whitespace_removed_count"], 1)
         call = capture.successful_calls("decision_record")[0]
+        rejected = replace(call, call_id="product-rejected-initial-attempt", sequence=call.sequence - 1,
+            completion_sequence=call.sequence - 1, arguments=config["rejected_arguments"],
+            result=config["rejected_result"])
+        retried = replace(capture, tool_calls=(*capture.tool_calls, rejected))
+        tests.assert_response(retried, bundle, True)
+        attempts = h.decision_attempt_observations(retried, bundle)
+        retry_failure, = [item for item in attempts if item["call_id"] == rejected.call_id]
+        tests.assertEqual(retry_failure["recording_outcome"], "not_recorded")
         for table, field, value in (("sources", "locator", "agent reconstructed answer"),
             ("sources", "actor_kind", "agent"), ("decisions", "choice_value", "remote"),
             ("decisions", "user_authority", "agent"),

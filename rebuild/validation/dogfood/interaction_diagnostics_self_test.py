@@ -94,6 +94,9 @@ class InteractionDiagnosticTests(unittest.TestCase):
             valid_resume = self.append_response(resume, call, call.arguments["user_turn"])
             unbound_resume = self.append_response(resume, call,
                 "[delegated_test_operator]\r\n" + call.arguments["user_turn"])
+            incomplete_resume = replace(resume, evidence_transport_issues=(h.EvidenceTransportIssue(
+                resume.user_turns[-1].sequence + 1, resume.user_turns[-1].turn_id, "incomplete-decision",
+                "volicord", "decision_record", "malformed_mcp_completion"),))
             self.assertTrue(h.decision_facts(valid_resume, bundle)[0])
 
             for name, initial, resumed, status, count in (
@@ -101,6 +104,7 @@ class InteractionDiagnosticTests(unittest.TestCase):
                 ("resume only", work_without_decision, valid_resume, "confirmed_pass", 1),
                 ("unbound resume", work, unbound_resume, "confirmed_violation", 2),
                 ("duplicate across sessions", work, valid_resume, "confirmed_violation", 2),
+                ("malformed resume completion", work, incomplete_resume, "indeterminate", 1),
                 ("no decisions", work_without_decision, resume, "not_applicable", 0),
                 ("missing required capture", work, None, "not_observed", 1),
             ):
@@ -126,6 +130,9 @@ class InteractionDiagnosticTests(unittest.TestCase):
                         self.assertEqual(observed["decision_ids"], [])
                     if name == "duplicate across sessions":
                         self.assertEqual(finding["basis"]["duplicate_decision_ids_across_sessions"], [decision["id"]])
+                    if name == "malformed resume completion":
+                        issue, = finding["basis"]["decision_transport_issues"]
+                        self.assertEqual((issue["session_role"], issue["call_id"]), ("resume", "incomplete-decision"))
 
     def test_learning_response_count_requires_bound_origin_in_fresh_resume(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -154,6 +161,58 @@ class InteractionDiagnosticTests(unittest.TestCase):
                     resumed = self.append_response(resume, response, answer)
                     summary = diagnostics.work_summary(descriptor, work, resumed, captured_bundle)
                     self.assertEqual(summary["counts"]["current_host_response_count"], count)
+
+    def test_decision_attempt_outcome_distinguishes_rejection_and_uncertain_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            descriptor, work, resume, bundle = self.observed(
+                Path(directory), "explicit_user_owned_decision", "learning_collaborative")
+            for key in ("materiality_obligations", "evaluation_basis", "behavior_review", "work_scope"):
+                descriptor.pop(key)
+            descriptor.update(contract="naturalistic-observation-1", evidence_purpose="naturalistic")
+            call, = work.successful_calls("decision_record")
+            empty_work = replace(work, tool_calls=tuple(c for c in work.tool_calls if c != call))
+            recorded_resume = self.append_response(resume, call, call.arguments["user_turn"])
+            recorded_resume_call, = recorded_resume.successful_calls("decision_record")
+            failed_source = "ef" * 16
+            result = {**call.result, "all_succeeded": False, "user_response_source_id": failed_source,
+                "outcomes": [{"question_id": call.arguments["question_id"],
+                    "revision": call.arguments["question_revision"], "outcome": "Rejected"}]}
+            results = (
+                ("Product rejected", result, "confirmed_pass", "not_recorded"),
+                ("result missing", {k: v for k, v in result.items() if k != "all_succeeded"},
+                    "indeterminate", "indeterminate"),
+                ("non-boolean result", {**result, "all_succeeded": "false"},
+                    "indeterminate", "indeterminate"),
+                ("result belongs to another Question", {**result, "outcomes": [
+                    {**result["outcomes"][0], "question_id": "cd" * 16}]}, "indeterminate", "indeterminate"),
+                ("canonical conflict", {**result, "user_response_source_id": call.result["user_response_source_id"]},
+                    "indeterminate", "indeterminate"),
+            )
+            for role, clean, accepted in (("start", work, call), ("resume", recorded_resume, recorded_resume_call)):
+                for name, response, status, outcome in results:
+                    with self.subTest(role=role, name=name):
+                        before_retry = replace(accepted, completion_sequence=accepted.sequence, call_id="first-attempt",
+                            arguments={**accepted.arguments, "alternative_key": "not-displayed"}, result=response)
+                        retry = replace(accepted, sequence=accepted.sequence + 1,
+                            completion_sequence=accepted.completion_sequence + 1)
+                        other_calls = [c for c in clean.tool_calls if c != accepted]
+                        retried = replace(clean, tool_calls=tuple(sorted((*other_calls, before_retry, retry),
+                            key=lambda c: c.sequence)))
+                        initial, resumed = (retried, resume) if role == "start" else (empty_work, retried)
+                        captures = {"volicord-A-work-events.jsonl": initial, "volicord-A-resume-events.jsonl": resumed}
+                        with patch.object(h, "load_codex_capture", side_effect=lambda path: captures[path.name]):
+                            observed = h.real_session_evidence(descriptor, kind="volicord", cycle="A",
+                                repository_revision="ab" * 20)
+                        finding, = [f for f in machine.from_observation(observed)
+                            if f["check"] == "recorded_decision_integrity"]
+                        self.assertEqual(finding["status"], status)
+                        self.assertEqual(finding["disposition"], "advisory" if status == "confirmed_pass" else "hard_blocking")
+                        self.assertEqual(finding["basis"]["successful_decision_calls"], 1)
+                        attempt = next(r for r in finding["basis"]["decision_attempts"] if r["call_id"] == "first-attempt")
+                        self.assertEqual((attempt["session_role"], attempt["recording_outcome"]), (role, outcome))
+                        summary = next(s for s in observed["interaction_diagnostics"]["sessions"] if s["role"] == role)
+                        self.assertEqual(len(summary["decision_attempts"]), 2)
+                        self.assertEqual(summary["successful_operation_counts"]["decision_record"], 1)
 
     def test_zero_questions_and_zero_learning_never_derive_a_hard_failure(self):
         with tempfile.TemporaryDirectory() as directory:

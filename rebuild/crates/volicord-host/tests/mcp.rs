@@ -10082,6 +10082,12 @@ fn decision_selected_answers_persist_without_host_envelopes(
             true
         );
         assert_eq!(adapter.operations().canonical_basis(project_id)?, before);
+        let mut rejected_arguments = args.clone();
+        rejected_arguments["alternative_key"] = json!("not-a-displayed-alternative");
+        let rejected_response = call(&mut adapter, "decision_record", rejected_arguments.clone());
+        assert_eq!(rejected_response["result"]["isError"], false);
+        let rejected_result = structured(&rejected_response);
+        assert_eq!(rejected_result["all_succeeded"], false);
         let result = structured(&call(&mut adapter, "decision_record", args.clone())).clone();
         assert_eq!(result.get("response_origin"), args.get("response_origin"));
         assert_eq!(result["all_succeeded"], true, "{result}");
@@ -10127,7 +10133,8 @@ fn decision_selected_answers_persist_without_host_envelopes(
         let bundle = _temporary.path().join("selected-answer.bundle.json");
         adapter.operations().export_bundle(project_id, &bundle)?;
         let config = json!({"asynchronous":asynchronous, "arguments":args,
-            "result":result, "frontier":frontier, "bundle":bundle});
+            "result":result, "frontier":frontier, "bundle":bundle,
+            "rejected_arguments":rejected_arguments, "rejected_result":rejected_result});
         let input = _temporary.path().join("selected-answer-consumer.json");
         fs::write(&input, serde_json::to_vec(&config)?)?;
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))

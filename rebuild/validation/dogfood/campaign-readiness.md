@@ -60,8 +60,12 @@ recorded status.
 
 The mandatory Decision integrity finding checks every successful recording in
 the start and fresh resume captures against that session's response and the
-canonical bundle. A missing required capture leaves coverage unobserved, and a
-Decision claimed as recorded in both sessions fails integrity. The interaction
+canonical bundle. The MCP transport can complete while Product reports that
+the Decision was not recorded. Retain that attempt and allow the same selected
+asynchronous answer to be used in a corrected retry. An unclear recording
+result or conflicting canonical evidence leaves integrity indeterminate. A
+missing required capture leaves coverage unobserved, and a Decision claimed
+as recorded in both sessions fails integrity. The interaction
 inventory counts a Learning response only when its captured turn, stored Source
 and declared origin agree.
 
