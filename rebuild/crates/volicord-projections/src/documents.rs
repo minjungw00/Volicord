@@ -276,6 +276,116 @@ pub struct GeneratedDocument {
     pub html: PublicationArtifact,
 }
 
+impl GeneratedDocument {
+    /// Portable audit of the same bounded, admitted document. Publication
+    /// authority remains with the caller of the existing export barrier.
+    pub fn markdown_audit_json(&self) -> Result<Vec<u8>, DocumentError> {
+        use serde_json::json;
+        let metadata = &self.metadata;
+        let narrative = match &metadata.narrative_realization {
+            NarrativeRealizationState::FixedLocale => json!({"state": "fixed_locale"}),
+            NarrativeRealizationState::Unavailable { reason } => {
+                json!({"state": "unavailable", "reason": reason})
+            }
+            NarrativeRealizationState::HostRealized {
+                plan_fingerprint,
+                body_fingerprint,
+                requested_language,
+            } => json!({"state": "host_realized", "plan_fingerprint": plan_fingerprint,
+                "body_fingerprint": body_fingerprint, "requested_language": requested_language}),
+        };
+        let sources: Vec<_> = metadata.used_sources.iter().map(|source| json!({
+            "source_id": source.source_id.to_string(), "freshness": format!("{:?}", source.freshness),
+        })).collect();
+        let decisions: Vec<_> = metadata
+            .included_decisions
+            .iter()
+            .map(|decision| {
+                json!({
+                    "decision_id": decision.decision_id.to_string(), "revision": decision.revision,
+                    "state": format!("{:?}", decision.state),
+                })
+            })
+            .collect();
+        let omissions: Vec<_> = metadata
+            .omissions
+            .iter()
+            .map(|issue| {
+                json!({
+                    "kind": format!("{:?}", issue.kind), "identity": issue.identity,
+                    "affected_scope": issue.affected_scope, "reason": issue.reason,
+                    "omitted_count": issue.omitted_count,
+                })
+            })
+            .collect();
+        let gaps: Vec<_> = metadata.capability_gaps.iter().map(|gap| json!({
+            "analysis_snapshot": gap.analysis_snapshot, "repository_snapshot": gap.repository_snapshot,
+            "capability": gap.capability, "language": gap.language, "state": gap.state,
+            "freshness": gap.freshness, "area": gap.area, "reason": gap.reason,
+            "affected_areas": gap.affected_areas, "usable_remainder": gap.usable_remainder,
+            "user_visible_consequence": gap.user_visible_consequence,
+        })).collect();
+        let sections: Vec<_> = self.body.sections.iter().map(|section| {
+            let claims: Vec<_> = section.claims.iter().map(|claim| json!({
+                "identity": claim.identity, "class": format!("{:?}", claim.class), "text": claim.text,
+                "source_basis": audit_identities(&claim.source_basis),
+                "decision_basis": audit_identities(&claim.decision_basis),
+                "analysis_basis": audit_identities(&claim.analysis_basis),
+                "explicit_inference": claim.explicit_inference,
+                "historical_uncertainty": claim.historical_uncertainty, "uncertainty": claim.uncertainty,
+            })).collect();
+            json!({"key": section.key, "title": section.title,
+                "role": match section.role {
+                    DocumentSectionRole::Reading => "reading",
+                    DocumentSectionRole::Evidence => "evidence",
+                },
+                "claims": claims})
+        }).collect();
+
+        let audit = json!({
+            "format_kind": "volicord.generated_document_audit",
+            "format_version": 1,
+            "document": {
+                "file": format!("{}.md", metadata.document_kind.slug()),
+                "utf8_bytes": self.markdown.content.len(),
+                "sha256": crate::explanation_text_hash(&self.markdown.content),
+            },
+            "metadata": {
+                "format_kind": metadata.format_kind,
+                "format_version": metadata.format_version,
+                "document_kind": metadata.document_kind.slug(),
+                "project_id": metadata.project_id.to_string(),
+                "canonical_revision": metadata.canonical_revision,
+                "generated_at_unix_micros": metadata.generated_at.as_unix_micros(),
+                "generator": {"generator": metadata.generator.generator,
+                    "agent": metadata.generator.agent, "model": metadata.generator.model},
+                "requested_language": metadata.requested_language,
+                "html_language_tag": metadata.html_language_tag,
+                "fixed_locale": match metadata.fixed_locale {
+                    FixedLocale::English => "en",
+                    FixedLocale::Korean => "ko",
+                },
+                "narrative_realization": narrative,
+                "repository_snapshots": audit_identities(&metadata.repository_snapshots),
+                "analysis_snapshots": audit_identities(&metadata.analysis_snapshots),
+                "included_decisions": decisions,
+                "used_sources": sources,
+                "capability_coverage": metadata.capability_coverage,
+                "capability_gaps": gaps,
+                "omissions": omissions,
+                "explanations": metadata.explanations,
+            },
+            "body": {"title": self.body.title, "sections": sections},
+        });
+        serde_json::to_vec(&audit)
+            .map_err(|error| DocumentError::new(format!("cannot encode document audit: {error}")))
+    }
+}
+
+fn audit_identities(identities: &[impl fmt::Display]) -> Vec<String> {
+    identities.iter().map(ToString::to_string).collect()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentSet {
     pub project_architecture_guide: GeneratedDocument,
@@ -2344,15 +2454,62 @@ fn render_metadata_markdown(
         "Grounding 및 감사 부록",
     ));
     output.push_str("\n\n");
-    output.push_str(fixed(locale, "This trailing appendix preserves the bounded technical basis for the human-facing document above.\n\n", "이 후행 부록은 위의 사용자 중심 문서에 대한 범위 제한 기술 근거를 보존합니다.\n\n"));
-    for explanation in &metadata.explanations {
-        output.push_str("<details><summary>Explanation grounding</summary>\n\n```json\n");
-        if let Ok(json) = serde_json::to_string_pretty(explanation) {
-            output.push_str(&json.replace('<', r"\u003c").replace('>', r"\u003e"));
-        }
-        output.push_str("\n```\n</details>\n\n");
-    }
-    for (label, value) in metadata_pairs(metadata, locale) {
+    let sources = [
+        SourceFreshness::Current,
+        SourceFreshness::Stale,
+        SourceFreshness::Unavailable,
+        SourceFreshness::Unknown,
+    ]
+    .into_iter()
+    .map(|state| {
+        let count = metadata
+            .used_sources
+            .iter()
+            .filter(|source| source.freshness == state)
+            .count();
+        format!("{}={count}", source_freshness_label(state, locale))
+    })
+    .collect::<Vec<_>>()
+    .join(", ");
+    for (label, value) in [
+        (
+            fixed(locale, "metadata version", "메타데이터 버전"),
+            metadata.format_version.to_string(),
+        ),
+        (
+            fixed(locale, "canonical revision", "정식 리비전"),
+            metadata.canonical_revision.to_string(),
+        ),
+        (
+            fixed(locale, "requested language", "요청 언어"),
+            metadata.requested_language.clone(),
+        ),
+        (fixed(locale, "used Sources", "사용한 Source"), sources),
+        (
+            fixed(locale, "included Decisions", "포함된 결정"),
+            metadata.included_decisions.len().to_string(),
+        ),
+        (
+            fixed(locale, "Analysis Snapshots", "분석 스냅샷"),
+            metadata.analysis_snapshots.len().to_string(),
+        ),
+        (
+            fixed(locale, "explanation publications", "설명 게시"),
+            metadata.explanations.len().to_string(),
+        ),
+        (
+            fixed(locale, "capability coverage", "기능 범위"),
+            coverage_summary(&metadata.capability_coverage, locale),
+        ),
+        (
+            fixed(locale, "known gaps", "알려진 빈틈"),
+            gap_summary(&metadata.capability_gaps, locale),
+        ),
+        (
+            fixed(locale, "omissions", "생략"),
+            omission_summary(&metadata.omissions, locale),
+        ),
+    ] {
         output.push_str("- **");
         output.push_str(label);
         output.push_str(":** ");
@@ -2364,6 +2521,13 @@ fn render_metadata_markdown(
         output.push('\n');
     }
     output.push('\n');
+    if !metadata.explanations.is_empty() {
+        output.push_str(fixed(
+            locale,
+            "Generator identities for explanations are self-reported. The publication records indicate whether semantic approval has been established.\n\n",
+            "설명 생성기 식별 정보는 자체 보고입니다. 의미 검토의 승인 여부는 게시 기록에 표시됩니다.\n\n",
+        ));
+    }
     let claims = body
         .sections
         .iter()
@@ -2409,8 +2573,8 @@ fn render_metadata_markdown(
     ));
     output.push_str(fixed(
         locale,
-        "- Detailed per-claim identities, basis, and historical uncertainty remain available in the machine-readable `GeneratedDocument.body` grounding sidecar.\n",
-        "- 주장별 상세 identity, 근거 및 과거 불확실성은 기계 판독 가능한 `GeneratedDocument.body` grounding sidecar에 유지됩니다.\n",
+        "- For detailed claim and publication evidence, use the HTML audit disclosure or export Markdown with `--with-audit`. The audit JSON includes the structured `GeneratedDocument.body` and its publication metadata.\n",
+        "- 주장별 상세 근거와 게시 이력은 HTML 감사 부록에서 확인하거나 `--with-audit`로 Markdown과 함께 내보낼 수 있습니다. 감사 JSON은 구조화된 `GeneratedDocument.body`와 게시 메타데이터를 담습니다.\n",
     ));
     output.push('\n');
 }

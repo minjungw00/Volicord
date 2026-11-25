@@ -25,7 +25,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "linux")]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -3088,17 +3088,50 @@ impl LocalOperations {
         format: OutputFormat,
         destination: &Path,
     ) -> Result<PublicationOutcome, Error> {
-        let _mutation = self.layout.acquire_mutation_lock()?;
-        self.validate_read_publication(
-            document.metadata.project_id,
-            &document.metadata.canonical_read_fingerprint,
-            &document.metadata.explanations,
-        )?;
+        let _mutation = self.document_publication_guard(document)?;
         let artifact = match format {
             OutputFormat::Markdown => &document.markdown,
             OutputFormat::Html => &document.html,
         };
         publish_bytes_no_replace(destination, artifact.content.as_bytes())
+    }
+
+    pub fn publish_document_with_audit(
+        &self,
+        document: &GeneratedDocument,
+        destination: &Path,
+    ) -> Result<PublicationOutcome, Error> {
+        let _mutation = self.document_publication_guard(document)?;
+        if matches!(
+            document.metadata.narrative_realization,
+            volicord_projections::NarrativeRealizationState::Unavailable { .. }
+        ) {
+            return Err(Error::new("document narrative is unavailable"));
+        }
+        let audit = document
+            .markdown_audit_json()
+            .map_err(|error| Error::with_source("document audit generation failed", error))?;
+        let markdown_name = format!("{}.md", document.metadata.document_kind.slug());
+        publish_document_directory(
+            destination,
+            [
+                (&markdown_name, document.markdown.content.as_bytes()),
+                ("audit.json", &audit),
+            ],
+        )
+    }
+
+    fn document_publication_guard(
+        &self,
+        document: &GeneratedDocument,
+    ) -> Result<volicord_local_platform::MutationLockGuard, Error> {
+        let mutation = self.layout.acquire_mutation_lock()?;
+        self.validate_read_publication(
+            document.metadata.project_id,
+            &document.metadata.canonical_read_fingerprint,
+            &document.metadata.explanations,
+        )?;
+        Ok(mutation)
     }
 
     /// Publishes one already-rendered, read-only Viewer snapshot to an exact
@@ -5243,6 +5276,53 @@ pub(crate) fn publish_bytes_no_replace(
     publish_with(destination, |file| file.write_all(bytes))
 }
 
+fn publish_document_directory(
+    destination: &Path,
+    members: [(&str, &[u8]); 2],
+) -> Result<PublicationOutcome, Error> {
+    if !destination.is_absolute() {
+        return Err(Error::new("publication destination must be absolute"));
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| Error::new("publication destination has no parent"))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| Error::with_source("cannot create publication directory", error))?;
+    let staging = parent.join(format!(".volicord-publish-{}.tmp", new_operation_id()?));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(target_os = "linux")]
+    builder.mode(0o700);
+    builder
+        .create(&staging)
+        .map_err(|error| Error::with_source("cannot create staged document directory", error))?;
+    let result = (|| {
+        let mut size = 0;
+        for (name, bytes) in members {
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(target_os = "linux")]
+            options.mode(0o600);
+            let mut file = options
+                .open(staging.join(name))
+                .map_err(|error| Error::with_source("cannot create staged document file", error))?;
+            file.write_all(bytes)
+                .and_then(|_| file.sync_all())
+                .map_err(|error| Error::with_source("cannot write staged document file", error))?;
+            size += bytes.len() as u64;
+        }
+        fs::File::open(&staging)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| Error::with_source("cannot synchronize staged documents", error))?;
+        let outcome = volicord_local_platform::publish_directory_no_replace(&staging, destination)
+            .map_err(|error| Error::with_source("no-replace document publication failed", error))?;
+        publication_outcome(destination, size, outcome)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(staging);
+    }
+    result
+}
+
 fn publish_with(
     destination: &Path,
     write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
@@ -5277,9 +5357,19 @@ fn publish_with(
     drop(file);
     let outcome = publish_file_no_replace(&temporary, destination)
         .map_err(|error| Error::with_source("no-replace publication failed", error))?;
+    if matches!(outcome, NoReplacePublicationOutcome::DestinationExists) {
+        let _ = fs::remove_file(&temporary);
+    }
+    publication_outcome(destination, bytes, outcome)
+}
+
+fn publication_outcome(
+    destination: &Path,
+    bytes: u64,
+    outcome: NoReplacePublicationOutcome,
+) -> Result<PublicationOutcome, Error> {
     let durability = match outcome {
         NoReplacePublicationOutcome::DestinationExists => {
-            let _ = fs::remove_file(&temporary);
             return Err(Error::new("publication destination already exists"));
         }
         NoReplacePublicationOutcome::Published {

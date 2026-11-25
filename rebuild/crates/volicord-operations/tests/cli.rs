@@ -332,6 +332,84 @@ fn task_groups_keep_portable_privacy_doctor_document_viewer_and_guarded_paths_re
     assert_eq!(exported["destination"], text(&korean_handoff)?);
     assert!(std::fs::read_to_string(&korean_handoff)?.contains("인계 / 재개 문서"));
 
+    let audited = temporary.path().join("audited");
+    let export_with_audit = || {
+        project_cli(
+            &runtime,
+            &repository,
+            vec![
+                "--json",
+                "--locale",
+                "ko",
+                "document",
+                "export",
+                "handoff-resume",
+                "--with-audit",
+                "--output",
+                audited.to_str().expect("absolute UTF-8 path"),
+                "--language",
+                "ko",
+            ],
+        )
+    };
+    let (exit, output, error) = export_with_audit();
+    assert_eq!(exit, CliExit::SUCCESS, "{error}");
+    let exported: Value = serde_json::from_str(&output)?;
+    let markdown_path = audited.join("handoff-resume.md");
+    let audit_path = audited.join("audit.json");
+    assert_eq!(exported["document_path"], text(&markdown_path)?);
+    assert_eq!(exported["audit_path"], text(&audit_path)?);
+    let markdown = fs::read_to_string(&markdown_path)?;
+    let json_bytes = fs::read(&audit_path)?;
+    let audit: Value = serde_json::from_slice(&json_bytes)?;
+    assert!(markdown.contains("인계 / 재개 문서"));
+    assert!(markdown.contains("Grounding 요약"));
+    assert_eq!(audit["format_kind"], "volicord.generated_document_audit");
+    assert_eq!(audit["format_version"], 1);
+    assert_eq!(audit["document"]["file"], "handoff-resume.md");
+    assert_eq!(audit["document"]["utf8_bytes"], markdown.len());
+    assert_eq!(exported["bytes"], markdown.len() + json_bytes.len());
+    use sha2::Digest;
+    assert_eq!(
+        audit["document"]["sha256"],
+        format!("sha256:{:x}", sha2::Sha256::digest(markdown.as_bytes()))
+    );
+    assert_eq!(audit["metadata"]["project_id"], exported["project_id"]);
+    assert_eq!(audit["metadata"]["requested_language"], "ko");
+    assert!(audit["body"]["sections"]
+        .as_array()
+        .is_some_and(|sections| !sections.is_empty()));
+    let (exit, _, error) = export_with_audit();
+    assert_eq!(exit, CliExit::FAILURE);
+    assert!(error.contains("publication destination already exists"));
+    assert_eq!(fs::read_to_string(&markdown_path)?, markdown);
+    assert_eq!(fs::read(&audit_path)?, json_bytes);
+    assert!(!fs::read_dir(temporary.path())?.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".volicord-publish-")
+    }));
+
+    let wrong_format = temporary.path().join("wrong-format");
+    let (exit, _, error) = project_cli(
+        &runtime,
+        &repository,
+        vec![
+            "document",
+            "export",
+            "handoff-resume",
+            "--format",
+            "html",
+            "--with-audit",
+            "--output",
+            text(&wrong_format)?,
+        ],
+    );
+    assert_eq!(exit, CliExit::FAILURE);
+    assert!(error.contains("--with-audit requires Markdown output"));
+    assert!(!wrong_format.exists());
+
     let expiration = (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_micros()

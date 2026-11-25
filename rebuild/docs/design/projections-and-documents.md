@@ -1293,10 +1293,10 @@ projection으로 표시한다.
 
 사람이 읽는 기본 경로는 문서 목적에 맞는 Goal, current Decision과 consequence,
 work/verification state, open material Question 또는 blocker, next meaningful step과 material
-gap을 먼저 제시한다. Opaque identity, hash, snapshot identity, 전체 capability inventory와
-claim별 direct basis는 machine-readable `GeneratedDocument.body` grounding sidecar에 유지한다.
-Markdown의 trailing audit appendix는 bounded metadata와 aggregate grounding count만 보여 주고,
-HTML은 상세 claim basis를 기본 closed audit disclosure에 둔다. 본문 단순화는 typed grounding을 삭제하거나 failed,
+gap을 먼저 제시한다. Opaque identity, hash, snapshot identity, 전체 capability inventory와 claim별 direct
+basis는 구조화된 `GeneratedDocument.metadata`와 `GeneratedDocument.body`에 유지한다.
+Markdown의 감사 부록은 게시, Source 상태, 주장별 근거의 요약 수치와 범위·제약 정보를 보여 준다.
+HTML은 상세 claim과 게시 근거를 기본 closed audit disclosure에 둔다. 본문 단순화는 typed grounding을 삭제하거나 failed,
 unavailable, partial, stale, known-limit와 omission을 숨기는 근거가 아니다.
 
 네 initial document는 stable Work identity에 연결된 bounded work summary를 공통으로
@@ -1395,9 +1395,14 @@ Document 수정이 semantic meaning을 바꾸면 adopted Source의 새 revision/
   projection이나 repository 전체 크기의 상한이 아니며, 더 깊은 inspection은 source
   projection을 다시 읽는다.
 - Markdown 본문에는 opaque claim/source/Decision/analysis identity를 claim마다 interleave하지
-  않는다. Trailing appendix는 compact grounding summary를 제공하고 상세 direct basis는 typed
-  `GeneratedDocument.body` sidecar에 보존한다. HTML은 같은 body와 grounding을 사용하되 상세
-  audit appendix를 closed `<details>`로 제공한다.
+  않는다. 감사 부록에는 범위가 제한된 요약을 제공한다. 게시별 상세 JSON은 감사 JSON 내보내기와
+  HTML의 접힌 감사 부록에서 확인할 수 있다.
+- `volicord document export KIND --with-audit --output ABSOLUTE_NEW_DIRECTORY`는 Markdown과
+  `audit.json`을 같은 admitted document에서 얻어 한 디렉터리로 게시한다. JSON에는 문서 이름,
+  정확한 UTF-8 바이트 수와 SHA-256, 생성 식별 정보, 주장별 근거와 적용 가능한 게시 출처가
+  들어 있다. 두 파일을 내부 임시 디렉터리에서 동기화한 뒤 대상 이름으로 원자적으로 게시하며
+  이미 존재하는 대상은 보존한다. 단일 파일 내보내기와 동일한 canonical 및 게시 근거 검사를
+  거친다. 감사 JSON은 내보내기 당시의 근거를 담은 오프라인 자료다.
 - PDF와 DOCX는 initial required output이 아니다.
 
 Portable document reading places each complete linear diagram at its admitted

@@ -7,11 +7,11 @@ mod process;
 mod runtime;
 
 pub use filesystem::{
-    publish_file_no_replace, DirectoryEntryDurability, DirtyObservation, GitWorktreeLayout,
-    LocalRepositoryCoordinate, NoReplacePublicationEffect, NoReplacePublicationError,
-    NoReplacePublicationOutcome, NoReplacePublicationPhase, RepositoryPathError,
-    RepositoryPathState, RepositoryRoot, ResolvedRepositoryPath, SourceFingerprint,
-    SourceFingerprintError, VerifiedFileExcerpt,
+    publish_directory_no_replace, publish_file_no_replace, DirectoryEntryDurability,
+    DirtyObservation, GitWorktreeLayout, LocalRepositoryCoordinate, NoReplacePublicationEffect,
+    NoReplacePublicationError, NoReplacePublicationOutcome, NoReplacePublicationPhase,
+    RepositoryPathError, RepositoryPathState, RepositoryRoot, ResolvedRepositoryPath,
+    SourceFingerprint, SourceFingerprintError, VerifiedFileExcerpt,
 };
 pub use process::{
     CancellationFlag, ProcessCompletion, ProcessObservation, ProcessRequest, ProcessStartError,

@@ -895,6 +895,28 @@ pub fn publish_file_no_replace(
     source: &Path,
     destination: &Path,
 ) -> Result<NoReplacePublicationOutcome, NoReplacePublicationError> {
+    publish_no_replace(source, destination, StagedPublication::File)
+}
+
+/// Publish a complete staged directory under a new name in the same parent.
+/// Its contents and directory must already have been synchronized by the caller.
+pub fn publish_directory_no_replace(
+    source: &Path,
+    destination: &Path,
+) -> Result<NoReplacePublicationOutcome, NoReplacePublicationError> {
+    publish_no_replace(source, destination, StagedPublication::Directory)
+}
+
+enum StagedPublication {
+    File,
+    Directory,
+}
+
+fn publish_no_replace(
+    source: &Path,
+    destination: &Path,
+    staged: StagedPublication,
+) -> Result<NoReplacePublicationOutcome, NoReplacePublicationError> {
     let source_parent = source.parent().ok_or_else(|| {
         publication_error(
             NoReplacePublicationPhase::Validation,
@@ -930,15 +952,16 @@ pub fn publish_file_no_replace(
             error,
         )
     })?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    let (valid, requirement) = match staged {
+        StagedPublication::File => (metadata.is_file(), "source must be an ordinary file"),
+        StagedPublication::Directory => (metadata.is_dir(), "source must be an ordinary directory"),
+    };
+    if !valid || metadata.file_type().is_symlink() {
         return Err(publication_error(
             NoReplacePublicationPhase::Validation,
             NoReplacePublicationEffect::NamesUnchanged,
             DirectoryEntryDurability::NotApplicable,
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "source must be an ordinary file",
-            ),
+            io::Error::new(io::ErrorKind::InvalidInput, requirement),
         ));
     }
     match fs::symlink_metadata(destination) {

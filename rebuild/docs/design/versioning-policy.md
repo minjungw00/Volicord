@@ -257,6 +257,11 @@ Generated-document metadata version은 Markdown/HTML document가 Project, snapsh
 Decision, Source, coverage, omission, uncertainty, generator와 adoption basis를 어떻게
 기록하는지 식별한다. Content/output format과 metadata version은 구분한다.
 
+감사 JSON 내보내기 형식 `volicord.generated_document_audit` v1은 생성 문서 metadata
+writer와 별도로 버전 관리한다. 같은 생성 결과의 구조화된 근거를 문서 이름, UTF-8 바이트 수,
+SHA-256에 연결한다. 요약형 Markdown 렌더링은 기존 generated-document metadata
+version을 그대로 사용한다.
+
 - Preview/export/adoption reader는 metadata version을 먼저 확인한다.
 - Non-current metadata는 document claim을 current grounded projection으로
   표시하거나 canonical Source로 adoption하지 않는다.

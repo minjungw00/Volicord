@@ -402,6 +402,24 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         assert!(markdown[appendix..].contains("Grounding summary"));
         assert!(markdown[appendix..].contains("GeneratedDocument.body"));
         assert!(!markdown[appendix..].contains("claim="));
+        let audit: serde_json::Value = serde_json::from_slice(&document.markdown_audit_json()?)?;
+        assert!(audit["body"]["sections"]
+            .as_array()
+            .is_some_and(|sections| {
+                sections.iter().any(|section| {
+                    section["claims"].as_array().is_some_and(|claims| {
+                        claims.iter().any(|claim| {
+                            claim["historical_uncertainty"]
+                                .as_array()
+                                .is_some_and(|uncertainty| {
+                                    uncertainty
+                                        .iter()
+                                        .any(|value| value == "the renderer choice is unresolved")
+                                })
+                        })
+                    })
+                })
+            }));
         assert!(document
             .body
             .sections

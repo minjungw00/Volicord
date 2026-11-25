@@ -778,7 +778,20 @@ fn document_command() -> Command {
                 .arg(kind())
                 .arg(format())
                 .arg(language())
-                .arg(path_arg("output", "output", "Absolute output path").required(true)),
+                .arg(
+                    Arg::new("with-audit")
+                        .long("with-audit")
+                        .action(ArgAction::SetTrue)
+                        .help("Publish Markdown and audit.json together in a new directory"),
+                )
+                .arg(
+                    path_arg(
+                        "output",
+                        "output",
+                        "Absolute output file or new directory with --with-audit",
+                    )
+                    .required(true),
+                ),
         )
 }
 
@@ -1437,9 +1450,13 @@ fn dispatch_document(
     let (action, args) = matches
         .subcommand()
         .ok_or_else(|| Error::new("a document action is required"))?;
-    let project = resolve_project(operations, selection)?;
     let kind = required(args, "kind")?;
     let format = required(args, "format")?;
+    let with_audit = action == "export" && args.get_flag("with-audit");
+    if with_audit && format != "markdown" {
+        return Err(usage("--with-audit requires Markdown output"));
+    }
+    let project = resolve_project(operations, selection)?;
     let mut values = vec![
         action.to_owned(),
         project.to_string(),
@@ -1459,7 +1476,7 @@ fn dispatch_document(
     } else {
         FixedLocale::English
     };
-    documents(operations, &mut cursor, fixed_locale)
+    documents(operations, &mut cursor, fixed_locale, with_audit)
 }
 
 fn dispatch_context(
@@ -3623,6 +3640,7 @@ fn documents(
     operations: &LocalOperations,
     cursor: &mut Cursor,
     fixed_locale: FixedLocale,
+    with_audit: bool,
 ) -> Result<Value, Error> {
     let action = cursor.next("documents command")?;
     let project = project_id(&cursor.next("Project ID")?)?;
@@ -3641,7 +3659,13 @@ fn documents(
         .map(|path| RequestedDestination {
             document_kind: kind,
             output_format: format,
-            path: path.display().to_string(),
+            path: if with_audit {
+                path.join(format!("{}.md", kind.slug()))
+                    .display()
+                    .to_string()
+            } else {
+                path.display().to_string()
+            },
         })
         .into_iter()
         .collect();
@@ -3679,10 +3703,17 @@ fn documents(
         &document.html
     };
     if let Some(path) = destination {
-        let published = operations.publish_document(document, format, &path)?;
-        Ok(
-            json!({"operation":"document_export","project_id":project.to_string(),"kind":kind.slug(),"format":debug_name(format),"destination":published.destination,"bytes":published.bytes,"durability":published.durability,"canonical_mutation":false}),
-        )
+        let published = if with_audit {
+            operations.publish_document_with_audit(document, &path)?
+        } else {
+            operations.publish_document(document, format, &path)?
+        };
+        let mut result = json!({"operation":"document_export","project_id":project.to_string(),"kind":kind.slug(),"format":debug_name(format),"destination":published.destination,"bytes":published.bytes,"durability":published.durability,"canonical_mutation":false});
+        if with_audit {
+            result["document_path"] = json!(path.join(&artifact.suggested_file_name));
+            result["audit_path"] = json!(path.join("audit.json"));
+        }
+        Ok(result)
     } else {
         Ok(
             json!({"operation":"document_preview","project_id":project.to_string(),"kind":kind.slug(),"format":debug_name(format),"content":artifact.content,"canonical_mutation":false}),

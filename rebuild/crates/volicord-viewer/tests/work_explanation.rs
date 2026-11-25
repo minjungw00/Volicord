@@ -1191,6 +1191,23 @@ fn shared_answers_survive_restart_and_block_deleted_document_and_snapshot_public
         assert!(d
             .markdown
             .content
+            .contains("설명 생성기 식별 정보는 자체 보고입니다"));
+        assert!(!d
+            .markdown
+            .content
+            .contains("Explanation grounding</summary>"));
+        let audit: serde_json::Value = serde_json::from_slice(&d.markdown_audit_json()?)?;
+        assert_eq!(
+            audit["metadata"]["explanations"],
+            serde_json::to_value(&d.metadata.explanations)?
+        );
+        assert_eq!(
+            audit["document"]["sha256"],
+            explanation_text_hash(&d.markdown.content)
+        );
+        assert!(d
+            .html
+            .content
             .contains("self_reported_not_independently_verified"));
         assert!(!d
             .body
@@ -1216,6 +1233,11 @@ fn shared_answers_survive_restart_and_block_deleted_document_and_snapshot_public
         .publish_document(&documents.handoff_resume, OutputFormat::Html, &doc_path)
         .is_err());
     assert!(!doc_path.exists());
+    let audit_path = f.repository.join("deleted-document-audit");
+    assert!(restarted
+        .publish_document_with_audit(&documents.handoff_resume, &audit_path)
+        .is_err());
+    assert!(!audit_path.exists());
     let snapshot_path = f.repository.join("deleted-snapshot.html");
     assert!(restarted
         .publish_viewer_snapshot(
