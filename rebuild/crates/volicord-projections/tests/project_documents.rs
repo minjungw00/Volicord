@@ -1466,6 +1466,15 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
             issue
         })
         .collect();
+    let report = &mut metadata_heavy.repository_map.capabilities[0];
+    let mut inventory_only = report.area.clone();
+    inventory_only.path = "audit-inventory-only-path".into();
+    report.coverage.included.push(inventory_only);
+    report
+        .diagnostics
+        .push("audit-inventory-only-diagnostic".into());
+    let gap = &mut metadata_heavy.repository_map.gaps[0];
+    gap.affected_areas.push("audit-inventory-only-gap".into());
     let metadata_heavy_documents = generate_documents(&metadata_heavy, &request)?;
     let rendered = &metadata_heavy_documents.project_architecture_guide;
     assert_eq!(rendered.metadata.capability_coverage.len(), 512);
@@ -1476,6 +1485,26 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
         .capability_gaps
         .iter()
         .any(|gap| gap.reason == "bounded gap reason 0511"));
+    let audit: serde_json::Value = serde_json::from_slice(&rendered.markdown_audit_json()?)?;
+    assert!(!audit["metadata"]
+        .to_string()
+        .contains("audit-inventory-only-"));
+    let report = &audit["metadata"]["capability_coverage"][0];
+    assert_eq!(
+        report["diagnostic_count"],
+        rendered.metadata.capability_coverage[0].diagnostics.len()
+    );
+    assert_eq!(
+        report["coverage"]["included_area_count"],
+        rendered.metadata.capability_coverage[0]
+            .coverage
+            .included
+            .len()
+    );
+    assert_eq!(
+        audit["metadata"]["capability_gaps"][0]["affected_area_count"],
+        rendered.metadata.capability_gaps[0].affected_areas.len()
+    );
     assert!(!rendered
         .markdown
         .content

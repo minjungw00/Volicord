@@ -322,7 +322,7 @@ impl GeneratedDocument {
             "analysis_snapshot": gap.analysis_snapshot, "repository_snapshot": gap.repository_snapshot,
             "capability": gap.capability, "language": gap.language, "state": gap.state,
             "freshness": gap.freshness, "area": gap.area, "reason": gap.reason,
-            "affected_areas": gap.affected_areas, "usable_remainder": gap.usable_remainder,
+            "affected_area_count": gap.affected_areas.len(), "usable_remainder": gap.usable_remainder,
             "user_visible_consequence": gap.user_visible_consequence,
         })).collect();
         let sections: Vec<_> = self.body.sections.iter().map(|section| {
@@ -370,7 +370,7 @@ impl GeneratedDocument {
                 "analysis_snapshots": audit_identities(&metadata.analysis_snapshots),
                 "included_decisions": decisions,
                 "used_sources": sources,
-                "capability_coverage": metadata.capability_coverage,
+                "capability_coverage": metadata.capability_coverage.iter().map(audit_coverage).collect::<Vec<_>>(),
                 "capability_gaps": gaps,
                 "omissions": omissions,
                 "explanations": metadata.explanations,
@@ -384,6 +384,38 @@ impl GeneratedDocument {
 
 fn audit_identities(identities: &[impl fmt::Display]) -> Vec<String> {
     identities.iter().map(ToString::to_string).collect()
+}
+
+fn audit_coverage(report: &CapabilityReport) -> serde_json::Value {
+    let coverage = &report.coverage;
+    serde_json::json!({
+        "repository_snapshot": report.repository_snapshot,
+        "language": report.language,
+        "area": report.area,
+        "capability": report.capability,
+        "state": report.state,
+        "reason": report.reason,
+        "usable_remainder": report.usable_remainder,
+        "user_visible_consequence": report.user_visible_consequence,
+        "adapter": report.adapter,
+        "analyzer": report.analyzer,
+        "provenance_class": report.provenance_class,
+        "observed_at_unix_micros": report.observed_at_unix_micros,
+        "freshness": report.freshness,
+        "uncertainty": report.uncertainty,
+        "diagnostic_count": report.diagnostics.len(),
+        "coverage": {
+            "included_area_count": coverage.included.len(),
+            "excluded_area_count": coverage.excluded.len(),
+            "unsupported_area_count": coverage.unsupported.len(),
+            "unavailable_area_count": coverage.unavailable.len(),
+            "failed_area_count": coverage.failed.len(),
+            "stale_area_count": coverage.stale.len(),
+            "covered_file_count": coverage.covered_file_count,
+            "covered_entity_count": coverage.covered_entity_count,
+            "covered_relation_count": coverage.covered_relation_count,
+        },
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1400,7 +1400,8 @@ Document 수정이 semantic meaning을 바꾸면 adopted Source의 새 revision/
 - `volicord document export KIND --with-audit --output ABSOLUTE_NEW_DIRECTORY`는 Markdown과
   `audit.json`을 같은 admitted document에서 얻어 한 디렉터리로 게시한다. JSON에는 문서 이름,
   정확한 UTF-8 바이트 수와 SHA-256, 생성 식별 정보, 주장별 근거와 적용 가능한 게시 출처가
-  들어 있다. 두 파일을 내부 임시 디렉터리에서 동기화한 뒤 대상 이름으로 원자적으로 게시하며
+  들어 있다. 분석 범위와 진단은 capability 상태, 우선 확인할 제약과 정확한 건수로 제공한다.
+  문서가 인용한 근거는 출처와 범위까지 보존한다. 두 파일을 내부 임시 디렉터리에서 동기화한 뒤 대상 이름으로 원자적으로 게시하며
   이미 존재하는 대상은 보존한다. 단일 파일 내보내기와 동일한 canonical 및 게시 근거 검사를
   거친다. 감사 JSON은 내보내기 당시의 근거를 담은 오프라인 자료다.
 - PDF와 DOCX는 initial required output이 아니다.
