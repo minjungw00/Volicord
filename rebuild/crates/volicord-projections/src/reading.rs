@@ -171,6 +171,31 @@ pub struct DecisionReading {
     pub recommendation_rationale: ReadingText,
 }
 
+pub(crate) fn response_origin(
+    canonical: &CanonicalReadBasis,
+    id: SourceId,
+) -> volicord_context::CurrentHostResponseOrigin {
+    canonical
+        .sources
+        .iter()
+        .find(|s| {
+            s.source.id == id
+                && s.source.project_id == canonical.project.id
+                && s.availability == volicord_context::Availability::Available
+        })
+        .map(|s| s.source.current_host_response_origin())
+        .unwrap_or_default()
+}
+
+pub fn delegated_test_response_label(locale: crate::FixedLocale) -> &'static str {
+    match locale {
+        crate::FixedLocale::English => {
+            "Response attributed to a delegated test operator · campaign scope"
+        }
+        crate::FixedLocale::Korean => "위임받은 테스트 운영자의 응답으로 기록됨 · 캠페인 범위",
+    }
+}
+
 pub(crate) fn reading_basis(
     canonical: &CanonicalReadBasis,
     record: ReadingRecord,

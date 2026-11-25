@@ -1128,7 +1128,7 @@ pub fn decision_answers(
         "Choice",
         format!(
             "{}: {}",
-            fixed(locale, "User choice", "사용자 선택"),
+            fixed(locale, "Recorded choice", "기록된 선택"),
             crate::documents::decision_choice_attribution(decision, locale)
         ),
         vec![format!(

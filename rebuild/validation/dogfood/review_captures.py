@@ -24,7 +24,7 @@ LIMITS = {"source_bytes": codex.MAX_CAPTURE_BYTES, "source_events": codex.MAX_CA
 # Scalar request/outcome fields accompany typed returned meaning; never generic payloads.
 OPERATION_FIELDS = {"action", "project_id", "work_item_id", "source_id", "candidate_id",
     "question_id", "decision_id", "checkpoint_id", "deliberation_candidate_id",
-    "user_response_source_id", "state", "status", "resolution", "outcome", "requested_language",
+    "user_response_source_id", "response_origin", "state", "status", "resolution", "outcome", "requested_language",
     "record_id", "record_kind", "identity", "revision", "expected_revision", "replayed",
     "context_item_id", "goal_context_id", "role", "canonical_mutation", "work_transition"}
 

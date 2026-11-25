@@ -1780,8 +1780,21 @@ impl LocalOperations {
         &self,
         draft: LearningResponseDraft,
     ) -> Result<LearningDeliberationOutcome, Error> {
-        let source =
-            self.create_user_source(draft.project_id, draft.host, draft.session, draft.user_turn)?;
+        self.record_learning_response_with_origin(draft, Default::default())
+    }
+
+    pub fn record_learning_response_with_origin(
+        &self,
+        draft: LearningResponseDraft,
+        origin: volicord_context::CurrentHostResponseOrigin,
+    ) -> Result<LearningDeliberationOutcome, Error> {
+        let source = self.create_user_source(
+            draft.project_id,
+            draft.host,
+            draft.session,
+            draft.user_turn,
+            origin,
+        )?;
         let _mutation = self.layout.acquire_mutation_lock()?;
         let canonical = self.canonical_basis(draft.project_id)?;
         let record = CandidateStore::open(self.layout.candidate_store())
@@ -1835,8 +1848,13 @@ impl LocalOperations {
         &self,
         draft: LearningReconsiderationDraft,
     ) -> Result<LearningDeliberationOutcome, Error> {
-        let source =
-            self.create_user_source(draft.project_id, draft.host, draft.session, draft.user_turn)?;
+        let source = self.create_user_source(
+            draft.project_id,
+            draft.host,
+            draft.session,
+            draft.user_turn,
+            Default::default(),
+        )?;
         let _mutation = self.layout.acquire_mutation_lock()?;
         let canonical = self.canonical_basis(draft.project_id)?;
         let record = CandidateStore::open(self.layout.candidate_store())
@@ -3242,8 +3260,19 @@ impl LocalOperations {
         session: String,
         turn: String,
     ) -> Result<CanonicalMutationOutcome, Error> {
+        self.record_user_source_with_origin(project_id, host, session, turn, Default::default())
+    }
+
+    pub fn record_user_source_with_origin(
+        &self,
+        project_id: ProjectId,
+        host: String,
+        session: String,
+        turn: String,
+        origin: volicord_context::CurrentHostResponseOrigin,
+    ) -> Result<CanonicalMutationOutcome, Error> {
         let _mutation = self.layout.acquire_mutation_lock()?;
-        let source = self.create_user_source(project_id, host, session, turn)?;
+        let source = self.create_user_source(project_id, host, session, turn, origin)?;
         Ok(CanonicalMutationOutcome {
             record_kind: "source".into(),
             identity: source.id.to_string(),
@@ -3314,7 +3343,8 @@ impl LocalOperations {
             ));
         }
         let _mutation = self.layout.acquire_mutation_lock()?;
-        let source = self.create_user_source(project_id, host, session, user_turn)?;
+        let source =
+            self.create_user_source(project_id, host, session, user_turn, Default::default())?;
         let mut canonical = self.open_canonical()?;
         let project = canonical
             .get_project(project_id)
@@ -3413,7 +3443,13 @@ impl LocalOperations {
                 "a confirmation response already exists for this exact request revision",
             ));
         }
-        let source = self.create_user_source(request.project_id, host, session, user_turn)?;
+        let source = self.create_user_source(
+            request.project_id,
+            host,
+            session,
+            user_turn,
+            Default::default(),
+        )?;
         let response =
             ConfirmationResponse::exact_for(&request, decision, source.id, now_micros()?)?;
         guarded.record_response(response)
@@ -4212,6 +4248,7 @@ impl LocalOperations {
         host: String,
         session: String,
         turn: String,
+        origin: volicord_context::CurrentHostResponseOrigin,
     ) -> Result<volicord_context::Source, Error> {
         let mut canonical = self.open_canonical()?;
         let project = canonical
@@ -4230,7 +4267,7 @@ impl LocalOperations {
                     },
                     actor: Principal {
                         kind: PrincipalKind::User,
-                        identity: "current-host-user".into(),
+                        identity: origin.principal_identity().into(),
                     },
                     observer: Some(Principal {
                         kind: PrincipalKind::Agent,

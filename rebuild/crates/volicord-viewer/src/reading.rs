@@ -1274,17 +1274,30 @@ pub(super) fn render_answers(
     work: Option<&UnderstandingWork>,
     snapshot: bool,
 ) {
-    render_document(html, r, answers, work, None, "", "", snapshot);
+    render_document(
+        html,
+        r,
+        answers,
+        work,
+        None,
+        DocumentAttachments::default(),
+        snapshot,
+    );
 }
-#[allow(clippy::too_many_arguments)]
+#[derive(Default)]
+struct DocumentAttachments<'a> {
+    records: &'a str,
+    related: &'a str,
+    work_has_delegated_response: bool,
+}
+
 fn render_document(
     html: &mut String,
     r: &ViewerRequest,
     answers: &volicord_projections::QuestionAnswers,
     work: Option<&UnderstandingWork>,
     decision: Option<&volicord_projections::UnderstandingDecision>,
-    records: &str,
-    related: &str,
+    attachments: DocumentAttachments<'_>,
     snapshot: bool,
 ) {
     let subject = work
@@ -1298,9 +1311,7 @@ fn render_document(
         &r.requested_language,
         "article",
     );
-    render_document_body(
-        html, r, &answers, work, decision, records, related, snapshot,
-    );
+    render_document_body(html, r, &answers, work, decision, attachments, snapshot);
 }
 
 fn work_supporting_section(answers: &ReaderAnswers<'_>, section: &ArticleSection) -> bool {
@@ -1311,15 +1322,13 @@ fn work_supporting_section(answers: &ReaderAnswers<'_>, section: &ArticleSection
     ) && section.layer != ArticleLayer::Article
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_document_body(
     html: &mut String,
     r: &ViewerRequest,
     answers: &ReaderAnswers<'_>,
     work: Option<&UnderstandingWork>,
     decision: Option<&volicord_projections::UnderstandingDecision>,
-    records: &str,
-    related: &str,
+    attachments: DocumentAttachments<'_>,
     snapshot: bool,
 ) {
     let grouped = decision.is_none();
@@ -1427,10 +1436,18 @@ fn render_document_body(
         }
     }
     if let Some(d) = decision {
+        render_response_origin(html, r, d.decision.response_origin);
         html.push_str(&format!("<p class=\"lead\" data-statement-role=\"verified-canonical\">{}</p><p class=\"record-strip\">{}</p>", escape(&decision_choice_attribution(&d.decision, r.locale)), brief_decision_state_label(d.decision.state, r.locale)));
     }
     html.push_str("</header>");
     if let Some(w) = work {
+        if attachments.work_has_delegated_response {
+            html.push_str(&format!(
+                "<p class=\"source-note\" data-work-response-origin=\"delegated_test_operator\">{}</p>",
+                text(r.locale, "This Work includes a response attributed to a delegated test operator within the campaign.",
+                    "이 작업에는 캠페인 범위 안에서 위임받은 테스트 운영자의 응답으로 기록된 선택이 포함됩니다.")
+            ));
+        }
         render_work_situation(html, r, answers, w);
     }
     opening_context(html, r, answers, work, decision);
@@ -1470,7 +1487,7 @@ fn render_document_body(
         grouped.then_some(3),
     );
     html.push_str("</div>");
-    if !related.is_empty() {
+    if !attachments.related.is_empty() {
         if grouped {
             html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"decisions\" id=\"{}\" tabindex=\"-1\" aria-label=\"{}\">",document_anchor(answers,"decisions"),text(r.locale,"Related Decisions","관련 결정")));
         }
@@ -1483,7 +1500,7 @@ fn render_document_body(
                 text(r.locale, "Related Decisions", "관련 결정")
             }
         ));
-        html.push_str(related);
+        html.push_str(attachments.related);
         html.push_str("</section>");
     }
     if grouped {
@@ -1503,7 +1520,15 @@ fn render_document_body(
     } else {
         html.push_str("<div class=\"audit\">");
     }
-    render_document_records(html, r, answers, work, records, grouped, snapshot);
+    render_document_records(
+        html,
+        r,
+        answers,
+        work,
+        attachments.records,
+        grouped,
+        snapshot,
+    );
     html.push_str(if grouped {
         "</section></article>"
     } else {
@@ -3289,6 +3314,20 @@ fn render_source_excerpts(
     html.push_str(&metadata_blocks);
     html.push_str(&format!("<style>{selected_styles}</style></aside>"));
 }
+fn render_response_origin(
+    html: &mut String,
+    r: &ViewerRequest,
+    origin: volicord_context::CurrentHostResponseOrigin,
+) {
+    if origin == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator {
+        html.push_str(&format!(
+            "<p class=\"source-note\" data-response-origin=\"{}\">{}</p>",
+            origin.as_str(),
+            volicord_projections::delegated_test_response_label(r.locale.fixed())
+        ));
+    }
+}
+
 fn work_detail(
     html: &mut String,
     r: &ViewerRequest,
@@ -3316,6 +3355,14 @@ fn work_detail(
             "Some related Decision records are outside this publication's bounded selection. Use the exact Work in the live reader or CLI/MCP to inspect them.",
             "일부 관련 Decision은 이 문서의 제한된 선택 범위 밖에 있습니다. live 독자 또는 CLI/MCP에서 정확한 Work로 확인하세요."));
     }
+    let learning = related_learning(p, w.work_item_id);
+    let delegated = volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator;
+    let work_has_delegated_response = decisions
+        .iter()
+        .any(|d| d.decision.response_origin == delegated)
+        || learning
+            .iter()
+            .any(|c| c.latest_learning_response_origin == delegated);
     let mut related = String::new();
     let mut decision_sources = String::new();
     for d in decisions {
@@ -3329,7 +3376,7 @@ fn work_detail(
             snapshot,
         );
     }
-    for candidate in related_learning(p, w.work_item_id) {
+    for candidate in learning {
         records.push_str(&format!("<article id=\"learning-{}\" data-candidate-id=\"{}\" data-work-id=\"{}\" data-statement-role=\"session-candidate\">",candidate.candidate_id,candidate.candidate_id,w.work_item_id));
         learning_inspection(&mut records, r, candidate);
         records.push_str("</article>");
@@ -3348,8 +3395,11 @@ fn work_detail(
         &answers,
         Some(w),
         None,
-        &records,
-        &related,
+        DocumentAttachments {
+            records: &records,
+            related: &related,
+            work_has_delegated_response,
+        },
         snapshot,
     );
     html.push_str(&decision_sources);
@@ -3416,7 +3466,7 @@ fn render_recorded_choice(
             escape(reason)
         ));
     }
-    heading(html, 3, text(r.locale, "User choice", "사용자 선택"));
+    heading(html, 3, text(r.locale, "Recorded choice", "기록된 선택"));
     html.push_str(&format!(
         "<p>{}</p>",
         escape(&decision_choice_attribution(&d.decision, r.locale))
@@ -3427,8 +3477,8 @@ fn render_recorded_choice(
             3,
             text(
                 r.locale,
-                "Recorded user rationale · quotation",
-                "기록된 사용자 이유 · 인용",
+                "Recorded response rationale · quotation",
+                "기록된 응답 근거 · 인용",
             ),
         );
         html.push_str(&format!(
@@ -3521,7 +3571,7 @@ fn decision_detail(
     );
     definition(
         &mut records,
-        text(r.locale, "Original user rationale", "원래 사용자 이유"),
+        text(r.locale, "Original response rationale", "원래 응답 근거"),
         d.reading
             .user_rationale
             .original_text
@@ -3594,6 +3644,7 @@ fn decision_detail(
         "</summary><div class=\"related-decision-body\" data-related-decision=\"{}\" id=\"{body_id}\" tabindex=\"-1\">",
         d.decision.decision_id
     ));
+    render_response_origin(html, r, d.decision.response_origin);
     let mut synopsis = reader
         .prose
         .iter()
@@ -3842,6 +3893,7 @@ pub(super) fn learning_inspection(
     empty_state(html, text(r.locale,
         "Learning participation and implementation selection remain Session Candidate context; they do not grant canonical Decision authority.",
         "학습 참여와 구현 선택은 Session Candidate 맥락이며 canonical Decision 권한을 부여하지 않습니다."));
+    render_response_origin(html, r, candidate.latest_learning_response_origin);
     html.push_str("<dl>");
     definition(
         html,

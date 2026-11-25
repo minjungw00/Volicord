@@ -1181,8 +1181,8 @@ fn decision_evidence_section(
                 "{}: {}. {}: {}",
                 fixed(
                     locale,
-                    "User rationale original quotation",
-                    "사용자 근거 원문 인용"
+                    "Response rationale original quotation",
+                    "응답 근거 원문 인용"
                 ),
                 d.user_rationale.as_deref().unwrap_or_else(|| fixed(
                     locale,
@@ -1225,6 +1225,14 @@ fn decision_document_claim(
     identity_prefix: &str,
 ) -> GeneratedDocumentClaim {
     let answers = crate::decision_answers(decision, language, locale);
+    let text = answers.document_text();
+    let text = if decision.response_origin
+        == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator
+    {
+        format!("{}\n\n{text}", crate::delegated_test_response_label(locale))
+    } else {
+        text
+    };
     GeneratedDocumentClaim {
         identity: format!("{identity_prefix}:{}", decision.decision_id),
         class: if answers.provenance.is_some() {
@@ -1232,7 +1240,7 @@ fn decision_document_claim(
         } else {
             ClaimClass::DeterministicDerived
         },
-        text: answers.document_text(),
+        text,
         source_basis: decision.source_basis.clone(),
         decision_basis: vec![decision.decision_id],
         analysis_basis: Vec::new(),

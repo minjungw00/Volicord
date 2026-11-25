@@ -5224,6 +5224,24 @@ def inspect_work(args: argparse.Namespace) -> int:
     return 0
 
 
+def response_origin_matches(call: ToolCall, source: dict[str, Any] | None) -> bool:
+    """Check declared origin transport, independent of author/authorization review."""
+    origin = "delegated_test_operator"
+    declared = call.arguments.get("response_origin")
+    received = call.result.get("response_origin")
+    marked = (source or {}).get("actor_identity") == "current-host-delegated-test-operator"
+    answer = call.arguments.get("user_turn")
+    # An optional operator-supplied first line makes a dropped declaration
+    # detectable even when the caller omitted it from every product field.
+    signalled = isinstance(answer, str) and answer.split("\n", 1)[0] == "[delegated_test_operator]"
+    if "response_origin" not in call.arguments and "response_origin" not in call.result and not marked:
+        return not signalled
+    return bool(declared == received == origin and marked
+        and source.get("actor_kind") == "user"
+        and source.get("source_kind") == "current_host_user_turn"
+        and source.get("locator") == answer)
+
+
 def decision_facts(
     work: CodexCapture | None,
     bundle: CanonicalBundle | None,
@@ -5352,7 +5370,8 @@ def decision_facts(
             and source.get("actor_kind") == "user"
             and isinstance(material_scope, list)
         )
-        canonical_valid = bool(call_valid)
+        origin_valid = response_origin_matches(call, source)
+        canonical_valid = bool(call_valid) and origin_valid
         reference_valid = (call.arguments.get("async_reply") is None
             or call.result.get("async_reply") == call.arguments.get("async_reply")
             and call.result.get("user_turn_content_provenance") == "caller_supplied_not_host_authenticated")
@@ -5369,7 +5388,8 @@ def decision_facts(
                 "canonical_response_source_id": source_id,
                 "canonical_bindings_valid": canonical_valid and reference_valid and session_valid and choice_valid,
                 "selected_answer_transport_valid": response_transport["equivalent"],
-                "failure_kind": ("canonical_provenance_invalid" if not (canonical_valid and reference_valid and session_valid and choice_valid)
+                "failure_kind": ("response_origin_binding_invalid" if not origin_valid
+                    else "canonical_provenance_invalid" if not (canonical_valid and reference_valid and session_valid and choice_valid)
                     else response_transport.get("failure_kind")),
                 "raw_capture_sha256": work.source_sha256,
                 "captured_user_turn_id": turn.user_turn_id if turn else None,
@@ -5392,6 +5412,8 @@ def decision_facts(
                 "source_id": str(source_id),
                 "material_scope": material_scope,
                 "completion_sequence": call.completion_sequence,
+                **({"response_origin": call.arguments["response_origin"]}
+                   if "response_origin" in call.arguments else {}),
                 "current_host_response_transport": {
                     **response_transport,
                     "raw_capture_sha256": work.source_sha256,
@@ -7653,6 +7675,7 @@ def learning_deliberation_trace(
             response_valid = (
                 state in {"awaiting_initial_response", "reconsideration_requested"}
                 and len(turns) == 1
+                and call.arguments.get("response_origin") == call.result.get("response_origin")
             )
             current_host_response_count += int(response_valid)
             if action == "respond_select":
@@ -7791,6 +7814,18 @@ def learning_deliberation_facts(
         dimension_id=dimension_id,
         first_write_sequence=first_write_sequence,
     )
+    origin_bindings_valid = True
+    for call in calls:
+        if not str(call.arguments.get("action", "")).startswith("respond_"):
+            continue
+        rounds = call.result.get("rounds")
+        latest_round = rounds[-1] if isinstance(rounds, list) and rounds else None
+        source_id = latest_round.get("initial_response_source_id") if isinstance(latest_round, dict) else None
+        source = bundle.one("sources", id=source_id, project_id=bundle.project_id) if nonempty_string(source_id) else None
+        origin_bindings_valid &= response_origin_matches(call, source)
+    ordered &= origin_bindings_valid
+    if not origin_bindings_valid:
+        basis["response_origin_binding_invalid"] = True
     # Infer the *canonical* session scope only from Sources returned by observed
     # calls. Never compare this internal identity with the raw Codex thread ID.
     observed_source_ids = {

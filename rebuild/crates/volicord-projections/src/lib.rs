@@ -86,8 +86,8 @@ pub use understanding::{
 };
 
 pub use reading::{
-    DecisionReading, ReadingAvailability, ReadingBasis, ReadingRecord, ReadingRepresentation,
-    ReadingSourceStatus, ReadingText, WorkAnswers, WorkCodeGap, WorkReading, WorkStateObservation,
-    READING_TEXT_CHARACTER_LIMIT,
+    delegated_test_response_label, DecisionReading, ReadingAvailability, ReadingBasis,
+    ReadingRecord, ReadingRepresentation, ReadingSourceStatus, ReadingText, WorkAnswers,
+    WorkCodeGap, WorkReading, WorkStateObservation, READING_TEXT_CHARACTER_LIMIT,
 };
 pub use selection::{WorkSelection, WorkSelectionBasis, WorkSelectionError, WorkSelector};

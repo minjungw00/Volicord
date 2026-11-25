@@ -5,7 +5,7 @@ mod reading_fixture;
 use reading_fixture::{fixture_scenario, SCENARIO};
 use serde_json::{json, Value};
 use volicord_operations::LocalOperations;
-use volicord_viewer::{ViewerAdapter, ViewerLocale, ViewerServer, ViewerView};
+use volicord_viewer::{ViewerAdapter, ViewerLocale, ViewerRequest, ViewerServer, ViewerView};
 
 fn get(server: &ViewerServer, path: &str) -> String {
     let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:3219\r\n\r\n");
@@ -256,16 +256,24 @@ fn current_work_survives_a_catalog_full_of_completed_work() -> Result<(), Box<dy
 #[test]
 fn decision_facts_name_user_choice_and_agent_recommendation_independently(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let f = fixture_scenario(scenario())?;
+    let mut scenario = scenario();
+    let input = scenario["decisions"]
+        .as_array_mut()
+        .ok_or("Decisions")?
+        .iter_mut()
+        .find(|decision| decision["key"] == "explicit")
+        .ok_or("explicit Decision")?;
+    input["delegated_test_response"] = serde_json::json!(true);
+    let f = fixture_scenario(scenario)?;
     for (locale, choice, recommendation) in [
         (
             "en",
-            "User choice: Local [local]",
+            "Recorded choice: Local [local]",
             "Agent recommendation: Remote [remote]",
         ),
         (
             "ko",
-            "사용자 선택: Local [local]",
+            "기록된 선택: Local [local]",
             "에이전트 권고: Remote [remote]",
         ),
     ] {
@@ -273,6 +281,60 @@ fn decision_facts_name_user_choice_and_agent_recommendation_independently(
             &server(&f),
             &format!("/?view=work&work={}&locale={locale}", f.goals["older"]),
         );
+        let (fixed_locale, viewer_locale) = if locale == "en" {
+            (
+                volicord_projections::FixedLocale::English,
+                ViewerLocale::English,
+            )
+        } else {
+            (
+                volicord_projections::FixedLocale::Korean,
+                ViewerLocale::Korean,
+            )
+        };
+        let label = volicord_projections::delegated_test_response_label(fixed_locale);
+        assert!(page.contains("data-work-response-origin=\"delegated_test_operator\""));
+        assert_eq!(
+            page.matches("data-response-origin=\"delegated_test_operator\"")
+                .count(),
+            1
+        );
+        assert!(page.contains(label));
+        let other = get(
+            &server(&f),
+            &format!("/?view=work&work={}&locale={locale}", f.goals["same_title"]),
+        );
+        assert!(!other.contains("data-work-response-origin="));
+        let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+        let snapshot = viewer.render_snapshot(
+            &ViewerRequest {
+                project_id: f.project,
+                locale: viewer_locale,
+                requested_language: locale.into(),
+                view: ViewerView::Work {
+                    work: Some(f.goals["older"]),
+                },
+                guarded_request: None,
+            },
+            volicord_context::TimestampMicros::from_unix_micros(123),
+        )?;
+        assert!(snapshot.html.contains(label));
+        let documents = f.operations.documents(
+            f.project,
+            &volicord_projections::DocumentRequest {
+                requested_language: locale.into(),
+                fixed_locale,
+                generated_at: volicord_context::TimestampMicros::from_unix_micros(123),
+                generator: volicord_projections::GeneratorIdentity {
+                    generator: "reader test".into(),
+                    agent: None,
+                    model: None,
+                },
+                requested_destinations: vec![],
+            },
+        )?;
+        assert!(documents.decision_report.markdown.content.contains(label));
+        assert!(documents.decision_report.html.content.contains(label));
         let facts = page
             .split(&format!("data-decision-id=\"{}\"", f.decisions["explicit"]))
             .nth(1)

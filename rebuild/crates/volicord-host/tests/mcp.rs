@@ -3006,6 +3006,7 @@ fn installed_mcp_learning_deliberation_is_ordered_restartable_and_not_a_decision
         "learning_deliberation",
         json!({
             "action":"respond_select",
+            "response_origin":"delegated_test_operator",
             "project_id":project,
             "deliberation_candidate_id":deliberation_id,
             "user_turn":"I choose the versioned facade because one explicit invariant is easier to audit.",
@@ -3015,6 +3016,38 @@ fn installed_mcp_learning_deliberation_is_ordered_restartable_and_not_a_decision
     ))
     .clone();
     assert_eq!(responded["state"]["state"], "awaiting_agent_feedback");
+    assert_eq!(responded["response_origin"], "delegated_test_operator");
+    assert_eq!(responded["canonical_decision"], false);
+    let response_source_id = responded["rounds"][0]["initial_response_source_id"]
+        .as_str()
+        .unwrap();
+    let canonical = adapter
+        .operations()
+        .canonical_basis(parse_project(&project))
+        .unwrap();
+    let response_source = canonical
+        .sources
+        .iter()
+        .find(|s| s.source.id.to_string() == response_source_id)
+        .unwrap();
+    assert_eq!(
+        response_source.source.current_host_response_origin(),
+        volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator
+    );
+    let projection = adapter
+        .operations()
+        .project_projection_selected(
+            parse_project(&project),
+            volicord_projections::WorkSelector::ExactWork(parse_context_identity(
+                responded["goal_context_id"].as_str().unwrap(),
+            )),
+        )
+        .unwrap();
+    assert!(projection.candidate_inspection.iter().any(|candidate| {
+        candidate.candidate_id.to_string() == deliberation_id
+            && candidate.latest_learning_response_origin
+                == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator
+    }));
     assert_eq!(
         responded["rounds"][0]["user_rationale"],
         "One explicit invariant is easier to audit."
@@ -8324,6 +8357,7 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                     "deliberation_candidate_id",
                     "user_turn",
                     "user_rationale",
+                    "response_origin",
                     "selections",
                 ],
                 &[
@@ -8341,6 +8375,7 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                     "deliberation_candidate_id",
                     "user_turn",
                     "user_rationale",
+                    "response_origin",
                 ],
                 &[
                     "action",
@@ -8356,6 +8391,7 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                     "deliberation_candidate_id",
                     "user_turn",
                     "user_rationale",
+                    "response_origin",
                 ],
                 &[
                     "action",
@@ -8371,6 +8407,7 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                     "deliberation_candidate_id",
                     "user_turn",
                     "user_rationale",
+                    "response_origin",
                     "evidence_state",
                 ],
                 &[
@@ -8485,6 +8522,7 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                 "user_turn",
                 "user_rationale",
                 "async_reply",
+                "response_origin",
             ],
             &[
                 "project_id",
@@ -10006,6 +10044,7 @@ fn decision_selected_answers_persist_without_host_envelopes(
             "alternative_key":"local", "work_scope":"unresolved", "user_turn":"Choose local storage"});
         if asynchronous {
             args["async_reply"] = json!({"request_call_id":"request-actual", "question_index":0});
+            args["response_origin"] = json!("delegated_test_operator");
         }
         let before = adapter.operations().canonical_basis(project_id)?;
         for wrapper in [
@@ -10035,7 +10074,15 @@ fn decision_selected_answers_persist_without_host_envelopes(
             );
             assert_eq!(adapter.operations().canonical_basis(project_id)?, before);
         }
+        let mut unsupported = args.clone();
+        unsupported["response_origin"] = json!("authenticated_owner");
+        assert_eq!(
+            call(&mut adapter, "decision_record", unsupported)["result"]["isError"],
+            true
+        );
+        assert_eq!(adapter.operations().canonical_basis(project_id)?, before);
         let result = structured(&call(&mut adapter, "decision_record", args.clone())).clone();
+        assert_eq!(result.get("response_origin"), args.get("response_origin"));
         assert_eq!(result["all_succeeded"], true, "{result}");
         assert_eq!(
             result["user_turn_content_provenance"],
@@ -10060,6 +10107,22 @@ fn decision_selected_answers_persist_without_host_envelopes(
             JOIN question_decision_history_witnesses w ON w.response_source_id=r.source_id AND w.root_decision_id=d.id
             WHERE lower(hex(d.user_turn_source_id))=?1", [result["user_response_source_id"].as_str().ok_or("Source")?], |r| r.get(0))?;
         assert_eq!(links, 1);
+        let canonical = adapter.operations().canonical_basis(project_id)?;
+        let source = canonical
+            .sources
+            .iter()
+            .find(|s| {
+                s.source.id.to_string() == result["user_response_source_id"].as_str().unwrap()
+            })
+            .ok_or("recorded Source")?;
+        assert_eq!(
+            source.source.current_host_response_origin(),
+            if asynchronous {
+                volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator
+            } else {
+                volicord_context::CurrentHostResponseOrigin::Unspecified
+            }
+        );
         let bundle = _temporary.path().join("selected-answer.bundle.json");
         adapter.operations().export_bundle(project_id, &bundle)?;
         let config = json!({"asynchronous":asynchronous, "arguments":args,

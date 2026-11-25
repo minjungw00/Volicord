@@ -204,6 +204,45 @@ pub struct Source {
     pub recorded_at: TimestampMicros,
 }
 
+/// The caller's stated role for this exact current-host response. It does not
+/// authenticate authorship or extend the authority of the response.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CurrentHostResponseOrigin {
+    #[default]
+    Unspecified,
+    DelegatedTestOperator,
+}
+
+impl CurrentHostResponseOrigin {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::DelegatedTestOperator => "delegated_test_operator",
+        }
+    }
+
+    pub const fn principal_identity(self) -> &'static str {
+        match self {
+            Self::Unspecified => "current-host-user",
+            Self::DelegatedTestOperator => "current-host-delegated-test-operator",
+        }
+    }
+}
+
+impl Source {
+    pub fn current_host_response_origin(&self) -> CurrentHostResponseOrigin {
+        use CurrentHostResponseOrigin::*;
+        if self.actor.kind == PrincipalKind::User
+            && self.actor.identity == DelegatedTestOperator.principal_identity()
+            && matches!(self.payload, SourcePayload::CurrentHostUserTurn { .. })
+        {
+            DelegatedTestOperator
+        } else {
+            Unspecified
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceRelationKind {
     DerivedFrom,

@@ -1114,7 +1114,18 @@ fn build_memory_inspection_selected(
         identities
             .into_iter()
             .map(|identity| {
-                let inspection = inspect_candidate(basis, identity, content_access, observed_at);
+                let mut inspection =
+                    inspect_candidate(basis, identity, content_access, observed_at);
+                if let Some(round) = inspection
+                    .learning_deliberation
+                    .as_ref()
+                    .and_then(|learning| learning.rounds.last())
+                {
+                    inspection.latest_learning_response_origin = crate::reading::response_origin(
+                        canonical,
+                        round.initial_response_source_id,
+                    );
+                }
                 if inspection.health != crate::InspectionHealth::Complete {
                     issues.push(ProjectionIssue {
                         kind: ProjectionIssueKind::CandidateInspection,

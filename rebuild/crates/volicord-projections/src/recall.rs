@@ -60,6 +60,7 @@ pub struct BriefDecision {
     pub question_context: Option<BriefQuestion>,
     pub question_source_status: Vec<crate::ReadingSourceStatus>,
     pub user_source_basis: Vec<SourceId>,
+    pub response_origin: volicord_context::CurrentHostResponseOrigin,
     pub user_source_status: Vec<crate::ReadingSourceStatus>,
     pub recommendation_source_status: Vec<crate::ReadingSourceStatus>,
     pub recommendation_source_basis: Vec<SourceId>,
@@ -683,6 +684,10 @@ pub(crate) fn brief_decision(
             &lifecycle.decision.displayed_recommendation.source_basis,
         ),
         user_source_basis: vec![lifecycle.decision.user_turn_source_id],
+        response_origin: crate::reading::response_origin(
+            canonical,
+            lifecycle.decision.user_turn_source_id,
+        ),
         recommendation_source_basis: lifecycle
             .decision
             .displayed_recommendation

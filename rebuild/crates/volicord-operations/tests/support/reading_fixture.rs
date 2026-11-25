@@ -370,6 +370,24 @@ fn fixture_with_temporary(
                 },
             )?
             .value;
+        let response_source = if decision["delegated_test_response"] == true {
+            let outcome = operations.record_user_source_with_origin(
+                project.id,
+                "test".into(),
+                "synthetic".into(),
+                "For this campaign, I choose the local boundary.".into(),
+                volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator,
+            )?;
+            let source = operations
+                .canonical_basis(project.id)?
+                .sources
+                .into_iter()
+                .find(|source| source.source.id.to_string() == outcome.identity)
+                .ok_or("response Source")?;
+            source.source.id
+        } else {
+            user
+        };
         let recorded = store
             .record_question_response(
                 op(&mut counter),
@@ -378,7 +396,7 @@ fn fixture_with_temporary(
                     expected_project_revision: project.revision,
                     question_id: question.id,
                     question_revision: question.revision,
-                    user_turn_source: UserTurnSource::Existing(user),
+                    user_turn_source: UserTurnSource::Existing(response_source),
                     displayed_alternative_keys: vec!["local".into(), "remote".into()],
                     displayed_recommendation_key: Some("remote".into()),
                     response: ExplicitQuestionResponse::Choice {

@@ -44,6 +44,19 @@ in Volicord A's frozen metadata. B/C remain independently useful regardless of
 A/B outcomes. Do not add expected answers, tool names, evaluator vocabulary,
 artificial forks or Question/Learning quotas to task files.
 
+When the project owner delegates a specific test choice, the operator's actual
+response states that role and its campaign scope alongside the selected option and
+technical reason. Use the exact current-host answer and the supported
+`response_origin=delegated_test_operator` field if recording a Decision or Learning
+response. An optional first line `[delegated_test_operator]` in the actual answer
+lets the evaluator detect a declaration dropped entirely in transport. Preserve
+it in `user_turn` along with the rest of the answer and keep the technical reason
+separate. Preserve the approval and response in their original evidence. The
+evaluator checks that the declaration, host receipt and exact stored Source agree
+when present. Independent review checks the original approval, scope of the
+answer and what a reader sees in both languages. Review the Learning exchange
+as Candidate context. Leave earlier undeclared responses as they were captured.
+
 ## Coverage and evidence locations
 
 This table is an operator coverage guide, separate from measured task instructions.

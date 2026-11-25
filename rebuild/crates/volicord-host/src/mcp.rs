@@ -1260,6 +1260,7 @@ impl HostAdapter {
     fn learning_deliberation(&self, args: &Value) -> Result<Value, HostError> {
         let project_id = project(args)?;
         let action = required_str(args, "action")?;
+        let origin = declared_response_origin(args)?;
         let candidate_id = match action {
             "begin" => {
                 self.operations
@@ -1306,15 +1307,18 @@ impl HostAdapter {
                     }
                 };
                 self.operations
-                    .record_learning_response(LearningResponseDraft {
-                        project_id,
-                        deliberation_candidate_id,
-                        host: "codex".into(),
-                        session: self.host_session.clone(),
-                        user_turn: required_str(args, "user_turn")?.to_owned(),
-                        response,
-                        user_rationale: optional_string(args, "user_rationale")?,
-                    })
+                    .record_learning_response_with_origin(
+                        LearningResponseDraft {
+                            project_id,
+                            deliberation_candidate_id,
+                            host: "codex".into(),
+                            session: self.host_session.clone(),
+                            user_turn: required_str(args, "user_turn")?.to_owned(),
+                            response,
+                            user_rationale: optional_string(args, "user_rationale")?,
+                        },
+                        origin,
+                    )
                     .map_err(operation_error)?
                     .deliberation_candidate_id
             }
@@ -1376,16 +1380,17 @@ impl HostAdapter {
             deliberation,
             &candidate.observation_basis.source_basis,
         );
-        Ok(with_workflow(
-            learning_deliberation_json(
-                action,
-                candidate_id,
-                candidate.revision,
-                deliberation,
-                &explanation_basis,
-            ),
-            workflow,
-        ))
+        let mut response = learning_deliberation_json(
+            action,
+            candidate_id,
+            candidate.revision,
+            deliberation,
+            &explanation_basis,
+        );
+        if origin == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator {
+            response["response_origin"] = json!(origin.as_str());
+        }
+        Ok(with_workflow(response, workflow))
     }
 
     fn inquiry_frontier(&mut self, args: &Value) -> Result<Value, HostError> {
@@ -1498,13 +1503,15 @@ impl HostAdapter {
                 "presentation receipt does not match the exact current Question revision or Project",
             ));
         }
+        let origin = declared_response_origin(args)?;
         let source = self
             .operations
-            .record_user_source(
+            .record_user_source_with_origin(
                 project_id,
                 "codex".into(),
                 self.host_session.clone(),
                 turn.clone(),
+                origin,
             )
             .map_err(operation_error)?;
         let source_id = parse_source(&source.identity)?;
@@ -1541,7 +1548,10 @@ impl HostAdapter {
             )
             .map_err(operation_error)?;
         let all_succeeded = result.all_succeeded();
-        let response = json!({"project_id":project_id.to_string(),"user_response_source_id":source_id.to_string(),"user_response_host_session":self.host_session,"user_turn_content_provenance":"caller_supplied_not_host_authenticated","async_reply":args.get("async_reply"),"all_succeeded":all_succeeded,"outcomes":result.items.into_iter().map(|(id,revision,outcome)| json!({"question_id":id.to_string(),"revision":revision,"outcome":format!("{:?}",outcome)})).collect::<Vec<_>>(),"post_choice_agent_feedback":all_succeeded.then(|| json!({"recommendation":recommendation.alternative_key,"rationale":recommendation.rationale,"source_ids":recommendation.source_basis.into_iter().map(|id| id.to_string()).collect::<Vec<_>>() })) });
+        let mut response = json!({"project_id":project_id.to_string(),"user_response_source_id":source_id.to_string(),"user_response_host_session":self.host_session,"user_turn_content_provenance":"caller_supplied_not_host_authenticated","async_reply":args.get("async_reply"),"all_succeeded":all_succeeded,"outcomes":result.items.into_iter().map(|(id,revision,outcome)| json!({"question_id":id.to_string(),"revision":revision,"outcome":format!("{:?}",outcome)})).collect::<Vec<_>>(),"post_choice_agent_feedback":all_succeeded.then(|| json!({"recommendation":recommendation.alternative_key,"rationale":recommendation.rationale,"source_ids":recommendation.source_basis.into_iter().map(|id| id.to_string()).collect::<Vec<_>>() })) });
+        if origin == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator {
+            response["response_origin"] = json!(origin.as_str());
+        }
         Ok(
             match self
                 .operations
@@ -2007,7 +2017,7 @@ impl HostAdapter {
                         result["next_action"] = json!(format!("{article} Work card production additionally requires explicit generate/compose/record for scope=name and scope=summary, each from its own current preparation. Article heading/synopsis never substitute for those independently admitted card publications. Do not copy or rebind stale prose."));
                     }
                     if matches!(subject, ExplanationSubject::Decision(_)) {
-                        result["next_action"] = json!("The authorized active host authors a reader-directed Decision article from this exact plan: question context, actual alternatives/consequences, recorded recommendation and recommendation rationale, distinct user choice and only recorded user rationale, applicability and qualified later interpretation. Use section_heading/narrative in useful order; no compulsory empty sections. Technical Source unavailability limits independent verification, not the retained recommendation. Compose then record with this generation_id. No Work Source authority or automatic model dispatch is granted; host/access failure remains incomplete.");
+                        result["next_action"] = json!("The authorized active host authors a reader-directed Decision article from this exact plan: question context, actual alternatives/consequences, recorded recommendation and recommendation rationale, recorded choice and any declared test-response origin separately from the recorded technical rationale, applicability and qualified later interpretation. Use section_heading/narrative in useful order; no compulsory empty sections. Technical Source unavailability limits independent verification, not the retained recommendation. Compose then record with this generation_id. No Work Source authority or automatic model dispatch is granted; host/access failure remains incomplete.");
                     }
                     if producing
                         && matches!(
@@ -4188,6 +4198,7 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
                     ("work_item_id", identity_schema("Goal Context identity required when work_scope is work_item")),
                     ("user_turn", text_schema("Exact selected user answer (plain message or async reply.answer); caller-supplied, never a raw host envelope", 1, 16_384)),
                     ("async_reply", async_reply_schema()),
+                    ("response_origin", response_origin_schema()),
                     ("user_rationale", text_schema("Bounded verbatim choice reason explicitly supplied in the current user answer; omit if absent, never infer from recommendation or relay instructions", 1, 16_384)),
                 ],
                 &["project_id", "question_id", "question_revision", "presentation_receipt_id", "alternative_key", "work_scope", "user_turn"],
@@ -4990,6 +5001,7 @@ fn learning_deliberation_schemas() -> Vec<Value> {
             enum_schema("Learning Deliberation action", &[action]),
         ));
         fields.push(("user_turn", user_turn_schema()));
+        fields.push(("response_origin", response_origin_schema()));
         fields.push((
             "user_rationale",
             text_schema(
@@ -6373,6 +6385,26 @@ fn async_reply_schema() -> Value {
     );
     schema["description"] = json!("Caller-supplied async request/index correlation; not host authentication. Keep raw envelope in the host rollout.");
     schema
+}
+
+fn response_origin_schema() -> Value {
+    enum_schema(
+        "For a response explicitly made by an authorized operator for the campaign or test only, set delegated_test_operator. Omit for other responses or unknown origin. This is caller-declared provenance, never additional authority. Keep the exact selected user_turn and any technical reason verbatim.",
+        &["delegated_test_operator"],
+    )
+}
+
+fn declared_response_origin(
+    args: &Value,
+) -> Result<volicord_context::CurrentHostResponseOrigin, HostError> {
+    use volicord_context::CurrentHostResponseOrigin::*;
+    match args.get("response_origin") {
+        None => Ok(Unspecified),
+        Some(value) if value.as_str() == Some(DelegatedTestOperator.as_str()) => {
+            Ok(DelegatedTestOperator)
+        }
+        Some(_) => Err(HostError::new("unsupported response_origin")),
+    }
 }
 
 fn user_turn_schema() -> Value {

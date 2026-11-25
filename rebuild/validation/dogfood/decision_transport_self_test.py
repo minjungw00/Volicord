@@ -255,6 +255,40 @@ class DecisionTransportTests(unittest.TestCase):
             self.assert_response(replace(capture, tool_calls=tuple(altered if c is original else c
                 for c in capture.tool_calls)), bundle, False)
 
+    def test_test_operator_declaration_needs_exact_product_source_and_receipt(self):
+        capture, bundle = self.async_response_fixture(structured=True)
+        original = capture.successful_calls("decision_record")[0]
+        origin = "delegated_test_operator"
+        arguments = {**original.arguments, "response_origin": origin}
+        result = {**original.result, "response_origin": origin}
+        tables = deepcopy(bundle.tables)
+        source = next(row for row in tables["sources"] if row["id"] == result["user_response_source_id"])
+        source["actor_identity"] = "current-host-delegated-test-operator"
+        marked_bundle = replace(bundle, tables=tables)
+
+        def observed(args, response):
+            call = replace(original, arguments=args, result=response)
+            return replace(capture, tool_calls=tuple(call if row is original else row for row in capture.tool_calls))
+
+        signalled = replace(original, arguments={**original.arguments,
+            "user_turn": "[delegated_test_operator]\n" + original.arguments["user_turn"]})
+        self.assertFalse(h.response_origin_matches(signalled, {**source,
+            "actor_identity": "current-host-user", "locator": signalled.arguments["user_turn"]}))
+        proven = h.decision_facts(observed(arguments, result), marked_bundle)
+        self.assertTrue(proven[0])
+        self.assertEqual(proven[-1][proven[1]]["response_origin"], origin)
+        for args, response, product in (
+            (arguments, result, bundle),
+            (original.arguments, result, marked_bundle),
+            (arguments, original.result, marked_bundle),
+            (original.arguments, original.result, marked_bundle),
+        ):
+            with self.subTest(args=args.get("response_origin"), result=response.get("response_origin")):
+                report = []
+                self.assertFalse(h.decision_facts(observed(args, response), product, diagnostics=report)[0])
+                self.assertEqual(report[0]["failure_kind"], "response_origin_binding_invalid")
+                self.assertTrue(report[0]["selected_answer_transport_valid"])
+
     def test_historical_wrapper_is_representation_failure_without_rewrite(self):
         capture, bundle = self.async_response_fixture(structured=True)
         original = capture.successful_calls("decision_record")[0]

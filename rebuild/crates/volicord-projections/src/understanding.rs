@@ -2116,6 +2116,7 @@ mod tests {
                 question_context: None,
                 question_source_status: Vec::new(),
                 explanations: Vec::new(),
+                response_origin: Default::default(),
                 user_source_basis: Vec::new(),
                 user_source_status: Vec::new(),
                 recommendation_source_status: Vec::new(),

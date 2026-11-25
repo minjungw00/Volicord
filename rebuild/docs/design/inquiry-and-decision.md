@@ -1203,6 +1203,18 @@ into a choice rationale or infer actual human authorship or comprehension.
 The original Question revision, post-choice recommendation visibility and authentic
 current-host Decision response contracts above remain authoritative.
 
+An operator explicitly delegated to answer within a bounded test may identify
+that role in the current response. The interactive adapter accepts the optional
+`response_origin=delegated_test_operator` declaration for that exact Decision or
+initial Learning response. The immutable current-host Source records the declared
+principal alongside the verbatim answer. It uses the existing current-host
+provenance class and leaves Question presentation and applicability checks intact.
+The declaration provides neither authenticated identity nor authority beyond the
+response. When the exact Source is available, Work reading and Decision Report
+show the campaign scope separately from the technical rationale. Learning
+responses remain Candidate context under their existing privacy and retention
+boundaries. An undeclared role remains unspecified, including in earlier records.
+
 When the current answer explicitly gives a technical choice reason, the host
 preserves its bounded verbatim reason in `user_rationale` as well as the complete
 exact `user_turn`. A missing reason remains absent; the server does not extract or

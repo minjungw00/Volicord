@@ -129,6 +129,7 @@ pub struct CandidateInspection {
     pub materiality_review: Option<MaterialityReview>,
     pub learning_deliberation: Option<LearningDeliberation>,
     pub learning_explanation_basis: Option<LearningExplanationBasis>,
+    pub latest_learning_response_origin: volicord_context::CurrentHostResponseOrigin,
     pub content_omission: Option<CandidateContentOmission>,
 }
 
@@ -170,6 +171,7 @@ pub fn inspect_candidate(
             materiality_review: None,
             learning_deliberation: None,
             learning_explanation_basis: None,
+            latest_learning_response_origin: Default::default(),
             content_omission: None,
         };
     };
@@ -417,6 +419,7 @@ fn inspect_existing(
         materiality_review,
         learning_deliberation,
         learning_explanation_basis,
+        latest_learning_response_origin: Default::default(),
         content_omission,
     }
 }
