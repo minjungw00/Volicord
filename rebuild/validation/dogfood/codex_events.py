@@ -2062,6 +2062,7 @@ def scoped_check_receipts(
     native_commands: tuple[NativeCommandCompletion, ...] = (),
     cli_route: tuple[str, ...] | None = None,
     native_timestamps: list[int] | None = None,
+    unattributed_cli_receipts: list[ScopedCheckReceipt] | None = None,
 ) -> tuple[ScopedCheckReceipt, ...]:
     """Observe native or directly forwarded CLI receipts without retaining bodies."""
     def identity(value: Any) -> bool:
@@ -2075,10 +2076,18 @@ def scoped_check_receipts(
     turns = {turn.turn_id: turn for turn in lifecycle.turns}
     receipts = []
 
-    def retain_cli(invocation, output, sequence, call_id, turn, invocation_sequence):
+    def retain_cli(invocation, output, sequence, call_id, turn, invocation_sequence, *, native=False):
         if not isinstance(output, str) or len(output) > 4096:
             return
         parsed = direct_receipt_arguments(invocation, cli_route)
+        destination = receipts
+        if parsed is None and native and unattributed_cli_receipts is not None:
+            lines = invocation.strip().splitlines()
+            if len(lines) > 1:
+                # A preceding command could supply the output. Keep only a
+                # possible publication boundary, never a verification witness.
+                parsed = direct_receipt_arguments(lines[-1], cli_route)
+                destination = unattributed_cli_receipts
         if parsed is None:
             return
         suffix, explicit_project, json_output = parsed
@@ -2102,9 +2111,9 @@ def scoped_check_receipts(
         start = event_timestamp_micros(events[turn.start_sequence])
         end = event_timestamp_micros(events[sequence])
         if start is not None and end is not None and start <= end:
-            receipts.append(ScopedCheckReceipt(sequence, call_id, project, work, checkpoint,
-                                               revision, source, (start, end), process_succeeded(receipt),
-                                               invocation_sequence))
+            destination.append(ScopedCheckReceipt(sequence, call_id, project, work, checkpoint,
+                revision, source, (start, end), destination is receipts and process_succeeded(receipt),
+                invocation_sequence))
 
     seen_ids = set()
     for sequence, event in enumerate(events):
@@ -2180,7 +2189,8 @@ def scoped_check_receipts(
             turn = turns[payload["turn_id"]]
             retain_cli(item["command"][2], item.get("aggregated_output"), command.sequence,
                        command.call_id, turn,
-                       native_mcp_invocation_boundary(native_timestamps, turn, command.sequence, payload))
+                       native_mcp_invocation_boundary(native_timestamps, turn, command.sequence, payload),
+                       native=True)
         for command in commands:
             turn = turns.get(command.turn_id)
             if (
@@ -2226,6 +2236,7 @@ class CodexCapture:
     async_question_requests: tuple[AsyncQuestionRequest, ...] = ()
     execution_wrappers: tuple[ExecutionWrapperObservation, ...] = ()
     scoped_check_receipts: tuple[ScopedCheckReceipt, ...] = ()
+    unattributed_scoped_check_receipts: tuple[ScopedCheckReceipt, ...] = ()
     native_command_completions: tuple[NativeCommandCompletion, ...] = ()
     native_scoped_source_receipts: tuple[NativeScopedSourceReceipt, ...] = ()
     exec_reactivation_sequences: tuple[int, ...] = ()
@@ -3690,6 +3701,14 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         | {sequence for sequence, _, _ in mcp_wrappers.values()},
     )
     repository_scoped_activation_observed = activation_state == "valid"
+    unattributed_cli_receipts = []
+    check_receipts = scoped_check_receipts(
+        events, str(session_id), turn_lifecycle, commands=tuple(commands),
+        native_commands=native_commands,
+        cli_route=cli_route if repository_scoped_activation_observed else None,
+        native_timestamps=native_timestamps,
+        unattributed_cli_receipts=unattributed_cli_receipts,
+    )
     return CodexCapture(
         source_sha256=sha256_bytes(raw_bytes),
         session_id=str(session_id),
@@ -3720,12 +3739,8 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         commands=tuple(commands),
         async_question_requests=tuple(async_question_requests),
         execution_wrappers=tuple(execution_wrappers),
-        scoped_check_receipts=scoped_check_receipts(
-            events, str(session_id), turn_lifecycle, commands=tuple(commands),
-            native_commands=native_commands,
-            cli_route=cli_route if repository_scoped_activation_observed else None,
-            native_timestamps=native_timestamps,
-        ),
+        scoped_check_receipts=check_receipts,
+        unattributed_scoped_check_receipts=tuple(unattributed_cli_receipts),
         native_command_completions=native_commands if repository_scoped_activation_observed else (),
         native_scoped_source_receipts=native_sources if repository_scoped_activation_observed else (),
         exec_reactivation_sequences=exec_reactivations(events, turn_lifecycle, activation_states, user_turns),

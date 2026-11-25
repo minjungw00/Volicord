@@ -1983,6 +1983,11 @@ Actual scoped check receipts can establish a prior Checkpoint, including receipt
 for failed checks. Use a validated invocation/completion window to order it
 against Recall and other writes. Missing ordering evidence does not establish
 that the Project had no Checkpoint.
+For a compound shell command, a matching native output and scoped record can
+identify an attribution gap without proving which command produced the receipt.
+Keep the Recall's independently checked record contents and report uncertain
+ordering separately. Resolve missing resume reading references only through a
+valid omission marker in the reference object or the exact enclosing field.
 When the sealed Checkpoint and Recall agree and the host observed only a strict
 subset of reported paths, retain the exact unobserved paths. Route dependent
 failures with no other known cause to one capture gap for that Work. Contradictory

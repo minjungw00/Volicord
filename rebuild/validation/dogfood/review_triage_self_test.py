@@ -5,6 +5,13 @@ import review_triage
 
 
 class ReviewTriageTests(unittest.TestCase):
+    def test_scoped_check_attribution_gap_routes_without_hiding_contradictions(self):
+        basis = {'observations': [{'lifecycle_basis': {'scoped_check_receipt_attribution_gap': {'sequence': 5}}}]}
+        unknown = machine.finding('shared_answer_integrity', 'indeterminate', basis)
+        conflict = machine.finding('shared_answer_integrity', 'confirmed_violation', basis)
+        self.assertEqual(review_triage.route(unknown), ('capture_gap', 'scoped_check_receipt_attribution'))
+        self.assertEqual(review_triage.route(conflict), ('blocking_evidence', 'shared_answer_integrity'))
+
     def test_confirmed_records_with_incomplete_host_path_coverage_share_one_followup(self):
         dependent = ['source_grounded_checkpoint', 'plain_task_goal_linkage',
                      'recall_matches_checkpoint_decision_and_context']

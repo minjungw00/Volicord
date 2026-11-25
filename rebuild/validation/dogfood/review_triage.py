@@ -26,6 +26,8 @@ def route(finding):
         return 'missing_observation', kind
     if kind == 'shared_answer_integrity':
         observations = basis.get('observations', [])
+        if any(item.get('lifecycle_basis', {}).get('scoped_check_receipt_attribution_gap') for item in observations):
+            return 'capture_gap', 'scoped_check_receipt_attribution'
         if any(item.get('invocation_sequence') is None for item in observations):
             return 'capture_gap', 'recall_invocation_binding'
         if any(item.get('status') == 'indeterminate' for item in observations):

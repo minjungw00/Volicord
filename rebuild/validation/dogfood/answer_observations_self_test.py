@@ -204,6 +204,43 @@ class AnswerTests(unittest.TestCase):
         future, _ = evaluate(replace(receipt, sequence=boundary + 6, invocation_sequence=boundary + 4))
         self.assertEqual(future['checkpoint'], 'absent')
 
+        candidate = replace(receipt, sequence=boundary - 1, call_id='combined', checkpoint_id='55' * 16)
+        matching = {'project_id': project, 'id': candidate.checkpoint_id, 'revision': 1,
+            'work_item_id': work, 'checkpoint_kind': 'pause'}
+        verification = {'project_id': project, 'checkpoint_id': candidate.checkpoint_id, 'source_id': source,
+            'position': 0, 'scoped_run': 'stored'}
+        bundle = events.CanonicalBundle('sealed', project,
+            {'checkpoints': (matching,), 'checkpoint_verifications': (verification,)})
+        answer = {**returned, 'result': {'checkpoint': {'identity': candidate.checkpoint_id, 'revision': 1}}}
+        for evidence, expected_gap in ((candidate, True), (replace(candidate, sequence=boundary + 1), False),
+                                       (replace(candidate, source_id='66' * 16), False)):
+            capture = replace(original, tool_calls=calls, scoped_check_receipts=(receipt,),
+                              unattributed_scoped_check_receipts=(evidence,))
+            lifecycle, latest = answers.lifecycle_at(capture, None, capture, answer, bundle, work, None)
+            self.assertEqual('scoped_check_receipt_attribution_gap' in lifecycle, expected_gap)
+            self.assertEqual(latest.identity if latest else None, None if expected_gap else checkpoint)
+
+    def test_resume_reading_reference_bound_preserves_visible_scope_checks(self):
+        import answer_observations as answers
+
+        project, work = '01' * 16, '08' * 16
+        reference = {'explanation_state': 'missing', 'role': 'generated_interpretation',
+            'inspect': {'tool': 'explanation_read', 'arguments': {'project_id': project,
+                'subject_kind': 'work', 'subject_id': work, 'language': 'en', 'action': 'page', 'offset': 0}}}
+        marker = {'reason': 'serialized_byte_budget', 'omitted_field_count': 2,
+            'basis': 'inspect the authoritative record at this identity'}
+        selected = {'reading_profile': 'resume', 'reading_references': {'article': reference,
+            'transport_omission': marker}}
+        errors, limits = answers.resume_reading_observation(selected, project, work, 'en')
+        self.assertEqual(errors, [])
+        self.assertIn('resume reading reference unavailable through scoped transport omission', limits)
+        reference['inspect']['arguments']['subject_id'] = 'ff' * 16
+        errors, _ = answers.resume_reading_observation(selected, project, work, 'en')
+        self.assertIn('resume reading Project/Work/language scope', errors)
+        marker['omitted_field_count'] = 1
+        errors, _ = answers.resume_reading_observation(selected, project, work, 'en')
+        self.assertIn('resume reading reference', errors)
+
     def test_resume_absence_and_present_identity_conflicts_remain_hard(self):
         for field in ('selected_work', 'checkpoint', 'project_id', 'work', 'goal', 'revision'):
             with self.subTest(field=field):

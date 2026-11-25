@@ -105,6 +105,14 @@ class CaptureProvenanceTests(unittest.TestCase):
         self.assertEqual(inspect(authority=None), ())
         item["command"][2] = "echo " + invocation
         self.assertEqual(inspect(), ())
+        item["command"][2] = "prepare-input\n" + invocation
+        native, _ = native_execution_receipts(events, "session", Path("/repo"), lifecycle, route)
+        unattributed = []
+        self.assertEqual(scoped_check_receipts(events, "session", lifecycle, native_commands=native,
+            cli_route=route, unattributed_cli_receipts=unattributed), ())
+        possible, = unattributed
+        self.assertEqual(possible.checkpoint_id, receipt.checkpoint_id)
+        self.assertFalse(possible.process_succeeded)
         item["command"][2] = invocation
         result["receipt"]["process_outcome"]["exit_code"] = False
         item["aggregated_output"] = json.dumps(result)

@@ -32,7 +32,7 @@ def resume_reading_observation(selected, project, work, language):
         return ['resume reading references'], []
     for name, kind in [('name', 'work_name'), ('summary', 'work_summary'), ('article', 'work')]:
         reference = references.get(name)
-        if transport_omission(reference):
+        if transport_omission(reference) or bounded_field(references, name, RESUME_WORK['reading_references']):
             limits.append('resume reading reference unavailable through scoped transport omission')
             continue
         if not isinstance(reference, dict):
@@ -385,6 +385,31 @@ def checkpoint_witness(call):
                              call.result.get('revision'), call.arguments.get('next_step'))
 
 
+def possible_scoped_checkpoint(capture, returned, bundle, latest, after_sequence):
+    """Identify an unsupported publication boundary without choosing a latest record."""
+    boundary = returned['invocation_sequence']
+    result = returned.get('result')
+    asserted = result.get('checkpoint') if isinstance(result, dict) else None
+    if bundle is None or latest is None or boundary is None or not isinstance(asserted, dict):
+        return None
+    for receipt in capture.unattributed_scoped_check_receipts:
+        if (not after_sequence < receipt.sequence < boundary
+                or receipt.project_id != bundle.project_id or receipt.work_item_id != latest.work_id
+                or receipt.checkpoint_id == latest.identity or receipt.checkpoint_id != asserted.get('identity')
+                or receipt.checkpoint_revision != asserted.get('revision')):
+            continue
+        record = bundle.one('checkpoints', project_id=receipt.project_id, work_item_id=receipt.work_item_id,
+            id=receipt.checkpoint_id, revision=receipt.checkpoint_revision, checkpoint_kind='pause')
+        verification = bundle.one('checkpoint_verifications', project_id=receipt.project_id,
+            checkpoint_id=receipt.checkpoint_id, source_id=receipt.source_id, position=0)
+        if record and verification and isinstance(verification.get('scoped_run'), str) and verification['scoped_run']:
+            return {'operation': 'unattributed_scoped_check_record', 'call_id': receipt.call_id,
+                'sequence': receipt.sequence, 'checkpoint_id': receipt.checkpoint_id,
+                'source_id': receipt.source_id, 'raw_capture_sha256': capture.source_sha256,
+                'session_id': capture.session_id}
+    return None
+
+
 def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship):
     """Resolve LatestWork from ordered observation-time receipts, checkpoint first.
 
@@ -513,6 +538,11 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
                 latest = publication
     if boundary is None:
         checkpoint_unknown = goal_unknown = True
+    attribution_gap = possible_scoped_checkpoint(capture, returned, bundle, latest, last_checkpoint_completion)
+    if attribution_gap:
+        checkpoint_unknown = True
+        witnesses.append(attribution_gap)
+        limits.append('observation-time scoped Checkpoint receipt attribution unavailable')
     if latest and not checkpoint_unknown:
         expected = latest.work_id
         selector_basis = 'latest_checkpoint'
@@ -532,7 +562,8 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
         'resume_checkpoint_required': bool(existence),
         'call_role': 'resume' if capture is resume else 'start',
         'witnesses': witnesses, 'existence_relationship': existence,
-        'revision_relationship': relationship}, latest
+        'revision_relationship': relationship,
+        **({'scoped_check_receipt_attribution_gap': attribution_gap} if attribution_gap else {})}, latest
 
 
 def observe(work, resume, bundle, work_id):
