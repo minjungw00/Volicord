@@ -118,6 +118,24 @@ class ResumeTests(unittest.TestCase):
             executable_work_scope=None, descriptor_scope_paths=[])
         self.assertEqual(facts["mode"], "verified_state_continuation")
 
+    def test_reconciled_resume_validator_requires_execution_after_inspection(self):
+        capture = self.completed_no_write()
+        closing = replace(capture.successful_calls('recall')[0], sequence=1000, arguments={
+            'verification': [
+                {'command_invocation': '{"program":"cargo","args":["test"]}'},
+                {'command_invocation': '{"program":"git","args":["status"]}'},
+            ],
+        })
+        fact = {'state': 'passed', 'outcome': {'exit_code': 0, 'termination': 'exited'},
+            'position': 0, 'source_id': 'f' * 32, 'raw_execution': {'sequence': 501}}
+        evidence = {'valid': True, 'facts': [fact, {**fact, 'position': 1}]}
+        self.assertEqual([row['position'] for row in h.checkpoint_validator_executions(
+            capture, closing, evidence, after_sequence=500)], [0])
+        self.assertEqual(h.checkpoint_validator_executions(capture, closing, evidence,
+            after_sequence=501), [])
+        self.assertEqual(h.checkpoint_validator_executions(capture, closing,
+            {**evidence, 'valid': False}, after_sequence=500), [])
+
     def test_goal_receipt_identifies_start_without_claiming_handoff(self):
         (self.root / "goal-only").mkdir()
         descriptor = h.real_session_fixture("volicord", 2, "0" * 40, self.root / "goal-only")

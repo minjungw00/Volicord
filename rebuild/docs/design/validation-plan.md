@@ -2003,6 +2003,10 @@ write, a pre-write baseline is outside the observed verification scope. If the
 same continuation cannot be established due to execution transport, group that
 unknown with the validator transport evidence. Observed failures and changes
 outside the recalled scope retain their own findings.
+An exact reconciled terminal Checkpoint can establish numeric validator evidence in
+the resume as well as in the initial Work. In a resume, the recognized execution
+must follow the first inspection, any later material change, and any interruption.
+This evidence does not decide the qualitative relevance or coverage of the check.
 When the sealed Checkpoint and Recall agree and the host observed only a strict
 subset of reported paths, retain the exact unobserved paths. Route dependent
 failures with no other known cause to one capture gap for that Work. Contradictory

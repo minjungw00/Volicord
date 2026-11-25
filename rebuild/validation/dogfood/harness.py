@@ -8730,11 +8730,11 @@ def terminal_checkpoint_call(work: CodexCapture | None) -> ToolCall | None:
     return call
 
 
-def checkpoint_validator_executions(capture, call, evidence):
+def checkpoint_validator_executions(capture, call, evidence, *, after_sequence=-1):
     """Use exact, post-change terminal witness facts for a recognized validator."""
     if not capture or not call or not evidence.get("valid"):
         return []
-    cutoff = max([capture.turn_lifecycle.last_interruption,
+    cutoff = max([after_sequence, capture.turn_lifecycle.last_interruption,
                   *(item.sequence for item in meaningful_work_path_observations(capture))])
     claims = call.arguments["verification"]
     executions = []
@@ -9818,6 +9818,7 @@ def real_session_evidence(
     relevant_resume_paths = continuation_facts["relevant_paths"]
     resume_validation_ok = continuation_facts["change_numeric_exit_validation"]
     resumed_verification = None
+    resumed_checkpoint_executions = []
     if (naturalistic and resume_capture is not None and bundle is not None
             and recall_match_ok and continuation_facts["ordering_ok"]
             and resume_baseline_ok and first_inspection is not None):
@@ -9833,6 +9834,8 @@ def real_session_evidence(
                     fact["state"] == "passed" and fact["raw_execution"]["sequence"] > cutoff
                     for fact in resumed_verification["facts"]
                 )
+                resumed_checkpoint_executions = checkpoint_validator_executions(
+                    resume_capture, terminal, resumed_verification, after_sequence=first_inspection)
     ordering_ok = resolution_ok and continuation_facts["ordering_ok"]
     change_continuation_ok = continuation_facts["change_continuation_qualified"]
     verified_state_continuation_ok = continuation_facts[
@@ -9950,15 +9953,19 @@ def real_session_evidence(
             if checks[check] == "failed":
                 checks[check] = "partial"
     validation = continuation_facts["change_validation"] if continuation_facts["last_change_sequence"] is not None else continuation_facts["post_inspection_validation"]
-    checkpoint_executions = ([] if resume_required else checkpoint_validator_executions(
+    checkpoint_executions = (resumed_checkpoint_executions if resume_required else checkpoint_validator_executions(
         work_capture, terminal_checkpoint_call(work_capture), checkpoint_verification_evidence_basis))
     validation_basis = {
         **validation,
         "canonical_checkpoint_reconciliation": checkpoint_verification_evidence_basis,
         "checkpoint_validator_executions": checkpoint_executions,
+        "checkpoint_validator_capture_role": "resume" if resume_required else "work",
     }
     validation_status = required_validation_machine_status(
-        validation, checkpoint_verification_evidence_basis, checkpoint_executions
+        validation,
+        resumed_verification if resumed_verification and resumed_verification["state"] == "conflict"
+        else checkpoint_verification_evidence_basis,
+        checkpoint_executions,
     )
     observed_ids = {call.result.get("project_id") for capture in (work_capture, resume_capture) if capture
         for op in ("project_initialize", "project_resolve", "recall") for call in capture.successful_calls(op)
