@@ -2961,6 +2961,7 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
     for kind in CLASSES:
         descriptors = {}
         work_captures = {}
+        journey_captures = {}
         for work in work_labels(kind):
             state = manifest["works"][work_key(kind, work)]
             descriptor_path = root / "tasks/descriptors" / f"{state['work_slot_id']}.json"
@@ -2970,6 +2971,8 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
             captures = evidence.get("captures") if isinstance(evidence, dict) else None
             if isinstance(captures, dict) and isinstance(captures.get("work"), dict):
                 work_captures[work] = captures["work"]
+                journey_captures[work] = tuple(reference for role in ("work", "resume")
+                    if isinstance(reference := captures.get(role), dict))
         for work, (state, descriptor_path, descriptor) in descriptors.items():
             projection_context = {
                 "candidate_head": manifest["candidate_head"],
@@ -2978,6 +2981,8 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
                 "work_entries": manifest.get("work_evidence", []),
                 "other_work_captures": [reference for label, reference in work_captures.items()
                     if label != work],
+                "other_session_captures": [reference for label, captures in journey_captures.items()
+                    if label != work for reference in captures],
             }
             descriptor["_evidence_directory"] = str(root)
             descriptor["_evidence_file_sha256"] = harness.sha256(descriptor_path)
@@ -3390,6 +3395,8 @@ def parser() -> argparse.ArgumentParser:
     inspection_scope.add_argument("--criterion-number", type=int)
     inspection_scope.add_argument("--criterion-numbers", type=int, nargs="+",
         help="Inspect a bounded batch from one freshly verified package")
+    inspection_scope.add_argument("--triaged", action="store_true",
+        help="Inspect pending semantic criteria and route evidence gaps from one verified package")
     capture_human.add_argument("--campaign-root", required=True)
     capture_human.add_argument("--output", required=True)
     capture_human.add_argument("--locale", choices=["en", "ko"], action="append",
@@ -3559,7 +3566,7 @@ def main() -> int:
             code_sources=args.code_source)
     elif args.command == "inspect-agent-review":
         value = (review_operations.inspect_agent_batch(root, args.criterion_numbers)
-            if args.criterion_numbers is not None else
+            if args.criterion_numbers is not None or args.triaged else
             review_operations.inspect_agent_criterion(root, args.criterion_number))
     elif args.command == "record-resources":
         value = record_resources(root, Path(args.input))

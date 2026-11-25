@@ -22,6 +22,8 @@ def route(finding):
         return 'capture_gap', 'checkpoint_path_observation_gap'
     if reason == 'resume_validation_execution_transport':
         return 'capture_gap', 'execution_transport'
+    if reason == 'hidden_investigation_indeterminate':
+        return 'capture_gap', 'investigation_completion'
     if finding['status'] == machine.Status.NOT_OBSERVED:
         if reason in {'no_preassigned_naturalistic_behavior', 'runtime_learning_participation_not_active',
                       'pre_write_baseline_outside_verification_only_resume'}:
@@ -38,6 +40,45 @@ def route(finding):
     if kind == 'required_validation_execution' and basis.get('execution_coverage_limits'):
         return 'capture_gap', 'execution_transport'
     return 'independent_judgment', SEMANTIC_FAMILIES.get(reason, kind)
+
+
+def prepared_plan(index, specs, assessments, human_only, missing_surfaces):
+    """Route exact pending criteria from the verified review package once."""
+    groups = {}
+    for identity, item in sorted(index['machine_findings'].items()):
+        finding = item['finding']
+        if finding['disposition'] == machine.Disposition.ADVISORY:
+            continue
+        route_name, subject = route(finding)
+        sample = item['sample_id']
+        group = groups.setdefault((route_name, sample, subject), {'route': route_name,
+            'sample_id': sample, 'subject': subject, 'finding_locators': [], 'criterion_numbers': set(),
+            'pending_evidence': {}})
+        group['finding_locators'].append({'evidence_id': 'machine-findings',
+            'json_pointer': '/' + identity.replace('~', '~0').replace('/', '~1'), 'status': finding['status']})
+        if route_name != 'independent_judgment':
+            continue
+        permitted = machine.review_groups(finding['check'])
+        for number, (spec, assessment) in enumerate(zip(specs, assessments, strict=True), 1):
+            if spec['sample_id'] != sample or spec['group'] not in permitted or human_only(spec):
+                continue
+            if assessment['assessment'] == 'insufficient_evidence':
+                group['pending_evidence'][number] = {'reason': 'previously_insufficient', 'required_surfaces': []}
+            elif assessment['assessment'] == 'not_reviewed':
+                missing = missing_surfaces(spec)
+                if missing:
+                    group['pending_evidence'][number] = {'reason': 'missing_required_surface', 'required_surfaces': missing}
+                else:
+                    group['criterion_numbers'].add(number)
+    actions = {'capture_gap': 'recover_execution_evidence', 'missing_observation': 'await_observation_evidence',
+        'observation_scope': 'outside_current_review_queue', 'blocking_evidence': 'investigate_confirmed_violation',
+        'independent_judgment': 'inspect_semantic_evidence'}
+    for group in groups.values():
+        action = actions[group['route']]
+        if group['route'] == 'independent_judgment' and not group['criterion_numbers']:
+            action = 'await_observation_evidence' if group['pending_evidence'] else 'no_pending_semantic_criterion'
+        group.update(next_action=action, criterion_numbers=sorted(group['criterion_numbers']))
+    return [groups[key] for key in sorted(groups)]
 
 
 def build(evaluation):

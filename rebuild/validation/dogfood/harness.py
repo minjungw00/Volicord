@@ -9712,7 +9712,16 @@ def real_session_evidence(
         ),
         key=lambda row: row.get("position") if isinstance(row.get("position"), int) else -1,
     ) if bundle is not None else []
-    shared_answer_fact = answer_observations.observe(work_capture, resume_capture, bundle, goal_context_id)
+    preceding_captures = []
+    for reference in (journey_projection_context or {}).get("other_session_captures", ()):
+        path = verified_evidence_path(reference, evidence_directory)
+        if path is not None:
+            try:
+                preceding_captures.append(load_codex_capture(path))
+            except (OSError, EvidenceError):
+                continue
+    shared_answer_fact = answer_observations.observe(work_capture, resume_capture, bundle, goal_context_id,
+        preceding=preceding_captures)
     first_recall_fact = next((fact for fact in shared_answer_fact["basis"]["observations"]
         if recall_call is not None and fact["call_id"] == recall_call.call_id
         and fact.get("raw_capture_sha256") == resume_capture.source_sha256), None)

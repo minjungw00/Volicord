@@ -18,6 +18,20 @@ HERE = Path(__file__).resolve().parent
 
 
 class CaptureProvenanceTests(unittest.TestCase):
+    def test_static_python_write_is_observed_at_the_exact_repository_path(self):
+        from shlex import quote
+        from codex_events import literal_python_write_path
+
+        repo = Path('/repo')
+        sample = 'from pathlib import Path\np=Path("notes.txt")\np.write_text("text $quote \'")'
+        command = lambda body: quote('/usr/bin/python3') + ' -c ' + quote(body)
+        self.assertEqual(literal_python_write_path(command(sample), repo / 'sub', repo), 'sub/notes.txt')
+        for invalid in (command(sample.replace('notes.txt', '/outside/notes.txt')),
+                        command(sample.replace('"notes.txt"', 'get_path()')),
+                        command(sample.replace('p.write_text', 'exit(0)\np.write_text')),
+                        command(sample) + ' && echo done'):
+            self.assertIsNone(literal_python_write_path(invalid, repo / 'sub', repo))
+
     def load(self, events):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "arbitrary-name.jsonl"

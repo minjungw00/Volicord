@@ -592,9 +592,14 @@ Run `dogfood-campaign triage-review --machine-evaluation EVALUATION` before
 requesting assessments. For each Work, read shared authority, Learning or resume
 evidence once and use it for the exact applicable criteria. Treat capture gaps,
 missing observations and optional opportunities as distinct review destinations.
-Use one bounded `inspect-agent-review --criterion-number` batch for selected
-criteria that share evidence. Triage does not change machine dispositions,
-reviewer responsibilities or qualification.
+Use `inspect-agent-review --triaged` against a preparation with a bound machine
+evaluation. It verifies the package once, returns each pending semantic criterion
+once, and supplies machine-finding locators for the evidence work. An assessment
+already marked insufficient waits for new evidence. Criteria missing a required
+surface, observation-scope entries, and findings whose next action is evidence
+recovery are reported without starting a semantic inspection. Explicit criterion
+batches remain available for other review work. The plan does not change machine
+dispositions, reviewer responsibilities, or qualification.
 
 Give the reviewer `REVIEW.md`, `preparation.json` and the indexed evidence files.
 Preparation contains the maintained rubric and its revision/hash, bounded initial

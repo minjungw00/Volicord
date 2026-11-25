@@ -186,6 +186,42 @@ def returned_recalls(capture):
     return sorted(values, key=lambda value: value['sequence'])
 
 
+def preceding_project_captures(capture, returned, bundle, candidates):
+    """Use confirmed, nonoverlapping Project sessions from the sealed journey."""
+    if not candidates or bundle is None or returned['invocation_sequence'] is None:
+        return ()
+    project, before = bundle.project_id, capture.observed_metadata.get('capture_bounds')
+    if not before or not any(call.completion_sequence < returned['invocation_sequence']
+            and call.result.get('project_id') == project and call.result.get('status') == 'found'
+            and call.arguments.get('repository') == str(capture.cwd)
+            and isinstance(binding := call.result.get('binding'), dict)
+            and binding.get('canonical_repository_path') == str(capture.cwd)
+            and binding.get('availability') == 'available'
+            for call in capture.successful_calls('project_resolve')):
+        return ()
+    start = dt.datetime.fromisoformat(before['first'])
+    eligible = []
+    for prior in candidates:
+        bounds = prior.observed_metadata.get('capture_bounds')
+        if (not bounds or prior.session_id == capture.session_id or prior.cwd != capture.cwd
+                or not prior.repository_scoped_activation_observed
+                or prior.turn_lifecycle.state not in {'completed', 'completed_after_interruption'}):
+            continue
+        first, last = (dt.datetime.fromisoformat(bounds[key]) for key in ('first', 'last'))
+        if last >= start or not any(call.arguments.get('project_id') == project
+                and call.result.get('goal_context_id') == call.arguments.get('goal_context_id')
+                and (row := bundle.one('checkpoints', project_id=project, id=call.result.get('checkpoint_id')))
+                and row.get('work_item_id') == call.result.get('goal_context_id')
+                and row.get('revision') == call.result.get('revision')
+                for call in prior.successful_calls('checkpoint_record')):
+            continue
+        eligible.append((first, last, prior))
+    eligible.sort(key=lambda row: (row[0], row[1], row[2].session_id))
+    if any(a[1] >= b[0] for a, b in zip(eligible, eligible[1:])):
+        return ()
+    return tuple(row[2] for row in eligible)
+
+
 def resume_relationship(work, resume, bundle, work_id, returned, *, handoff_only=True):
     """A clock alone is insufficient: require completed handoff and resolution."""
     if (not work or not resume or not bundle or work.session_id == resume.session_id
@@ -268,13 +304,13 @@ def goal_events(capture):
     return sorted(events, key=lambda event: event['sequence'])
 
 
-def goal_basis_at(work, resume, capture, returned, project, work_id, relationship):
+def goal_basis_at(work, resume, capture, returned, project, work_id, relationship, *, earlier=()):
     """Fold witnessed CAS transitions; answer and latest Goal row are not inputs."""
     revision, sources = None, None
     sources_conflicted = False
     errors, limits, witnesses = [], [], []
     seen = set()
-    scopes = [work, capture] if capture is resume and relationship else [capture]
+    scopes = [*earlier, work, capture] if capture is resume and relationship else [*earlier, capture]
     unordered = [work] if capture is resume and work and not relationship else []
     relevant = lambda e: (e['arguments'].get('project_id') in (None, project) and
         (e['kind'] == 'correct_context' and e['arguments'].get('record_id') == work_id
@@ -410,7 +446,7 @@ def possible_scoped_checkpoint(capture, returned, bundle, latest, after_sequence
     return None
 
 
-def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship):
+def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship, *, earlier=()):
     """Resolve LatestWork from ordered observation-time receipts, checkpoint first.
 
     Receipt order establishes publication order, never final-export chronology.
@@ -422,7 +458,7 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
     boundary = returned['invocation_sequence']
     existence = (resume_relationship(work, resume, bundle, work_id, returned, handoff_only=False)
         if capture is resume else None)
-    scopes = [work, capture] if capture is resume and existence else [capture]
+    scopes = [*earlier, work, capture] if capture is resume and existence else [*earlier, capture]
     empty, latest_goal, latest, expected = False, None, None, None
     checkpoint_unknown, goal_unknown, checkpoint_exists = False, False, False
     witnesses, errors, limits = [], [], []
@@ -566,7 +602,7 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
         **({'scoped_check_receipt_attribution_gap': attribution_gap} if attribution_gap else {})}, latest
 
 
-def observe(work, resume, bundle, work_id):
+def observe(work, resume, bundle, work_id, *, preceding=()):
     observations = []
     for capture in (work, resume):
         for returned in returned_recalls(capture):
@@ -582,8 +618,10 @@ def observe(work, resume, bundle, work_id):
             project = bundle.project_id if bundle else returned.get('requested_project')
             # Only previously observed authoring is a temporal witness. No latest
             # bundle selection and no use of returned identity to choose an oracle.
-            relationship = resume_relationship(work, resume, bundle, work_id, returned) if capture is resume else None
-            lifecycle, latest = lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship)
+            relationship = (resume_relationship(work, resume, bundle, work_id, returned, handoff_only=False)
+                if capture is resume else None)
+            earlier = preceding_project_captures(capture, returned, bundle, preceding) if capture is work else ()
+            lifecycle, latest = lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship, earlier=earlier)
             expected_work = lifecycle['expected_work']
             limits.extend(lifecycle['limits'])
             errors.extend(lifecycle['errors'])
@@ -597,7 +635,7 @@ def observe(work, resume, bundle, work_id):
                 latest = checkpoint_witness(known[-1]) if known else None
                 limits.append('observation-time Checkpoint ordering unavailable')
             goal_work = expected_work or lifecycle['resume_expected_work']
-            goal = goal_basis_at(work, resume, capture, returned, project, goal_work, relationship)
+            goal = goal_basis_at(work, resume, capture, returned, project, goal_work, relationship, earlier=earlier)
             checkpoint = bundle.one('checkpoints', project_id=bundle.project_id,
                 id=latest.identity) if bundle and latest else None
             sources = None

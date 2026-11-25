@@ -2504,6 +2504,48 @@ def literal_shell_argv(invocation: str) -> tuple[str, ...] | None:
     return commands[0] if len(commands) == 1 and commands[0] else None
 
 
+def literal_python_write_path(invocation: str, directory: Path, repository: Path) -> str | None:
+    """Recognize a direct Python -c command ending in an explicit Path write."""
+    if len(invocation) > 16_384 or not re.fullmatch(r'[A-Za-z0-9_./+ \t-]+',
+            re.sub(r"'[^'\x00]*'|\\'|\"'\"", 'q', invocation)):
+        return None
+    try:
+        argv = shlex.split(invocation)
+        if len(argv) < 3 or not re.fullmatch(r'python3(?:\.[0-9]+)?', Path(argv[0]).name) or argv[1] != '-c':
+            return None
+        body = ast.parse(argv[2]).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(body) < 3 or not isinstance(body[-1], ast.Expr):
+        return None
+    write = body[-1].value
+    if (not isinstance(write, ast.Call) or not isinstance(write.func, ast.Attribute)
+            or write.func.attr not in {'write_text', 'write_bytes'} or not isinstance(write.func.value, ast.Name)):
+        return None
+    name = write.func.value.id
+    if not any(isinstance(statement, ast.ImportFrom) and statement.module == 'pathlib' and statement.level == 0
+            and any(alias.name == 'Path' and alias.asname is None for alias in statement.names) for statement in body[:-2]):
+        return None
+    nodes = list(ast.walk(ast.Module(body, [])))
+    if len(nodes) > 1024 or any(isinstance(n, ast.Name) and n.id in {'exit', 'quit', 'exec', 'eval', '__import__'}
+            or isinstance(n, ast.Attribute) and n.attr in {'exit', '_exit', 'write_text', 'write_bytes'}
+            and n is not write.func for n in nodes):
+        return None
+    bindings = [n for n in nodes if isinstance(n, ast.Name)
+                and isinstance(n.ctx, (ast.Store, ast.Del)) and n.id in {name, 'Path'}]
+    if len(bindings) != 1 or bindings[0].id != name:
+        return None
+    assignment = next((statement for statement in body[:-1] if isinstance(statement, ast.Assign)
+                       and len(statement.targets) == 1 and statement.targets[0] is bindings[0]), None)
+    value = assignment.value if assignment else None
+    if (not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name) or value.func.id != 'Path'
+            or value.keywords or len(value.args) != 1 or not isinstance(value.args[0], ast.Constant)
+            or not isinstance(value.args[0].value, str) or not value.args[0].value):
+        return None
+    path = bounded_path(str(directory / value.args[0].value), repository)
+    return path if path and not generated_repository_path(path) else None
+
+
 def command_is_clean_git_status(value: Any) -> bool:
     return any(
         len(argv) >= 3
@@ -3701,6 +3743,18 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         | {sequence for sequence, _, _ in mcp_wrappers.values()},
     )
     repository_scoped_activation_observed = activation_state == "valid"
+    if repository_scoped_activation_observed:
+        native_paths = []
+        for native in native_commands:
+            if native.exit_code != 0:
+                continue
+            payload = events[native.sequence]['payload']
+            item = payload['item']
+            directory = Path(unquote(urlsplit(item['cwd']).path))
+            path = literal_python_write_path(item['command'][2], directory, cwd)
+            if path:
+                native_paths.append(PathObservation(native.sequence, payload['turn_id'], (path,)))
+        path_observations = tuple(sorted((*path_observations, *native_paths), key=lambda item: item.sequence))
     unattributed_cli_receipts = []
     check_receipts = scoped_check_receipts(
         events, str(session_id), turn_lifecycle, commands=tuple(commands),

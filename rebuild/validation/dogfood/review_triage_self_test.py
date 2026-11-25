@@ -5,6 +5,25 @@ import review_triage
 
 
 class ReviewTriageTests(unittest.TestCase):
+    def test_preparation_routes_unready_criteria_without_repeating_inspection(self):
+        items = {
+            'w/pre_write_materiality_work_authority': {'sample_id': 'w', 'finding': machine.finding(
+                'pre_write_materiality_work_authority', 'indeterminate', {'reason': 'semantic_authority_requires_independent_review'})},
+            'w/hidden_material_discovery_order': {'sample_id': 'w', 'finding': machine.finding(
+                'hidden_material_discovery_order', 'indeterminate', {'reason': 'hidden_investigation_indeterminate'})},
+        }
+        specs = [{'sample_id': 'w', 'group': 'authority', 'name': name}
+                 for name in ('pending', 'already-resolved', 'insufficient', 'missing', 'human')]
+        assessments = [{'assessment': state} for state in ('not_reviewed', 'satisfied', 'insufficient_evidence',
+                                                             'not_reviewed', 'not_reviewed')]
+        plan = review_triage.prepared_plan({'machine_findings': items}, specs, assessments,
+            lambda spec: spec['name'] == 'human', lambda spec: ['rollback'] if spec['name'] == 'missing' else [])
+        routes = {item['route']: item for item in plan}
+        self.assertEqual(routes['capture_gap']['criterion_numbers'], [])
+        self.assertEqual(routes['independent_judgment']['criterion_numbers'], [1])
+        self.assertEqual(set(routes['independent_judgment']['pending_evidence']), {3, 4})
+        self.assertEqual(routes['capture_gap']['finding_locators'][0]['json_pointer'], '/w~1hidden_material_discovery_order')
+
     def test_verification_only_resume_reuses_the_execution_transport_review(self):
         continuation = {'fresh_resume_session': True, 'repository_bound_project_resolution': True,
             'recall_before_inspection_and_continuation': True, 'recalled_checkpoint_work_state': 'completed',

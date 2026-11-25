@@ -1988,6 +1988,13 @@ identify an attribution gap without proving which command produced the receipt.
 Keep the Recall's independently checked record contents and report uncertain
 ordering separately. Resolve missing resume reading references only through a
 valid omission marker in the reference object or the exact enclosing field.
+Use exact completion as well as handoff receipts for a fresh resume's immutable
+Goal basis. For the first Recall in another Work, include disjoint earlier
+sessions in the same sealed Project journey after successful current Project
+resolution. A later bundle can corroborate a witnessed record and revision;
+it cannot create a historical publication boundary. A successful native command
+that directly ends with an explicit literal Python Path write can supply the
+observed repository path; the usual scope and immutable source checks still apply.
 After a completed Work is recalled and inspected without an observed material
 write, a pre-write baseline is outside the observed verification scope. If the
 same continuation cannot be established due to execution transport, group that

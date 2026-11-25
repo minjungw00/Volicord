@@ -174,6 +174,19 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(observation['lifecycle_basis']['expected_work'], '08' * 16)
         self.assertEqual(observation['lifecycle_basis']['checkpoint'], 'absent')
 
+    def test_earlier_project_sessions_require_resolution_and_disjoint_capture_times(self):
+        import answer_observations as answers
+        import codex_events as events
+
+        evidence = self.descriptor['evidence']
+        work = events.load_codex_capture(self.root / evidence['captures']['work']['file'])
+        resume = events.load_codex_capture(self.path)
+        bundle = events.load_canonical_bundle(self.root / evidence['canonical_bundle']['file'])
+        returned = answers.returned_recalls(resume)[0]
+        self.assertEqual(answers.preceding_project_captures(resume, returned, bundle, (work,)), (work,))
+        for candidate in (replace(work, cwd=Path('/another')), replace(work, observed_metadata=resume.observed_metadata)):
+            self.assertEqual(answers.preceding_project_captures(resume, returned, bundle, (candidate,)), ())
+
     def test_scoped_check_record_is_an_observation_time_checkpoint_witness(self):
         import answer_observations as answers
         import codex_events as events

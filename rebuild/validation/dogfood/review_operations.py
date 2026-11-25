@@ -638,19 +638,32 @@ def inspect_agent_criterion(root, criterion_number):
     return inspect_agent_batch(root, [criterion_number])["criteria"][0]
 
 
-def inspect_agent_batch(root, criterion_numbers):
+def inspect_agent_batch(root, criterion_numbers=None):
     """One bounded request, one verified immutable byte set; no trust cache."""
-    review.require(isinstance(criterion_numbers, list) and 1 <= len(criterion_numbers) <= 1024
+    review.require(criterion_numbers is None or (isinstance(criterion_numbers, list) and 1 <= len(criterion_numbers) <= 1024
         and all(type(n) is int for n in criterion_numbers)
-        and len(set(criterion_numbers)) == len(criterion_numbers), "invalid inspection batch")
+        and len(set(criterion_numbers)) == len(criterion_numbers)), "invalid inspection batch")
     preparation, sha, package, contents = verified_package_bytes(root)
     review.require(preparation["reviewer"]["kind"] == "agent",
         "agent inspection requires an agent review preparation")
     specs = review.criterion_specs(preparation["index"], preparation["rubric"])
-    review.require(all(1 <= n <= len(specs) for n in criterion_numbers), "criterion number is unavailable")
     draft = json.loads(draft_bytes(root.resolve(), root.resolve() / "draft.json", package))
+    plan = None
+    if criterion_numbers is None:
+        import review_triage
+        review.require(preparation['binding']['machine_evaluation'] is not None,
+            'triaged inspection requires a bound machine evaluation')
+        index = preparation['index']
+        def missing_surfaces(spec):
+            available = {entry['surface'] for entry in index['evidence'].values()
+                if review.evidence_applies(entry, spec['sample_id'])}
+            return sorted(set(review.required_surfaces(spec)) - available)
+        plan = review_triage.prepared_plan(index, specs, draft['assessments'], review.human_only, missing_surfaces)
+        criterion_numbers = sorted({n for group in plan for n in group['criterion_numbers']})
+    review.require(all(1 <= n <= len(specs) for n in criterion_numbers), "criterion number is unavailable")
     return {"kind": "dogfood_agent_review_batch_inspection", "schema_version": 1,
         "criteria": [_inspect_agent_criterion(preparation, sha, specs, draft, n) for n in criterion_numbers],
+        **({"triage_plan": plan} if plan is not None else {}),
         "verification": {"full_package_verifications": 1, "verified_file_count": len(contents),
             "verified_bytes": sum(len(data) for data in contents.values()),
             "reuse_scope": "this_request_only"}, "mutation": "none"}
