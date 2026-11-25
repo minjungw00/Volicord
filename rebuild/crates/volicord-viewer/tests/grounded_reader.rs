@@ -2681,11 +2681,28 @@ fn catalogue_and_detail_compare_the_same_permitted_article_basis() -> Result<(),
         let canonical = ops(&f)?.canonical_basis(project(&f)?)?;
         let page =
             ops(&f)?.query_work_catalogue(project(&f)?, &WorkCatalogueQuery::default(), "en")?;
+        let (overview, profile) = ops(&f)?.project_overview_projection_profiled(
+            project(&f)?,
+            &WorkCatalogueQuery::default(),
+            "en",
+        )?;
+        assert_eq!(
+            profile.catalogue_inventory_observations,
+            usize::from(variant != "unavailable")
+        );
+        let work_id = work(&f)?;
+        let overview_entry = overview
+            .work_catalogue
+            .as_ref()
+            .ok_or("overview catalogue")?
+            .entries
+            .iter()
+            .find(|entry| entry.id == work_id)
+            .ok_or("overview Work")?;
         let projection = ops(&f)?
             .project_projection_selected(project(&f)?, WorkSelector::ExactWork(work(&f)?))?;
         let selected = projection.selected_work.ok_or("selected Work")?;
         let detail = work_answers(&selected, "en", FixedLocale::English);
-        let work_id = work(&f)?;
         let entry = page
             .entries
             .iter()
@@ -2694,6 +2711,10 @@ fn catalogue_and_detail_compare_the_same_permitted_article_basis() -> Result<(),
         assert_eq!(
             entry.repository_comparison, detail.applicability.repository_comparison,
             "{variant}"
+        );
+        assert_eq!(
+            overview_entry.repository_comparison,
+            entry.repository_comparison
         );
         assert_eq!(page.cost.source_body_reads, 0);
         assert_eq!(page.cost.article_preparations, 0);

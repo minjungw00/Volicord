@@ -14,6 +14,11 @@ pub(crate) struct ValidatedExplanationSources {
     pub availability: Vec<volicord_projections::SourceRangeAvailability>,
 }
 
+enum SourceRead<'a> {
+    Live(Option<&'a crate::repository_explanation::RepositoryExplanationReadBasis>),
+    Retained(&'a [volicord_repository_intelligence::AnalysisMetadata]),
+}
+
 impl LocalOperations {
     pub fn explanation_source_manifest(
         &self,
@@ -158,7 +163,13 @@ impl LocalOperations {
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
         repository: Option<&crate::repository_explanation::RepositoryExplanationReadBasis>,
     ) -> Result<ValidatedExplanationSources, Error> {
-        self.resolve_subject_sources(basis, subject, response, selection, repository, false)
+        self.resolve_subject_sources(
+            basis,
+            subject,
+            response,
+            selection,
+            SourceRead::Live(repository),
+        )
     }
 
     pub(crate) fn read_retained_sources(
@@ -168,7 +179,24 @@ impl LocalOperations {
         response: &ExplanationRealization,
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
     ) -> Result<ValidatedExplanationSources, Error> {
-        self.resolve_subject_sources(basis, subject, response, selection, None, true)
+        self.read_retained_sources_with_metadata(basis, subject, response, selection, &[])
+    }
+
+    pub(crate) fn read_retained_sources_with_metadata(
+        &self,
+        basis: &CanonicalReadBasis,
+        subject: ExplanationSubject,
+        response: &ExplanationRealization,
+        selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
+        metadata: &[volicord_repository_intelligence::AnalysisMetadata],
+    ) -> Result<ValidatedExplanationSources, Error> {
+        self.resolve_subject_sources(
+            basis,
+            subject,
+            response,
+            selection,
+            SourceRead::Retained(metadata),
+        )
     }
 
     fn resolve_subject_sources(
@@ -177,9 +205,13 @@ impl LocalOperations {
         subject: ExplanationSubject,
         response: &ExplanationRealization,
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
-        repository: Option<&crate::repository_explanation::RepositoryExplanationReadBasis>,
-        historical: bool,
+        read: SourceRead<'_>,
     ) -> Result<ValidatedExplanationSources, Error> {
+        let historical = matches!(read, SourceRead::Retained(_));
+        let (repository, retained_metadata) = match read {
+            SourceRead::Live(repository) => (repository, &[][..]),
+            SourceRead::Retained(metadata) => (None, metadata),
+        };
         if let Some(repository) = repository {
             if subject != ExplanationSubject::Repository(repository.analysis.identity)
                 || repository.analysis.project.identity() != basis.project.id
@@ -197,8 +229,16 @@ impl LocalOperations {
             .next()
             .map(|_| self.explanation_dependencies(basis.project.id))
             .transpose()?;
+        let exact_metadata = match subject {
+            ExplanationSubject::Repository(id) => retained_metadata
+                .iter()
+                .find(|m| m.identity == id && m.project.identity() == basis.project.id),
+            _ => None,
+        };
         let repository_metadata = match subject {
-            ExplanationSubject::Repository(id) if inspection.is_some() && repository.is_none() => {
+            ExplanationSubject::Repository(id)
+                if inspection.is_some() && repository.is_none() && exact_metadata.is_none() =>
+            {
                 match self.repository_source_metadata(basis.project.id, id) {
                     Ok(metadata) => Some(metadata),
                     Err(_) if historical => None,
@@ -209,6 +249,7 @@ impl LocalOperations {
         };
         let repository_metadata = repository
             .map(|r| &r.analysis)
+            .or(exact_metadata)
             .or(repository_metadata.as_ref());
         let read_source = |source| match subject {
             ExplanationSubject::Work(work)

@@ -1,7 +1,8 @@
 //! Explicit interactive-host generation lifecycle, owned Derived storage, and
 //! read-time freshness. No read can generate, dispatch, or transmit anything.
 use crate::operations::{now_micros, parse_identity};
-use crate::{Error, LocalOperations};
+use crate::{AnalysisSnapshotId, Error, LocalOperations};
+use std::collections::{BTreeMap, BTreeSet};
 use volicord_context::{
     CanonicalReadBasis, CheckpointId, ContextItemId, DecisionId, ProjectId, QuestionId, SourceId,
 };
@@ -10,6 +11,7 @@ use volicord_privacy::{
     PrivacyStore,
 };
 use volicord_projections::*;
+use volicord_repository_intelligence::{AnalysisMetadata, CanonicalGrounding, RepositorySnapshot};
 
 /// Exact realization/unit/citation selection; offset is relative to that cited
 /// range, never an arbitrary file interval. Each read returns at most 4096 bytes.
@@ -32,6 +34,114 @@ pub struct ExplanationEvidencePage<'a> {
 fn purpose(subject: ExplanationSubject, language: &str) -> String {
     format!("explanation:{}:{language}", subject.key())
 }
+/// Exact Analysis Snapshot comparisons for a single reader projection.
+#[derive(Default)]
+pub(crate) struct ExplanationRepositoryComparisons {
+    by_snapshot: BTreeMap<AnalysisSnapshotId, RepositoryComparison>,
+    by_exclusions: BTreeMap<Vec<String>, RepositorySnapshot>,
+}
+
+#[derive(Clone, Copy)]
+struct RepositoryComparison {
+    state: RepositoryComparisonState,
+    checked_at: Option<i64>,
+}
+
+impl ExplanationRepositoryComparisons {
+    pub(crate) fn observe(
+        &mut self,
+        metadata: &AnalysisMetadata,
+        current: Option<RepositorySnapshot>,
+    ) {
+        let comparison = match current {
+            Some(current) => {
+                let comparison = RepositoryComparison::observed(
+                    current.identity == metadata.repository_snapshot,
+                    &current,
+                );
+                let exclusions =
+                    crate::operations::projection_exclusions(&metadata.inventory.entries);
+                self.by_exclusions.insert(exclusions, current);
+                comparison
+            }
+            None => RepositoryComparison::unavailable(),
+        };
+        self.by_snapshot.insert(metadata.identity, comparison);
+    }
+
+    fn compare(
+        &mut self,
+        operations: &LocalOperations,
+        canonical: &CanonicalReadBasis,
+        id: AnalysisSnapshotId,
+    ) -> RepositoryComparison {
+        if let Some(comparison) = self.by_snapshot.get(&id) {
+            return *comparison;
+        }
+        let comparison = if let Ok(metadata) =
+            operations.repository_source_metadata(canonical.project.id, id)
+        {
+            let exclusions = crate::operations::projection_exclusions(&metadata.inventory.entries);
+            if let Some(observation) = self.by_exclusions.get(&exclusions) {
+                CanonicalGrounding::from_read_basis(canonical)
+                    .ok()
+                    .and_then(|grounding| {
+                        observation
+                            .identity_for_source(&grounding, metadata.repository_source.identity())
+                    })
+                    .map_or_else(RepositoryComparison::unavailable, |identity| {
+                        RepositoryComparison::observed(
+                            identity == metadata.repository_snapshot,
+                            observation,
+                        )
+                    })
+            } else {
+                let current = operations
+                    .observe_projection_repository(
+                        canonical,
+                        metadata.repository_source.identity(),
+                        &metadata.inventory.entries,
+                    )
+                    .ok();
+                self.observe(&metadata, current);
+                return self.by_snapshot[&id];
+            }
+        } else {
+            RepositoryComparison::unavailable()
+        };
+        self.by_snapshot.insert(id, comparison);
+        comparison
+    }
+
+    pub(crate) fn inventory_observations(&self) -> usize {
+        self.by_exclusions.len()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.by_snapshot.len()
+    }
+}
+
+impl RepositoryComparison {
+    fn observed(equal: bool, observation: &RepositorySnapshot) -> Self {
+        Self {
+            state: if equal {
+                RepositoryComparisonState::VerifiedAtRead
+            } else {
+                RepositoryComparisonState::Changed
+            },
+            checked_at: Some(observation.observed_at_unix_micros),
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self {
+            state: RepositoryComparisonState::Unavailable,
+            checked_at: now_micros().ok().map(|t| t.as_unix_micros()),
+        }
+    }
+}
+
 impl LocalOperations {
     /// Request-local dependency view. All lifecycle metadata is retained, while
     /// unrelated article/Source/provider bodies stay behind the storage boundary.
@@ -667,7 +777,13 @@ impl LocalOperations {
         canonical: &CanonicalReadBasis,
         projection: &mut ProjectProjection,
     ) -> usize {
-        self.attach_reader_explanations(canonical, projection, None)
+        self.attach_reader_explanations(
+            canonical,
+            projection,
+            None,
+            &[],
+            &mut ExplanationRepositoryComparisons::default(),
+        )
     }
 
     pub(crate) fn attach_repository_introduction(
@@ -675,8 +791,16 @@ impl LocalOperations {
         canonical: &CanonicalReadBasis,
         projection: &mut ProjectProjection,
         language: &str,
+        metadata: &[AnalysisMetadata],
+        comparisons: &mut ExplanationRepositoryComparisons,
     ) -> usize {
-        self.attach_reader_explanations(canonical, projection, Some(language))
+        self.attach_reader_explanations(
+            canonical,
+            projection,
+            Some(language),
+            metadata,
+            comparisons,
+        )
     }
 
     fn attach_reader_explanations(
@@ -684,6 +808,8 @@ impl LocalOperations {
         canonical: &CanonicalReadBasis,
         projection: &mut ProjectProjection,
         introduction_language: Option<&str>,
+        metadata: &[AnalysisMetadata],
+        comparisons: &mut ExplanationRepositoryComparisons,
     ) -> usize {
         let records = self.explanation_dependencies(canonical.project.id);
         let mut latest = std::collections::BTreeMap::new();
@@ -741,17 +867,19 @@ impl LocalOperations {
                     ) = match self
                         .permitted_publication_from(canonical, records, subject, &language)
                     {
-                        Ok((retained, _)) => match self.read_retained_sources(
+                        Ok((retained, _)) => match self.read_retained_sources_with_metadata(
                             canonical,
                             subject,
                             &retained.realization,
                             None,
+                            metadata,
                         ) {
                             Ok(sources) => {
-                                let applicability = self.retained_applicability(
+                                let applicability = self.retained_applicability_in_read(
                                     canonical,
                                     &retained,
                                     sources.availability,
+                                    comparisons,
                                 );
                                 (
                                     ExplanationState::Current,
@@ -965,11 +1093,26 @@ impl LocalOperations {
         retained: &RetainedExplanation,
         source_ranges: Vec<SourceRangeAvailability>,
     ) -> ExplanationApplicability {
+        self.retained_applicability_in_read(
+            canonical,
+            retained,
+            source_ranges,
+            &mut ExplanationRepositoryComparisons::default(),
+        )
+    }
+
+    pub(crate) fn retained_applicability_in_read(
+        &self,
+        canonical: &CanonicalReadBasis,
+        retained: &RetainedExplanation,
+        source_ranges: Vec<SourceRangeAvailability>,
+        comparisons: &mut ExplanationRepositoryComparisons,
+    ) -> ExplanationApplicability {
         let mut basis = ExplanationApplicability::from_retained(retained);
         basis.publication = PublicationReadability::Readable;
         basis.canonical_basis_current = Some(true);
         basis.source_ranges = source_ranges;
-        let ids: std::collections::BTreeSet<_> = retained
+        let ids: BTreeSet<_> = retained
             .realization
             .citations()
             .filter(|c| c.use_kind == ExplanationSourceUse::CurrentCode)
@@ -977,26 +1120,26 @@ impl LocalOperations {
             .collect();
         for id in ids {
             basis.comparison_scope = Some(RepositoryComparisonScope::IncludedInventory);
-            basis.checked_at_unix_micros = now_micros().ok().map(|t| t.as_unix_micros());
-            let comparison = crate::AnalysisSnapshotId::from_hex(id)
-                .map_err(Error::new)
-                .and_then(|id| self.repository_source_metadata(canonical.project.id, id))
-                .and_then(|metadata| self.current_explanation_repository(canonical, &metadata));
-            match comparison {
-                Ok(_)
-                    if basis.repository_comparison != RepositoryComparisonState::Changed
-                        && basis.repository_comparison
-                            != RepositoryComparisonState::Unavailable =>
-                {
-                    basis.repository_comparison = RepositoryComparisonState::VerifiedAtRead;
-                }
-                Err(e) if e.reading_failure() == Some(ExplanationFailureReason::Changed) => {
+            let comparison = AnalysisSnapshotId::from_hex(id).map_or_else(
+                |_| RepositoryComparison::unavailable(),
+                |id| comparisons.compare(self, canonical, id),
+            );
+            basis.checked_at_unix_micros = basis.checked_at_unix_micros.max(comparison.checked_at);
+            match comparison.state {
+                RepositoryComparisonState::Changed => {
                     basis.repository_comparison = RepositoryComparisonState::Changed;
                     basis.limitation = Some(ExplanationFailureReason::Changed);
                 }
-                Err(_) if basis.repository_comparison != RepositoryComparisonState::Changed => {
+                RepositoryComparisonState::Unavailable
+                    if basis.repository_comparison != RepositoryComparisonState::Changed =>
+                {
                     basis.repository_comparison = RepositoryComparisonState::Unavailable;
                     basis.limitation = Some(ExplanationFailureReason::ComparisonUnavailable);
+                }
+                RepositoryComparisonState::VerifiedAtRead
+                    if basis.repository_comparison == RepositoryComparisonState::NotChecked =>
+                {
+                    basis.repository_comparison = RepositoryComparisonState::VerifiedAtRead;
                 }
                 _ => {}
             }

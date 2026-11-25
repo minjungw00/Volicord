@@ -391,17 +391,6 @@ impl LocalOperations {
         canonical: &CanonicalReadBasis,
         analysis: &AnalysisMetadata,
     ) -> Result<volicord_repository_intelligence::RepositorySnapshot, Error> {
-        let binding = self
-            .open_canonical_read_only()?
-            .get_local_binding(canonical.project.id)
-            .map_err(|e| Error::with_source("repository binding unavailable", e))?;
-        let root = volicord_local_platform::RepositoryRoot::open(&binding.absolute_path)
-            .map_err(|e| Error::with_source("repository unavailable", e))?;
-        if binding.availability != Availability::Available
-            || root.canonical_path() != binding.absolute_path
-        {
-            return Err(Error::new("repository binding unavailable or redirected"));
-        }
         let repository = self.observe_projection_repository(
             canonical,
             analysis.repository_source.identity(),

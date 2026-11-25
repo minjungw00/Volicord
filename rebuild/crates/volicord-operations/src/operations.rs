@@ -130,6 +130,8 @@ pub struct ProjectProjectionProfile {
     pub repository_analysis_read: Duration,
     pub analysis_snapshot_decodes: usize,
     pub analysis_metadata_decodes: usize,
+    /// Successful current inventory observations reused by catalogue and repository introduction.
+    pub catalogue_inventory_observations: usize,
     pub candidate_reads: usize,
     pub candidate_read: Duration,
     pub projection_build: Duration,
@@ -2843,6 +2845,7 @@ impl LocalOperations {
             .map_err(|error| Error::with_source("Work selection failed", error))?;
         let canonical_read = canonical_started.elapsed();
         let analysis_started = Instant::now();
+        let mut comparisons = crate::explanation::ExplanationRepositoryComparisons::default();
         let (
             analyses,
             metadata,
@@ -2853,7 +2856,11 @@ impl LocalOperations {
             let (analyses, issues, decodes) = self.load_projection_analyses(project_id, &canonical);
             (analyses, Vec::new(), issues, decodes, 0)
         } else {
-            let (result, decodes) = self.load_recall_metadata_profiled(project_id, &canonical);
+            let (result, decodes) = self.load_recall_metadata_profiled(
+                project_id,
+                &canonical,
+                catalogue.map(|_| &mut comparisons),
+            );
             let (metadata, issues) = match result {
                 Ok(values) => (values, Vec::new()),
                 Err(error) => (Vec::new(), vec![analysis_read_issue(project_id, &error)]),
@@ -2891,19 +2898,26 @@ impl LocalOperations {
         })
         .map_err(|error| Error::with_source("Work selection failed", error))?;
         self.attach_analysis_attempt(project_id, &mut projection.repository_analysis);
-        let explanation_basis_preparations =
-            if let Some((query, language, introduction)) = catalogue {
-                projection.work_catalogue =
-                    Some(self.work_catalogue_from(&canonical, query, language)?);
-                if introduction {
-                    self.attach_repository_introduction(&canonical, &mut projection, language)
-                } else {
-                    0
-                }
+        let explanation_basis_preparations = if let Some((query, language, introduction)) =
+            catalogue
+        {
+            projection.work_catalogue =
+                Some(self.work_catalogue_from(&canonical, query, language, &mut comparisons)?);
+            if introduction {
+                self.attach_repository_introduction(
+                    &canonical,
+                    &mut projection,
+                    language,
+                    &metadata,
+                    &mut comparisons,
+                )
             } else {
-                self.attach_work_verification(&canonical, &mut projection);
-                self.attach_explanations(&canonical, &mut projection)
-            };
+                0
+            }
+        } else {
+            self.attach_work_verification(&canonical, &mut projection);
+            self.attach_explanations(&canonical, &mut projection)
+        };
         let projection_build = projection_started.elapsed();
         let work_read_cost = projection.work_read_cost;
         Ok((
@@ -2913,6 +2927,11 @@ impl LocalOperations {
                 repository_analysis_read,
                 analysis_snapshot_decodes,
                 analysis_metadata_decodes,
+                catalogue_inventory_observations: if catalogue.is_some() {
+                    comparisons.inventory_observations()
+                } else {
+                    0
+                },
                 candidate_reads: usize::from(requirements.inspection),
                 candidate_read,
                 projection_build,
@@ -4312,24 +4331,23 @@ impl LocalOperations {
         let binding = store
             .get_local_binding(canonical.project.id)
             .map_err(|error| Error::with_source("repository binding is unavailable", error))?;
+        let root = volicord_local_platform::RepositoryRoot::open(&binding.absolute_path)
+            .map_err(|error| Error::with_source("repository unavailable", error))?;
+        if binding.availability != Availability::Available
+            || root.canonical_path() != binding.absolute_path
+        {
+            return Err(Error::new("repository binding unavailable or redirected"));
+        }
         let grounding = CanonicalGrounding::from_read_basis(canonical)
             .map_err(|error| Error::with_source("canonical grounding is unavailable", error))?;
         let mut request = InventoryRequest::new(
-            &binding.absolute_path,
+            root.canonical_path(),
             &grounding,
             source,
             now_micros()?.as_unix_micros(),
         )
         .map_err(|error| Error::with_source("repository Source is unavailable", error))?;
-        request.excluded_paths = entries
-            .iter()
-            .filter(|entry| {
-                entry
-                    .classifications
-                    .contains(&InventoryClassification::Excluded)
-            })
-            .map(|entry| entry.area.path.clone())
-            .collect();
+        request.excluded_paths = projection_exclusions(entries);
         let (repository, inventory) =
             volicord_repository_intelligence::inventory_repository(request).map_err(|error| {
                 Error::with_source("current repository observation failed", error)
@@ -4519,6 +4537,7 @@ impl LocalOperations {
         &self,
         project_id: ProjectId,
         canonical: &CanonicalReadBasis,
+        comparisons: Option<&mut crate::explanation::ExplanationRepositoryComparisons>,
     ) -> (Result<Vec<AnalysisMetadata>, Error>, usize) {
         let mut decodes = 0;
         let result = (|| {
@@ -4544,6 +4563,9 @@ impl LocalOperations {
                 )
                 .ok();
             value.observe_repository_freshness(observation.as_ref());
+            if let Some(comparisons) = comparisons {
+                comparisons.observe(&value, observation);
+            }
             Ok(vec![value])
         })();
         (result, decodes)
@@ -5238,6 +5260,18 @@ fn publish_with(
         bytes,
         durability: durability.into(),
     })
+}
+
+pub(crate) fn projection_exclusions(entries: &[InventoryEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .classifications
+                .contains(&InventoryClassification::Excluded)
+        })
+        .map(|entry| entry.area.path.clone())
+        .collect()
 }
 
 fn repository_observation_basis(root: &Path, observed_at: i64) -> Result<String, Error> {

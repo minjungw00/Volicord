@@ -96,6 +96,13 @@ fn repository_introduction_is_not_user_purpose_and_formatting_keeps_lifecycle(
         assert_eq!(overview.repository_explanations.len(), 1);
         assert_eq!(overview.repository_explanations[0].language, language);
         assert_eq!(profile.explanation_basis_preparations, 1);
+        assert_eq!(profile.catalogue_inventory_observations, 1);
+        assert_eq!(
+            overview.repository_explanations[0]
+                .applicability
+                .repository_comparison,
+            RepositoryComparisonState::VerifiedAtRead
+        );
         assert_eq!(profile.analysis_snapshot_decodes, 0);
         assert_eq!(profile.candidate_reads, 0);
         let viewer = ViewerAdapter::new(LocalOperations::new(ops.layout().clone()));
@@ -196,6 +203,20 @@ fn repository_introduction_is_not_user_purpose_and_formatting_keeps_lifecycle(
         .ok_or("end")?;
     assert!(!card.contains("joins a greeting"));
     assert!(card.contains("No repository introduction is available"));
+    fs::write(
+        repository.join("main.py"),
+        "def greet(name):\n    return name\n",
+    )?;
+    let (changed, profile) =
+        ops.project_overview_projection_profiled(project, &WorkCatalogueQuery::default(), "en")?;
+    assert_eq!(profile.catalogue_inventory_observations, 1);
+    assert_eq!(
+        changed.repository_explanations[0]
+            .applicability
+            .repository_comparison,
+        RepositoryComparisonState::Changed
+    );
+    fs::write(repository.join("main.py"), code)?;
     ops.delete_explanations(project, subject)?;
     let request = ViewerRequest {
         requested_language: "en".into(),

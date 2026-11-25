@@ -1194,6 +1194,29 @@ fn inventory_fingerprint(entries: &[InventoryEntry]) -> String {
     hex_digest(hasher.finalize().as_slice())
 }
 
+impl RepositorySnapshot {
+    /// Compute the identity of this observation for a second exact canonical
+    /// repository Source in the same Project. The caller must use the same
+    /// observed repository root and exclusion scope.
+    pub fn identity_for_source(
+        &self,
+        grounding: &CanonicalGrounding,
+        source: SourceId,
+    ) -> Option<RepositorySnapshotId> {
+        let project = grounding.project_reference();
+        if self.project != project || self.source_boundary != "." {
+            return None;
+        }
+        let source = grounding.repository_source_reference(source).ok()?;
+        Some(repository_snapshot_identity(
+            project,
+            &source,
+            &self.observation_basis.content_fingerprint_sha256,
+            self.observation_basis.git.as_ref(),
+        ))
+    }
+}
+
 fn repository_snapshot_identity(
     project: CanonicalProjectRef,
     repository_source: &CanonicalSourceRef,

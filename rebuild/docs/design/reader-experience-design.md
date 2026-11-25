@@ -1435,6 +1435,12 @@ expanded, with quiet links to the exact original records. Missing-article diagno
 and unresolved adverse facts remain at entry. A routine successful comparison may
 move into supporting provenance; changed/unavailable comparison must remain visible.
 
+In one live Overview read, the repository analysis, visible Work cards and
+repository introduction share a fresh inventory observation when the Project,
+local binding and exclusion paths agree. Each comparison still derives the
+identity using the exact Analysis Snapshot's canonical repository Source.
+A new page request observes the repository again. Publication admission, Source
+lifetimes and access are checked on their own retained evidence.
 Work catalogue rows expose the same amber failed-report indicator and count as
 Work detail, separately from explanation readability and repository comparison.
 The count uses the same explicit comparable-retest rules and historical change

@@ -296,6 +296,46 @@ fn linked_entity(
 }
 
 #[test]
+fn one_observation_computes_identity_for_each_exact_repository_source() -> Result<(), Box<dyn Error>>
+{
+    let (_runtime, mut fixture) = canonical_fixture()?;
+    let other_source = fixture
+        .store
+        .record_source(
+            operation(120),
+            fixture.project.id,
+            SourceDraft {
+                expected_project_revision: fixture.project.revision,
+                payload: SourcePayload::RepositorySnapshot {
+                    revision: "another snapshot basis".into(),
+                },
+                actor: principal(PrincipalKind::Repository, "repository-observer"),
+                observer: None,
+                availability: Availability::Available,
+            },
+        )?
+        .value;
+    let grounding = CanonicalGrounding::from_read_basis(&fixture.basis()?)?;
+    let root = fixture_root();
+    let observe = |source| {
+        let request = InventoryRequest::new(&root, &grounding, source, OBSERVED_AT)?;
+        Ok::<_, Box<dyn Error>>(volicord_repository_intelligence::inventory_repository(request)?.0)
+    };
+    let first = observe(fixture.repository.id)?;
+    let second = observe(other_source.id)?;
+    assert_ne!(first.identity, second.identity);
+    assert_eq!(
+        first.identity_for_source(&grounding, other_source.id),
+        Some(second.identity)
+    );
+    assert_eq!(
+        first.identity_for_source(&grounding, fixture.user_turn.id),
+        None
+    );
+    Ok(())
+}
+
+#[test]
 fn canonical_links_are_project_scoped_basis_bound_and_stable() -> Result<(), Box<dyn Error>> {
     let (_runtime, mut fixture) = canonical_fixture()?;
     let before = fixture.basis()?;

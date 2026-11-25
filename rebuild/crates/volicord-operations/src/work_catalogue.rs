@@ -1,4 +1,5 @@
 //! Authorized catalogue selection, before search, counts, sorting and paging.
+use crate::explanation::ExplanationRepositoryComparisons;
 use crate::{Error, LocalOperations};
 use std::cmp::Reverse;
 use volicord_context::{CanonicalReadBasis, ProjectId};
@@ -17,7 +18,12 @@ impl LocalOperations {
             return Err(Error::new("invalid content language"));
         }
         let _inspection = self.layout().acquire_health_lock()?;
-        self.work_catalogue_from(&self.canonical_basis(project)?, query, language)
+        self.work_catalogue_from(
+            &self.canonical_basis(project)?,
+            query,
+            language,
+            &mut ExplanationRepositoryComparisons::default(),
+        )
     }
 
     pub(crate) fn work_catalogue_from(
@@ -25,6 +31,7 @@ impl LocalOperations {
         canonical: &CanonicalReadBasis,
         query: &WorkCatalogueQuery,
         language: &str,
+        comparisons: &mut ExplanationRepositoryComparisons,
     ) -> Result<WorkCataloguePage, Error> {
         let project = canonical.project.id;
         let invalidations = self.incomplete_committed_invalidations(project)?;
@@ -140,7 +147,7 @@ impl LocalOperations {
         // the same admitted publication and inventory comparison as detail;
         // neither article production nor Source-body reading is requested.
         let mut states = std::collections::BTreeMap::new();
-        let mut comparisons = std::collections::BTreeMap::new();
+        let comparison_count = comparisons.len();
         for entry in entries.iter_mut().chain(current.iter_mut()) {
             if let Some(state) = states.get(&entry.id) {
                 entry.repository_comparison = *state;
@@ -159,25 +166,13 @@ impl LocalOperations {
                 cost.article_status_publication_bytes += serde_json::to_vec(&retained)
                     .map_err(|e| Error::with_source("article status encoding failed", e))?
                     .len();
-                let ids = retained
-                    .realization
-                    .citations()
-                    .filter(|c| c.use_kind == ExplanationSourceUse::CurrentCode)
-                    .map(|c| c.analysis_snapshot_id.clone())
-                    .collect::<std::collections::BTreeSet<_>>();
-                let state = if ids.is_empty() {
-                    RepositoryComparisonState::NotChecked
-                } else {
-                    *comparisons.entry(ids).or_insert_with(|| {
-                        cost.repository_comparisons += 1;
-                        self.retained_applicability(canonical, &retained, Vec::new())
-                            .repository_comparison
-                    })
-                };
-                entry.repository_comparison = state;
+                entry.repository_comparison = self
+                    .retained_applicability_in_read(canonical, &retained, Vec::new(), comparisons)
+                    .repository_comparison;
             }
             states.insert(entry.id, entry.repository_comparison);
         }
+        cost.repository_comparisons = comparisons.len() - comparison_count;
         Ok(WorkCataloguePage {
             query: effective,
             basis,
