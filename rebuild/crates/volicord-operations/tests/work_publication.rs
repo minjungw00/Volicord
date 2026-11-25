@@ -989,10 +989,20 @@ fn blank_reports_select_current_progress_and_invalidate_each_material_qualificat
         }
         let mut incomplete = draft(&plan, "An incompatible Goal-only progress claim");
         incomplete.paragraphs[0].evidence_keys = vec!["goal".into()];
-        assert!(f
+        let missing = f
             .operations
             .compose_subject_explanation(f.project, summary, incomplete)
-            .is_err());
+            .err()
+            .ok_or("summary without progress evidence was accepted")?
+            .to_string();
+        assert!(missing.contains("missing required prepared evidence keys"));
+        for item in plan.evidence.iter().filter(|item| item.key != "goal") {
+            assert!(
+                missing.contains(&item.key),
+                "missing diagnostic key {}",
+                item.key
+            );
+        }
         let prose = match *case {
             "initial-progress" => "Relay investigation is in progress without a reported result; a check passed and review and acceptance were recorded, which do not establish completion.",
             "blank-path-change" => "Relay investigation is in progress without a result report. A worker change follows the historical passing check; current verification coverage is unknown.",

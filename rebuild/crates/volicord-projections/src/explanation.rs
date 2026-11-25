@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use volicord_context::{CanonicalReadBasis, ContextItemId, ContextItemRole, DecisionId};
 
 pub const EXPLANATION_KIND: &str = "volicord_explanation";
@@ -1260,30 +1261,37 @@ fn validate_explanation_content(
     if matches!(
         subject,
         ExplanationSubject::WorkName(_) | ExplanationSubject::WorkSummary(_)
-    ) && (response.paragraphs.len() != 1
-        || !response.paragraphs[0]
-            .evidence_keys
-            .iter()
-            .any(|key| key == "goal"))
+    ) && response.paragraphs.len() != 1
     {
-        return Err(
-            "Work name/summary requires one independently grounded unit including goal".into(),
-        );
+        return Err("Work name/summary requires exactly one authored unit".into());
     }
     if matches!(subject, ExplanationSubject::WorkName(_)) && response.citations().next().is_some() {
         return Err(
             "Work name describes the Goal; technical claims belong in summary/article".into(),
         );
     }
-    if matches!(subject, ExplanationSubject::WorkSummary(_))
-        && evidence
+    if matches!(subject, ExplanationSubject::WorkName(_))
+        && !response.paragraphs[0]
+            .evidence_keys
             .iter()
-            .any(|e| !response.paragraphs[0].evidence_keys.contains(&e.key))
+            .any(|key| key == "goal")
     {
-        return Err(
-            "Work summary must ground Goal and every selected current-progress qualification"
-                .into(),
-        );
+        return Err("Work name is missing the required prepared evidence key: goal".into());
+    }
+    if matches!(subject, ExplanationSubject::WorkSummary(_)) {
+        let keys = &response.paragraphs[0].evidence_keys;
+        let missing: BTreeSet<_> = evidence
+            .iter()
+            .map(|e| e.key.as_str())
+            .chain(std::iter::once("goal"))
+            .filter(|required| !keys.iter().any(|selected| selected == required))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "Work summary is missing required prepared evidence keys: {}",
+                missing.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
     }
     if response
         .paragraphs
