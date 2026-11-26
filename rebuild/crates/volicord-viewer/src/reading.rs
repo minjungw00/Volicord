@@ -2414,7 +2414,11 @@ fn reading_notice(
     message: &str,
     actions: &str,
 ) {
-    html.push_str(&format!("<aside class=\"reading-warning\" role=\"note\" aria-label=\"{}\" data-warning=\"{}\" data-severity=\"{}\"><strong>{}</strong><p>{}</p>{actions}</aside>", escape(title),escape(kind),escape(severity),escape(title),escape(message)));
+    let class = match kind {
+        "failure" | "partial" => "reading-warning verification-opening-warning",
+        _ => "reading-warning",
+    };
+    html.push_str(&format!("<aside class=\"{class}\" role=\"note\" aria-label=\"{}\" data-warning=\"{}\" data-severity=\"{}\"><strong>{}</strong><p>{}</p>{actions}</aside>", escape(title),escape(kind),escape(severity),escape(title),escape(message)));
 }
 
 fn notice_record_action(
