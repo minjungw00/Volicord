@@ -250,11 +250,23 @@ fn invoke(
         "--json".into(),
     ];
     let started = std::time::Instant::now();
-    let output = Command::new(&binary)
-        .args(&argv)
-        .args(args)
-        .current_dir(&f.repository)
-        .output()?;
+    let mut command = Command::new(&binary);
+    command.args(&argv).args(args).current_dir(&f.repository);
+    // During concurrent fork/exec, a sibling can briefly inherit the writer
+    // for a just-copied executable. Retry only a kernel rejection before the
+    // program starts. Preserve every actual CLI result, including failures.
+    let mut busy_retries = 0;
+    let output = loop {
+        match command.output() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && busy_retries < 4 =>
+            {
+                busy_retries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10 * busy_retries));
+            }
+            result => break result?,
+        }
+    };
     let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     if let Some(root) = std::env::var_os("VOLICORD_EXPLANATION_SIZE_PROOF_DIR") {
         let root = std::path::PathBuf::from(root);
@@ -299,6 +311,7 @@ fn invoke(
             directory.join("result.json"),
             serde_json::to_vec_pretty(&json!({
                 "argv":complete_argv,"cwd":f.repository,"executable_sha256":hash,
+                "spawn_busy_retries":busy_retries,
                 "exit_code":output.status.code(),"termination":if signal.is_some(){"signal"}else{"exited"},
                 "signal":signal,"duration_ms":duration_ms,
                 "stdout_bytes":output.stdout.len(),"stderr_bytes":output.stderr.len(),
