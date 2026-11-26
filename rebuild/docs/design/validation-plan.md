@@ -2012,6 +2012,9 @@ the same session's native Source receipt after inspection. Require exact
 Project/Work/Source, invocation fingerprint and execution window, an exited
 zero process, a retained passed assertion and stable sampled artifacts. Keep
 unsupported wrappers and other failed or unobserved checks as separate evidence.
+The check must begin after the independently observed inspection completed,
+using a conservative host timestamp bound. Completion of the check later in
+the event stream alone cannot establish that ordering.
 An exact reconciled terminal Checkpoint can establish numeric validator evidence in
 the resume as well as in the initial Work. In a resume, the recognized execution
 must follow the first inspection, any later material change, and any interruption.

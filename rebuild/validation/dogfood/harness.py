@@ -3452,6 +3452,9 @@ def scoped_resume_check_executions(capture, bundle, work_id, after_sequence):
     """Corroborate the reported assertion with this session's exact execution Source."""
     if capture is None or bundle is None or after_sequence is None:
         return []
+    inspected_at = capture.inspection_completed_at_micros.get(after_sequence)
+    if inspected_at is None:
+        return []
     sources = defaultdict(list)
     for source in capture.native_scoped_source_receipts:
         sources[source.source_id].append(source)
@@ -3484,6 +3487,7 @@ def scoped_resume_check_executions(capture, bundle, work_id, after_sequence):
             continue
         began, ended = run.get("started_at_unix_micros"), run.get("ended_at_unix_micros")
         if (type(began) is not int or type(ended) is not int
+                or began <= inspected_at
                 or not source.capture_window_micros[0] <= began <= ended <= source.capture_window_micros[1]
                 or source.observed_at_micros != ended or run.get("work_item_id") != work_id
                 or run.get("invocation_fingerprint") != source.invocation_fingerprint

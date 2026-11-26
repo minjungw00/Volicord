@@ -9,7 +9,7 @@ and booleans rather than source bodies or arbitrary tool output.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import ast
 from bisect import bisect_left
 import datetime as dt
@@ -2277,6 +2277,7 @@ class CodexCapture:
     native_command_completions: tuple[NativeCommandCompletion, ...] = ()
     native_scoped_source_receipts: tuple[NativeScopedSourceReceipt, ...] = ()
     exec_reactivation_sequences: tuple[int, ...] = ()
+    inspection_completed_at_micros: dict[int, int] = field(default_factory=dict)
 
     def execution_evidence(self) -> dict[str, Any]:
         observations = [dict(vars(item), raw_capture_sha256=self.source_sha256,
@@ -3701,6 +3702,18 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         for command in commands
     ]
     commands.sort(key=lambda value: (value.sequence, value.group_index))
+    inspection_completed_at_micros = {}
+    if native_timestamps is not None:
+        inspections = [(call.sequence, call.completion_sequence) for call in tool_calls
+                       if repository_operation_is_inspection(call)]
+        inspections.extend((command.sequence, command.completion_sequence)
+            for command in commands if command.exit_code == 0 and command.evidence_state == 'completed'
+            and command_is_repository_inspection(command.parsed_command))
+        for sequence, completion in inspections:
+            # A parallel inspection can share an invocation coordinate. Use the
+            # latest completion and the upper edge of the host's millisecond.
+            inspection_completed_at_micros[sequence] = max(
+                inspection_completed_at_micros.get(sequence, 0), native_timestamps[completion] + 999)
     execution_wrappers = []
     safe_id = safe_execution_id
     for sequence, turn_id, call_id, tools_referenced, wrapper_hash, parsed in shell_wrappers:
@@ -3839,6 +3852,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         native_command_completions=native_commands if repository_scoped_activation_observed else (),
         native_scoped_source_receipts=native_sources if repository_scoped_activation_observed else (),
         exec_reactivation_sequences=exec_reactivations(events, turn_lifecycle, activation_states, user_turns),
+        inspection_completed_at_micros=inspection_completed_at_micros,
     )
 
 

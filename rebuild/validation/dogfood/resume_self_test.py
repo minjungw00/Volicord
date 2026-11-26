@@ -164,12 +164,15 @@ class ResumeTests(unittest.TestCase):
             'sources': ({'id': source, 'project_id': project, 'source_kind': 'command_execution',
                 'detail_one': fingerprint, 'exit_code': 0, 'termination': 'exited'},),
         })
-        capture = replace(capture, native_scoped_source_receipts=(observed,), scoped_check_receipts=(recorded,))
+        capture = replace(capture, native_scoped_source_receipts=(observed,), scoped_check_receipts=(recorded,),
+            inspection_completed_at_micros={29: 105, 30: 105})
         self.assertEqual(h.scoped_resume_check_executions(capture, bundle, work, 29), [
             {'source_id': source, 'checkpoint_id': checkpoint, 'execution_sequence': 30, 'report_sequence': 40}])
         self.assertEqual(h.scoped_resume_check_executions(capture, bundle, work, 30), [])
         for bad_capture in (replace(capture, native_scoped_source_receipts=(observed, observed)),
                             replace(capture, native_scoped_source_receipts=(replace(observed, work_item_id='aa' * 16),)),
+                            replace(capture, inspection_completed_at_micros={29: 110}),
+                            replace(capture, inspection_completed_at_micros={}),
                             replace(capture, scoped_check_receipts=(replace(recorded, process_succeeded=False),))):
             self.assertEqual(h.scoped_resume_check_executions(bad_capture, bundle, work, 29), [])
         for field, value in (('assertion_state', 'not_observed'), ('target_unchanged_during_run', False),
