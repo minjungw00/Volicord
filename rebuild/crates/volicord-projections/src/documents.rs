@@ -811,7 +811,12 @@ fn architecture_body(
                 overview_claims,
             ),
             repository_explanation_section(projection, locale, language),
-            work_summary_section(projection, locale, language),
+            work_summary_section(
+                projection,
+                locale,
+                language,
+                DocumentKind::ProjectArchitectureGuide,
+            ),
             decision_evidence_section(projection, locale),
             section(
                 "decisions",
@@ -847,9 +852,7 @@ fn repository_explanation_section(
         .iter()
         .flat_map(|unit| &unit.citations)
         .flat_map(|citation| [&citation.source_id, &citation.repository_source_id])
-        .filter(|id| id.len() == 32)
-        .filter_map(|id| u128::from_str_radix(id, 16).ok())
-        .map(|id| SourceId::from_bytes(id.to_be_bytes()))
+        .filter_map(|id| document_source_id(id))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -924,7 +927,7 @@ fn decision_body(
                 claims,
             ),
             open_questions_section(projection, locale),
-            work_summary_section(projection, locale, language),
+            work_summary_section(projection, locale, language, DocumentKind::DecisionReport),
             decision_evidence_section(projection, locale),
             gap_section(projection, locale),
         ],
@@ -984,7 +987,12 @@ fn implementation_body(
             goal_section(projection, locale),
             section("plan", fixed(locale, "Ordered work", "작업 순서"), plan),
             decision_summary_section(projection, locale, language),
-            work_summary_section(projection, locale, language),
+            work_summary_section(
+                projection,
+                locale,
+                language,
+                DocumentKind::ImplementationPlan,
+            ),
             decision_evidence_section(projection, locale),
             timeline_section(projection, locale),
             gap_section(projection, locale),
@@ -1074,7 +1082,7 @@ fn handoff_body(
                 questions,
             ),
             decision_summary_section(projection, locale, language),
-            work_summary_section(projection, locale, language),
+            work_summary_section(projection, locale, language, DocumentKind::HandoffResume),
             decision_evidence_section(projection, locale),
             timeline_section(projection, locale),
             gap_section(projection, locale),
@@ -1176,11 +1184,7 @@ fn work_direction_claim(work: &UnderstandingWork, locale: FixedLocale) -> Genera
     }
 }
 
-fn work_summary_section(
-    projection: &ProjectProjection,
-    locale: FixedLocale,
-    language: &str,
-) -> DocumentSection {
+fn document_work_items(projection: &ProjectProjection) -> Vec<&UnderstandingWork> {
     let overview = &projection.work_overview;
     let limit = UnderstandingBound::default().max_items_per_section;
     let mut work = [&overview.current, &overview.remaining, &overview.completed]
@@ -1188,9 +1192,18 @@ fn work_summary_section(
         .flat_map(|section| section.items.iter().take(limit))
         .collect::<Vec<_>>();
     work.sort_by_key(|item| (work_state_priority(item.state), item.work_item_id));
-    let mut claims = work
+    work
+}
+
+fn work_summary_section(
+    projection: &ProjectProjection,
+    locale: FixedLocale,
+    language: &str,
+    kind: DocumentKind,
+) -> DocumentSection {
+    let mut claims = document_work_items(projection)
         .into_iter()
-        .map(|work| work_summary_claim(work, locale, language))
+        .map(|work| work_summary_claim(work, locale, language, kind))
         .collect::<Vec<_>>();
     if claims.is_empty() {
         claims.push(inference_claim(
@@ -1203,15 +1216,13 @@ fn work_summary_section(
             Vec::new(),
         ));
     }
-    section(
-        "work-summary",
-        fixed(
-            locale,
-            "Work state and handoff value",
-            "작업 상태와 인계 가치",
-        ),
-        claims,
-    )
+    let (en, ko) = match kind {
+        DocumentKind::ProjectArchitectureGuide => ("Work and affected code", "작업과 영향 코드"),
+        DocumentKind::DecisionReport => ("Work and decision scope", "작업과 결정 범위"),
+        DocumentKind::ImplementationPlan => ("Implementation status", "구현 상태"),
+        DocumentKind::HandoffResume => ("Work and verification", "작업과 검증"),
+    };
+    section("work-summary", fixed(locale, en, ko), claims)
 }
 
 const fn work_state_priority(state: UnderstandingWorkState) -> usize {
@@ -1227,34 +1238,131 @@ fn work_summary_claim(
     work: &UnderstandingWork,
     locale: FixedLocale,
     language: &str,
+    kind: DocumentKind,
 ) -> GeneratedDocumentClaim {
-    let answers = crate::work_answers(work, language, locale);
+    let name = crate::explanation_answers(&work.reading.name_explanations, language, locale);
+    let summary = crate::explanation_answers(&work.reading.summary_explanations, language, locale);
+    let synopsis = summary.synopsis();
+    let mut parts = vec![format!(
+        "{} · {}",
+        short_work_field(name.reading_title().unwrap_or(&work.title), 160),
+        work_state_label_from_understanding(work.state, locale)
+    )];
+    if let Some(synopsis) = synopsis {
+        parts.push(short_work_field(&synopsis.text, 480));
+    } else if let Some(result) = work
+        .reading
+        .answers
+        .result
+        .as_ref()
+        .and_then(|result| result.original_text.as_deref())
+    {
+        parts.push(short_work_field(result, 480));
+    }
+    if matches!(
+        kind,
+        DocumentKind::ProjectArchitectureGuide | DocumentKind::ImplementationPlan
+    ) && !work.changed_paths.is_empty()
+    {
+        let paths = work
+            .changed_paths
+            .iter()
+            .filter(|path| path.chars().count() <= 140)
+            .take(3)
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let count = work.changed_paths.len();
+        let mut scope = match locale {
+            FixedLocale::English => format!("Affected paths ({count})"),
+            FixedLocale::Korean => format!("영향 경로 {count}개"),
+        };
+        if !paths.is_empty() {
+            scope.push_str(" · ");
+            scope.push_str(&paths.join(", "));
+        }
+        parts.push(scope);
+    }
+    if kind == DocumentKind::DecisionReport && !work.decision_ids.is_empty() {
+        parts.push(match locale {
+            FixedLocale::English => format!("Related decisions {}", work.decision_ids.len()),
+            FixedLocale::Korean => format!("관련 결정 {}개", work.decision_ids.len()),
+        });
+    }
+    parts.push(work.reading.verification_report.report_summary(locale));
+    let mut sources = work.source_basis.iter().copied().collect::<BTreeSet<_>>();
+    for answer in name.prose.iter().chain(synopsis) {
+        sources.extend(
+            answer
+                .citations
+                .iter()
+                .flat_map(|citation| [&citation.source_id, &citation.repository_source_id])
+                .filter_map(|id| document_source_id(id)),
+        );
+    }
+    sources.extend(
+        work.reading
+            .verification_report
+            .checks
+            .iter()
+            .filter_map(|check| document_source_id(check.source_id.as_deref()?)),
+    );
     GeneratedDocumentClaim {
         identity: format!("work-summary:{}", work.work_item_id),
-        class: if !answers.publication_provenances().is_empty() {
+        class: if name.reading_title().is_some() || synopsis.is_some() {
             ClaimClass::AgentInterpretation
         } else {
             ClaimClass::DeterministicDerived
         },
-        text: answers.document_text(),
-        source_basis: work
-            .source_basis
-            .iter()
-            .chain(&work.reading.code_source_basis)
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
+        text: parts.join("\n\n"),
+        source_basis: sources.into_iter().collect(),
         decision_basis: work.decision_ids.clone(),
         analysis_basis: work.reading.analysis_snapshot_basis.clone(),
         explicit_inference: true,
         historical_uncertainty: Vec::new(),
         uncertainty: work
-            .open_question_ids
+            .reading
+            .known_limits
             .iter()
-            .map(|q| format!("open Question {q}"))
+            .take(2)
+            .map(|value| short_work_field(value, 240))
+            .chain(
+                work.open_question_ids
+                    .iter()
+                    .map(|q| format!("open Question {q}")),
+            )
             .collect(),
     }
+}
+
+fn document_source_id(id: &str) -> Option<SourceId> {
+    if id.len() != 32 {
+        return None;
+    }
+    u128::from_str_radix(id, 16)
+        .ok()
+        .map(|value| SourceId::from_bytes(value.to_be_bytes()))
+}
+
+fn short_work_field(value: &str, limit: usize) -> String {
+    let mut text = String::new();
+    let mut length = 0;
+    for word in value.split_whitespace() {
+        let count = word.chars().count();
+        let space = usize::from(!text.is_empty());
+        if length + space + count > limit {
+            if text.is_empty() {
+                text.extend(word.chars().take(limit));
+            }
+            text.push('…');
+            break;
+        }
+        if space != 0 {
+            text.push(' ');
+        }
+        text.push_str(word);
+        length += space + count;
+    }
+    text
 }
 
 pub const fn work_state_label_from_understanding(
@@ -1366,8 +1474,23 @@ fn decision_document_claim(
     language: &str,
     identity_prefix: &str,
 ) -> GeneratedDocumentClaim {
-    let answers = crate::decision_answers(decision, language, locale);
-    let text = answers.document_text();
+    let mut answers = crate::decision_answers(decision, language, locale);
+    answers
+        .facts
+        .retain(|answer| answer.question != "KnownLimit");
+    let mut text = answers.document_text();
+    if !decision.known_limits.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(fixed(
+            locale,
+            "Limits recorded when the decision was made",
+            "결정 당시 기록된 한계",
+        ));
+        for limit in &decision.known_limits {
+            text.push_str("\n");
+            text.push_str(limit);
+        }
+    }
     let text = if decision.response_origin
         == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator
     {
@@ -1388,12 +1511,7 @@ fn decision_document_claim(
         analysis_basis: Vec::new(),
         explicit_inference: false,
         historical_uncertainty: decision.question_uncertainty.clone(),
-        uncertainty: decision
-            .known_limits
-            .iter()
-            .chain(&decision.review_basis(locale))
-            .cloned()
-            .collect(),
+        uncertainty: decision.review_basis(locale),
     }
 }
 
@@ -2078,16 +2196,17 @@ fn build_metadata(
             request.fixed_locale,
         ),
         fixed_locale: request.fixed_locale,
-        explanations: projection
-            .work_history
-            .iter()
-            .chain(projection.selected_work.iter())
-            .chain(&projection.work_overview.current.items)
-            .chain(&projection.work_overview.completed.items)
-            .chain(&projection.work_overview.remaining.items)
-            .flat_map(|w| {
-                crate::work_answers(w, &request.requested_language, request.fixed_locale)
-                    .publication_provenances()
+        explanations: document_work_items(projection)
+            .into_iter()
+            .flat_map(|work| {
+                [
+                    &work.reading.name_explanations,
+                    &work.reading.summary_explanations,
+                ]
+            })
+            .filter_map(|items| {
+                crate::explanation_answers(items, &request.requested_language, request.fixed_locale)
+                    .provenance
             })
             .chain(projection.resume.decisions.iter().filter_map(|d| {
                 crate::decision_answers(d, &request.requested_language, request.fixed_locale)

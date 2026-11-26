@@ -1304,8 +1304,11 @@ unavailable, partial, stale, known-limit와 omission을 숨기는 근거가 아�
 네 initial document는 stable Work identity에 연결된 bounded work summary를 공통으로
 제공한다. Decision Report는 현재 결정과 결과를, Implementation Plan은 작업 순서를,
 Handoff / Resume은 남은 방향과 질문을 공통 Work 본문보다 앞에 둔다.
-Current/open/paused Work를 completed Work보다 먼저 두고 state, latest change,
-next step, affected code와 verification을 사람이 읽을 수 있는 문장으로 설명한다.
+Current/open/paused Work를 completed Work보다 먼저 둔다. 각 Work의 상태, 별도로
+승인된 요약 또는 기록된 결과, 검증 보고 수를 간략하게 제공한다. 아키텍처와 구현 계획에는
+영향 경로를, 결정 보고서에는 관련 결정 수를 포함한다. 다음 단계는 구현 계획과 인계의
+전용 섹션에 둔다. 전체 글과 검증 원문은 Project Viewer의 Work와 정확한 작업 식별자가
+있는 감사 자료에서 확인한다.
 Project & Architecture Guide의 current-work architecture 본문은 arbitrary repository inventory를
 나열하지 않고 `ProjectUnderstanding`의 source-grounded deterministic explanation을 사용하며,
 optional generated interpretation은 별도 claim class로 유지한다. Capability gap 본문은 coverage
@@ -1315,8 +1318,9 @@ optional generated interpretation은 별도 claim class로 유지한다. Capabil
 Current Decision으로 originating Question이 terminally answered/delegated된 경우, 그
 Question을 열어 두었던 choice ambiguity는 current unresolved uncertainty로 표시하지 않는다.
 그 ambiguity는 Decision의 historical displayed basis로 audit에서 inspect 가능하게 유지하고,
-current assumption, known limit, revisit trigger, applicability review와 genuinely unresolved
-Question은 계속 본문에 표시한다.
+current assumption, revisit trigger, applicability review와 genuinely unresolved Question은
+계속 본문에 표시한다. Decision revision에 보존된 known limit에는 결정 당시 기록이라는
+표시를 붙인다. 최신 Work 검증 및 현재 적용 검토의 판단 근거는 별도로 표시한다.
 
 ## 9. Draft, preview, correction과 review
 

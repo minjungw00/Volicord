@@ -219,19 +219,21 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             },
         )?
         .value;
-    store.record_context_item(
-        operation(203),
-        project.id,
-        ContextItemDraft {
-            expected_project_revision: project.revision,
-            role: ContextItemRole::Goal,
-            statement: "Ship a readable local project summary".to_owned(),
-            provenance_role: StatementProvenanceRole::UserStatement,
-            author: principal(PrincipalKind::User, "owner"),
-            source_basis: vec![user_turn.id],
-            applicability: ApplicabilityScope::default(),
-        },
-    )?;
+    let goal = store
+        .record_context_item(
+            operation(203),
+            project.id,
+            ContextItemDraft {
+                expected_project_revision: project.revision,
+                role: ContextItemRole::Goal,
+                statement: "Ship a readable local project summary".to_owned(),
+                provenance_role: StatementProvenanceRole::UserStatement,
+                author: principal(PrincipalKind::User, "owner"),
+                source_basis: vec![user_turn.id],
+                applicability: ApplicabilityScope::default(),
+            },
+        )?
+        .value;
     let mut draft = question_draft(
         &project,
         &user_turn,
@@ -239,7 +241,10 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         1,
     );
     draft.uncertainty = vec!["the renderer choice is unresolved".to_owned()];
-    draft.known_limits = vec!["manual readability review remains".to_owned()];
+    draft.known_limits = vec![
+        "manual readability review remains".to_owned(),
+        "No implementation has occurred.".to_owned(),
+    ];
     let question = store
         .create_question(operation(204), project.id, draft)?
         .value;
@@ -293,7 +298,7 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         project.id,
         CheckpointDraft {
             expected_project_revision: project.revision,
-            work_item_id: None,
+            work_item_id: Some(goal.id),
             kind: CheckpointKind::Completion,
             goal: "Ship a readable local project summary".to_owned(),
             work_state: WorkState::Completed,
@@ -365,7 +370,13 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         current.question_uncertainty,
         ["the renderer choice is unresolved"]
     );
-    assert_eq!(current.known_limits, ["manual readability review remains"]);
+    assert_eq!(
+        current.known_limits,
+        [
+            "manual readability review remains",
+            "No implementation has occurred."
+        ]
+    );
 
     let documents = generate_documents(
         &projection,
@@ -398,6 +409,33 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         assert!(!markdown[..appendix].contains(&project.id.to_string()));
         assert!(!markdown[..appendix].contains("the renderer choice is unresolved"));
         assert!(markdown[..appendix].contains("manual readability review remains"));
+        assert_eq!(
+            markdown[..appendix]
+                .matches("No implementation has occurred.")
+                .count(),
+            1
+        );
+        assert!(markdown[..appendix].contains("Limits recorded when the decision was made"));
+        let work = document
+            .body
+            .sections
+            .iter()
+            .find(|s| s.key == "work-summary")
+            .ok_or("Work summary")?;
+        assert!(work
+            .claims
+            .iter()
+            .any(|claim| claim.text.contains("1 passed report")
+                && !claim.text.contains("all focused checks passed")));
+        assert!(document
+            .body
+            .sections
+            .iter()
+            .flat_map(|s| &s.claims)
+            .all(|claim| !claim
+                .uncertainty
+                .iter()
+                .any(|limit| limit == "No implementation has occurred.")));
         assert!(!markdown[appendix..].contains("the renderer choice is unresolved"));
         assert!(markdown[appendix..].contains("Grounding summary"));
         assert!(markdown[appendix..].contains("GeneratedDocument.body"));
@@ -435,6 +473,7 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         assert!(!html[audit..].starts_with("<details open"));
         assert!(!html[..audit].contains(&project.id.to_string()));
         assert!(!html[..audit].contains("the renderer choice is unresolved"));
+        assert!(html[..audit].contains("Limits recorded when the decision was made"));
         assert!(html[audit..].contains("the renderer choice is unresolved"));
         assert!(html[audit..].contains("data-claim-id"));
     }
@@ -1104,17 +1143,17 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
     section_precedes(
         decision_markdown,
         "## Current Decision and consequence",
-        "## Work state and handoff value",
+        "## Work and decision scope",
     );
     section_precedes(
         &documents.implementation_plan.markdown.content,
         "## Ordered work",
-        "## Work state and handoff value",
+        "## Implementation status",
     );
     section_precedes(
         &documents.handoff_resume.markdown.content,
         "## Recorded directions for unfinished Work",
-        "## Work state and handoff value",
+        "## Work and verification",
     );
     assert!(decision_markdown.contains("Remote \\[remote\\]"));
     assert!(decision_markdown.contains("Local \\[local\\]"));
