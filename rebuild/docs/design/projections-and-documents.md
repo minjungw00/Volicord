@@ -1308,7 +1308,8 @@ Current/open/paused Work를 completed Work보다 먼저 둔다. 각 Work의 상�
 승인된 요약 또는 기록된 결과, 검증 보고 수를 간략하게 제공한다. 아키텍처와 구현 계획에는
 영향 경로를, 결정 보고서에는 관련 결정 수를 포함한다. 다음 단계는 구현 계획과 인계의
 전용 섹션에 둔다. 전체 글과 검증 원문은 Project Viewer의 Work와 정확한 작업 식별자가
-있는 감사 자료에서 확인한다.
+있는 감사 자료에서 확인한다. 선택된 작업의 코드 인용은 요약에 인용 본문을 싣지 않아도
+감사 자료에 Source 식별자와 검증된 availability 및 freshness를 유지한다.
 Project & Architecture Guide의 current-work architecture 본문은 arbitrary repository inventory를
 나열하지 않고 `ProjectUnderstanding`의 source-grounded deterministic explanation을 사용하며,
 optional generated interpretation은 별도 claim class로 유지한다. Capability gap 본문은 coverage

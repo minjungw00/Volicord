@@ -1289,7 +1289,12 @@ fn work_summary_claim(
         });
     }
     parts.push(work.reading.verification_report.report_summary(locale));
-    let mut sources = work.source_basis.iter().copied().collect::<BTreeSet<_>>();
+    let mut sources = work
+        .source_basis
+        .iter()
+        .chain(&work.reading.code_source_basis)
+        .copied()
+        .collect::<BTreeSet<_>>();
     for answer in name.prose.iter().chain(synopsis) {
         sources.extend(
             answer
