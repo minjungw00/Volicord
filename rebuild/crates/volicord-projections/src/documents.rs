@@ -1497,19 +1497,28 @@ fn checkpoint_semantic_claims(
         ),
         claim(
             "work",
-            format!(
-                "{}={}; {}={}; {}={}",
-                fixed(locale, "work state", "작업 상태"),
-                work_state_label(entry.work_state, locale),
-                fixed(locale, "state change", "상태 변경"),
-                checkpoint.state_change.as_deref().unwrap_or_else(|| fixed(
+            if checkpoint.is_scoped_check_report() {
+                fixed(
                     locale,
-                    "not recorded",
-                    "기록되지 않음"
-                )),
-                fixed(locale, "changed paths", "변경 경로"),
-                display_strings(&checkpoint.changed_paths, locale),
-            ),
+                    "Verification-only report. The effective Work state is unchanged.",
+                    "검사 전용 보고입니다. 작업 상태는 그대로 유지됩니다.",
+                )
+                .into()
+            } else {
+                format!(
+                    "{}={}; {}={}; {}={}",
+                    fixed(locale, "work state", "작업 상태"),
+                    work_state_label(entry.work_state, locale),
+                    fixed(locale, "state change", "상태 변경"),
+                    checkpoint.state_change.as_deref().unwrap_or_else(|| fixed(
+                        locale,
+                        "not recorded",
+                        "기록되지 않음"
+                    )),
+                    fixed(locale, "changed paths", "변경 경로"),
+                    display_strings(&checkpoint.changed_paths, locale),
+                )
+            },
             Vec::new(),
         ),
         claim(
@@ -2338,6 +2347,42 @@ fn render_markdown(
     )));
     output.push_str("\n\n");
     for section in &body.sections {
+        if section.role == DocumentSectionRole::Evidence && section.key == "timeline" {
+            output.push_str("## ");
+            output.push_str(&escape_markdown(&bounded_rendered_field(
+                &section.title,
+                "section title",
+                locale,
+            )));
+            let count = section
+                .claims
+                .iter()
+                .filter(|claim| {
+                    claim.identity.starts_with("checkpoint:") && claim.identity.ends_with(":work")
+                })
+                .count();
+            output.push_str(&match locale {
+                FixedLocale::English => {
+                    format!("\n\nThis document includes {count} Checkpoint records. ")
+                }
+                FixedLocale::Korean => format!("\n\n이 문서의 체크포인트 기록은 {count}개입니다. "),
+            });
+            let path = if matches!(
+                &metadata.narrative_realization,
+                NarrativeRealizationState::FixedLocale
+            ) {
+                fixed(locale,
+                    "Read their original directions and verification in the matching HTML or the audit JSON from `--with-audit`.",
+                    "당시 지시와 검증은 같은 HTML 문서 또는 `--with-audit`로 내보낸 감사 JSON에서 확인할 수 있습니다.")
+            } else {
+                fixed(locale,
+                    "Read their original directions and verification in the HTML with the same plan and body fingerprints.",
+                    "당시 지시와 검증은 계획과 본문 지문이 같은 HTML에서 확인할 수 있습니다.")
+            };
+            output.push_str(path);
+            output.push_str("\n\n");
+            continue;
+        }
         if section.role == DocumentSectionRole::Evidence {
             output.push_str("<details><summary>Supporting evidence</summary>\n\n");
         }

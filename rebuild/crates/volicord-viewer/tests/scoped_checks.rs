@@ -153,6 +153,61 @@ fn check_reports_preserve_explicit_work_state_and_remain_in_verification(
 }
 
 #[test]
+fn handoff_markdown_summarizes_the_timeline_and_keeps_original_reports_in_audit(
+) -> Result<(), Box<dyn Error>> {
+    let f = fixture::fixture()?;
+    let document = f
+        .ops
+        .documents(
+            f.project,
+            &DocumentRequest {
+                requested_language: "en".into(),
+                fixed_locale: FixedLocale::English,
+                generated_at: TimestampMicros::from_unix_micros(123),
+                generator: GeneratorIdentity {
+                    generator: "scoped-check-control".into(),
+                    agent: None,
+                    model: None,
+                },
+                requested_destinations: Vec::new(),
+            },
+        )?
+        .handoff_resume;
+    let report_label = "Verification-only report. The effective Work state is unchanged.";
+    let markdown = &document.markdown.content;
+    let timeline = markdown
+        .split_once("## Checkpoint timeline")
+        .and_then(|(_, after)| after.split_once("\n## "))
+        .ok_or("Markdown timeline summary")?
+        .0;
+    assert!(timeline.contains("This document includes 2 Checkpoint records."));
+    assert!(timeline.contains("--with-audit"));
+    assert!(timeline.lines().count() <= 4);
+    assert!(!timeline.contains("work state=paused"));
+    assert!(document.html.content.contains(report_label));
+    let audit: Value = serde_json::from_slice(&document.markdown_audit_json()?)?;
+    let claims = audit["body"]["sections"]
+        .as_array()
+        .and_then(|sections| sections.iter().find(|section| section["key"] == "timeline"))
+        .and_then(|timeline| timeline["claims"].as_array())
+        .ok_or("audit timeline")?;
+    assert_eq!(
+        claims
+            .iter()
+            .filter(|claim| claim["text"] == report_label)
+            .count(),
+        2
+    );
+    for receipt in [f.failed, f.passed] {
+        assert!(claims
+            .iter()
+            .any(|claim| claim["identity"]
+                == format!("checkpoint:{}:next-step", receipt.checkpoint_id)));
+    }
+    Ok(())
+}
+
+#[test]
 fn passing_repeat_preserves_report_provenance_without_inventing_a_failure(
 ) -> Result<(), Box<dyn Error>> {
     let f = fixture::fixture()?;
