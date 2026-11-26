@@ -219,6 +219,37 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             },
         )?
         .value;
+    let preference = "Compare technical trade-offs before implementing.";
+    let preference_source = store
+        .record_source(
+            operation(211),
+            project.id,
+            SourceDraft {
+                expected_project_revision: project.revision,
+                payload: SourcePayload::CurrentHostUserTurn {
+                    host: "codex".to_owned(),
+                    session: "completed-session".to_owned(),
+                    turn: preference.to_owned(),
+                },
+                actor: principal(PrincipalKind::User, "owner"),
+                observer: Some(principal(PrincipalKind::Agent, "codex")),
+                availability: Availability::Available,
+            },
+        )?
+        .value;
+    store.record_context_item(
+        operation(212),
+        project.id,
+        ContextItemDraft {
+            expected_project_revision: project.revision,
+            role: ContextItemRole::Preference,
+            statement: preference.to_owned(),
+            provenance_role: StatementProvenanceRole::UserStatement,
+            author: principal(PrincipalKind::User, "owner"),
+            source_basis: vec![preference_source.id],
+            applicability: ApplicabilityScope::default(),
+        },
+    )?;
     let original_goal = "Ship a readable local project summary. Make the intended audience, practical workflow, results, and relevant handoff steps understandable in their repository context. Preserve the archival receipt for the separate operator review window.";
     let goal = store
         .record_context_item(
@@ -338,7 +369,7 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
     )?;
     let candidate_store = CandidateStore::open(root.path().join("completed-candidates.sqlite3"))?;
     let candidates = candidate_store.read_basis(project.id)?;
-    let projection = build_project_projection(ProjectProjectionInputs {
+    let mut projection = build_project_projection(ProjectProjectionInputs {
         requirements: volicord_projections::ProjectionReadRequirements::default(),
         metadata: &[],
         detail: volicord_projections::ProjectionDetail::default(),
@@ -360,6 +391,15 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         bound: ProjectionBound::default(),
     })
     .expect("valid default selection");
+    assert!(projection
+        .resume
+        .behaviorally_relevant_context
+        .iter()
+        .any(|context| context.statement == preference
+            && context.source_basis == [preference_source.id]));
+    projection
+        .source_catalog
+        .retain(|source| source.source.id != preference_source.id);
     assert!(projection.resume.open_questions.is_empty());
     let current = projection
         .resume

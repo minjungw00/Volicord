@@ -1012,7 +1012,6 @@ fn handoff_body(
         .resume
         .project_purpose
         .iter()
-        .chain(&projection.resume.behaviorally_relevant_context)
         .chain(&projection.resume.risks_assumptions_and_limits)
         .map(|item| GeneratedDocumentClaim {
             identity: format!("context:{}", item.identity),

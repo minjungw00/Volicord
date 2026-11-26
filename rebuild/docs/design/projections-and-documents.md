@@ -4464,7 +4464,8 @@ The fixed handoff document opens with unfinished directions, open Questions and
 Work results. In the handoff, Decision report and implementation plan, keep
 exact Goal statements in a supporting disclosure so repeated operator
 instructions remain available without preceding the primary reading path.
-Project Purpose and applicable behavioral context retain their own meanings.
+The document preserves Project Purpose and recorded risks, assumptions and
+limits. Behavioral context and learning continuity are available through Recall.
 
 For each applicable obligation the host records addressed, justified not-applicable,
 insufficient-evidence or needs-revision, a bounded rationale and exact unit indices.
