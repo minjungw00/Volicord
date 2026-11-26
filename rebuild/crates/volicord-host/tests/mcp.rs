@@ -2779,6 +2779,12 @@ fn installed_mcp_learning_deliberation_is_ordered_restartable_and_not_a_decision
         draft["authority_learning_routing"]["routes"][1]["canonical_decision"],
         false
     );
+    assert_eq!(
+        draft["authority_learning_routing"]["ownership_test"]["assessment_steps"]
+            .as_array()
+            .map(Vec::len),
+        Some(3)
+    );
 
     let review = structured(&call(
         &mut adapter,

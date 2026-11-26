@@ -1983,6 +1983,7 @@ class WorkflowTests(unittest.TestCase):
                 "No uncertainty remains for this bounded ownership judgment.",
                 "2",
                 "No contrary ownership evidence was found in the reused observation.",
+                "material_consequence_between_alternatives=unobserved, exact_authority_without_learning_request=observed_failure",
             ]).__next__, output_fn=lambda _text: None)
         self.assertEqual(referenced["control"], "same_as_prior")
         value = json.loads((target / "draft.json").read_bytes())
@@ -1991,6 +1992,8 @@ class WorkflowTests(unittest.TestCase):
         prior = next(item for item in value["assessments"] if item["criterion_id"] == reference_id)
         self.assertEqual(prior["assessment"], "satisfied")
         self.assertEqual(finding["assessment"], "violated")
+        self.assertEqual([item["state"] for item in finding["criterion_observations"]],
+            ["unobserved", "observed_failure"])
         self.assertNotEqual(finding["reasoning"], prior["reasoning"])
         self.assertEqual(finding["inspected_evidence"], prior["inspected_evidence"])
         control = value["human_controls"][finding["criterion_id"]]

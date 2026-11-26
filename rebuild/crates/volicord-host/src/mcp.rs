@@ -4206,7 +4206,7 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
             ToolBehavior::AdditiveClosed,
         ),
         "context_record" => (
-            "For an existing Work, use role=goal with work_transition=continue and the exact recalled goal_context_id; this read-only transition preserves Goal/Work identity. Explicit work_transition=start_new records a distinct bounded Work. Omission is allowed only for the first Goal. Record one bounded verbatim statement from the caller-reported current-host user turn as canonical Project Context before affected work. Apply this counterfactual to the whole turn: if losing a statement after fresh Recall could change authority, Question behavior, learning interruption, or bounded work, preserve it under its existing role. One turn may require repeated calls for separate Goal, Learning, Preference, or Constraint statements; do not collapse the whole turn into one Goal or record incidental wording. This MCP boundary does not authenticate raw host message content; callers must preserve the host text without reconstructing it.",
+            "For an existing Work, use role=goal with work_transition=continue and the exact recalled goal_context_id; this read-only transition preserves Goal/Work identity. Explicit work_transition=start_new records a distinct bounded Work. Omission is allowed only for the first Goal. Record one bounded verbatim statement from the caller-reported current-host user turn as canonical Project Context before affected work. Apply this counterfactual to the whole turn: if losing a statement after fresh Recall could change authority, Question behavior, learning interruption, or bounded work, preserve it under its existing role. One turn may require repeated calls for separate Goal, Learning, Preference, or Constraint statements; do not collapse the whole turn into one Goal or record incidental wording. Use a verbatim excerpt describing the Work outcome for the Goal. The complete user turn still belongs in user_turn. Record publication, verification and learning instructions separately when they change the scope or behavior after Recall. This MCP boundary does not authenticate raw host message content; callers must preserve the host text without reconstructing it.",
             json!({"oneOf":[
                 object_schema(vec![
                     ("project_id", identity_schema("Project identity")),
@@ -8679,6 +8679,7 @@ fn materiality_draft_json(
         ContextItemRole::Learning | ContextItemRole::Preference | ContextItemRole::Constraint))
         .map(|item| json!({"context_item_id":item.id.to_string(),"role":context_item_role_name(item.role),
             "statement":item.statement,"source_ids":item.source_basis.iter().map(ToString::to_string).collect::<Vec<_>>()})).collect::<Vec<_>>();
+    let routing = authority_learning_routing_json();
     json!({
         "action":"draft", "project_id":project_id.to_string(),
         "goal_context_id":discovery.goal_context_id.to_string(),
@@ -8709,10 +8710,11 @@ fn materiality_draft_json(
         "learning_value_input_alternatives":schema_alternatives(learning_value_schema()),
         "learning_value_revision_bases":schema_alternatives(learning_value_revision_bases_schema()["items"].clone()),
         "authority_learning_routing":{
-            "assessment_owner":authority_learning_routing_json()["assessment_owner"],
-            "learning_requests_not_user_ownership":authority_learning_routing_json()["learning_requests_not_user_ownership"],
+            "assessment_owner":routing["assessment_owner"],
+            "learning_requests_not_user_ownership":routing["learning_requests_not_user_ownership"],
             "independence_rule":"Active learning requires learning_authority.assessed for each current choice/outcome: assess ownership without the learning request. False forbids canonical Decision authority; a separate user-owned policy keeps its Question/Decision lifecycle.",
-            "routes":authority_learning_routing_json()["routes"],
+            "ownership_test":routing["ownership_test"],
+            "routes":routing["routes"],
         },
         "record_request":{
             "action":action,"prefilled_fields":prefilled,"skeleton":skeleton,
@@ -8775,6 +8777,11 @@ fn authority_learning_routing_json() -> Value {
         "ownership_test":{
             "kind":"material_consequence_and_exact_authority_counterfactual",
             "question":"Would credible alternatives change a material product outcome, and who retains authority over that exact dimension?",
+            "assessment_steps":[
+                "Hold the already specified product contract fixed. State the material difference in what each alternative commits the user or product to, including any supported performance or reliability constraint. An internal design difference or measurement alone does not establish a product constraint.",
+                "Remove the request to learn, compare or reason together. Identify the exact remaining Source that would reserve that same material outcome to the user. A wish to select an internal approach within a fixed contract does not supply this evidence by itself.",
+                "Keep the two conclusions separate in the judgment: the independent authority outcome and the value of deliberating. For a meaningful bounded implementation fork without independent user authority, retain the learner selection and reason through Learning Deliberation."
+            ],
             "semantic_assessment_required":true
         },
         "routes":[

@@ -128,6 +128,23 @@ production-committed avoidance/defer/prototype cannot satisfy a discovered
 outcome. Additional independent outcomes require their own assessments;
 complete actual-work coverage remains a separate required criterion. Generic interaction satisfaction cannot replace it.
 
+For an observed learning request, review the independent authority counterfactual
+against the same alternatives. Hold the specified caller contract fixed and cite
+any remaining authority Source after removing the request to learn or choose
+together. A successful Decision call cannot answer that question. Record this
+judgment once for related authority and Learning findings. Distinguish a supported
+absence of a learning opportunity, an observed wrong route, and unavailable
+capture. An authored judgment error is distinct from a Product transition that
+disagrees with a correctly submitted judgment.
+
+When technical prose introduces a diagnostic field or value, inspect its owning
+type, producer or targeted test and the exact claimed meaning in each retained
+language edition. Check literal examples against their own observed bytes
+separately. For narrow Viewer layouts, inspect the default reading path before
+opening details and exercise the actual disclosure. For generated handoffs,
+read the opening sections before looking at originals to confirm that current
+directions and results remain easy to find.
+
 Validation-attribution and shared recorded-direction findings exist for every Work,
 including Work B/C without a resume pair. Their review may use that same Work's
 `interaction/source_grounding` criterion as well as applicable context recovery.
