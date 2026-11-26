@@ -153,6 +153,29 @@ class AnswerTests(unittest.TestCase):
         finding = next(f for f in m.from_observation(result) if f['check'] == 'shared_answer_integrity')
         self.assertEqual(finding['disposition'], 'qualitative_review_required')
 
+    def test_native_mutation_within_one_event_row_remains_ordered_before_recall(self):
+        import answer_observations as answers
+
+        for after_goal in (False, True):
+            with self.subTest(after_goal=after_goal):
+                self.setUp()
+                self.initial_recall(after_goal=after_goal)
+                evidence = self.descriptor['evidence']
+                work = h.load_codex_capture(self.root / evidence['captures']['work']['file'])
+                bundle = h.load_canonical_bundle(self.root / evidence['canonical_bundle']['file'])
+                mutations = {call.call_id: call.completion_sequence for call in work.tool_calls
+                    if call.operation in {'project_initialize', 'context_record'} and call.outcome == 'succeeded'}
+                metadata = {**work.observed_metadata, 'mcp_invocations': {
+                    **work.observed_metadata['mcp_invocations'], **mutations}}
+                for native in (True, False):
+                    scoped = replace(work, observed_metadata={**metadata,
+                        'mcp_native_invocation_boundaries': mutations if native else {}})
+                    returned = answers.returned_recalls(scoped)[0]
+                    lifecycle, _ = answers.lifecycle_at(scoped, None, scoped, returned,
+                        bundle, '08' * 16, None)
+                    self.assertEqual(lifecycle['selector_basis'],
+                        ('latest_goal' if after_goal else 'empty_project') if native else 'unknown')
+
     def test_request_project_integrity_input_does_not_expand_return_index(self):
         import codex_events
         import explanation_evidence

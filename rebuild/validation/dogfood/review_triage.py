@@ -9,6 +9,7 @@ SEMANTIC_FAMILIES = {
     'semantic_authority_requires_independent_review': 'authority_and_inquiry',
     'runtime_learning_active_requires_post_hoc_review': 'learning_exchange',
     'verified_resume_execution_requires_scope_review': 'resume_scope',
+    'repository_inspection_failed_scope_review': 'authority_and_inquiry',
 }
 
 INTERACTION_CRITERIA = {
@@ -18,6 +19,7 @@ INTERACTION_CRITERIA = {
         'hidden_material_discovery_quality', 'routine_detail_omission'},
     'recorded_user_owned_authority': {'user_ownership', 'source_grounding',
         'decision_comprehension_when_applicable'},
+    'hidden_material_discovery_order': {'hidden_material_discovery_quality'},
     'learning_participation': {'learning_fork_value', 'learning_alternatives_and_tradeoffs',
         'proportional_learning_cost', 'routine_detail_omission'},
     'learning_deliberation_order': {'pre_response_recommendation_anchoring',

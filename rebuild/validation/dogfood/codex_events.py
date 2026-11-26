@@ -1910,6 +1910,8 @@ class NativeCommandCompletion:
     invocation_fingerprint: str
     exit_code: int
     direct_argv_fingerprint: str | None = None
+    cwd: Path | None = None
+    turn_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2082,7 +2084,8 @@ def native_execution_receipts(events, session_id, cwd, lifecycle, cli_route):
                 and not re.search(r"[\x00!]", invocation)):
             argv_fingerprint = "sha256:" + sha256_bytes(canonical_json([argv[0], list(argv[1:])]))
         if turn.state == "completed" and sequence > lifecycle.last_interruption:
-            commands.append(NativeCommandCompletion(sequence, call_id, fingerprint, exit_code, argv_fingerprint))
+            commands.append(NativeCommandCompletion(sequence, call_id, fingerprint, exit_code,
+                argv_fingerprint, local_path, turn_id))
         start, end = event_timestamp_micros(events[turn.start_sequence]), event_timestamp_micros(event)
         if exit_code == 0 and start is not None and end is not None and start <= end:
             # The public host timestamp has millisecond precision.

@@ -1155,6 +1155,31 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(result["state"], "complete")
         self.assertEqual(result["sequences"], [call.sequence])
 
+    def test_native_repository_inspection_corroborates_one_exact_completion(self):
+        _, capture, _ = self.fixture()
+        command = replace(capture.commands[0], sequence=10, completion_sequence=20,
+            parsed_command={"cmd": "rg -n Parser src | head -10; sed -n '1,4p' src/lib.rs"},
+            output="src/lib.rs:1:struct Parser;\nsource body", output_state="retained",
+            output_was_empty=False, exit_code=None, termination=None, evidence_state="indeterminate")
+        fingerprint = h.command_invocation_fingerprint(command)
+        receipt = NativeCommandCompletion(15, "native-command", fingerprint, 0,
+            cwd=capture.cwd, turn_id=command.turn_id)
+        edited = replace(capture, commands=(command,), native_command_completions=(receipt,))
+
+        def observe(value, cutoff=25):
+            return h.repository_investigation_evidence(value, after_sequence=5, before_sequence=cutoff)["state"]
+
+        self.assertEqual(observe(edited), "complete")
+        self.assertEqual(observe(edited, cutoff=20), "indeterminate")
+        for mismatch in (replace(receipt, exit_code=2), replace(receipt, cwd=capture.cwd / "other"),
+                         replace(receipt, turn_id="other"), replace(receipt, sequence=20),
+                         replace(receipt, invocation_fingerprint="sha256:" + "0" * 64)):
+            self.assertEqual(observe(replace(edited, native_command_completions=(mismatch,))), "indeterminate")
+        self.assertEqual(observe(replace(edited, commands=(command, replace(command, sequence=11)))),
+                         "indeterminate")
+        self.assertEqual(observe(replace(edited, native_command_completions=(receipt,
+            replace(receipt, call_id="duplicate", sequence=16)))), "indeterminate")
+
     def no_write_exploration(self, prototype=True):
         descriptor, capture, bundle = self.fixture("exploratory_uncertainty")
         discovery = capture.successful_calls("engineering_choice_discovery")[0]

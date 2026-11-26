@@ -5,6 +5,18 @@ import review_triage
 
 
 class ReviewTriageTests(unittest.TestCase):
+    def test_observed_investigation_failure_requests_scope_review(self):
+        observation = {'capture_sha256': {'work': 'a' * 64},
+            'evaluation_contract': 'naturalistic-observation-1',
+            'checks': {'hidden_material_discovery_order': 'passed'},
+            'work_evidence_basis': {'hidden_investigation_state': 'indeterminate',
+                'hidden_investigation_unresolved_inspections_all_failed': True}}
+        finding, = machine.from_observation(observation)
+        self.assertEqual(review_triage.route(finding), ('independent_judgment', 'authority_and_inquiry'))
+        observation['work_evidence_basis']['hidden_investigation_unresolved_inspections_all_failed'] = False
+        finding, = machine.from_observation(observation)
+        self.assertEqual(review_triage.route(finding), ('capture_gap', 'investigation_completion'))
+
     def test_authority_and_learning_select_relevant_criteria_and_share_one_inspection(self):
         cases = {
             'appropriate_inquiry_outcome': 'semantic_authority_requires_independent_review',

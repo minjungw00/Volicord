@@ -545,7 +545,13 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship,
                 'completion_sequence': call.completion_sequence,
                 'raw_capture_sha256': source.source_sha256, 'session_id': source.session_id}
             witnesses.append(witness)
-            ordered = (invocation is not None and invocation < call.completion_sequence
+            # A native tool can start and finish between adjacent event rows.
+            # In that case the validated host interval starts at the completion row.
+            native_boundary = source.observed_metadata.get(
+                'mcp_native_invocation_boundaries', {}).get(call.call_id)
+            ordered = (invocation is not None
+                and (invocation < call.completion_sequence
+                     or invocation == native_boundary == call.completion_sequence)
                 and (source is not capture or boundary is not None and call.completion_sequence < boundary))
             if not ordered or outcome != 'succeeded' or other_mutation:
                 checkpoint_unknown |= is_checkpoint or other_mutation

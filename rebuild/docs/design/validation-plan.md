@@ -1999,6 +1999,9 @@ it cannot create a historical publication boundary. An earlier session that only
 recorded scoped checks qualifies when its ordered receipt identifies the exact
 Project, Work, Checkpoint revision and canonical verification Source. An invalid
 or unsupported receipt cannot choose the latest record.
+A native mutation whose validated start and completion fall in one captured
+event row still precedes a separately evidenced later Recall invocation.
+An equal sequence without that host timing witness remains unbound.
 A successful native command
 that directly ends with an explicit literal Python Path write can supply the
 observed repository path; the usual scope and immutable source checks still apply.
@@ -2497,7 +2500,15 @@ and Session 2 consumer handoff are in
 
 Hidden pre-Discovery investigation has explicit `complete`, `indeterminate` and `missing`
 evidence states. Successful numeric execution of a supported inspection or successful structured
-`repository_understanding` is complete. When numeric execution evidence is unavailable, a closed
+`repository_understanding` is complete. Where a host wrapper omits its process status, one
+native zero-exit receipt can corroborate a retained nonempty inspection result. Match the exact
+invocation fingerprint, turn, working directory and invocation window. Overlapping matches,
+nonzero results and conflicting receipts cannot supply success. A compound shell result establishes
+only the observed repository inspection, without assigning an outcome to any component command.
+In a naturalistic campaign, a known nonzero inspection result is routed to the
+existing independent authority and inquiry review when it accounts for the entire gap.
+An absent or conflicting completion remains a capture gap.
+When numeric execution evidence is unavailable, a closed
 source-read command may prove observation only: explicit in-repository paths, one `cat`, bounded
 `sed -n`, `nl -ba` or `rg -n` reader, optionally followed by bounded head/sed, with at least two
 non-empty output lines totalling 64 non-whitespace-edge characters. Ripgrep output must carry path

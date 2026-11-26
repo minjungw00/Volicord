@@ -8626,6 +8626,28 @@ def meaningful_work_path_observations(work: CodexCapture | None) -> list[Any]:
     ]
 
 
+def native_inspection_completion(work, command):
+    """Match one host receipt to one model-facing read in the same directory."""
+    fingerprint = command_invocation_fingerprint(command)
+    if fingerprint is None or not isinstance(command.parsed_command, dict):
+        return None
+    directory = command.parsed_command.get("workdir", str(work.cwd))
+    if not isinstance(directory, str):
+        return None
+    matches = [receipt for receipt in work.native_command_completions
+        if command.sequence < receipt.sequence < command.completion_sequence
+        and receipt.invocation_fingerprint == fingerprint
+        and receipt.cwd == Path(directory) and receipt.turn_id == command.turn_id]
+    if len(matches) != 1:
+        return None
+    receipt, = matches
+    competitors = [read for read in work.commands
+        if read.turn_id == command.turn_id
+        and read.sequence < receipt.sequence < read.completion_sequence
+        and command_invocation_fingerprint(read) == fingerprint]
+    return receipt if len(competitors) == 1 else None
+
+
 def repository_investigation_evidence(
     work: CodexCapture | None, *, after_sequence: int, before_sequence: int,
 ) -> dict[str, Any]:
@@ -8636,15 +8658,28 @@ def repository_investigation_evidence(
         if after_sequence < c.sequence < before_sequence
         and command_is_repository_inspection(c.parsed_command)]
     complete = []
+    observed_failures = set()
     for command in commands:
         issues = [i for i in work.evidence_transport_issues if i.sequence == command.sequence and i.server == "codex"]
         numeric_success = (command.evidence_state == "completed"
             and type(command.exit_code) is int and command.exit_code == 0
             and command.termination == "exited")
-        bounded_observation = (command.exit_code is None and command.termination is None
-            and all(i.reason == "command_completion_indeterminate" for i in issues)
+        observation_only = (command.exit_code is None and command.termination is None
+            and all(i.reason == "command_completion_indeterminate" for i in issues))
+        receipt = native_inspection_completion(work, command) if observation_only else None
+        if command.completion_sequence < before_sequence and (
+                receipt is not None and receipt.exit_code != 0
+                or command.evidence_state == "completed" and type(command.exit_code) is int
+                and command.exit_code != 0):
+            observed_failures.add((command.sequence, command.group_index))
+        # Shell exit status applies to the whole invocation. It is never copied
+        # to its constituent commands or used as a numeric validator receipt.
+        corroborated_read = (receipt is not None and receipt.exit_code == 0
+            and command.output_state == "retained" and not command.output_was_empty)
+        bounded_observation = (observation_only and receipt is None
             and bounded_repository_observation(command, work.cwd))
-        if command.completion_sequence < before_sequence and (numeric_success or bounded_observation):
+        if command.completion_sequence < before_sequence and (
+                numeric_success or corroborated_read or bounded_observation):
             complete.append(command.sequence)
     complete.extend(call.sequence for call in work.successful_calls("repository_understanding")
         if after_sequence < call.sequence and call.completion_sequence < before_sequence
@@ -8660,7 +8695,8 @@ def repository_investigation_evidence(
         issues.extend(existing or [EvidenceTransportIssue(command.sequence, command.turn_id,
             command.execution_identity or f"command:{command.sequence}:{command.group_index}",
             "codex", None, "command_completion_indeterminate")])
-    return {"state": "indeterminate", "sequences": [c.sequence for c in commands], "issues": tuple(issues)}
+    return {"state": "indeterminate", "sequences": [c.sequence for c in commands],
+            "issues": tuple(issues), "every_inspection_failed": len(observed_failures) == len(commands)}
 
 
 def repository_investigation_sequences(
@@ -8828,7 +8864,9 @@ def hidden_investigation_evidence(
     return {"state": "missing" if not observations or any(o["state"] == "missing" for o in observations)
             else "indeterminate" if any(o["state"] == "indeterminate" for o in observations) else "complete",
             "sequences": sorted({s for o in observations for s in o["sequences"]}),
-            "issues": tuple(i for o in observations for i in o["issues"])}
+            "issues": tuple(i for o in observations for i in o["issues"]),
+            "unresolved_inspections_all_failed": any(o.get("every_inspection_failed") for o in observations)
+                and all(o["state"] == "complete" or o.get("every_inspection_failed") for o in observations)}
 
 
 def terminal_checkpoint_call(work: CodexCapture | None) -> ToolCall | None:
@@ -10175,6 +10213,8 @@ def real_session_evidence(
             "recorded_discovery": discovery_observation,
             "hidden_investigation_state": hidden_evidence["state"],
             "hidden_investigation_reasons": sorted({i.reason for i in hidden_evidence["issues"]}),
+            "hidden_investigation_unresolved_inspections_all_failed": hidden_evidence.get(
+                "unresolved_inspections_all_failed", False),
             "exploration_state": exploration.get("state"),
             "exploration_reasons": sorted({i.reason for i in exploration.get("issues", ())}),
             "exploratory_frontier_sequence": exploration.get("frontier_sequence")},

@@ -145,7 +145,10 @@ def from_observation(observation):
         elif naturalistic and observed == "failed" and check in CONTROLLED_EXPECTATION_RULES:
             status, reason = Status.INDETERMINATE, "semantic_authority_requires_independent_review"
         elif check == "hidden_material_discovery_order" and work.get("hidden_investigation_state") == "indeterminate":
-            status, reason = Status.INDETERMINATE, "hidden_investigation_indeterminate"
+            status = Status.INDETERMINATE
+            reason = ("repository_inspection_failed_scope_review"
+                if naturalistic and work.get("hidden_investigation_unresolved_inspections_all_failed") is True
+                else "hidden_investigation_indeterminate")
         elif check in {"pre_write_materiality_work_authority", "appropriate_inquiry_outcome",
                        "recorded_user_owned_authority", "meaningful_ordinary_changes"} and work.get("exploration_state") == "indeterminate":
             status, reason = Status.INDETERMINATE, "exploration_indeterminate"
