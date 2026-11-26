@@ -2837,8 +2837,8 @@ fn comparison_label(
         ),
         (_, C::Changed) => text(
             locale,
-            "Repository comparison: changed. The retained explanation describes its original basis; semantic impact is unknown.",
-            "저장소 비교: 변경됨. 보존된 설명은 작성 당시 근거를 설명하며 의미상 영향은 알 수 없습니다.",
+            "The observed snapshot differs from the explanation’s original snapshot. The comparison includes files, directory boundaries and Git metadata. Code change and semantic impact are undetermined.",
+            "관찰한 스냅샷이 설명의 작성 당시 스냅샷과 다릅니다. 파일·디렉터리 범위와 Git 정보가 비교에 포함됩니다. 코드 변경 여부와 설명에 미친 영향은 확인이 필요합니다.",
         ),
         (_, C::Unavailable) => text(
             locale,
@@ -2860,7 +2860,7 @@ pub(super) fn repository_comparison_label(
     use volicord_projections::RepositoryComparisonState as C;
     match state {
         C::VerifiedAtRead => text(locale, "Repository matched", "저장소 일치"),
-        C::Changed => text(locale, "Repository changed", "저장소 변경됨"),
+        C::Changed => text(locale, "Snapshot differs", "스냅샷 다름"),
         C::Unavailable => text(locale, "Comparison unavailable", "저장소 비교 불가"),
         C::NotChecked => text(locale, "Repository not compared", "저장소 미비교"),
     }

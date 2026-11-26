@@ -91,13 +91,13 @@
   function updateComparison(publication, basis) {
     const statuses = {
       verified_at_read: ko ? '저장소 일치' : 'Repository matched',
-      changed: ko ? '저장소 변경됨' : 'Repository changed',
+      changed: ko ? '스냅샷 다름' : 'Snapshot differs',
       unavailable: ko ? '저장소 비교 불가' : 'Comparison unavailable',
       not_checked: ko ? '저장소 미비교' : 'Repository not compared'
     };
     const labels = {
       verified_at_read: ko ? '이번 비교에서 로컬 저장소가 작성 당시 스냅샷과 일치했습니다. 원격 최신성은 확인하지 않았습니다.' : 'This local comparison matched the original snapshot. Remote freshness was not checked.',
-      changed: ko ? '저장소가 변경되었습니다. 설명은 작성 당시 근거로 보존되며 의미상 영향은 알 수 없습니다.' : 'Repository changed. The explanation retains its original basis; semantic impact is unknown.',
+      changed: ko ? '관찰한 스냅샷이 설명의 작성 당시 스냅샷과 다릅니다. 파일·디렉터리 범위와 Git 정보가 비교에 포함됩니다. 코드 변경 여부와 설명에 미친 영향은 확인이 필요합니다.' : 'The observed snapshot differs from the explanation’s original snapshot. The comparison includes files, directory boundaries and Git metadata. Code change and semantic impact are undetermined.',
       unavailable: ko ? '현재 저장소 비교를 이용할 수 없습니다. 설명은 작성 당시 근거로 보존됩니다.' : 'Current repository comparison is unavailable. The explanation retains its original basis.',
       not_checked: ko ? '현재 저장소 비교가 확립되지 않았습니다.' : 'No current repository comparison is established.'
     };

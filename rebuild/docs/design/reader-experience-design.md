@@ -1099,6 +1099,9 @@ report remains in history and can update recency without changing that state.
 Projection owns exact query/admission/order/refresh semantics. Overview cards share their bottom-right reading action treatment.
 Catalogue rows distinguish Work state, recorded article availability and the
 request-local repository comparison with equally sized, visibly labelled icons.
+When snapshots differ, the badge describes the snapshot comparison. The detail
+names observed files, directories and Git metadata as comparison inputs. Code
+changes and semantic effects need independent evidence.
 Only the selected page and current-Work card compare the actual permitted article
 basis; their labels and icon paths share the detail presentation. Recorded article
 metadata alone never asserts read validity or a repository match. The article

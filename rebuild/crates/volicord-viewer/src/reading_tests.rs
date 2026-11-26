@@ -45,6 +45,14 @@ fn publication_metadata_keeps_comparison_states_and_calendar_dates_distinct() {
                 assert!(!html.contains("Unix"));
                 assert!(html.contains("class=\"comparison-icon\""));
                 assert!(html.contains(comparison_label(locale, snapshot, state)));
+                if state == C::Changed {
+                    assert!(html.contains(text(locale, "Snapshot differs", "스냅샷 다름")));
+                    assert!(html.contains(text(
+                        locale,
+                        "directory boundaries and Git metadata",
+                        "디렉터리 범위와 Git 정보"
+                    )));
+                }
                 assert!(
                     html.find("class=\"comparison-detail\"")
                         .is_some_and(|at| at > html.find("</summary>").unwrap_or(usize::MAX)),
