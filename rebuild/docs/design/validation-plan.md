@@ -1971,6 +1971,10 @@ For native MCP observations, a successful host completion may supply a
 conservative invocation boundary from validated timestamps in the same turn.
 Events in the same start millisecond cannot establish prior authority. This
 supports dynamic host wrappers without executing them or inferring their arguments.
+Capture endpoints must enclose every host timestamp. A late row within those
+endpoints preserves the session range. Invocation ordering uses the earliest
+eligible row in capture order and still requires a valid native start and finish
+in the same turn.
 A yielded `exec` cell can emit named progress notifications under its original
 call identity. The collector preserves the original lifecycle output and accepts
 distinct notification items from the same known notifying call and turn.
@@ -1979,6 +1983,10 @@ An owned native CommandExecution with numeric exit may corroborate a structured
 Checkpoint program and arguments when its shell text has one literal invocation
 with exactly those tokens. Preserve the declared fingerprint. Shell expansions,
 environment assignments and compound commands do not establish this equivalence.
+For path observation, a successful native command may witness the exact local
+paths of explicit top-level Python `Path` writes in a literal command or quoted
+here-document. Each write uses the literal binding in effect at that statement.
+Computed, ambiguous, generated and out-of-repository paths do not supply a witness.
 Actual scoped check receipts can establish a prior Checkpoint, including receipts
 for failed checks. Use a validated invocation/completion window to order it
 against Recall and other writes. Missing ordering evidence does not establish

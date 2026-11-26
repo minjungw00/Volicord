@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import ast
-from bisect import bisect_left
 import datetime as dt
 from enum import StrEnum
 import hashlib
@@ -1874,7 +1873,7 @@ def exec_reactivations(
 
 
 def capture_bounds(events):
-    """Retain bounded host clock evidence; missing/backward clocks stay unknown."""
+    """Retain host endpoints only when they enclose every recorded row."""
     values = []
     try:
         for event in events:
@@ -1884,7 +1883,7 @@ def capture_bounds(events):
             values.append(value)
     except (KeyError, ValueError, TypeError, AttributeError):
         return None
-    if not values or any(a > b for a,b in zip(values, values[1:])):
+    if not values or values[0] != min(values) or values[-1] != max(values):
         return None
     return {'first': values[0].isoformat(), 'last': values[-1].isoformat(), 'last_sequence': len(events) - 1}
 
@@ -1950,9 +1949,13 @@ def native_mcp_invocation_boundary(timestamps, turn, sequence, payload):
             or type(started) is not int or type(completed) is not int):
         return None
     start, end = started * 1000, completed * 1000
-    if not timestamps[turn.start_sequence] < start <= end <= timestamps[sequence]:
+    if not (timestamps[turn.start_sequence] < start <= end <= timestamps[sequence]
+            <= timestamps[turn.end_sequence]):
         return None
-    return bisect_left(timestamps, start, turn.start_sequence + 1, sequence + 1)
+    # A late row can carry an earlier host timestamp. Keep the first candidate
+    # in capture order, so that it cannot move the boundary past another call.
+    return next(index for index in range(turn.start_sequence + 1, sequence + 1)
+                if timestamps[index] >= start)
 
 
 def direct_receipt_arguments(invocation, cli_route):
@@ -2549,46 +2552,78 @@ def literal_shell_argv(invocation: str) -> tuple[str, ...] | None:
     return commands[0] if len(commands) == 1 and commands[0] else None
 
 
-def literal_python_write_path(invocation: str, directory: Path, repository: Path) -> str | None:
-    """Recognize a direct Python -c command ending in an explicit Path write."""
-    if len(invocation) > 16_384 or not re.fullmatch(r'[A-Za-z0-9_./+ \t-]+',
-            re.sub(r"'[^'\x00]*'|\\'|\"'\"", 'q', invocation)):
-        return None
+def literal_python_write_paths(invocation: str, directory: Path, repository: Path) -> tuple[str, ...]:
+    """Recognize explicit top-level Path writes in one closed Python command."""
+    if len(invocation) > 16_384:
+        return ()
     try:
-        argv = shlex.split(invocation)
-        if len(argv) < 3 or not re.fullmatch(r'python3(?:\.[0-9]+)?', Path(argv[0]).name) or argv[1] != '-c':
-            return None
-        body = ast.parse(argv[2]).body
+        heredoc = re.fullmatch(
+            r"(?:[a-zA-Z0-9_./+-]*/)?python3(?:\.[0-9]+)? - <<'([a-zA-Z_][a-zA-Z0-9_]*)'\n(.+)\n\1\n?",
+            invocation, re.DOTALL,
+        )
+        if heredoc:
+            if heredoc[1] in heredoc[2].splitlines():
+                return ()
+            body = ast.parse(heredoc[2]).body
+        else:
+            if not re.fullmatch(r'[A-Za-z0-9_./+ \t-]+',
+                    re.sub(r"'[^'\x00]*'|\\'|\"'\"", 'q', invocation)):
+                return ()
+            argv = shlex.split(invocation)
+            if (len(argv) < 3 or not re.fullmatch(r'python3(?:\.[0-9]+)?', Path(argv[0]).name)
+                    or argv[1] != '-c'):
+                return ()
+            body = ast.parse(argv[2]).body
     except (SyntaxError, ValueError, RecursionError):
-        return None
-    if len(body) < 3 or not isinstance(body[-1], ast.Expr):
-        return None
-    write = body[-1].value
-    if (not isinstance(write, ast.Call) or not isinstance(write.func, ast.Attribute)
-            or write.func.attr not in {'write_text', 'write_bytes'} or not isinstance(write.func.value, ast.Name)):
-        return None
-    name = write.func.value.id
-    if not any(isinstance(statement, ast.ImportFrom) and statement.module == 'pathlib' and statement.level == 0
-            and any(alias.name == 'Path' and alias.asname is None for alias in statement.names) for statement in body[:-2]):
-        return None
+        return ()
+
+    methods = {'write_text', 'write_bytes'}
+    writes = {statement: statement.value.func for statement in body
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Attribute) and statement.value.func.attr in methods
+        and isinstance(statement.value.func.value, ast.Name)}
+    if not writes or body[-1] not in writes:
+        return ()
+    imports = {alias for statement in body if isinstance(statement, ast.ImportFrom)
+        and statement.module == 'pathlib' and statement.level == 0 for alias in statement.names
+        if alias.name == 'Path' and alias.asname is None}
+    if not imports:
+        return ()
+
+    names = {write.value.id for write in writes.values()}
+    watched = names | {'Path'}
+    assignments = {statement.targets[0]: statement.value for statement in body
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id in names}
     nodes = list(ast.walk(ast.Module(body, [])))
-    if len(nodes) > 1024 or any(isinstance(n, ast.Name) and n.id in {'exit', 'quit', 'exec', 'eval', '__import__'}
-            or isinstance(n, ast.Attribute) and n.attr in {'exit', '_exit', 'write_text', 'write_bytes'}
-            and n is not write.func for n in nodes):
-        return None
-    bindings = [n for n in nodes if isinstance(n, ast.Name)
-                and isinstance(n.ctx, (ast.Store, ast.Del)) and n.id in {name, 'Path'}]
-    if len(bindings) != 1 or bindings[0].id != name:
-        return None
-    assignment = next((statement for statement in body[:-1] if isinstance(statement, ast.Assign)
-                       and len(statement.targets) == 1 and statement.targets[0] is bindings[0]), None)
-    value = assignment.value if assignment else None
-    if (not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name) or value.func.id != 'Path'
-            or value.keywords or len(value.args) != 1 or not isinstance(value.args[0], ast.Constant)
-            or not isinstance(value.args[0].value, str) or not value.args[0].value):
-        return None
-    path = bounded_path(str(directory / value.args[0].value), repository)
-    return path if path and not generated_repository_path(path) else None
+    if len(nodes) > 1024 or any(
+            isinstance(node, ast.Name) and (
+                node.id in {'exit', 'quit', 'exec', 'eval', '__import__', 'getattr', 'setattr', 'globals', 'locals'}
+                or isinstance(node.ctx, (ast.Store, ast.Del))
+                and node.id in watched and node not in assignments)
+            or isinstance(node, ast.alias) and (node.asname or node.name.split('.')[0]) in watched and node not in imports
+            or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in watched
+            or isinstance(node, ast.Attribute) and (
+                node.attr in {'exit', '_exit'} or node.attr in methods and node not in writes.values())
+            for node in nodes):
+        return ()
+    literals, paths = {}, []
+    for statement in body:
+        target = statement.targets[0] if isinstance(statement, ast.Assign) else None
+        if target in assignments:
+            value = assignments[target]
+            if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == 'Path'
+                    and not value.keywords and len(value.args) == 1 and isinstance(value.args[0], ast.Constant)
+                    and isinstance(value.args[0].value, str) and value.args[0].value):
+                literals[target.id] = bounded_path(str(directory / value.args[0].value), repository)
+            else:
+                literals.pop(target.id, None)
+        if statement in writes:
+            path = literals.get(writes[statement].value.id)
+            if not path or generated_repository_path(path):
+                return ()
+            paths.append(path)
+    return tuple(dict.fromkeys(paths))
 
 
 def command_is_clean_git_status(value: Any) -> bool:
@@ -3808,9 +3843,9 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
             payload = events[native.sequence]['payload']
             item = payload['item']
             directory = Path(unquote(urlsplit(item['cwd']).path))
-            path = literal_python_write_path(item['command'][2], directory, cwd)
-            if path:
-                native_paths.append(PathObservation(native.sequence, payload['turn_id'], (path,)))
+            paths = literal_python_write_paths(item['command'][2], directory, cwd)
+            if paths:
+                native_paths.append(PathObservation(native.sequence, payload['turn_id'], paths))
         path_observations = tuple(sorted((*path_observations, *native_paths), key=lambda item: item.sequence))
     unattributed_cli_receipts = []
     check_receipts = scoped_check_receipts(

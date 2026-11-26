@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from codex_events import (
     CommandObservation, EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS,
-    activation_cli_route, load_codex_capture, native_execution_receipts,
+    activation_cli_route, capture_bounds, load_codex_capture, native_execution_receipts,
     native_mcp_invocation_boundary,
     normalize_current_mcp_completion, normalize_mcp_completion,
     parse_custom_call, scoped_check_receipts, ScopedCheckReceipt, ToolCall, TurnLifecycle, WorkTurn,
@@ -20,17 +20,45 @@ HERE = Path(__file__).resolve().parent
 class CaptureProvenanceTests(unittest.TestCase):
     def test_static_python_write_is_observed_at_the_exact_repository_path(self):
         from shlex import quote
-        from codex_events import literal_python_write_path
+        from codex_events import literal_python_write_paths
 
         repo = Path('/repo')
         sample = 'from pathlib import Path\np=Path("notes.txt")\np.write_text("text $quote \'")'
         command = lambda body: quote('/usr/bin/python3') + ' -c ' + quote(body)
-        self.assertEqual(literal_python_write_path(command(sample), repo / 'sub', repo), 'sub/notes.txt')
+        self.assertEqual(literal_python_write_paths(command(sample), repo / 'sub', repo), ('sub/notes.txt',))
         for invalid in (command(sample.replace('notes.txt', '/outside/notes.txt')),
                         command(sample.replace('"notes.txt"', 'get_path()')),
                         command(sample.replace('p.write_text', 'exit(0)\np.write_text')),
                         command(sample) + ' && echo done'):
-            self.assertIsNone(literal_python_write_path(invalid, repo / 'sub', repo))
+            self.assertEqual(literal_python_write_paths(invalid, repo / 'sub', repo), ())
+
+    def test_literal_python_heredoc_preserves_each_direct_write_before_rebinding(self):
+        from codex_events import literal_python_write_paths
+
+        repo = Path('/repo')
+        body = 'from pathlib import Path\np=Path("a.rs"); p.write_text("one")\np=Path("b.rs"); p.write_bytes(b"two")'
+        command = f"python3 - <<'PY'\n{body}\nPY"
+        self.assertEqual(literal_python_write_paths(command, repo / 'sub', repo), ('sub/a.rs', 'sub/b.rs'))
+        for invalid in (command.replace("'PY'", 'PY'), command + '\ntrue',
+                        command.replace('p=Path("b.rs")', 'PY\np=Path("b.rs")'),
+                        command.replace('"b.rs"', 'get_path()'), command.replace('"b.rs"', '"/outside/b.rs"'),
+                        command.replace('p.write_text("one")', 'q = p; q.write_text("one")')):
+            self.assertEqual(literal_python_write_paths(invalid, repo / 'sub', repo), ())
+
+    def test_native_clock_envelope_tolerates_late_rows_without_moving_the_invocation_forward(self):
+        event = lambda seconds: {'timestamp': f'2026-01-01T00:00:0{seconds}Z'}
+        events = [event(seconds) for seconds in (0, 1, 3, 2, 4, 5)]
+        bounds = capture_bounds(events)
+        self.assertEqual((bounds['first'], bounds['last']),
+                         ('2026-01-01T00:00:00+00:00', '2026-01-01T00:00:05+00:00'))
+        self.assertIsNone(capture_bounds([event(1), event(0), event(2)]))
+        self.assertIsNone(capture_bounds([event(0), event(4), event(2)]))
+        turn = WorkTurn('turn', 0, 5, 'completed')
+        timestamps = [second * 1_000_000 for second in (0, 1, 3, 2, 4, 5)]
+        self.assertEqual(native_mcp_invocation_boundary(timestamps, turn, 4, {
+            'started_at_ms': 2500, 'completed_at_ms': 4000}), 2)
+        self.assertIsNone(native_mcp_invocation_boundary(timestamps, turn, 4, {
+            'started_at_ms': 2500, 'completed_at_ms': 4100}))
 
     def load(self, events):
         with tempfile.TemporaryDirectory() as directory:
