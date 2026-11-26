@@ -60,21 +60,53 @@ def has_required_fields(objects, required):
     return any(all(key in obj and obj[key] is not None for key in required) for obj in objects)
 
 
+def has_piped_object_extraction(line, sed_prefix, fields):
+    """Recognize a literal stderr file piped to a quoted jq object projection."""
+    for pipe in re.finditer(r'\|\s*jq(?=\s)', line):
+        try:
+            source = shlex.shlex(line[:pipe.start()], posix=True, punctuation_chars=True)
+            source.whitespace_split = True
+            source.commenters = ''
+            sed = list(source)
+            jq_args = line[pipe.end():]
+            flags_and_filter = shlex.split(jq_args)
+        except ValueError:
+            continue
+        if len(sed) != 4 or sed[:3] != sed_prefix or not sed[3] or sed[3].startswith('-'):
+            continue
+        if re.search(r'[$`*?\[\]]', sed[3]) or not flags_and_filter:
+            continue
+        flags, program = flags_and_filter[:-1], flags_and_filter[-1]
+        if not all(re.fullmatch(r'-[cer]+', flag) or flag in {
+                '--compact-output', '--exit-status', '--raw-output'} for flag in flags):
+            continue
+        quoted = re.search(r'''(?:^|\s)(['"])(\{[^'"]+\})\1\s*$''', jq_args)
+        if not quoted or quoted[2] != program:
+            continue
+        names = [member.strip() for member in program[1:-1].split(',')]
+        if len(names) == len(fields) and set(names) == set(fields):
+            return True
+    return False
+
+
 def has_paired_extraction(blocks, prefix, fields):
     """Recognize the supported literal sed-to-jq example without executing prose."""
     if not all(isinstance(field, str) and re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*', field) for field in fields):
         raise ValueError('extract fields must be simple JSON member names')
     expression = r'\[\s*' + r'\s*,\s*'.join(re.escape('.' + field) for field in fields) + r'\s*\]\s*\|\s*@tsv'
+    sed_prefix = ['sed', '-n', 's/^' + prefix + '//p']
     for language, text in blocks:
         if language not in {'sh', 'bash'}:
             continue
         lines = text.splitlines()
+        if any(has_piped_object_extraction(line, sed_prefix, fields) for line in lines):
+            return True
         for source, output in zip(lines, lines[1:]):
             try:
                 sed, jq = shlex.split(source), shlex.split(output)
             except ValueError:
                 continue
-            if (len(sed) == 6 and sed[:3] == ['sed', '-n', 's/^' + prefix + '//p'] and sed[4] == '>'
+            if (len(sed) == 6 and sed[:3] == sed_prefix and sed[4] == '>'
                     and len(jq) == 4 and jq[:2] == ['jq', '-er'] and jq[3] == sed[5]
                     and re.fullmatch(expression, jq[2])):
                 return True

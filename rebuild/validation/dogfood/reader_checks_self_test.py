@@ -51,6 +51,14 @@ class ReaderChecksTests(unittest.TestCase):
 
         self.assertEqual(check(sample), [])
         self.assertEqual(check(sample.removeprefix('Result: ')), ['missing_prefixed_json_example:0:project_id,snapshot'])
+        direct = "sed -n 's/^Result: //p' 'input stderr.txt' | jq '{project_id, snapshot}'"
+        self.assertEqual(check(sample, direct), [])
+        self.assertEqual(check(sample, direct.replace(" | jq '", "|jq -ce '")), [])
         for invalid in (shell.replace('.snapshot', '.missing'), shell.replace('Result:', 'Other:'),
-                        shell.replace('@tsv\' result.json', '@tsv\' other.json')):
+                        shell.replace('@tsv\' result.json', '@tsv\' other.json'),
+                        direct.replace('snapshot', 'missing'), direct.replace('snapshot', 'project_id'),
+                        direct.replace("'{project_id, snapshot}'", '{project_id,snapshot}'),
+                        direct.replace(' | jq ', " ' | jq ' "),
+                        direct.replace("'input stderr.txt'", 'input.stderr;false'),
+                        direct + ' unrelated.json'):
             self.assertEqual(check(sample, invalid), ['unusable_published_extraction:0:project_id,snapshot'])

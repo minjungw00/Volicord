@@ -2019,6 +2019,11 @@ An exact reconciled terminal Checkpoint can establish numeric validator evidence
 the resume as well as in the initial Work. In a resume, the recognized execution
 must follow the first inspection, any later material change, and any interruption.
 This evidence does not decide the qualitative relevance or coverage of the check.
+When CLI and MCP report different repository comparison states for an exact
+publication, repeat both reads with the same observed repository boundary.
+Compare the retained analysis inventories before attributing original differences
+to the product. Preserve the original outcomes and record any visible path or
+classification difference alongside the result from the shared boundary.
 When the sealed Checkpoint and Recall agree and the host observed only a strict
 subset of reported paths, retain the exact unobserved paths. Route dependent
 failures with no other known cause to one capture gap for that Work. Contradictory

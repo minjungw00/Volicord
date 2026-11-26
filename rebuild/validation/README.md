@@ -45,8 +45,12 @@ Keep the first-completed-turn receipts and final native Viewer snapshots separat
 `dogfood/reader_checks.py` checks explicitly declared examples in the selected
 Work. Use `json_examples` for standalone JSON blocks and `json_lines` entries
 with an exact `prefix` and required `fields` for JSON carried on a line of a
-plain-text transcript. A transcript check parses the suffix from the rendered
-text block. It does not execute the extraction shown in the article.
+plain-text transcript. With `extract_fields`, the checker accepts a literal
+`sed` pipeline into a quoted `jq` object projection or a paired `sed` and
+`jq` TSV example linked by the same intermediate file. Both select the
+declared fields. The checker parses the rendered transcript and the supported
+command shape without executing the article. An operator can separately run
+the bounded extraction against retained stderr and compare the shown result.
 
 Recall uses a purpose-specific `reading_profile: resume` DTO. Run focused Host
 `--test resume_brief --test answer_consumers`, Operations transport controls and
