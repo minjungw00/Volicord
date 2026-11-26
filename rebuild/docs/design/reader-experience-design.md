@@ -1388,6 +1388,10 @@ larger graph, and live entry aligns that actual item without selecting a claim,
 changing scale or replacing the responsive layout. Script-free reading retains
 the exact native anchor and labelled scroll region. This is navigation order,
 not an inferred initial state.
+At phone widths the complete linear reading appears first. A labelled native
+control opens the graph for inspection, and an exact figure fragment opens its
+own graph directly. Opening the graph retains the readable graphical scale,
+camera controls, and existing evidence navigation.
 Native fragment navigation compensates the diagram's CSS zoom when clearing the
 fixed header and outline. The page-pixel clearance stays constant at the selected
 native scale; neither the layout nor the user's scale is changed by this offset.
@@ -1620,7 +1624,8 @@ Verification report or Explanation limits label. Preserve the authored unit,
 claim anchor, evidence controls, and caption associations. Short inline command tokens wrap as units when they
 fit the reading width. At narrow widths two- and three-column tables keep the
 whole comparison in view, using ordinary boundaries before wrapping long
-identifiers. Larger tables still scroll locally. Shell example lines wrap
+identifiers. Larger tables scroll locally and keep command options and
+environment-variable names intact. Shell example lines wrap
 visually on narrow screens while the original command text stays intact.
 An article with no authored verification still exposes the independent recorded
 report. New Work authorship keeps the next-step explanation with the

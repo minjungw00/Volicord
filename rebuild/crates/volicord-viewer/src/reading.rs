@@ -764,7 +764,10 @@ fn render_diagrams(
             .unwrap_or("");
         html.push_str(&format!("<figure class=\"admitted-diagram\" id=\"{ns}\" tabindex=\"-1\" data-realization=\"{}\" data-semantic-fingerprint=\"{}\" lang=\"{}\"{}><input class=\"native-figure-toggle\" type=\"checkbox\" id=\"{ns}-native-expand\" aria-label=\"{}\"><header class=\"reading-panel-header figure-panel-header\"><strong>{}</strong>{}<label class=\"panel-close native-panel-close\" for=\"{ns}-native-expand\">×</label></header><figcaption>{}</figcaption>",escape(realization),escape(&d.semantic_fingerprint),escape(&content_language_tag(&answers.language)),publication_scope(answers),text(r.locale,"Expand figure","도식 크게 보기"),text(r.locale,"Expanded figure","도식 크게 보기"),if snapshot {String::new()} else {format!("<button class=\"panel-close\" type=\"button\" data-figure-close aria-label=\"{}\">×</button>",text(r.locale,"Close figure","도식 닫기"))},escape(title)));
         let mut visual = String::new();
-        visual.push_str("<div class=\"diagram-full-view\">");
+        visual.push_str(&format!(
+            "<div class=\"diagram-full-view\" id=\"{ns}-visual\">"
+        ));
+        let mut has_graph = false;
         let controls = format!(concat!(
             "<div class=\"diagram-controls\" hidden><details class=\"diagram-movement\"><summary>{}</summary><div>",
             "<button type=\"button\" data-diagram-action=\"left\" aria-label=\"{}\">←</button>",
@@ -791,6 +794,7 @@ fn render_diagrams(
             r.locale.fixed(),
         ) {
             Ok(svg) => {
+                has_graph = true;
                 if let Some(node) = d.nodes().first() {
                     let label =
                         volicord_projections::diagram_label(&node.label, &texts).unwrap_or("");
@@ -884,6 +888,12 @@ fn render_diagrams(
             html.push_str(&format!(
                 "<div class=\"diagram-narrow-reading\"><pre>{}</pre></div>",
                 escape(&reading)
+            ));
+        }
+        if has_graph {
+            html.push_str(&format!(
+                "<label class=\"diagram-visibility\"><input type=\"checkbox\" data-diagram-visibility aria-controls=\"{ns}-visual\"><span>{}</span></label>",
+                text(r.locale,"Show graphical diagram","그래픽 도식 보기")
             ));
         }
         html.push_str(&visual);
@@ -2899,7 +2909,13 @@ fn render_applicability(
         label,
         comparison_label(r.locale, snapshot, basis.repository_comparison)
     ));
+    let mut displayed_snapshots = std::collections::BTreeSet::new();
     for source in &basis.explained_snapshots {
+        if !displayed_snapshots
+            .insert((&source.repository_snapshot_id, &source.analysis_snapshot_id))
+        {
+            continue;
+        }
         html.push_str(&format!(
             "<dt>{}</dt><dd><code>{}</code></dd><dt>Analysis</dt><dd><code>{}</code></dd>",
             text(

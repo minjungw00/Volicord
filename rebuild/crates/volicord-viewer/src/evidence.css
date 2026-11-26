@@ -201,6 +201,11 @@ body[data-reader-enhanced=true] .source-point:not([data-selected=true]) {display
 .diagram-caption-claims>summary {font-size:11px;color:var(--muted);padding:5px 0}
 /* CE1: one readable world with in-frame controls. Native keeps full-size scroll. */
 .diagram-full-view {position:relative;padding:0;background:#fbfdff}
+.diagram-visibility {display:none}
+@media(max-width:560px) {
+ .diagram-visibility {display:flex;align-items:center;gap:.5rem;min-height:44px;padding:0 12px;color:var(--accent);cursor:pointer}
+ .admitted-diagram:has(>.diagram-visibility):not(.diagram-expanded):not(:has(>.diagram-visibility input:checked,.diagram-full-view :target))>.diagram-full-view {display:none}
+}
 .diagram-full-view:has(>.diagram-controls:not([hidden])) {display:grid;grid-template-columns:minmax(0,1fr)}
 .diagram-full-view>.diagram-controls {position:relative;justify-self:end;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:2px;max-width:calc(100% - 20px);padding:3px;margin:10px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 8px #17354608}
 .diagram-controls button {font:11px/1.5 var(--sans);min-width:32px;min-height:32px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--body)}

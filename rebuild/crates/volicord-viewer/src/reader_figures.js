@@ -27,6 +27,10 @@ function createReaderFigures({lifetime,modal}) {
     scene.viewport.scrollLeft+=(box.left+box.width/2)-(view.left+view.width/2);
     scene.viewport.scrollTop+=(box.top+box.height/2)-(view.top+view.height/2);clamp(scene);
   }
+  function reveal(scene) {
+    const toggle=scene.figure.querySelector('[data-diagram-visibility]');
+    if(toggle&&!scene.viewport.clientWidth){toggle.checked=true;size(scene);}
+  }
   function scale(scene,next) {
     const v=scene.viewport,old=scene.scale;
     const x=(v.scrollLeft+v.clientWidth/2)/old,y=(v.scrollTop+v.clientHeight/2)/old;
@@ -77,12 +81,14 @@ function createReaderFigures({lifetime,modal}) {
     const s=scenes.get(figure);if(!s)return null;
     if(element&&anchor(s,element))s.selected=element;
     return {publication:figure.dataset.readerPublication,figure:figure.id,view:s.svg.dataset.originNamespace,
-      element:s.selected,expanded:figure.classList.contains('diagram-expanded'),scale:s.scale,left:s.viewport.scrollLeft,top:s.viewport.scrollTop,
+      element:s.selected,expanded:figure.classList.contains('diagram-expanded'),visible:figure.querySelector('[data-diagram-visibility]')?.checked,
+      scale:s.scale,left:s.viewport.scrollLeft,top:s.viewport.scrollTop,
       layout:s.svg.dataset.layoutKey,width:s.width,height:s.height,available:s.viewport.clientWidth};
   }
   function restore(figure,memory) {
     const s=scenes.get(figure);
     if(!s||!memory||!figure.isConnected||figure.dataset.unavailable==='true'||memory.publication!==figure.dataset.readerPublication||memory.figure!==figure.id||memory.view!==s.svg.dataset.originNamespace)return false;
+    if(memory.element||memory.expanded||memory.visible)reveal(s);
     if(memory.expanded&&!figure.classList.contains('diagram-expanded')){
       figure.classList.add('diagram-expanded');
       const control=figure.querySelector('.diagram-controls [data-diagram-action=expand]');control.setAttribute('aria-expanded','true');control.textContent='↙';control.setAttribute('aria-label',label('Restore figure','도식 접기'));
@@ -177,6 +183,7 @@ function createReaderFigures({lifetime,modal}) {
     if(start&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey){
       const scene=scenes.get(start.closest('.admitted-diagram'));if(!scene)return;
       const node=anchor(scene,start.dataset.diagramTarget);if(!node)return;event.preventDefault();scene.entry=false;
+      reveal(scene);
       const menu=start.closest('details');if(menu)menu.open=false;select(scene,node);
       if(scene.scale<.75)scale(scene,.75);center(scene,node);node.focus({preventScroll:true});return;
     }

@@ -2809,7 +2809,8 @@ fn selected_connections_keep_endpoints_guards_and_sequence_context_in_live_and_o
         let offline = fs::read_to_string(destination)?;
         for (html, snapshot) in [(&live, false), (&offline, true)] {
             assert!(!html.contains("data-initial-connection"));
-            assert!(html.contains("<div class=\"diagram-full-view\">"));
+            assert!(html.contains("<div class=\"diagram-full-view\" id=\""));
+            assert!(html.contains("data-diagram-visibility aria-controls="));
             assert!(!html.contains("<details class=\"diagram-full-view\""));
             let caption = html
                 .find("class=\"unit diagram-caption\"")

@@ -54,6 +54,19 @@ async function main(){
    assert.equal(await originalGap.count(),1,'original Source limitation remains in verification originals');
    assert.ok((await originalGap.locator('p').textContent()).includes('기록된 보고로 현재 저장소 동작을 확정하지 않습니다.'),'historical qualification survives');
    await figure.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,`${mode}-${width}-initial.png`)});
+   if(width<=560){
+    const viewport=figure.locator('.diagram-viewport');
+    const toggle=figure.locator('[data-diagram-visibility]');
+    assert.equal(await figure.locator('.diagram-narrow-reading').isVisible(),true,'narrow linear reading starts visible');
+    assert.equal(await viewport.isVisible(),false,'narrow reading starts without a cropped graphic');
+    await toggle.focus();
+    await toggle.press('Space');
+    assert.equal(await viewport.isVisible(),true,'keyboard opens the original graphic');
+    await toggle.press('Space');
+    assert.equal(await viewport.isVisible(),false,'keyboard closes the graphic');
+    await figure.locator('[data-diagram-start]').click();
+    assert.equal(await viewport.isVisible(),true,'exact diagram navigation opens narrow graphic');
+   }
    const svg=figure.locator('svg');
    if(scripted){
     const toolbar=figure.locator('.diagram-controls');
