@@ -692,6 +692,31 @@ pub(crate) fn work_next_action(work: &UnderstandingWork, locale: FixedLocale) ->
     }
 }
 
+pub(crate) fn work_verification_coverage_notice(
+    work: &UnderstandingWork,
+    locale: FixedLocale,
+) -> Option<String> {
+    (work
+        .reading
+        .answers
+        .verification
+        .as_ref()
+        .is_some_and(|s| !s.later_changed_checkpoint_ids.is_empty())
+        || work.reading.states.iter().any(|s| {
+            !s.later_changed_checkpoint_ids.is_empty()
+                && s.verification
+                    .iter()
+                    .any(|v| v.state == volicord_context::VerificationState::Passed)
+        }))
+    .then(|| {
+        fixed(
+            locale,
+            "Earlier verification is historical. The coverage of later changes is not established.",
+            "이전 검증은 과거 관찰입니다. 이후 변경의 검증 범위는 확인되지 않았습니다.",
+        )
+    })
+}
+
 pub fn work_answers(
     work: &UnderstandingWork,
     language: &str,
@@ -999,26 +1024,10 @@ pub fn work_answers(
             Vec::new(),
         ));
     }
-    if answers
-        .verification
-        .as_ref()
-        .is_some_and(|s| !s.later_changed_checkpoint_ids.is_empty())
-        || work.reading.states.iter().any(|s| {
-            !s.later_changed_checkpoint_ids.is_empty()
-                && s.verification
-                    .iter()
-                    .any(|v| v.state == volicord_context::VerificationState::Passed)
-        })
-    {
-        result.facts.push(fact(
-            "VerificationCoverage",
-            fixed(
-                locale,
-                "Earlier verification is historical; coverage of later changes is not established.",
-                "이전 검증은 과거 관찰입니다. 이후 변경의 검증 범위는 확인되지 않았습니다.",
-            ),
-            Vec::new(),
-        ));
+    if let Some(notice) = work_verification_coverage_notice(work, locale) {
+        result
+            .facts
+            .push(fact("VerificationCoverage", notice, Vec::new()));
     }
     // Classify by exact independently selected observation, never display prose
     // or the last history position. A later empty verification does not make the

@@ -1305,11 +1305,15 @@ unavailable, partial, stale, known-limit와 omission을 숨기는 근거가 아�
 제공한다. Decision Report는 현재 결정과 결과를, Implementation Plan은 작업 순서를,
 Handoff / Resume은 남은 방향과 질문을 공통 Work 본문보다 앞에 둔다.
 Current/open/paused Work를 completed Work보다 먼저 둔다. 각 Work의 상태, 별도로
-승인된 요약 또는 기록된 결과, 검증 보고 수를 간략하게 제공한다. 아키텍처와 구현 계획에는
-영향 경로를, 결정 보고서에는 관련 결정 수를 포함한다. 다음 단계는 구현 계획과 인계의
+승인된 요약, 작업 설명에서 보고된 변경의 발췌 또는 기록된 결과 중 하나를 제공한다.
+범위가 지정된 영향 경로와 검증 보고 수를 간략하게 제공한다.
+이전 검증의 이후 변경 적용 여부와 기록된 사용자 검토·수락 상태는 각각 유지한다.
+결정 보고서에는 관련 결정 수를 포함한다. 다음 단계는 구현 계획과 인계의
 전용 섹션에 둔다. 전체 글과 검증 원문은 Project Viewer의 Work와 정확한 작업 식별자가
 있는 감사 자료에서 확인한다. 선택된 작업의 코드 인용은 요약에 인용 본문을 싣지 않아도
-감사 자료에 Source 식별자와 검증된 availability 및 freshness를 유지한다.
+감사 자료에 Source 식별자와 검증된 availability 및 freshness를 유지한다. 전체 작업 설명
+게시본의 정확한 식별자도 감사 자료에 유지하며, 게시본의 삭제·근거 변경은 문서 게시 전에
+같은 읽기 보존 조건으로 재확인한다.
 Project & Architecture Guide의 current-work architecture 본문은 arbitrary repository inventory를
 나열하지 않고 `ProjectUnderstanding`의 source-grounded deterministic explanation을 사용하며,
 optional generated interpretation은 별도 claim class로 유지한다. Capability gap 본문은 coverage

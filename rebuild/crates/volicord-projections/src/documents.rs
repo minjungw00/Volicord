@@ -1242,7 +1242,16 @@ fn work_summary_claim(
 ) -> GeneratedDocumentClaim {
     let name = crate::explanation_answers(&work.reading.name_explanations, language, locale);
     let summary = crate::explanation_answers(&work.reading.summary_explanations, language, locale);
-    let synopsis = summary.synopsis();
+    let article = summary
+        .synopsis()
+        .is_none()
+        .then(|| crate::explanation_answers(&work.reading.explanations, language, locale));
+    let synopsis = summary.synopsis().or_else(|| {
+        article.as_ref()?.prose.iter().find(|answer| {
+            answer.question == "ReportedChange"
+                && answer.role == crate::AnswerRole::GeneratedInterpretation
+        })
+    });
     let mut parts = vec![format!(
         "{} · {}",
         short_work_field(name.reading_title().unwrap_or(&work.title), 160),
@@ -1259,11 +1268,7 @@ fn work_summary_claim(
     {
         parts.push(short_work_field(result, 480));
     }
-    if matches!(
-        kind,
-        DocumentKind::ProjectArchitectureGuide | DocumentKind::ImplementationPlan
-    ) && !work.changed_paths.is_empty()
-    {
+    if !work.changed_paths.is_empty() {
         let paths = work
             .changed_paths
             .iter()
@@ -1289,6 +1294,34 @@ fn work_summary_claim(
         });
     }
     parts.push(work.reading.verification_report.report_summary(locale));
+    parts.extend(crate::answers::work_verification_coverage_notice(
+        work, locale,
+    ));
+    let answers = &work.reading.answers;
+    if let Some(review) = answers
+        .review
+        .as_ref()
+        .map(|observation| &observation.user_review)
+        .filter(|fact| fact.state != UserReviewState::NotRequested)
+    {
+        parts.push(format!(
+            "{} · {}",
+            fixed(locale, "User review", "사용자 검토"),
+            user_review_label(review.state, locale)
+        ));
+    }
+    if let Some(acceptance) = answers
+        .acceptance
+        .as_ref()
+        .map(|observation| &observation.user_acceptance)
+        .filter(|fact| fact.state != UserAcceptanceState::NotRequested)
+    {
+        parts.push(format!(
+            "{} · {}",
+            fixed(locale, "User acceptance", "사용자 수락"),
+            user_acceptance_label(acceptance.state, locale)
+        ));
+    }
     let mut sources = work
         .source_basis
         .iter()
@@ -1304,13 +1337,6 @@ fn work_summary_claim(
                 .filter_map(|id| document_source_id(id)),
         );
     }
-    sources.extend(
-        work.reading
-            .verification_report
-            .checks
-            .iter()
-            .filter_map(|check| document_source_id(check.source_id.as_deref()?)),
-    );
     GeneratedDocumentClaim {
         identity: format!("work-summary:{}", work.work_item_id),
         class: if name.reading_title().is_some() || synopsis.is_some() {
@@ -2205,6 +2231,7 @@ fn build_metadata(
             .into_iter()
             .flat_map(|work| {
                 [
+                    &work.reading.explanations,
                     &work.reading.name_explanations,
                     &work.reading.summary_explanations,
                 ]

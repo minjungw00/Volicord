@@ -1182,7 +1182,9 @@ fn shared_answers_survive_restart_and_block_deleted_document_and_snapshot_public
             .iter()
             .filter(|s| s.role == DocumentSectionRole::Reading)
             .flat_map(|s| &s.claims)
-            .any(|c| c.text.contains("Fake unit-test paragraph")));
+            .any(|c| c
+                .text
+                .contains("Fake unit-test paragraph for ReportedChange")));
         assert!(d
             .metadata
             .explanations
@@ -1215,7 +1217,8 @@ fn shared_answers_survive_restart_and_block_deleted_document_and_snapshot_public
             .iter()
             .filter(|s| s.role == DocumentSectionRole::Reading)
             .flat_map(|s| &s.claims)
-            .any(|c| c.text.contains("Audit record")));
+            .any(|c| c.text.contains("Audit record")
+                || c.text.contains("Fake unit-test paragraph for Verification")));
     }
     let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
     let vr = volicord_viewer::ViewerRequest {
@@ -1253,9 +1256,10 @@ fn shared_answers_survive_restart_and_block_deleted_document_and_snapshot_public
     assert!(!restarted
         .documents(f.project, &request)?
         .handoff_resume
-        .markdown
-        .content
-        .contains("Fake unit-test paragraph"));
+        .metadata
+        .explanations
+        .iter()
+        .any(|e| e.subject == subject && e.language == "ko"));
     let fresh = restarted.prepare_explanation(f.project, subject, "ko")?;
     restarted.record_explanation(f.project, subject, "ko", fake(&fresh))?;
     assert!(viewer
@@ -1493,7 +1497,7 @@ fn recorded_action_preserves_full_text_and_distinguishes_missing_information(
 }
 
 #[test]
-fn large_retained_envelopes_reach_viewer_documents_and_offline_snapshot(
+fn large_retained_envelopes_keep_complete_viewer_reading_and_bounded_documents(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for case in ["metadata_heavy", "near_read_limit"] {
         let f =
@@ -1584,8 +1588,20 @@ fn large_retained_envelopes_reach_viewer_documents_and_offline_snapshot(
                 &documents.implementation_plan,
                 &documents.handoff_resume,
             ] {
-                assert!(document.markdown.content.contains(&expected));
-                assert!(document.html.content.contains(&expected));
+                assert!(!document.markdown.content.contains(&expected));
+                assert!(!document.html.content.contains(&expected));
+                let summary = document
+                    .body
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.claims)
+                    .find(|claim| claim.identity == format!("work-summary:{work}"))
+                    .ok_or("Work summary")?;
+                assert!(summary.text.contains(if language == "ko" {
+                    "검증 보고"
+                } else {
+                    "Verification reports"
+                }));
                 assert!(document
                     .metadata
                     .explanations
