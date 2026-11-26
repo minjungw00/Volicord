@@ -695,6 +695,11 @@ fn build_grounded_body(
         DocumentKind::ImplementationPlan => implementation_body(projection, locale, language),
         DocumentKind::HandoffResume => handoff_body(projection, locale, language),
     };
+    if kind != DocumentKind::ProjectArchitectureGuide && !projection.resume.goals_and_why.is_empty()
+    {
+        body.sections
+            .push(original_goal_section(projection, locale));
+    }
     bound_rendered_body(&mut body, locale);
     validate_claim_grounding(projection, &body)?;
     Ok(body)
@@ -916,7 +921,6 @@ fn decision_body(
     DocumentBody {
         title: fixed(locale, "Decision Report", "결정 보고서").to_owned(),
         sections: vec![
-            goal_section(projection, locale),
             section(
                 "decisions",
                 fixed(
@@ -984,7 +988,6 @@ fn implementation_body(
     DocumentBody {
         title: fixed(locale, "Implementation Plan", "구현 계획").to_owned(),
         sections: vec![
-            goal_section(projection, locale),
             section("plan", fixed(locale, "Ordered work", "작업 순서"), plan),
             decision_summary_section(projection, locale, language),
             work_summary_section(
@@ -1005,14 +1008,20 @@ fn handoff_body(
     locale: FixedLocale,
     language: &str,
 ) -> DocumentBody {
-    let mut context = projection
+    let context = projection
         .resume
-        .goals_and_why
+        .project_purpose
         .iter()
+        .chain(&projection.resume.behaviorally_relevant_context)
+        .chain(&projection.resume.risks_assumptions_and_limits)
         .map(|item| GeneratedDocumentClaim {
-            identity: format!("goal:{}", item.identity),
+            identity: format!("context:{}", item.identity),
             class: ClaimClass::CanonicalContext,
-            text: item.statement.clone(),
+            text: format!(
+                "{}: {}",
+                context_role_label(item.role, locale),
+                item.statement
+            ),
             source_basis: item.source_basis.clone(),
             decision_basis: Vec::new(),
             analysis_basis: Vec::new(),
@@ -1021,27 +1030,6 @@ fn handoff_body(
             uncertainty: Vec::new(),
         })
         .collect::<Vec<_>>();
-    context.extend(
-        projection
-            .resume
-            .risks_assumptions_and_limits
-            .iter()
-            .map(|item| GeneratedDocumentClaim {
-                identity: format!("context:{}", item.identity),
-                class: ClaimClass::CanonicalContext,
-                text: format!(
-                    "{}: {}",
-                    context_role_label(item.role, locale),
-                    item.statement
-                ),
-                source_basis: item.source_basis.clone(),
-                decision_basis: Vec::new(),
-                analysis_basis: Vec::new(),
-                explicit_inference: false,
-                historical_uncertainty: Vec::new(),
-                uncertainty: Vec::new(),
-            }),
-    );
     let questions = projection
         .resume
         .open_questions
@@ -1067,26 +1055,31 @@ fn handoff_body(
             uncertainty: question.blocked_basis.clone(),
         })
         .collect();
+    let mut sections = vec![
+        handoff_checkpoint_directions(projection, locale),
+        section(
+            "questions",
+            fixed(locale, "Open Questions", "열린 질문"),
+            questions,
+        ),
+        work_summary_section(projection, locale, language, DocumentKind::HandoffResume),
+    ];
+    if !context.is_empty() {
+        sections.push(section(
+            "context",
+            fixed(locale, "Resumption context", "재개 맥락"),
+            context,
+        ));
+    }
+    sections.extend([
+        decision_summary_section(projection, locale, language),
+        decision_evidence_section(projection, locale),
+        timeline_section(projection, locale),
+        gap_section(projection, locale),
+    ]);
     DocumentBody {
         title: fixed(locale, "Handoff / Resume Document", "인계 / 재개 문서").to_owned(),
-        sections: vec![
-            section(
-                "context",
-                fixed(locale, "Goal and context", "목표와 맥락"),
-                context,
-            ),
-            handoff_checkpoint_directions(projection, locale),
-            section(
-                "questions",
-                fixed(locale, "Open Questions", "열린 질문"),
-                questions,
-            ),
-            decision_summary_section(projection, locale, language),
-            work_summary_section(projection, locale, language, DocumentKind::HandoffResume),
-            decision_evidence_section(projection, locale),
-            timeline_section(projection, locale),
-            gap_section(projection, locale),
-        ],
+        sections,
     }
 }
 
@@ -1416,8 +1409,8 @@ pub const fn work_state_label_from_understanding(
     }
 }
 
-fn goal_section(projection: &ProjectProjection, locale: FixedLocale) -> DocumentSection {
-    let mut claims = projection
+fn original_goal_section(projection: &ProjectProjection, locale: FixedLocale) -> DocumentSection {
+    let claims = projection
         .resume
         .goals_and_why
         .iter()
@@ -1433,18 +1426,12 @@ fn goal_section(projection: &ProjectProjection, locale: FixedLocale) -> Document
             uncertainty: Vec::new(),
         })
         .collect::<Vec<_>>();
-    if claims.is_empty() {
-        claims.push(inference_claim(
-            "project-goal-gap",
-            fixed(
-                locale,
-                "Project goal is not recorded.",
-                "프로젝트 목표가 기록되지 않았습니다.",
-            ),
-            Vec::new(),
-        ));
+    DocumentSection {
+        role: DocumentSectionRole::Evidence,
+        key: "goal".to_owned(),
+        title: fixed(locale, "Original Goal statements", "원래 목표 기록").to_owned(),
+        claims,
     }
-    section("goal", fixed(locale, "Current Goal", "현재 목표"), claims)
 }
 
 fn decision_evidence_section(
@@ -2535,7 +2522,11 @@ fn render_markdown(
             continue;
         }
         if section.role == DocumentSectionRole::Evidence {
-            output.push_str("<details><summary>Supporting evidence</summary>\n\n");
+            output.push_str(fixed(
+                locale,
+                "<details><summary>Supporting evidence</summary>\n\n",
+                "<details><summary>뒷받침 근거</summary>\n\n",
+            ));
         }
         output.push_str("## ");
         output.push_str(&escape_markdown(&bounded_rendered_field(
@@ -2604,9 +2595,11 @@ fn render_html(metadata: &DocumentMetadata, body: &DocumentBody, locale: FixedLo
     output.push_str("</h1>");
     for section in &body.sections {
         if section.role == DocumentSectionRole::Evidence {
-            output.push_str(
+            output.push_str(fixed(
+                locale,
                 "<details class=\"supporting-evidence\"><summary>Supporting evidence</summary>",
-            );
+                "<details class=\"supporting-evidence\"><summary>뒷받침 근거</summary>",
+            ));
         }
         output.push_str("<section data-section=\"");
         output.push_str(&escape_html(&bounded_rendered_field(

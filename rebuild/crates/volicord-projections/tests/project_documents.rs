@@ -219,6 +219,7 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             },
         )?
         .value;
+    let original_goal = "Ship a readable local project summary. Make the intended audience, practical workflow, results, and relevant handoff steps understandable in their repository context. Preserve the archival receipt for the separate operator review window.";
     let goal = store
         .record_context_item(
             operation(203),
@@ -226,7 +227,7 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             ContextItemDraft {
                 expected_project_revision: project.revision,
                 role: ContextItemRole::Goal,
-                statement: "Ship a readable local project summary".to_owned(),
+                statement: original_goal.to_owned(),
                 provenance_role: StatementProvenanceRole::UserStatement,
                 author: principal(PrincipalKind::User, "owner"),
                 source_basis: vec![user_turn.id],
@@ -392,6 +393,34 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             requested_destinations: Vec::new(),
         },
     )?;
+    for (document, primary_section) in [
+        (
+            &documents.decision_report,
+            "## Current Decision and consequence",
+        ),
+        (&documents.implementation_plan, "## Ordered work"),
+        (&documents.handoff_resume, "## Work and verification"),
+    ] {
+        let (primary, supporting) = document
+            .markdown
+            .content
+            .split_once(
+                "<details><summary>Supporting evidence</summary>\n\n## Original Goal statements",
+            )
+            .ok_or("Goal text must have a native supporting evidence disclosure")?;
+        assert!(primary.contains(primary_section));
+        assert!(!primary.contains("archival receipt for the separate operator review"));
+        assert!(supporting.contains(original_goal));
+        let goals = document
+            .body
+            .sections
+            .iter()
+            .find(|section| section.key == "goal")
+            .ok_or("original goal body")?;
+        assert_eq!(goals.claims[0].text, original_goal);
+        assert_eq!(goals.claims[0].source_basis, vec![user_turn.id]);
+        assert!(document.html.content.contains("<details class=\"supporting-evidence\"><summary>Supporting evidence</summary><section data-section=\"goal\">"));
+    }
     for document in [
         &documents.project_architecture_guide,
         &documents.decision_report,

@@ -617,6 +617,13 @@ prove a latest attempt. The safe action remains explicit `volicord analyze` afte
 reported repository/analyzer prerequisite, or `volicord doctor repair` for unreadable
 stored analysis. Ordinary reading performs neither action.
 
+In the receipt diagnostic, `primary_failed` reports whether analysis itself
+returned an error. `published_analysis_snapshot` identifies an independently
+readable published result when present. `published_operation_state` reports the
+published analysis operation's state before the receipt write failed. A `partial`
+state alone supplies neither the snapshot's identity nor the cause of partial
+coverage or of the receipt failure.
+
 ### Exact retained evidence read failure
 
 Complete MCP consumption also has `explanation_read` publication pages. A

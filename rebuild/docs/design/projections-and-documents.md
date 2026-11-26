@@ -4455,6 +4455,17 @@ Decision review covers question/alternatives, choice versus recommendation,
 reason/effect/scope, grounding/limits and actual language. These are questions for
 the host, not prescribed headings, tables, lengths or repository-specific answers.
 
+An example's exact bytes, field meanings, and operational result are independent
+checks. Explain a diagnostic field using its owning object and its producer or
+maintained format definition. Cite the relevant branch or representative test
+when an operation and its produced artifact can have different outcomes.
+
+The fixed handoff document opens with unfinished directions, open Questions and
+Work results. In the handoff, Decision report and implementation plan, keep
+exact Goal statements in a supporting disclosure so repeated operator
+instructions remain available without preceding the primary reading path.
+Project Purpose and applicable behavioral context retain their own meanings.
+
 For each applicable obligation the host records addressed, justified not-applicable,
 insufficient-evidence or needs-revision, a bounded rationale and exact unit indices.
 Addressed needs actual units. A positive repository purpose review must refer to
