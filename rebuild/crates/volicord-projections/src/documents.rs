@@ -1435,7 +1435,7 @@ fn handoff_limit_originals(
                 class: ClaimClass::CanonicalContext,
                 text: format!(
                     "{} · Checkpoint {checkpoint}@{}\n\n{}",
-                    work.title,
+                    short_work_field(&work.title, 160),
                     basis.revision,
                     work.reading.known_limits.join("\n\n")
                 ),
@@ -1467,7 +1467,7 @@ fn handoff_learning_recall(
         GeneratedDocumentClaim {
             identity: format!("work-learning-recall:{}", work.work_item_id),
             class: ClaimClass::DeterministicDerived,
-            text: format!("{}\n\nrecall {arguments}\n\n{}", name.reading_title().unwrap_or(&work.title), fixed(locale,
+            text: format!("{}\n\nrecall {arguments}\n\n{}", short_work_field(name.reading_title().unwrap_or(&work.title), 160), fixed(locale,
                 "Read learning_context. If an entry is available, use its candidate_inspect reference for the recorded alternatives, selection, rationale and current implication.",
                 "learning_context를 확인하세요. 항목이 있으면 candidate_inspect 참조에서 기록된 대안과 선택, 이유, 현재 작업에 미치는 영향을 확인할 수 있습니다.")),
             source_basis: work.reading.goal.basis.source_basis.clone(),

@@ -449,7 +449,9 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             )
             .ok_or("Goal text must have a native supporting evidence disclosure")?;
         assert!(primary.contains(primary_section));
-        assert!(!primary.contains("archival receipt for the separate operator review"));
+        assert!(
+            !closed_reading(primary).contains("archival receipt for the separate operator review")
+        );
         assert!(supporting.contains(original_goal));
         let goals = document
             .body
@@ -475,7 +477,7 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             .find("Ship a readable local project summary")
             .is_some_and(|position| position < appendix));
         assert!(markdown.find("Grounding metadata").is_none());
-        assert!(!markdown[..appendix].contains(&project.id.to_string()));
+        assert!(!closed_reading(&markdown[..appendix]).contains(&project.id.to_string()));
         assert!(!markdown[..appendix].contains("the renderer choice is unresolved"));
         assert!(markdown[..appendix].contains("manual readability review remains"));
         assert_eq!(
@@ -540,13 +542,25 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
             .find("<details class=\"audit\" data-section=\"grounding-audit\">")
             .ok_or("HTML audit disclosure missing")?;
         assert!(!html[audit..].starts_with("<details open"));
-        assert!(!html[..audit].contains(&project.id.to_string()));
+        assert!(!closed_reading(&html[..audit]).contains(&project.id.to_string()));
         assert!(!html[..audit].contains("the renderer choice is unresolved"));
         assert!(html[..audit].contains("Limits recorded when the decision was made"));
         assert!(html[audit..].contains("the renderer choice is unresolved"));
         assert!(html[audit..].contains("data-claim-id"));
     }
     Ok(())
+}
+
+/// Generated documents use sibling details elements. Disclosed contents do
+/// not belong to the visible reading before a reader opens the disclosure.
+fn closed_reading(content: &str) -> String {
+    content
+        .split_inclusive("</details>")
+        .map(|part| {
+            part.split_once("<details")
+                .map_or(part, |(before, _)| before)
+        })
+        .collect()
 }
 
 #[test]
