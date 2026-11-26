@@ -1063,6 +1063,12 @@ fn handoff_body(
         ),
         work_summary_section(projection, locale, language, DocumentKind::HandoffResume),
     ];
+    if let Some(originals) = handoff_limit_originals(projection, locale) {
+        sections.push(originals);
+    }
+    if let Some(recall) = handoff_learning_recall(projection, locale, language) {
+        sections.push(recall);
+    }
     if !context.is_empty() {
         sections.push(section(
             "context",
@@ -1172,7 +1178,7 @@ fn work_direction_claim(work: &UnderstandingWork, locale: FixedLocale) -> Genera
         analysis_basis: Vec::new(),
         explicit_inference: direction.source_basis.is_empty(),
         historical_uncertainty: Vec::new(),
-        uncertainty: work.reading.known_limits.clone(),
+        uncertainty: Vec::new(),
     }
 }
 
@@ -1193,9 +1199,11 @@ fn work_summary_section(
     language: &str,
     kind: DocumentKind,
 ) -> DocumentSection {
+    let handoff_sources =
+        (kind == DocumentKind::HandoffResume).then(|| document_source_freshness(projection));
     let mut claims = document_work_items(projection)
         .into_iter()
-        .map(|work| work_summary_claim(work, locale, language, kind))
+        .map(|work| work_summary_claim(work, locale, language, kind, handoff_sources.as_ref()))
         .collect::<Vec<_>>();
     if claims.is_empty() {
         claims.push(inference_claim(
@@ -1231,6 +1239,7 @@ fn work_summary_claim(
     locale: FixedLocale,
     language: &str,
     kind: DocumentKind,
+    handoff_sources: Option<&BTreeMap<SourceId, SourceFreshness>>,
 ) -> GeneratedDocumentClaim {
     let name = crate::explanation_answers(&work.reading.name_explanations, language, locale);
     let summary = crate::explanation_answers(&work.reading.summary_explanations, language, locale);
@@ -1243,6 +1252,32 @@ fn work_summary_claim(
             answer.question == "ReportedChange"
                 && answer.role == crate::AnswerRole::GeneratedInterpretation
         })
+    });
+    let limits = handoff_sources.map(|sources| {
+        // The wildcard reading is not an exact-language interpretation.
+        let exact = work
+            .reading
+            .explanations
+            .iter()
+            .find(|reading| reading.language == language);
+        let limits =
+            crate::explanation_answers(exact.map_or(&[], std::slice::from_ref), language, locale)
+                .prose
+                .into_iter()
+                .filter(|answer| {
+                    answer.question == "Limits"
+                        && answer.role == crate::AnswerRole::GeneratedInterpretation
+                })
+                .collect::<Vec<_>>();
+        if limits
+            .iter()
+            .flat_map(answer_source_ids)
+            .all(|source| sources.contains_key(&source))
+        {
+            limits
+        } else {
+            Vec::new()
+        }
     });
     let mut parts = vec![format!(
         "{} · {}",
@@ -1314,24 +1349,36 @@ fn work_summary_claim(
             user_acceptance_label(acceptance.state, locale)
         ));
     }
+    if let Some(limits) = &limits {
+        if !limits.is_empty() {
+            parts.push(fixed(locale, "Verification limits", "검증 한계").to_owned());
+            parts.extend(limits.iter().map(|answer| answer.text.clone()));
+        } else if !work.reading.known_limits.is_empty() {
+            parts.push(fixed(locale,
+                "A verification-limit explanation is unavailable in the requested language. Open Original verification limits for the Checkpoint record.",
+                "요청한 언어로 작성된 검증 한계 설명이 없습니다. ‘검증 한계 원문’에서 Checkpoint 기록을 확인할 수 있습니다.").to_owned());
+        }
+    }
     let mut sources = work
         .source_basis
         .iter()
         .chain(&work.reading.code_source_basis)
         .copied()
         .collect::<BTreeSet<_>>();
-    for answer in name.prose.iter().chain(synopsis) {
-        sources.extend(
-            answer
-                .citations
-                .iter()
-                .flat_map(|citation| [&citation.source_id, &citation.repository_source_id])
-                .filter_map(|id| document_source_id(id)),
-        );
+    for answer in name
+        .prose
+        .iter()
+        .chain(synopsis)
+        .chain(limits.iter().flatten())
+    {
+        sources.extend(answer_source_ids(answer));
     }
     GeneratedDocumentClaim {
         identity: format!("work-summary:{}", work.work_item_id),
-        class: if name.reading_title().is_some() || synopsis.is_some() {
+        class: if name.reading_title().is_some()
+            || synopsis.is_some()
+            || limits.as_ref().is_some_and(|limits| !limits.is_empty())
+        {
             ClaimClass::AgentInterpretation
         } else {
             ClaimClass::DeterministicDerived
@@ -1346,15 +1393,102 @@ fn work_summary_claim(
             .reading
             .known_limits
             .iter()
+            .filter(|_| kind != DocumentKind::HandoffResume)
             .take(2)
             .map(|value| short_work_field(value, 240))
             .chain(
                 work.open_question_ids
                     .iter()
-                    .map(|q| format!("open Question {q}")),
+                    .map(|q| format!("{} {q}", fixed(locale, "open Question", "열린 질문"))),
             )
             .collect(),
     }
+}
+
+fn answer_source_ids(answer: &crate::QuestionAnswer) -> impl Iterator<Item = SourceId> + '_ {
+    answer
+        .citations
+        .iter()
+        .flat_map(|citation| [&citation.source_id, &citation.repository_source_id])
+        .filter_map(|id| document_source_id(id))
+}
+
+fn handoff_limit_originals(
+    projection: &ProjectProjection,
+    locale: FixedLocale,
+) -> Option<DocumentSection> {
+    let claims = document_work_items(projection)
+        .into_iter()
+        .filter_map(|work| {
+            if work.reading.known_limits.is_empty() {
+                return None;
+            }
+            let basis = &work.reading.next_step.basis;
+            let crate::ReadingRecord::Checkpoint(checkpoint) = basis.record else {
+                return None;
+            };
+            Some(GeneratedDocumentClaim {
+                identity: format!(
+                    "work-limits:{}:checkpoint:{checkpoint}@{}",
+                    work.work_item_id, basis.revision
+                ),
+                class: ClaimClass::CanonicalContext,
+                text: format!(
+                    "{} · Checkpoint {checkpoint}@{}\n\n{}",
+                    work.title,
+                    basis.revision,
+                    work.reading.known_limits.join("\n\n")
+                ),
+                source_basis: basis.source_basis.clone(),
+                decision_basis: Vec::new(),
+                analysis_basis: Vec::new(),
+                explicit_inference: false,
+                historical_uncertainty: Vec::new(),
+                uncertainty: Vec::new(),
+            })
+        })
+        .collect::<Vec<_>>();
+    (!claims.is_empty()).then(|| DocumentSection {
+        role: DocumentSectionRole::Evidence,
+        key: "work-limit-originals".into(),
+        title: fixed(locale, "Original verification limits", "검증 한계 원문").into(),
+        claims,
+    })
+}
+
+fn handoff_learning_recall(
+    projection: &ProjectProjection,
+    locale: FixedLocale,
+    language: &str,
+) -> Option<DocumentSection> {
+    let claims = document_work_items(projection).into_iter().map(|work| {
+        let name = crate::explanation_answers(&work.reading.name_explanations, language, locale);
+        let arguments = serde_json::json!({"project_id":projection.resume.project_id.to_string(),"learning_goal_context_id":work.work_item_id.to_string()});
+        GeneratedDocumentClaim {
+            identity: format!("work-learning-recall:{}", work.work_item_id),
+            class: ClaimClass::DeterministicDerived,
+            text: format!("{}\n\nrecall {arguments}\n\n{}", name.reading_title().unwrap_or(&work.title), fixed(locale,
+                "Read learning_context. If an entry is available, use its candidate_inspect reference for the recorded alternatives, selection, rationale and current implication.",
+                "learning_context를 확인하세요. 항목이 있으면 candidate_inspect 참조에서 기록된 대안과 선택, 이유, 현재 작업에 미치는 영향을 확인할 수 있습니다.")),
+            source_basis: work.reading.goal.basis.source_basis.clone(),
+            decision_basis: Vec::new(),
+            analysis_basis: Vec::new(),
+            explicit_inference: false,
+            historical_uncertainty: Vec::new(),
+            uncertainty: Vec::new(),
+        }
+    }).collect::<Vec<_>>();
+    (!claims.is_empty()).then(|| DocumentSection {
+        role: DocumentSectionRole::Evidence,
+        key: "work-learning-recall".into(),
+        title: fixed(
+            locale,
+            "Recall learning for a Work",
+            "작업별 학습 맥락 다시 확인",
+        )
+        .into(),
+        claims,
+    })
 }
 
 fn document_source_id(id: &str) -> Option<SourceId> {
@@ -1904,6 +2038,13 @@ fn section(key: &str, title: &str, claims: Vec<GeneratedDocumentClaim>) -> Docum
     }
 }
 
+fn evidence_heading(section: &DocumentSection, locale: FixedLocale) -> &str {
+    match section.key.as_str() {
+        "work-limit-originals" | "work-learning-recall" => &section.title,
+        _ => fixed(locale, "Supporting evidence", "뒷받침 근거"),
+    }
+}
+
 fn bound_rendered_body(body: &mut DocumentBody, locale: FixedLocale) {
     for section in &mut body.sections {
         let limit = if section.key == "timeline" {
@@ -1967,6 +2108,7 @@ fn document_source_freshness(
     for source in work_sources
         .chain(decision_sources)
         .chain(&projection.repository_explanation_sources)
+        .chain(&projection.work_explanation_sources)
         .filter(|source| source.availability.is_some())
     {
         known
@@ -2521,11 +2663,9 @@ fn render_markdown(
             continue;
         }
         if section.role == DocumentSectionRole::Evidence {
-            output.push_str(fixed(
-                locale,
-                "<details><summary>Supporting evidence</summary>\n\n",
-                "<details><summary>뒷받침 근거</summary>\n\n",
-            ));
+            output.push_str("<details><summary>");
+            output.push_str(&escape_html(evidence_heading(section, locale)));
+            output.push_str("</summary>\n\n");
         }
         output.push_str("## ");
         output.push_str(&escape_markdown(&bounded_rendered_field(
@@ -2594,11 +2734,9 @@ fn render_html(metadata: &DocumentMetadata, body: &DocumentBody, locale: FixedLo
     output.push_str("</h1>");
     for section in &body.sections {
         if section.role == DocumentSectionRole::Evidence {
-            output.push_str(fixed(
-                locale,
-                "<details class=\"supporting-evidence\"><summary>Supporting evidence</summary>",
-                "<details class=\"supporting-evidence\"><summary>뒷받침 근거</summary>",
-            ));
+            output.push_str("<details class=\"supporting-evidence\"><summary>");
+            output.push_str(&escape_html(evidence_heading(section, locale)));
+            output.push_str("</summary>");
         }
         output.push_str("<section data-section=\"");
         output.push_str(&escape_html(&bounded_rendered_field(

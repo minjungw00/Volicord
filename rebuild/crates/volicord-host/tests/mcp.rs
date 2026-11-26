@@ -3303,6 +3303,22 @@ fn assert_routine_participation_recovers(
     assert!(guidance.contains("without any Learning keyword"));
     assert!(guidance.contains("matching Learning or Preference Context"));
     assert!(guidance.contains("generic coding, agent-generated explanation, or keywords without current-host user provenance do not activate it"));
+    let items = draft["behavioral_context_binding"]["available_context_items"]
+        .as_array()
+        .expect("bounded Context fits this fixture");
+    let learning_binding = items
+        .iter()
+        .find(|item| item["context_item_id"] == learning["context_item_id"])
+        .expect("learning binding");
+    assert_eq!(learning_binding["statement"], statement);
+    assert_eq!(
+        learning_binding["verbatim_user_turn_source_ids"],
+        json!([learning["source_id"]])
+    );
+    assert_eq!(
+        draft["judgment_templates"][0]["discovery_owned"]["affected_scope"],
+        json!(["private diagnostic wording", "test fixture assertion"])
+    );
     assert!(tool["inputSchema"].to_string().contains(guidance));
     assert_eq!(
         discovery["workflow"]["input_guidance"]["authority_learning_routing"]["participation_rule"],
@@ -3340,6 +3356,30 @@ fn assert_routine_participation_recovers(
         )],
     );
     request["behavioral_context_basis"] = json!({"context_item_ids":[learning["context_item_id"],constraint["context_item_id"]],"completeness_rationale":"The bounded Learning and non-interruption Constraint affect this review."});
+    let mut excerpt = request.clone();
+    excerpt["learning_participation"]["verbatim_statement"] = json!(statement
+        .split_whitespace()
+        .next()
+        .expect("verbatim prefix"));
+    let rejected = structured(&call(&mut adapter, "materiality_review", excerpt)).clone();
+    assert_eq!(
+        rejected["details"]["field_path"],
+        "arguments.learning_participation.verbatim_statement"
+    );
+    assert_eq!(
+        rejected["details"]["next_supported_action"]["engineering_choice_discovery_candidate_id"],
+        discovery["discovery_candidate_id"]
+    );
+    let mut incomplete = request.clone();
+    incomplete["judgments"][0]["discretion_counterfactuals"]
+        .as_array_mut()
+        .expect("counterfactuals")
+        .pop();
+    let rejected = structured(&call(&mut adapter, "materiality_review", incomplete)).clone();
+    assert_eq!(
+        rejected["details"]["field_path"],
+        "arguments.judgments[0].discretion_counterfactuals"
+    );
     let review = structured(&call(&mut adapter, "materiality_review", request)).clone();
     assert_eq!(review["workflow"]["stage"], "materiality_review");
     let bound = structured(&bind_recorded_scope(&mut adapter, &review, &["src"])).clone();
@@ -7847,7 +7887,12 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
         )],
         "recall" => {
             vec![shape(
-                &["project_id", "requested_language", "fixed_locale"],
+                &[
+                    "project_id",
+                    "requested_language",
+                    "fixed_locale",
+                    "learning_goal_context_id",
+                ],
                 &["project_id"],
             )]
         }
@@ -9118,6 +9163,36 @@ fn assert_large_learning_recall(adapter: &mut HostAdapter, project: &str, learni
     assert_eq!(reference["inspect"]["tool"], "candidate_inspect");
     assert_eq!(reference["inspect"]["field"], "learning_deliberation");
     assert!(!reference.to_string().contains("agent_feedback"));
+    let scoped = structured(&call(
+        adapter,
+        "recall",
+        json!({"project_id":project,"learning_goal_context_id":learning_work.to_string()}),
+    ))
+    .clone();
+    assert_eq!(
+        scoped["learning_context_health"]["goal_context_id"],
+        learning_work.to_string()
+    );
+    let entries = scoped["learning_context"]
+        .as_array()
+        .expect("scoped learning entries");
+    assert!(entries
+        .iter()
+        .all(|entry| entry["goal_context_id"] == learning_work.to_string()));
+    let entry = entries
+        .iter()
+        .find(|entry| entry["candidate_id"] == learning_id)
+        .expect("exact Candidate");
+    assert_eq!(entry["inspect"]["project_id"], project);
+    assert_eq!(entry["inspect"]["revision"], original.revision);
+    assert_eq!(entry["inspect"]["field"], "learning_deliberation");
+    let absent = structured(&call(
+        adapter,
+        "recall",
+        json!({"project_id":project,"learning_goal_context_id":"20202020202020202020202020202020"}),
+    ))
+    .clone();
+    assert_eq!(absent["learning_context"], json!([]));
     let mut expired = basis.clone();
     expired
         .candidates

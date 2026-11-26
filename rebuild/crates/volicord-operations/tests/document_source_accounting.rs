@@ -16,6 +16,8 @@ fn handoff_keeps_unfinished_work_directions_separate_from_completed_history(
     scenario["later_checkpoint_count"] = 0.into();
     scenario["unassociated_checkpoint"] = false.into();
     scenario["works"][0]["checkpoints"][2]["work"] = "Paused".into();
+    let original_limit = "This exact limit describes a partial run. The final sentence preserves the comparison boundary and its scope.";
+    scenario["works"][0]["checkpoints"][2]["limits"] = serde_json::json!([original_limit]);
     scenario["works"][1]["checkpoints"][0]["work"] = "Completed".into();
     scenario["works"][1]["checkpoints"][0]["next_step"] = "Finish publishing this handoff".into();
     let f = reading_fixture::fixture_scenario(scenario)?;
@@ -47,6 +49,71 @@ fn handoff_keeps_unfinished_work_directions_separate_from_completed_history(
             },
         )?;
         let document = documents.handoff_resume;
+        let originals = document
+            .body
+            .sections
+            .iter()
+            .find(|section| section.key == "work-limit-originals")
+            .ok_or("limits disclosure")?;
+        assert_eq!(
+            originals.role,
+            volicord_projections::DocumentSectionRole::Evidence
+        );
+        let original = originals
+            .claims
+            .iter()
+            .find(|claim| {
+                claim
+                    .identity
+                    .starts_with(&format!("work-limits:{}:checkpoint:", f.goals["older"]))
+            })
+            .ok_or("exact Work limit")?;
+        assert_eq!(original.text.split("\n\n").last(), Some(original_limit));
+        assert!(document
+            .body
+            .sections
+            .iter()
+            .filter(|section| section.role == volicord_projections::DocumentSectionRole::Reading)
+            .flat_map(|section| &section.claims)
+            .all(|claim| !claim.text.contains(original_limit)
+                && !claim
+                    .uncertainty
+                    .iter()
+                    .any(|limit| limit.contains(original_limit))));
+        let work = document
+            .body
+            .sections
+            .iter()
+            .find(|section| section.key == "work-summary")
+            .ok_or("Work summary")?;
+        let paused_summary = work
+            .claims
+            .iter()
+            .find(|claim| claim.identity == format!("work-summary:{}", f.goals["older"]))
+            .ok_or("paused Work")?;
+        assert!(paused_summary.text.contains(if language == "en" {
+            "unavailable in the requested language"
+        } else {
+            "요청한 언어로 작성된 검증 한계 설명이 없습니다"
+        }));
+        let recall = document
+            .body
+            .sections
+            .iter()
+            .find(|section| section.key == "work-learning-recall")
+            .ok_or("Work Recall locator")?;
+        assert_eq!(
+            recall.role,
+            volicord_projections::DocumentSectionRole::Evidence
+        );
+        assert!(recall.claims.iter().any(|claim| {
+            claim.identity == format!("work-learning-recall:{}", f.goals["older"])
+                && claim.text.contains(&format!(
+                    "\"learning_goal_context_id\":\"{}\"",
+                    f.goals["older"]
+                ))
+                && claim.text.contains(&f.project.to_string())
+        }));
         let next_steps = document
             .body
             .sections

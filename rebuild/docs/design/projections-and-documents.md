@@ -1314,6 +1314,11 @@ Current/open/paused Work를 completed Work보다 먼저 둔다. 각 Work의 상�
 감사 자료에 Source 식별자와 검증된 availability 및 freshness를 유지한다. 전체 작업 설명
 게시본의 정확한 식별자도 감사 자료에 유지하며, 게시본의 삭제·근거 변경은 문서 게시 전에
 같은 읽기 보존 조건으로 재확인한다.
+Handoff / Resume의 Work 본문은 요청 언어에 정확히 일치하는 현재 Work 게시의 검증 한계를
+보여 준다. 해당 설명이 없고 Checkpoint 한계가 기록되어 있으면 이 언어에서의 설명 가용성을
+밝힌다. 원문은 Checkpoint와 revision에 연결된 별도 펼침 항목에 보존한다. 작업별 학습 조회는
+해당 Project와 Work Goal로 제한한 Recall 요청을 제공한다. Recall에서 제공하는 revision과
+Candidate 참조를 사용해 선택과 이유, 현재 함의를 확인한다. 문서에는 Candidate 내용을 복사하지 않는다.
 Project & Architecture Guide의 current-work architecture 본문은 arbitrary repository inventory를
 나열하지 않고 `ProjectUnderstanding`의 source-grounded deterministic explanation을 사용하며,
 optional generated interpretation은 별도 claim class로 유지한다. Capability gap 본문은 coverage
@@ -2619,6 +2624,12 @@ must use Operations projections and Privacy barriers. No SQL or database-file by
 is granted. These are target outcomes; previous v4 roles/rendering were only a partial
 implementation, not proof that flexible articles, typed verification UI or a secure
 inspector have been delivered.
+
+The Work opening keeps compact failure and partial-coverage states. The native
+failed-report disclosure holds the original report links and any linked passing
+retry's exact reason for rejected comparability. When the opening carries this
+comparison, verification narrative does not repeat the same structured reason.
+Comparisons without an opening failure remain discoverable in verification.
 
 The reader-question ledger in repository-intelligence.md maps existing producers
 and known missing inputs. Explicit Source manifest/read and preparation/composition

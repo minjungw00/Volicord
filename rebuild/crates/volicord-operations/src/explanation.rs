@@ -975,33 +975,13 @@ impl LocalOperations {
                     .filter(|r| r.language == language),
             );
         }
-        let repository_sources = projection
-            .repository_explanations
-            .iter()
-            .filter(|reading| reading.state == ExplanationState::Current)
-            .filter_map(|reading| reading.content.as_ref())
-            .flat_map(|content| content.realization.citations())
-            .flat_map(|citation| {
-                [
-                    citation.source_id.clone(),
-                    citation.repository_source_id.clone(),
-                ]
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        projection.repository_explanation_sources = canonical
-            .sources
-            .iter()
-            .filter(|source| repository_sources.contains(&source.source.id.to_string()))
-            .map(|source| volicord_projections::ReadingSourceStatus {
-                source_id: source.source.id,
-                availability: Some(source.availability),
-                freshness: source.freshness,
-                snapshot_basis: source.snapshot_basis.clone(),
-                actor: Some(source.source.actor.clone()),
-                observer: source.source.observer.clone(),
-                recorded_at: Some(source.source.recorded_at),
-            })
-            .collect();
+        let mut repository_sources = BTreeSet::new();
+        extend_explanation_citation_ids(
+            &mut repository_sources,
+            &projection.repository_explanations,
+        );
+        projection.repository_explanation_sources =
+            explanation_citation_witnesses(canonical, &repository_sources);
         if let Err(error) = &records {
             projection.repository_explanations = vec![ExplanationReading {
                 language: "*".into(),
@@ -1016,6 +996,7 @@ impl LocalOperations {
         if introduction_language.is_some() {
             return preparations;
         }
+        let mut work_sources = BTreeSet::new();
         for work in projection
             .selected_work
             .iter_mut()
@@ -1031,7 +1012,16 @@ impl LocalOperations {
                 attach(ExplanationSubject::WorkName(work.work_item_id));
             work.reading.summary_explanations =
                 attach(ExplanationSubject::WorkSummary(work.work_item_id));
+            for readings in [
+                &work.reading.explanations,
+                &work.reading.name_explanations,
+                &work.reading.summary_explanations,
+            ] {
+                extend_explanation_citation_ids(&mut work_sources, readings);
+            }
         }
+        projection.work_explanation_sources =
+            explanation_citation_witnesses(canonical, &work_sources);
         for decision in projection
             .decision_catalog
             .iter_mut()
@@ -1046,6 +1036,45 @@ impl LocalOperations {
         }
         preparations
     }
+}
+
+fn extend_explanation_citation_ids(ids: &mut BTreeSet<String>, readings: &[ExplanationReading]) {
+    ids.extend(
+        readings
+            .iter()
+            .filter(|reading| reading.state == ExplanationState::Current)
+            .filter_map(|reading| reading.content.as_ref())
+            .flat_map(|content| content.realization.citations())
+            .flat_map(|citation| {
+                [
+                    citation.source_id.clone(),
+                    citation.repository_source_id.clone(),
+                ]
+            }),
+    );
+}
+
+fn explanation_citation_witnesses(
+    canonical: &CanonicalReadBasis,
+    ids: &BTreeSet<String>,
+) -> Vec<ReadingSourceStatus> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    canonical
+        .sources
+        .iter()
+        .filter(|source| ids.contains(&source.source.id.to_string()))
+        .map(|source| ReadingSourceStatus {
+            source_id: source.source.id,
+            availability: Some(source.availability),
+            freshness: source.freshness,
+            snapshot_basis: source.snapshot_basis.clone(),
+            actor: Some(source.source.actor.clone()),
+            observer: source.source.observer.clone(),
+            recorded_at: Some(source.source.recorded_at),
+        })
+        .collect()
 }
 impl LocalOperations {
     /// Reconstruct the admitted metadata using the stored repository basis,

@@ -651,11 +651,29 @@ pub fn learning_resume_projection(
     basis: &CandidateReadBasis,
     observed_at: TimestampMicros,
 ) -> LearningResumeProjection {
+    learning_resume_for_goal(basis, observed_at, None)
+}
+
+/// Filter by Work before applying retention and transport-independent entry bounds.
+pub fn learning_resume_for_goal(
+    basis: &CandidateReadBasis,
+    observed_at: TimestampMicros,
+    goal: Option<volicord_context::ContextItemId>,
+) -> LearningResumeProjection {
     use volicord_inquiry::{CandidateKind, LearningDeliberationState};
     let mut candidates = basis
         .candidates
         .iter()
-        .filter(|candidate| candidate.kind == CandidateKind::LearningDeliberation)
+        .filter(|candidate| {
+            candidate.kind == CandidateKind::LearningDeliberation
+                && goal.is_none_or(|goal| {
+                    candidate
+                        .content
+                        .as_ref()
+                        .and_then(|content| content.learning_deliberation.as_ref())
+                        .is_none_or(|learning| learning.goal_context_id == goal)
+                })
+        })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|candidate| {
         let terminal = candidate

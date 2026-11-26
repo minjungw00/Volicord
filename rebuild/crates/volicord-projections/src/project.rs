@@ -945,6 +945,8 @@ pub struct ProjectProjection {
     /// Exact canonical witnesses for the materialized Repository publications,
     /// independent of the bounded display catalogue and retained body bytes.
     pub repository_explanation_sources: Vec<crate::ReadingSourceStatus>,
+    /// Source witnesses of admitted Work, Work Name and Work Summary publications.
+    pub work_explanation_sources: Vec<crate::ReadingSourceStatus>,
     pub repository_analysis: crate::RepositoryAnalysisReading,
     pub repository_scope_metadata: RepositoryScopeMetadata,
     /// Contextual answer limits, selected before capability/list bounds. Raw
@@ -1002,6 +1004,7 @@ impl ProjectProjection {
             basis: crate::WorkSelectionBasis::Repository,
         };
         projection.selected_work = None;
+        projection.work_explanation_sources.clear();
         projection.selected_work_decisions.clear();
         projection.selected_decision = None;
         projection.selected_entity = None;
@@ -1767,6 +1770,7 @@ pub fn build_project_projection(
         work_catalogue: None,
         repository_explanations: Vec::new(),
         repository_explanation_sources: Vec::new(),
+        work_explanation_sources: Vec::new(),
         repository_analysis,
         repository_scope_metadata,
         answer_capability_gaps,

@@ -24,25 +24,33 @@ pub(crate) fn validate(review: &MaterialityReview) -> Result<(), crate::Error> {
                 rationale,
                 source_basis,
             } => {
-                if *independent_user_authority != dimension.ownership.contains_user_owned_outcome
-                    || choice_ids.iter().collect::<BTreeSet<_>>()
-                        != dimension.discovered_choice_ids.iter().collect()
+                let field = if *independent_user_authority
+                    != dimension.ownership.contains_user_owned_outcome
+                {
+                    Some("learning_authority.independent_user_authority")
+                } else if choice_ids.iter().collect::<BTreeSet<_>>()
+                    != dimension.discovered_choice_ids.iter().collect()
                     || choice_ids.len() != dimension.discovered_choice_ids.len()
                     || material_outcomes != &dimension.ownership.materially_varying_outcomes
-                    || rationale.trim().is_empty()
-                    || rationale.len() > 4096
-                    || source_basis.is_empty()
+                {
+                    Some("learning_authority")
+                } else if rationale.trim().is_empty() || rationale.len() > 4096 {
+                    Some("learning_authority.rationale")
+                } else if source_basis.is_empty()
                     || source_basis.len() > 128
                     || source_basis.iter().collect::<BTreeSet<_>>().len() != source_basis.len()
                     || source_basis
                         .iter()
                         .any(|source| !dimension.ownership.source_basis.contains(source))
                 {
+                    Some("learning_authority.source_ids")
+                } else {
+                    None
+                };
+                if let Some(field) = field {
                     return Err(crate::Error::new(crate::ErrorKind::InvalidInput,
                         "learning authority must agree with current choice/outcome ownership and cite its current Sources with a bounded counterfactual rationale")
-                        .at_authoring_field(if *independent_user_authority != dimension.ownership.contains_user_owned_outcome {
-                            "learning_authority.independent_user_authority"
-                        } else { "learning_authority" }, Some(&dimension.dimension_id)));
+                        .at_authoring_field(field, Some(&dimension.dimension_id)));
                 }
                 if !independent_user_authority && (!dimension.basis.decision_basis.is_empty()
                         || matches!(dimension.disposition, MaterialityDisposition::UnresolvedUserOwnedOutcome { .. })

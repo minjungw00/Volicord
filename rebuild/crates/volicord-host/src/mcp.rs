@@ -642,6 +642,10 @@ impl HostAdapter {
 
     fn recall(&self, args: &Value) -> Result<Value, HostError> {
         let project_id = project(args)?;
+        let learning_goal = optional_string(args, "learning_goal_context_id")?
+            .as_deref()
+            .map(parse_context_item)
+            .transpose()?;
         let brief = self
             .operations
             .recall(project_id)
@@ -651,11 +655,12 @@ impl HostAdapter {
             .candidate_basis(project_id)
         {
             Ok(basis) => {
-                let projection = volicord_projections::learning_resume_projection(
+                let projection = volicord_projections::learning_resume_for_goal(
                     &basis,
                     SystemClock
                         .now()
                         .map_err(|error| HostError::new(error.to_string()))?,
+                    learning_goal,
                 );
                 let items = projection.items.into_iter().map(|item| json!({
                     "candidate_id":item.candidate_id.to_string(), "revision":item.revision,
@@ -669,13 +674,15 @@ impl HostAdapter {
                     "current_implication":item.current_implication,
                     "implication_omitted":item.implication_omitted,
                     "canonical_decision":false,
-                    "inspect":{"tool":"candidate_inspect","candidate_id":item.candidate_id.to_string()},
+                    "inspect":{"tool":"candidate_inspect","project_id":project_id.to_string(),"candidate_id":item.candidate_id.to_string(),
+                        "revision":item.revision,"field":"learning_deliberation"},
                 })).collect::<Vec<_>>();
                 (
                     json!(items),
                     json!({"state":if projection.withheld_count == 0 { "available" } else { "degraded" },
                     "omitted_count":projection.omitted_count, "withheld_count":projection.withheld_count,
                     "scope":"LearningDeliberation candidates; pending first, newest observation then identity",
+                    "goal_context_id":learning_goal.map(|id| id.to_string()),
                     "inspect":{"tool":"candidate_inspect","project_id":project_id.to_string()}}),
                 )
             }
@@ -1124,7 +1131,7 @@ impl HostAdapter {
                             engineering_choice_discovery_candidate_id: discovery_candidate_id,
                             dimensions,
                         })
-                        .map_err(operation_error)?;
+                        .map_err(|error| materiality_authoring_error(error, args, discovery_candidate_id))?;
                 let workflow = self
                     .operations
                     .workflow_for_review_candidate(project_id, outcome.review_candidate_id)
@@ -1175,7 +1182,13 @@ impl HostAdapter {
                         dimensions,
                         learning_value_revision_bases: learning_value_revision_bases(args)?,
                     })
-                    .map_err(operation_error)?;
+                    .map_err(|error| {
+                        materiality_authoring_error(
+                            error,
+                            args,
+                            review.engineering_choice_discovery_candidate_id,
+                        )
+                    })?;
                 let workflow = self
                     .operations
                     .workflow_for_review_candidate(project_id, outcome.review_candidate_id)
@@ -4132,7 +4145,7 @@ fn tool_contract(name: &str) -> Option<ToolContract> {
         ),
         "recall" => (
             "Read a bounded source-grounded Project resume brief, including canonical Learning, Preference, and Constraint items that can change work behavior. In every fresh session with a successfully resolved Project, Recall must succeed before repository inspection, edits, or continued work. If transport omits a relevant current field, inspect that exact field and revision before relying on it.",
-            object_schema(vec![("project_id",identity_schema("Project identity")),("requested_language",text_schema("Exact generated language",1,128)),("fixed_locale",enum_schema("Fixed labels", &["en","ko"]))], &["project_id"]),
+            object_schema(vec![("project_id",identity_schema("Project identity")),("requested_language",text_schema("Exact generated language",1,128)),("fixed_locale",enum_schema("Fixed labels", &["en","ko"])),("learning_goal_context_id",identity_schema("Optional exact Work Goal, applied only to learning_context before bounding"))], &["project_id"]),
             ToolBehavior::ReadOnlyClosed,
         ),
         "repository_understanding" => (
@@ -7923,16 +7936,9 @@ fn exact_current_goal_user_source<'a>(
     let sources = goal
         .source_basis
         .iter()
-        .filter_map(|source_id| {
-            canonical.sources.iter().find(|basis| {
-                basis.source.id == *source_id
-                    && basis.freshness == volicord_context::SourceFreshness::Current
-                    && basis.source.actor.kind == PrincipalKind::User
-                    && matches!(
-                        basis.source.payload,
-                        volicord_context::SourcePayload::CurrentHostUserTurn { .. }
-                    )
-            })
+        .copied()
+        .filter(|id| {
+            current_user_turn(canonical, *id).is_some_and(|turn| turn.contains(&goal.statement))
         })
         .collect::<Vec<_>>();
     if sources.len() != 1 {
@@ -7950,7 +7956,23 @@ fn exact_current_goal_user_source<'a>(
             }),
         ));
     }
-    Ok((goal, sources[0].source.id))
+    Ok((goal, sources[0]))
+}
+
+fn current_user_turn(
+    canonical: &volicord_context::CanonicalReadBasis,
+    id: SourceId,
+) -> Option<&str> {
+    let basis = canonical.sources.iter().find(|basis| {
+        basis.source.id == id
+            && basis.freshness == volicord_context::SourceFreshness::Current
+            && basis.source.project_id == canonical.project.id
+            && basis.source.actor.kind == PrincipalKind::User
+    })?;
+    match &basis.source.payload {
+        volicord_context::SourcePayload::CurrentHostUserTurn { turn, .. } => Some(turn),
+        _ => None,
+    }
 }
 
 fn material_outcome_signals(
@@ -8013,6 +8035,34 @@ fn materiality_contract_error(
             "next_supported_action":{"tool":"materiality_review","action":"draft"},
         }),
     )
+}
+
+fn materiality_authoring_error(
+    error: volicord_operations::Error,
+    args: &Value,
+    discovery_id: CandidateId,
+) -> HostError {
+    let location = error
+        .inquiry_cause()
+        .and_then(|cause| cause.authoring_location())
+        .cloned();
+    let mut host_error = operation_error(error);
+    if let (Some(location), Some(details)) = (location, host_error.details.as_mut()) {
+        let field = &location.field_path;
+        let index = location.choice_id.as_ref().and_then(|choice_id| {
+            args["judgments"]
+                .as_array()?
+                .iter()
+                .position(|judgment| judgment["choice_id"].as_str() == Some(choice_id))
+        });
+        details["field_path"] = json!(index.map_or_else(
+            || format!("arguments.{field}"),
+            |index| format!("arguments.judgments[{index}].{field}"),
+        ));
+        details["next_supported_action"] = json!({"tool":"materiality_review","action":"draft",
+            "project_id":args["project_id"],"engineering_choice_discovery_candidate_id":discovery_id.to_string()});
+    }
+    host_error
 }
 
 fn engineering_choices(value: &Value) -> Result<Vec<EngineeringChoice>, HostError> {
@@ -8630,16 +8680,10 @@ fn materiality_draft_json(
         .find(|goal| goal.id == discovery.goal_context_id);
     let user_sources = goal
         .into_iter()
-        .flat_map(|goal| &goal.source_basis)
-        .filter(|source_id| {
-            canonical.sources.iter().any(|basis| {
-                basis.source.id == **source_id
-                    && basis.freshness == volicord_context::SourceFreshness::Current
-                    && basis.source.actor.kind == PrincipalKind::User
-                    && matches!(
-                        basis.source.payload,
-                        volicord_context::SourcePayload::CurrentHostUserTurn { .. }
-                    )
+        .flat_map(|goal| {
+            goal.source_basis.iter().filter(|id| {
+                current_user_turn(canonical, **id)
+                    .is_some_and(|turn| turn.contains(&goal.statement))
             })
         })
         .map(ToString::to_string)
@@ -8677,8 +8721,16 @@ fn materiality_draft_json(
         .collect::<Vec<_>>());
     let behavioral = canonical.context_items.iter().filter(|item| matches!(item.role,
         ContextItemRole::Learning | ContextItemRole::Preference | ContextItemRole::Constraint))
-        .map(|item| json!({"context_item_id":item.id.to_string(),"role":context_item_role_name(item.role),
-            "statement":item.statement,"source_ids":item.source_basis.iter().map(ToString::to_string).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        .map(|item| {
+            let mut row = json!({"context_item_id":item.id.to_string(),"role":context_item_role_name(item.role),
+                "statement":item.statement,"source_ids":item.source_basis.iter().map(ToString::to_string).collect::<Vec<_>>()});
+            if matches!(item.role, ContextItemRole::Learning | ContextItemRole::Preference) {
+                row["verbatim_user_turn_source_ids"] = json!(item.source_basis.iter().filter(|id| {
+                    current_user_turn(canonical, **id).is_some_and(|turn| turn.contains(&item.statement))
+                }).map(ToString::to_string).collect::<Vec<_>>());
+            }
+            row
+        }).collect::<Vec<_>>();
     let routing = authority_learning_routing_json();
     json!({
         "action":"draft", "project_id":project_id.to_string(),
@@ -8692,7 +8744,7 @@ fn materiality_draft_json(
         },
         "behavioral_context_binding":{
             "available_context_items":volicord_operations::bounded_read_section(json!(behavioral), 12 * 1024),
-            "rule":"Record binds every relevant Learning/Preference/Constraint identity and completeness rationale; revise retains that binding. Inspect omitted Context before judging relevance.",
+            "rule":"Bind all relevant Context IDs. Active learning requires the entire matching Learning/Preference statement and a verbatim user-turn Source. Revise retains the Context binding. Inspect omissions.",
         },
         "legal_judgment_variant_ids":variants,
         "judgment_contracts":contracts.iter().map(|contract| materiality_judgment_contract_json(contract, &all_fields)).collect::<Vec<_>>(),
@@ -8701,6 +8753,7 @@ fn materiality_draft_json(
                 "choice_id":choice.choice_id,
                 "alternative_ids":choice.alternatives.iter().map(|alternative| &alternative.alternative_id).collect::<Vec<_>>(),
                 "evidence_state":engineering_evidence_state_name(choice.evidence_state),
+                "affected_scope":choice.affected_scope,
                 "source_ids":choice.source_basis.iter().map(ToString::to_string).collect::<Vec<_>>(),
             },
             "caller_owned_judgment":{"prefilled_fields":{"choice_id":choice.choice_id}},

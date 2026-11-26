@@ -2731,7 +2731,7 @@ fn validate_review_against_canonical(
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "active learning participation must bind its exact durable Learning or Preference Context",
-            ).at_authoring_field("behavioral_context_basis.context_item_ids", None));
+            ).at_authoring_field("learning_participation.verbatim_statement", None));
         }
     }
     for dimension in &review.dimensions {

@@ -39,11 +39,11 @@ pub use explanation::*;
 pub use verification::*;
 
 pub use candidate_inspection::{
-    build_learning_explanation_basis, inspect_candidate, learning_resume_projection,
-    CandidateContentAccess, CandidateContentAdmission, CandidateContentOmission,
-    CandidateInspection, InspectionHealth, LearningExplanationAlternative,
-    LearningExplanationAvailability, LearningExplanationBasis, LearningResumeItem,
-    LearningResumeProjection, LearningSelectionOutcome, RetentionInspection,
+    build_learning_explanation_basis, inspect_candidate, learning_resume_for_goal,
+    learning_resume_projection, CandidateContentAccess, CandidateContentAdmission,
+    CandidateContentOmission, CandidateInspection, InspectionHealth,
+    LearningExplanationAlternative, LearningExplanationAvailability, LearningExplanationBasis,
+    LearningResumeItem, LearningResumeProjection, LearningSelectionOutcome, RetentionInspection,
 };
 pub use documents::{
     generate_documents, prepare_narrative_plan, realize_narrative, user_acceptance_label,

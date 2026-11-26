@@ -699,6 +699,12 @@ agent가 credible alternatives의 material-consequence counterfactual과 exact a
 결정적으로 검증하며 keyword/regular-expression ownership detection, prompt classifier 또는 provider
 semantic classifier를 사용하지 않는다.
 
+Materiality draft는 현재 Goal 원문에 연결되는 사용자 턴 Source와 Learning 또는 Preference
+원문을 실제로 포함하는 사용자 턴 Source를 정확히 표시한다. Discovery의 선택별 범위와 대안
+식별자를 함께 제공한다. 이 정보는 입력 근거이며 위임 여부와 결과 소유권은 별도로 판단한다.
+Record 및 revise에서 의미 검증이 실패하면 검사한 제출 필드 경로와 같은 Discovery의 draft
+호출에 필요한 식별자를 반환한다.
+
 When a user-visible default is a material dimension, compare the existing
 default with viable changed defaults and the explicit path to alternate
 behavior. Account for caller compatibility and measured evidence limits before
