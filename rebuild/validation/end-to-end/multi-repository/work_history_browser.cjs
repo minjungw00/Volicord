@@ -55,7 +55,18 @@ async function inspect(page,c,url,width,mode,language){
  assert.deepEqual(await page.evaluate(fragmentErrors),[],'unique exact fragments throughout actual public document');
  assert.equal(await doc.locator('.document-nav').count(),1,'one page-level Work TOC');
  assert.equal(await doc.locator('article.doc').count(),0,'no appended/nested Decision page');
- const metadataPeers=doc.locator('.doc-head > .reader-metadata-groups > .reader-metadata-group');
+ const disclosure=doc.locator('.doc-head > details.work-metadata');
+ const disclosureToggle=disclosure.locator(':scope > summary');
+ const metadataPeers=disclosure.locator(':scope > .reader-metadata-groups > .reader-metadata-group');
+ assert.equal(await disclosure.evaluate(n=>n.open),false,'Work metadata starts closed');
+ assert.equal(await disclosureToggle.locator('.work-metadata-preview').isVisible(),true,'recorded Work state is visible before opening');
+ assert.equal(await metadataPeers.nth(0).isVisible(),false);
+ const explanation=doc.locator(':scope > [data-reading-group="work"] > .reading-group-heading');
+ const top=()=>explanation.evaluate(n=>n.getBoundingClientRect().top+scrollY);
+ const closedTop=await top();
+ await disclosureToggle.press('Enter');
+ assert.equal(await disclosure.evaluate(n=>n.open),true,'keyboard opens the actual header disclosure');
+ assert.ok(await top()>closedTop,'the compact opening leaves more space for the explanation');
  assert.deepEqual(await metadataPeers.evaluateAll(ns=>ns.map(n=>n.dataset.metadataGroup)),['work','publication'],'Work records and explanation/repository metadata are explicit peers');
  assert.equal(await metadataPeers.nth(0).locator('.work-dates').count(),1);
  assert.equal(await metadataPeers.nth(1).locator('.reading-metadata .publication-status').count(),1,'document readability is separate from repository comparison');
@@ -89,6 +100,8 @@ async function inspect(page,c,url,width,mode,language){
   assert.ok(!(await metadata.locator('.reading-dates').textContent()).includes('Unix'),'calendar format matches Work dates');
   for(const time of await metadata.locator('.reading-dates time').all())assert.match(await time.textContent(),/^\d{4}\.\d{2}\.\d{2} \d{2}:\d{2} UTC$/);
  }
+ await disclosureToggle.press('Enter');
+ assert.equal(await disclosure.evaluate(n=>n.open),false,'keyboard collapses the details again');
  const evidenceStyle=doc.locator('a.evidence-link:not(.admitted-diagram a)').first();
  if(await evidenceStyle.count())for(const action of await doc.locator('.notice-actions > a,.notice-report-picker > summary').all())
   assert.deepEqual(await action.evaluate(style),await evidenceStyle.evaluate(style),'notice actions share actual evidence-control styling');

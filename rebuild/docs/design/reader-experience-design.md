@@ -1643,7 +1643,11 @@ intact.
 Use a short failed-report count on the card and in Work metadata. The detail
 notice explains once whether a comparable passing retest is established and
 links to the original reports. A completed Work with passing and unresolved
-failure reports shows both facts. In the live reader the user can explicitly
+failure reports shows both facts. Keep Work and publication details in the Work
+header with a compact, initially collapsed native disclosure. Expose the Work
+state and explanation availability in its summary and keep exact dates,
+identities, and repository comparison available on opening. The same disclosure
+works with the keyboard in live and script-free exports. In the live reader the user can explicitly
 review each listed report and hide or restore its warning. The choice is local
 to this browser origin and exact Project, Work, Checkpoint revision and report
 index. This is a reversible presentation preference; originals, actual test

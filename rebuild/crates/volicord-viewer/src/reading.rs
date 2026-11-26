@@ -1778,8 +1778,12 @@ fn render_work_metadata(
     snapshot: bool,
 ) {
     html.push_str(&format!(
-        "<details class=\"record-box work-metadata\" open><summary>{}</summary><div class=\"reader-metadata-groups\">",
-        text(r.locale, "Work and publication details", "작업과 게시 상세")
+        "<details class=\"record-box work-metadata\"><summary>{}<span class=\"work-metadata-preview\"><span class=\"sr-only\">{} </span>{} · <span class=\"sr-only\">{} </span>{}</span></summary><div class=\"reader-metadata-groups\">",
+        text(r.locale, "Work and publication details", "작업과 게시 상세"),
+        text(r.locale, "Recorded Work state", "기록된 작업 상태"),
+        understanding_work_state_label(w.state, r.locale),
+        text(r.locale, "Explanation state", "설명 상태"),
+        publication_state_label(r.locale, answers.explanation_state)
     ));
     html.push_str(&format!("<section class=\"reader-metadata-group\" data-metadata-group=\"work\" aria-label=\"{}\"><p class=\"metadata-heading\">{}</p>",text(r.locale,"Work record","작업 기록"),text(r.locale,"Work record","작업 기록")));
     html.push_str(&format!(
@@ -2870,6 +2874,23 @@ pub(super) fn repository_comparison_icon() -> &'static str {
     "<svg class=\"comparison-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M8 5V3H3v13h3M8 7h13v14H8z\"/><path data-comparison-icon=\"verified_at_read\" d=\"m11 14 2 2 5-5\"/><path data-comparison-icon=\"changed\" d=\"m12 11 5 5m0-5-5 5\"/><path data-comparison-icon=\"unavailable\" d=\"M14.5 10v5m0 2v1\"/><path data-comparison-icon=\"not_checked\" d=\"M11 14h7\"/></svg>"
 }
 
+fn publication_state_label(
+    locale: ViewerLocale,
+    state: volicord_projections::ExplanationState,
+) -> &'static str {
+    use volicord_projections::ExplanationState as E;
+    match state {
+        E::Current => text(locale, "Available", "읽을 수 있음"),
+        E::Stale => text(locale, "Basis changed", "근거 변경됨"),
+        E::Missing => text(locale, "Not recorded", "기록 없음"),
+        E::Deleted => text(locale, "Deleted", "삭제됨"),
+        E::Withheld => text(locale, "Withheld", "보류됨"),
+        E::Unavailable => text(locale, "Unavailable", "이용 불가"),
+        E::Unsupported => text(locale, "Unsupported format", "지원하지 않는 형식"),
+        E::Corrupt => text(locale, "Integrity unavailable", "무결성 확인 불가"),
+    }
+}
+
 fn render_applicability(
     html: &mut String,
     r: &ViewerRequest,
@@ -2886,16 +2907,7 @@ fn render_applicability(
     {
         html.push_str(&format!("<p class=\"explained-code-basis\">{} <code>{}</code>. {}</p>",text(r.locale,"Recorded local code basis · Git HEAD:","기록된 로컬 코드 기준 · Git HEAD:"),escape(head),text(r.locale,"Read the described local changes in context; a repository match does not establish public-release availability.","본문에 설명된 로컬 변경 범위를 함께 확인하세요. 저장소 일치는 공개 배포 여부를 뜻하지 않습니다.")));
     }
-    let article_state = match answers.explanation_state {
-        E::Current => text(r.locale, "Available", "읽을 수 있음"),
-        E::Stale => text(r.locale, "Basis changed", "근거 변경됨"),
-        E::Missing => text(r.locale, "Not recorded", "기록 없음"),
-        E::Deleted => text(r.locale, "Deleted", "삭제됨"),
-        E::Withheld => text(r.locale, "Withheld", "보류됨"),
-        E::Unavailable => text(r.locale, "Unavailable", "이용 불가"),
-        E::Unsupported => text(r.locale, "Unsupported format", "지원하지 않는 형식"),
-        E::Corrupt => text(r.locale, "Integrity unavailable", "무결성 확인 불가"),
-    };
+    let article_state = publication_state_label(r.locale, answers.explanation_state);
     html.push_str(&format!("<div class=\"reading-metadata\"{}><div class=\"publication-status-row\"><p class=\"publication-status\" data-publication-state=\"{:?}\"><span class=\"record-status-label sr-only\">{}</span><span class=\"publication-state-badge\"><svg class=\"publication-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M6 3h8l4 4v14H6zM14 3v5h4\"/><path d=\"{}\"/></svg><span>{article_state}</span></span></p>",publication_scope(answers),answers.explanation_state,text(r.locale,"Explanation state","설명 상태"),if answers.explanation_state==E::Current {"m8 14 2 2 5-5"} else {"M8 12h7m-7 4h5"}));
     let label = repository_comparison_label(r.locale, basis.repository_comparison);
     html.push_str(&format!(

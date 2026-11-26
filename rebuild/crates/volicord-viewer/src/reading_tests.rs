@@ -832,7 +832,8 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                     .split_once("data-reading-group=\"records\"")
                     .ok_or("original records")?;
                 let (header, body) = primary.split_once("</header>").ok_or("Work header")?;
-                assert!(header.contains("<details class=\"record-box work-metadata\" open>"));
+                assert!(header.contains("<details class=\"record-box work-metadata\"><summary>"));
+                assert!(header.contains("class=\"work-metadata-preview\""));
                 assert!(header.contains("class=\"work-identifier\""));
                 assert!(!body.contains("class=\"work-metadata\""));
                 assert!(primary.contains("class=\"work-situation\""));
