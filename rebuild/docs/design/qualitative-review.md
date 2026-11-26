@@ -617,6 +617,13 @@ One unresolved execution attribution shared by a structurally sound Checkpoint a
 required validation belongs to the same Work's execution-evidence recovery. Preserve
 both finding locators. A conflicting numeric outcome or canonical Source identity
 still receives its own finding.
+For authoring retries, retain the rejected field, the draft and diagnostic the
+caller could see, and the eventual accepted input and first-write order. Evaluate
+Product affordance separately from caller judgment and missing prerequisites.
+Recheck the affected path and a meaningful negative control before treating an
+issue as resolved. Record measured narrow-screen opening and failure disclosure
+separately from original-report availability. For a learning handoff, verify the
+document locator, the exact Recall/Candidate record and the actual resumed use.
 Use `inspect-agent-review --triaged` against a preparation with a bound machine
 evaluation. It verifies the package once, returns each pending semantic criterion
 once, and supplies machine-finding locators for the evidence work. An assessment
