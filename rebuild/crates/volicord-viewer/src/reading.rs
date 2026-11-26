@@ -1664,6 +1664,7 @@ fn render_document_checks(
             r,
             answers,
             &work.reading.verification_report,
+            has_current_failure_notice(answers, Some(work)),
         );
     }
     if let Some(d) = decision {
@@ -2429,6 +2430,22 @@ fn notice_record_action(
     )
 }
 
+fn has_current_failure_notice(
+    answers: &ReaderAnswers<'_>,
+    work: Option<&UnderstandingWork>,
+) -> bool {
+    answers.cautions.iter().any(|caution| {
+        caution.kind == volicord_projections::ReadingCautionKind::FailedCheck
+            && !work.is_some_and(|work| {
+                let report = &work.reading.verification_report;
+                report.checks.iter().any(|check| {
+                    Some(&check.original) == caution.checkpoint.as_ref()
+                        && verification::historical_check(check, report)
+                })
+            })
+    })
+}
+
 fn opening_context(
     html: &mut String,
     r: &ViewerRequest,
@@ -2474,22 +2491,7 @@ fn opening_context(
         }
     }
     use volicord_projections::ReadingCautionKind as Kind;
-    let failed: Vec<_> = answers
-        .cautions
-        .iter()
-        .filter(|c| c.kind == Kind::FailedCheck)
-        .collect();
-    let historical = |c: &&volicord_projections::ReadingCaution| {
-        work.is_some_and(|w| {
-            c.checkpoint.as_ref().is_some_and(|reference| {
-                w.reading.verification_report.checks.iter().any(|check| {
-                    &check.original == reference
-                        && verification::historical_check(check, &w.reading.verification_report)
-                })
-            })
-        })
-    };
-    if failed.iter().any(|c| !historical(c)) {
+    if has_current_failure_notice(answers, work) {
         let mut actions = String::new();
         let pass_alongside_failure = work.is_some_and(|w| {
             verification::has_pass_alongside_unresolved_failure(&w.reading.verification_report)
@@ -2516,12 +2518,6 @@ fn opening_context(
                         && !verification::historical_check(c, &w.reading.verification_report)
                 })
                 .collect::<Vec<_>>();
-            verification::render_linked_passing_retests(
-                &mut actions,
-                r,
-                answers,
-                &w.reading.verification_report,
-            );
             actions.push_str(&format!("<div class=\"notice-actions failure-check-links\"><details class=\"notice-report-picker\"><summary class=\"inspection-action\">{}</summary><div class=\"notice-report-options\">",text(r.locale,"Inspect failed reports","실패 보고 확인")));
             for (_, check) in unresolved.iter().filter(|(index, _)| *index < 64) {
                 let target = verification::check_anchor(answers, check);
@@ -2611,9 +2607,17 @@ fn opening_context(
                     )
                 ));
             }
+            verification::render_linked_passing_retests(
+                &mut actions,
+                r,
+                answers,
+                &w.reading.verification_report,
+            );
             actions.push_str("</div></details>");
             if completed && pass_alongside_failure {
-                actions.push_str(&format!("<p class=\"source-note\" data-failure-review-help hidden>{}</p><p class=\"source-note\" role=\"status\" data-failure-review-status></p>", text(r.locale,"After checking the later results, you can hide an individual warning in this browser. The original report stays available.","후속 결과를 확인했다면 이 브라우저에서 해당 보고의 경고를 숨길 수 있습니다. 실패 보고 원문은 계속 읽을 수 있습니다.")));
+                actions.push_str(
+                    "<p class=\"source-note\" role=\"status\" data-failure-review-status></p>",
+                );
             }
             actions.push_str("</div>");
         }
@@ -2639,13 +2643,19 @@ fn opening_context(
                 )
             },
             if completed && pass_alongside_failure {
-                text(r.locale,
-                    "Work is recorded as complete. Later or accompanying checks passed; the record has no comparable passing retest for all earlier failed reports.",
-                    "작업은 완료로 기록됐습니다. 다른 검사에서 통과 보고가 있었으며, 과거 실패마다 비교 가능한 재검증에서 통과했는지는 기록상 미확인입니다.")
+                text(
+                    r.locale,
+                    "Work complete. Some failures lack a comparable passing retest.",
+                    "작업 완료. 일부 실패에는 비교 가능한 재검증 통과 기록이 없습니다.",
+                )
             } else if pass_alongside_failure {
                 pass_with_unresolved_failure(r.locale)
             } else {
-                text(r.locale,"A failed report is recorded without an established comparable passing retest. The original outcome and its applicability remain inspectable.","실패 보고가 기록되어 있으며 비교 가능한 후속 통과는 확인되지 않았습니다. 원래 결과와 적용 범위는 실패 보고에서 확인할 수 있습니다.")
+                text(
+                    r.locale,
+                    "No comparable passing retest is recorded.",
+                    "비교 가능한 재검증 통과 기록이 없습니다.",
+                )
             },
             &actions,
         );
@@ -2659,10 +2669,20 @@ fn opening_context(
         .any(|c| c.kind == Kind::PartialCheck && !c.historical)
     {
         let actions = notice_record_action(r, answers, work, "full-verification");
-        reading_notice(html,"partial","caution",text(r.locale,"Partial verification", "부분 검증"),
-            text(r.locale,"The latest report covers only part of the intended verification. Inspect the original report for its stated limits.","최근 보고는 의도한 검증의 일부만 다룹니다. 원래 보고에서 명시된 한계를 확인하세요."), &actions);
+        reading_notice(
+            html,
+            "partial",
+            "caution",
+            text(r.locale, "Partial verification", "부분 검증"),
+            text(
+                r.locale,
+                "The latest report covers part of the intended verification.",
+                "최근 보고는 의도한 검증의 일부만 다룹니다.",
+            ),
+            &actions,
+        );
     } else if work.is_none()
-        && failed.is_empty()
+        && !answers.cautions.iter().any(|c| c.kind == Kind::FailedCheck)
         && answers.cautions.iter().any(|c| {
             matches!(
                 c.kind,

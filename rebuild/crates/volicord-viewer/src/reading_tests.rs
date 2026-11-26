@@ -575,8 +575,8 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
             )));
             let detail = text(
                 locale,
-                "A failed report is recorded without an established comparable passing retest.",
-                "실패 보고가 기록되어 있으며 비교 가능한 후속 통과는 확인되지 않았습니다.",
+                "No comparable passing retest is recorded.",
+                "비교 가능한 재검증 통과 기록이 없습니다.",
             );
             assert!(warning.contains(detail));
             assert_eq!(html.matches(detail).count(), 1);
@@ -615,11 +615,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
             "Retest comparison not established",
             "재검증 비교 미확인"
         )));
-        assert!(html.contains(text(
-            locale,
-            "Work is recorded as complete.",
-            "작업은 완료로 기록됐습니다."
-        )));
+        assert!(html.contains(text(locale, "Work complete.", "작업 완료.")));
         assert!(html.contains("data-failure-review="));
         assert!(!html.contains("linked-passing-retest"));
         assert!(
@@ -633,39 +629,59 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
     passed.reported_at_unix_micros = failed.reported_at_unix_micros;
     passed.original = failed.original.clone();
     passed.original.verification_index += 1;
-    passed.retest_comparison = RetestComparison::NotComparable {
-        previous: failed.original,
-        reason: ComparisonLimit::InvocationChanged,
-    };
-    for snapshot in [false, true] {
+    let previous = failed.original;
+    for (snapshot, locale, limit, reason) in [
+        (
+            false,
+            ViewerLocale::English,
+            ComparisonLimit::InvocationChanged,
+            "Invocation fingerprint differs",
+        ),
+        (
+            true,
+            ViewerLocale::Korean,
+            ComparisonLimit::CheckIdentityOrPurposeChanged,
+            "검증 식별자·목적 또는 의도한 검사 조건 다름",
+        ),
+    ] {
+        later_pass
+            .reading
+            .verification_report
+            .checks
+            .last_mut()
+            .ok_or("passing report")?
+            .retest_comparison = RetestComparison::NotComparable {
+            previous: previous.clone(),
+            reason: limit,
+        };
         let request = ViewerRequest {
             project_id: f.project,
-            locale: ViewerLocale::English,
+            locale,
             view: ViewerView::Work { work: Some(id) },
-            requested_language: "en".into(),
+            requested_language: locale_key(locale).into(),
             guarded_request: None,
         };
         let mut html = String::new();
         work_detail(&mut html, &request, &p, &later_pass, snapshot);
-        assert!(html.contains("Work is recorded as complete."));
+        assert!(html.contains(text(locale, "Work complete.", "작업 완료.")));
         assert!(html.contains("data-warning=\"failure\" data-severity=\"caution\""));
         let opening = html
             .split("data-warning=\"failure\"")
             .nth(1)
             .ok_or("notice")?;
         let opening = opening.split("</aside>").next().ok_or("notice end")?;
-        assert!(opening.contains("Read the linked passing retry"));
-        assert!(opening.contains("linked-passing-retest"));
+        let (summary, report) = opening.split_once("</summary>").ok_or("report picker")?;
+        assert!(!summary.contains(reason));
+        let report = report.split("</details>").next().ok_or("report options")?;
+        assert!(report.contains(reason));
+        assert!(report.contains(text(
+            locale,
+            "Read the linked passing retry",
+            "연결된 통과 재시도 보기"
+        )));
+        assert!(!opening.contains("data-failure-review-help"));
         assert!(!opening.contains("failure-notice-original"));
-        let comparison = html
-            .split("class=\"verification-comparison-note\"")
-            .nth(1)
-            .ok_or("comparison note")?;
-        assert!(comparison
-            .split("</div>")
-            .next()
-            .unwrap_or("")
-            .contains("Invocation fingerprint differs"));
+        assert!(!html.contains("class=\"verification-comparison-note\""));
     }
     let mut historical = w.clone();
     for check in &mut historical.reading.verification_report.checks {

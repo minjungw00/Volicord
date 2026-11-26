@@ -180,13 +180,24 @@ pub(super) fn render_pass_comparison_limits(
     r: &ViewerRequest,
     answers: &ReaderAnswers<'_>,
     report: &WorkVerificationReport,
+    has_failure_picker: bool,
 ) {
+    let covered_failures = has_failure_picker.then(|| {
+        unresolved_failures(report)
+            .map(|check| &check.original)
+            .collect::<Vec<_>>()
+    });
     let mut reasons = std::collections::BTreeSet::new();
     for check in &report.checks {
-        if let (ReportedCheckState::Passed, RetestComparison::NotComparable { reason, .. }) =
+        if let (ReportedCheckState::Passed, RetestComparison::NotComparable { previous, reason }) =
             (check.reported_state, &check.retest_comparison)
         {
-            reasons.insert(comparison_limit(*reason, r.locale));
+            if !covered_failures
+                .as_ref()
+                .is_some_and(|failures| failures.contains(&previous))
+            {
+                reasons.insert(comparison_limit(*reason, r.locale));
+            }
         }
     }
     if reasons.is_empty() {

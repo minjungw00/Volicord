@@ -65,8 +65,6 @@ function refreshFailureReviews(root = document) {
       button.textContent = hidden ? (ko ? '경고 다시 표시' : 'Restore warning')
         : (ko ? '보고 확인 후 경고 숨기기' : 'Mark reviewed and hide warning');
     }
-    const help = group.querySelector('[data-failure-review-help]');
-    if (help) help.hidden = all;
   }
 }
 

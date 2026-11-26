@@ -127,10 +127,15 @@ async function inspect(page,c,url,width,mode,language){
  if(await failure.count()){
   const picker=failure.locator('.notice-report-picker'),trigger=picker.locator(':scope > summary');
   assert.equal(await picker.evaluate(n=>n.open),false,'failure reports behind one closed picker');
+  assert.equal(await failure.locator('[data-failure-review-help]').count(),0,'report action has no repeated warning-hide guidance');
+  const retries=failure.locator('.linked-passing-retest');
+  assert.equal(await retries.count(),await picker.locator('.linked-passing-retest').count(),'comparison reasons belong to the failure picker');
+  for(const retry of await retries.all())assert.equal(await retry.isVisible(),false,'comparison reasons are hidden in the default opening');
   assert.equal(await trigger.count(),1,'one report action regardless of report count');
   const actionBox=await failure.locator('.notice-actions').boundingBox(),triggerBox=await trigger.boundingBox();
   assert.ok(Math.abs((triggerBox.x+triggerBox.width)-(actionBox.x+actionBox.width))<2,'report action right aligned');
   await trigger.press('Enter');assert.equal(await picker.evaluate(n=>n.open),true,'keyboard exposes report choices below action');
+  for(const retry of await retries.all())assert.equal(await retry.isVisible(),true,'opening the picker reveals the actual comparison reason');
   if(c.distinct_failed_report_options){
    const labels=await picker.locator('.notice-report-options > a').allTextContents();
    assert.equal(new Set(labels).size,labels.length,'distinct original reports have distinguishable selector labels');
