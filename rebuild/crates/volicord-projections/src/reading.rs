@@ -377,9 +377,7 @@ impl<'a> WorkHistoryIndex<'a> {
                 .values()
                 .filter(|group| {
                     let latest = group.checkpoints.last();
-                    let state = group
-                        .explicit_state()
-                        .map_or(UnderstandingWorkState::Open, |cp| cp.work_state.into());
+                    let state = group.effective_state();
                     match category {
                         0 => state == UnderstandingWorkState::InProgress,
                         1 => state == UnderstandingWorkState::Completed,
@@ -420,6 +418,13 @@ impl<'a> WorkHistoryIndex<'a> {
     }
 }
 impl WorkHistory<'_> {
+    pub(crate) fn effective_state(&self) -> UnderstandingWorkState {
+        self.explicit_state()
+            .map_or(UnderstandingWorkState::Open, |checkpoint| {
+                checkpoint.work_state.into()
+            })
+    }
+
     fn explicit_state(&self) -> Option<&volicord_context::Checkpoint> {
         self.checkpoints
             .iter()
@@ -509,7 +514,7 @@ impl WorkHistory<'_> {
             goal.source_basis.clone(),
         );
         let explicit_state = self.explicit_state();
-        let state = explicit_state.map_or(UnderstandingWorkState::Open, |cp| cp.work_state.into());
+        let state = self.effective_state();
         let changes: Vec<ReadingText> = checkpoints
             .iter()
             .map(|cp| {

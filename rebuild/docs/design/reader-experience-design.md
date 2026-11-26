@@ -1093,6 +1093,9 @@ Unavailable wording stays absent; empty results retain usable controls. Native G
 forms/links work without JavaScript and retain Project/UI/content-language scope.
 Overview's current card requires actual InProgress state. Its recent fallback is
 labelled recent, never active. Purpose absence and zero Work are ordinary states.
+Overview, the catalogue and its filters/counts, and the Work document all use
+the effective Work state from the latest explicit state record. A verification-only
+report remains in history and can update recency without changing that state.
 Projection owns exact query/admission/order/refresh semantics. Overview cards share their bottom-right reading action treatment.
 Catalogue rows distinguish Work state, recorded article availability and the
 request-local repository comparison with equally sized, visibly labelled icons.

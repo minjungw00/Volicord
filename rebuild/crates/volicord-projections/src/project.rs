@@ -1436,28 +1436,19 @@ pub fn build_project_projection(
     let work_count = work_index.0.len();
     let mut work_state_counts = BTreeMap::new();
     for group in work_index.0.values() {
-        let state = group
-            .checkpoints
-            .last()
-            .map_or(crate::UnderstandingWorkState::Open, |cp| {
-                cp.work_state.into()
-            });
-        *work_state_counts.entry(state).or_insert(0) += 1;
+        *work_state_counts
+            .entry(group.effective_state())
+            .or_insert(0) += 1;
     }
     let indexed_checkpoints = work_index.0.values().map(|g| g.checkpoints.len()).sum();
     if let crate::WorkSelector::ExactWork(work) = inputs.selection {
         work_index.0.retain(|identity, _| *identity == work);
     }
     let matches_state = |group: &crate::reading::WorkHistory<'_>| {
-        inputs.detail.work_state.is_none_or(|state| {
-            group
-                .checkpoints
-                .last()
-                .map_or(crate::UnderstandingWorkState::Open, |cp| {
-                    cp.work_state.into()
-                })
-                == state
-        })
+        inputs
+            .detail
+            .work_state
+            .is_none_or(|state| group.effective_state() == state)
     };
     let matched_work_count = work_index
         .0

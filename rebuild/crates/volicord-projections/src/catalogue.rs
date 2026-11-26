@@ -122,7 +122,7 @@ pub fn work_catalogue_metadata(canonical: &CanonicalReadBasis) -> Vec<WorkCatalo
                 name: None,
                 summary: None,
                 publications: Vec::new(),
-                state: latest.map_or(UnderstandingWorkState::Open, |c| c.work_state.into()),
+                state: g.effective_state(),
                 created_at: creation,
                 updated_at: latest.map(|c| c.recorded_at.as_unix_micros()).or(creation),
                 checkpoint_count: g.checkpoints.len(),

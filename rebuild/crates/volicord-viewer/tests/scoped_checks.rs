@@ -21,10 +21,57 @@ fn check_reports_preserve_explicit_work_state_and_remain_in_verification(
         f.ops
             .project_projection_selected_profiled(f.project, WorkSelector::ExactWork(f.work))
     };
+    let assert_catalogue_state = |state, label| -> Result<(), Box<dyn Error>> {
+        let catalogue = f.ops.query_work_catalogue(
+            f.project,
+            &WorkCatalogueQuery {
+                state: Some(state),
+                ..Default::default()
+            },
+            "en",
+        )?;
+        assert!(catalogue.entries.iter().any(|row| row.id == f.work));
+        let (projection, _) = selected()?;
+        assert_eq!(
+            projection.work_state_counts.get(&state),
+            Some(&if state == UnderstandingWorkState::Open {
+                2
+            } else {
+                1
+            })
+        );
+        let viewer = ViewerAdapter::new(LocalOperations::new(f.ops.layout().clone()));
+        for (language, locale) in [("en", ViewerLocale::English), ("ko", ViewerLocale::Korean)] {
+            for view in [ViewerView::Overview, ViewerView::Work { work: None }] {
+                let (page, _) = viewer.render_profiled(
+                    &ViewerRequest {
+                        project_id: f.project,
+                        locale,
+                        requested_language: language.into(),
+                        view,
+                        guarded_request: None,
+                    },
+                    "state-control",
+                )?;
+                let row = page
+                    .html
+                    .split_once(&format!("id=\"row-{}\"", f.work))
+                    .and_then(|(_, rest)| rest.split_once('>'))
+                    .ok_or("Work row")?
+                    .0;
+                assert!(
+                    row.contains(&format!("data-work-state=\"{label}\"")),
+                    "{row}"
+                );
+            }
+        }
+        Ok(())
+    };
     assert_eq!(
         selected()?.0.selected_work.ok_or("Work")?.state,
         UnderstandingWorkState::Open
     );
+    assert_catalogue_state(UnderstandingWorkState::Open, "open")?;
 
     for (number, kind, work_state, shown) in [
         (
@@ -83,6 +130,7 @@ fn check_reports_preserve_explicit_work_state_and_remain_in_verification(
         let work = selected()?.0.selected_work.ok_or("Work")?;
         assert_eq!(work.state, shown);
         assert_eq!(report.effective_work_state, work_state.as_str());
+        assert_catalogue_state(shown, work_state.as_str())?;
         assert_eq!(
             work.reading
                 .answers
