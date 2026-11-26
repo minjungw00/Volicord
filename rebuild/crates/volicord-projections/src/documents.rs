@@ -1518,7 +1518,7 @@ fn decision_document_claim(
             "결정 당시 기록된 한계",
         ));
         for limit in &decision.known_limits {
-            text.push_str("\n");
+            text.push('\n');
             text.push_str(limit);
         }
     }
