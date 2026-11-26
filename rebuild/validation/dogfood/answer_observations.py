@@ -189,6 +189,19 @@ def returned_recalls(capture):
     return sorted(values, key=lambda value: value['sequence'])
 
 
+def scoped_checkpoint_record(bundle, receipt):
+    """Bind a scoped write witness to its immutable Checkpoint and exact report."""
+    if bundle is None or receipt.project_id != bundle.project_id:
+        return None
+    record = bundle.one('checkpoints', project_id=receipt.project_id, work_item_id=receipt.work_item_id,
+        id=receipt.checkpoint_id, revision=receipt.checkpoint_revision, checkpoint_kind='pause')
+    verification = bundle.one('checkpoint_verifications', project_id=receipt.project_id,
+        checkpoint_id=receipt.checkpoint_id, source_id=receipt.source_id, position=0)
+    if record and verification and isinstance(verification.get('scoped_run'), str) and verification['scoped_run']:
+        return record
+    return None
+
+
 def preceding_project_captures(capture, returned, bundle, candidates):
     """Use confirmed, nonoverlapping Project sessions from the sealed journey."""
     if not candidates or bundle is None or returned['invocation_sequence'] is None:
@@ -211,12 +224,19 @@ def preceding_project_captures(capture, returned, bundle, candidates):
                 or prior.turn_lifecycle.state not in {'completed', 'completed_after_interruption'}):
             continue
         first, last = (dt.datetime.fromisoformat(bounds[key]) for key in ('first', 'last'))
-        if last >= start or not any(call.arguments.get('project_id') == project
+        if last >= start:
+            continue
+        ordinary = any(call.arguments.get('project_id') == project
                 and call.result.get('goal_context_id') == call.arguments.get('goal_context_id')
                 and (row := bundle.one('checkpoints', project_id=project, id=call.result.get('checkpoint_id')))
                 and row.get('work_item_id') == call.result.get('goal_context_id')
                 and row.get('revision') == call.result.get('revision')
-                for call in prior.successful_calls('checkpoint_record')):
+                for call in prior.successful_calls('checkpoint_record'))
+        scoped = any(receipt.invocation_sequence is not None
+            and 0 < receipt.invocation_sequence <= receipt.sequence <= bounds['last_sequence']
+            and scoped_checkpoint_record(bundle, receipt)
+            for receipt in prior.scoped_check_receipts)
+        if not (ordinary or scoped):
             continue
         eligible.append((first, last, prior))
     eligible.sort(key=lambda row: (row[0], row[1], row[2].session_id))
@@ -437,11 +457,7 @@ def possible_scoped_checkpoint(capture, returned, bundle, latest, after_sequence
                 or receipt.checkpoint_id == latest.identity or receipt.checkpoint_id != asserted.get('identity')
                 or receipt.checkpoint_revision != asserted.get('revision')):
             continue
-        record = bundle.one('checkpoints', project_id=receipt.project_id, work_item_id=receipt.work_item_id,
-            id=receipt.checkpoint_id, revision=receipt.checkpoint_revision, checkpoint_kind='pause')
-        verification = bundle.one('checkpoint_verifications', project_id=receipt.project_id,
-            checkpoint_id=receipt.checkpoint_id, source_id=receipt.source_id, position=0)
-        if record and verification and isinstance(verification.get('scoped_run'), str) and verification['scoped_run']:
+        if scoped_checkpoint_record(bundle, receipt):
             return {'operation': 'unattributed_scoped_check_record', 'call_id': receipt.call_id,
                 'sequence': receipt.sequence, 'checkpoint_id': receipt.checkpoint_id,
                 'source_id': receipt.source_id, 'raw_capture_sha256': capture.source_sha256,
@@ -486,7 +502,13 @@ def lifecycle_at(work, resume, capture, returned, bundle, work_id, relationship,
                 if not before_recall or invocation is None or invocation > sequence:
                     checkpoint_unknown = True
                     continue
-                row = bundle.one('checkpoints', project_id=project, id=call.checkpoint_id) if bundle else None
+                if any(source is prior for prior in earlier):
+                    row = scoped_checkpoint_record(bundle, call)
+                    if row is None:
+                        checkpoint_unknown = True
+                        continue
+                else:
+                    row = bundle.one('checkpoints', project_id=project, id=call.checkpoint_id) if bundle else None
                 exact_row = row is not None and row.get('revision') == call.checkpoint_revision
                 published = CheckpointWitness(call.work_item_id, call.checkpoint_id, call.checkpoint_revision,
                     row.get('next_step') if exact_row else None, exact_row)

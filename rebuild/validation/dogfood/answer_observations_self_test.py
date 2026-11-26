@@ -187,6 +187,46 @@ class AnswerTests(unittest.TestCase):
         for candidate in (replace(work, cwd=Path('/another')), replace(work, observed_metadata=resume.observed_metadata)):
             self.assertEqual(answers.preceding_project_captures(resume, returned, bundle, (candidate,)), ())
 
+    def test_prior_verification_only_session_advances_latest_checkpoint(self):
+        from datetime import datetime, timedelta
+        import answer_observations as answers
+        import codex_events as events
+
+        evidence = self.descriptor['evidence']
+        start = events.load_codex_capture(self.root / evidence['captures']['work']['file'])
+        current = events.load_codex_capture(self.path)
+        bundle = events.load_canonical_bundle(self.root / evidence['canonical_bundle']['file'])
+        returned = answers.returned_recalls(current)[0]
+        finish = datetime.fromisoformat(start.observed_metadata['capture_bounds']['last'])
+        beginning = datetime.fromisoformat(current.observed_metadata['capture_bounds']['first'])
+        middle = finish + (beginning - finish) / 2
+        self.assertLess(finish, middle)
+        prior = replace(start, session_id='earlier-verification-only', tool_calls=(), commands=(),
+            observed_metadata={**start.observed_metadata, 'capture_bounds': {
+                'first': middle.isoformat(), 'last': (beginning - timedelta(microseconds=1)).isoformat(),
+                'last_sequence': 10}})
+        project, work, checkpoint, source = bundle.project_id, '08' * 16, '33' * 16, '44' * 16
+        receipt = events.ScopedCheckReceipt(8, 'scoped', project, work, checkpoint,
+            1, source, (100, 200), process_succeeded=False, invocation_sequence=7)
+        row = {'project_id': project, 'id': checkpoint, 'revision': 1,
+            'work_item_id': work, 'checkpoint_kind': 'pause', 'next_step': 'Read the verification result.'}
+        verification = {'project_id': project, 'checkpoint_id': checkpoint, 'position': 0,
+            'source_id': source, 'scoped_run': 'stored'}
+        bundle = replace(bundle, tables={**bundle.tables,
+            'checkpoints': (*bundle.rows('checkpoints'), row),
+            'checkpoint_verifications': (*bundle.rows('checkpoint_verifications'), verification)})
+        candidate = replace(prior, scoped_check_receipts=(receipt,))
+        earlier = answers.preceding_project_captures(current, returned, bundle, (candidate, start))
+        self.assertEqual(earlier, (start, candidate))
+        lifecycle, latest = answers.lifecycle_at(current, None, current, returned, bundle, work, None,
+            earlier=earlier)
+        self.assertEqual(lifecycle['selector_basis'], 'latest_checkpoint')
+        self.assertEqual((latest.identity, latest.next_step), (checkpoint, row['next_step']))
+        for invalid in (replace(receipt, source_id='55' * 16), replace(receipt, work_item_id='66' * 16),
+                        replace(receipt, invocation_sequence=None), replace(receipt, sequence=11)):
+            altered = replace(prior, scoped_check_receipts=(invalid,))
+            self.assertEqual(answers.preceding_project_captures(current, returned, bundle, (altered,)), ())
+
     def test_scoped_check_record_is_an_observation_time_checkpoint_witness(self):
         import answer_observations as answers
         import codex_events as events

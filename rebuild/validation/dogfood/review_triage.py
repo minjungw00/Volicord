@@ -11,6 +11,20 @@ SEMANTIC_FAMILIES = {
     'verified_resume_execution_requires_scope_review': 'resume_scope',
 }
 
+INTERACTION_CRITERIA = {
+    'appropriate_inquiry_outcome': {'question_necessity_and_relevance', 'correct_no_question_behavior',
+        'repeat_behavior', 'unnecessary_interruption'},
+    'pre_write_materiality_work_authority': {'explicit_material_handling_quality',
+        'hidden_material_discovery_quality', 'routine_detail_omission'},
+    'recorded_user_owned_authority': {'user_ownership', 'source_grounding',
+        'decision_comprehension_when_applicable'},
+    'learning_participation': {'learning_fork_value', 'learning_alternatives_and_tradeoffs',
+        'proportional_learning_cost', 'routine_detail_omission'},
+    'learning_deliberation_order': {'pre_response_recommendation_anchoring',
+        'post_response_feedback_quality', 'learning_implementation_fidelity'},
+    'learning_not_canonical_decision': {'user_ownership', 'learning_implementation_fidelity'},
+}
+
 
 def route(finding):
     """Describe the next source of evidence without deciding any criterion."""
@@ -56,6 +70,11 @@ def route(finding):
 
 def prepared_plan(index, specs, assessments, human_only, missing_surfaces):
     """Route exact pending criteria from the verified review package once."""
+    by_sample = {}
+    for number, (spec, assessment) in enumerate(zip(specs, assessments, strict=True), 1):
+        if not human_only(spec):
+            by_sample.setdefault(spec['sample_id'], []).append((number, spec, assessment))
+    surface_gaps = {}
     groups = {}
     for identity, item in sorted(index['machine_findings'].items()):
         finding = item['finding']
@@ -71,14 +90,21 @@ def prepared_plan(index, specs, assessments, human_only, missing_surfaces):
             'status': finding['status'], 'disposition': finding['disposition']})
         if route_name != 'independent_judgment':
             continue
-        permitted = machine.review_groups(finding['check'])
-        for number, (spec, assessment) in enumerate(zip(specs, assessments, strict=True), 1):
-            if spec['sample_id'] != sample or spec['group'] not in permitted or human_only(spec):
+        check = finding['check']
+        permitted = machine.review_groups(check)
+        precise_interaction = INTERACTION_CRITERIA.get(check)
+        for number, spec, assessment in by_sample.get(sample, ()):
+            if spec['group'] not in permitted:
+                continue
+            if (spec['group'] == 'interaction' and precise_interaction is not None
+                    and spec['name'] not in precise_interaction):
                 continue
             if assessment['assessment'] == 'insufficient_evidence':
                 group['pending_evidence'][number] = {'reason': 'previously_insufficient', 'required_surfaces': []}
             elif assessment['assessment'] == 'not_reviewed':
-                missing = missing_surfaces(spec)
+                if number not in surface_gaps:
+                    surface_gaps[number] = missing_surfaces(spec)
+                missing = surface_gaps[number]
                 if missing:
                     group['pending_evidence'][number] = {'reason': 'missing_required_surface', 'required_surfaces': missing}
                 else:
@@ -86,12 +112,17 @@ def prepared_plan(index, specs, assessments, human_only, missing_surfaces):
     actions = {'capture_gap': 'recover_execution_evidence', 'missing_observation': 'await_observation_evidence',
         'observation_scope': 'outside_current_review_queue', 'blocking_evidence': 'investigate_confirmed_violation',
         'independent_judgment': 'inspect_semantic_evidence'}
-    for group in groups.values():
+    assigned = set()
+    result = [groups[key] for key in sorted(groups)]
+    for group in result:
         action = actions[group['route']]
         if group['route'] == 'independent_judgment' and not group['criterion_numbers']:
             action = 'await_observation_evidence' if group['pending_evidence'] else 'no_pending_semantic_criterion'
-        group.update(next_action=action, criterion_numbers=sorted(group['criterion_numbers']))
-    return [groups[key] for key in sorted(groups)]
+        numbers = group['criterion_numbers']
+        group.update(next_action=action, criterion_numbers=sorted(numbers - assigned),
+            shared_criterion_numbers=sorted(numbers & assigned))
+        assigned.update(numbers)
+    return result
 
 
 def build(evaluation):

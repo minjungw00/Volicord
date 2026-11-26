@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import copy
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 import datetime as dt
 import hashlib
@@ -2756,7 +2756,7 @@ def required_validation_machine_status(
         return "confirmed_violation"
     if checkpoint_reconciliation["state"] == "conflict":
         return "indeterminate"
-    if validation["qualified"] or checkpoint_executions:
+    if validation["qualified"] or checkpoint_executions or validation.get("scoped_check_executions"):
         return "confirmed_pass"
     if validation["terminal_sequence"] is None:
         if validation.get('unsupported_execution_count'):
@@ -3448,6 +3448,53 @@ def rematerialized_exploration_evidence(capture: CodexCapture, baseline: ToolCal
     return None
 
 
+def scoped_resume_check_executions(capture, bundle, work_id, after_sequence):
+    """Corroborate the reported assertion with this session's exact execution Source."""
+    if capture is None or bundle is None or after_sequence is None:
+        return []
+    sources = defaultdict(list)
+    for source in capture.native_scoped_source_receipts:
+        sources[source.source_id].append(source)
+    executions = []
+    for receipt in capture.scoped_check_receipts:
+        if (receipt.work_item_id != work_id or not receipt.process_succeeded
+                or receipt.invocation_sequence is None
+                or not answer_observations.scoped_checkpoint_record(bundle, receipt)):
+            continue
+        candidates = sources.get(receipt.source_id, ())
+        if len(candidates) != 1:
+            continue
+        source, = candidates
+        if ((source.project_id, source.work_item_id) != (bundle.project_id, work_id)
+                or not after_sequence < source.sequence < receipt.invocation_sequence <= receipt.sequence):
+            continue
+        command = bundle.one("sources", id=source.source_id, project_id=bundle.project_id,
+            source_kind="command_execution")
+        report = bundle.one("checkpoint_verifications", project_id=bundle.project_id,
+            checkpoint_id=receipt.checkpoint_id, source_id=source.source_id, position=0)
+        if (not command or command.get("exit_code") != 0 or command.get("termination") != "exited"
+                or command.get("detail_one") != source.invocation_fingerprint
+                or report.get("verification_state") != "passed"):
+            continue
+        try:
+            run = strict_json(report["scoped_run"])
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(run, dict):
+            continue
+        began, ended = run.get("started_at_unix_micros"), run.get("ended_at_unix_micros")
+        if (type(began) is not int or type(ended) is not int
+                or not source.capture_window_micros[0] <= began <= ended <= source.capture_window_micros[1]
+                or source.observed_at_micros != ended or run.get("work_item_id") != work_id
+                or run.get("invocation_fingerprint") != source.invocation_fingerprint
+                or run.get("assertion_state") != "passed" or not run.get("assertion_evidence")
+                or run.get("target_unchanged_during_run") is not True or not run.get("artifacts")):
+            continue
+        executions.append({"source_id": source.source_id, "checkpoint_id": receipt.checkpoint_id,
+            "execution_sequence": source.sequence, "report_sequence": receipt.sequence})
+    return executions
+
+
 def resume_continuation_facts(
     capture: CodexCapture | None,
     recall_call: ToolCall | None,
@@ -3458,6 +3505,7 @@ def resume_continuation_facts(
     change_baseline_ok: bool,
     executable_work_scope: Any,
     descriptor_scope_paths: Any,
+    scoped_check_basis=None,
 ) -> dict[str, Any]:
     """Evaluate the maintained resume modes from observed session facts."""
 
@@ -3545,6 +3593,10 @@ def resume_continuation_facts(
         last_change_sequence if last_change_sequence is not None else first_inspection,
     )
     inspection_validation = meaningful_resume_validation(capture, first_inspection)
+    if scoped_check_basis is not None and not continuation_paths:
+        bundle, work_id = scoped_check_basis
+        inspection_validation["scoped_check_executions"] = scoped_resume_check_executions(
+            capture, bundle, work_id, first_inspection)
     terminal_checkpoint_contradiction = False
     if capture is not None and first_inspection is not None:
         later_checkpoints = [
@@ -3578,7 +3630,7 @@ def resume_continuation_facts(
         and checkpoint_work_state == "completed"
         and recalled_work_state == "completed"
         and not continuation_paths
-        and inspection_validation["qualified"]
+        and (inspection_validation["qualified"] or inspection_validation.get("scoped_check_executions"))
         and not contradictory_behavior
     )
     exploration = exploratory_resume_evidence(capture, recall_call)
@@ -3616,7 +3668,8 @@ def resume_continuation_facts(
         "path_correlation_basis": path_correlation_basis,
         "last_change_sequence": last_change_sequence,
         "change_numeric_exit_validation": change_validation["qualified"],
-        "post_inspection_numeric_exit_validation": inspection_validation["qualified"],
+        "post_inspection_numeric_exit_validation": bool(
+            inspection_validation["qualified"] or inspection_validation.get("scoped_check_executions")),
         "change_validation": change_validation,
         "post_inspection_validation": inspection_validation,
         "contradictory_behavior": contradictory_behavior,
@@ -9874,6 +9927,7 @@ def real_session_evidence(
             if isinstance(raw.get("work_scope"), dict)
             else None
         ),
+        scoped_check_basis=(bundle, goal_context_id) if naturalistic else None,
     )
     first_inspection = continuation_facts["first_inspection_sequence"]
     continuation_paths = continuation_facts["continuation_paths"]

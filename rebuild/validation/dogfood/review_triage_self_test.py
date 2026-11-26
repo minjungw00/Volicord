@@ -5,6 +5,28 @@ import review_triage
 
 
 class ReviewTriageTests(unittest.TestCase):
+    def test_authority_and_learning_select_relevant_criteria_and_share_one_inspection(self):
+        cases = {
+            'appropriate_inquiry_outcome': 'semantic_authority_requires_independent_review',
+            'pre_write_materiality_work_authority': 'semantic_authority_requires_independent_review',
+            'resume_materiality_work_authority': 'semantic_authority_requires_independent_review',
+            'learning_participation': 'runtime_learning_active_requires_post_hoc_review',
+            'learning_recall_continuity': 'runtime_learning_active_requires_post_hoc_review',
+        }
+        index = {'machine_findings': {f'w/{check}': {'sample_id': 'w', 'finding':
+            machine.finding(check, 'indeterminate', {'reason': reason})}
+            for check, reason in cases.items()}}
+        specs = [{'sample_id': 'w', 'group': group, 'name': name} for group, name in (
+            ('interaction', 'question_necessity_and_relevance'), ('interaction', 'learning_fork_value'),
+            ('interaction', 'routine_detail_omission'), ('context_recovery', 'goal_decision_rationale_state_and_open_questions'),
+            ('interaction', 'decision_comprehension_when_applicable'))]
+        inspected = []
+        plan = review_triage.prepared_plan(index, specs, [{'assessment': 'not_reviewed'}] * len(specs),
+            lambda _: False, lambda spec: inspected.append(spec['name']) or [])
+        self.assertEqual([(p['subject'], p['criterion_numbers'], p['shared_criterion_numbers']) for p in plan],
+            [('authority_and_inquiry', [1, 3, 4], []), ('learning_exchange', [2], [3, 4])])
+        self.assertEqual(len(inspected), 4)
+
     def test_preparation_routes_unready_criteria_without_repeating_inspection(self):
         items = {
             'w/pre_write_materiality_work_authority': {'sample_id': 'w', 'finding': machine.finding(

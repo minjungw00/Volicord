@@ -141,6 +141,43 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(h.checkpoint_validator_executions(capture, closing,
             {**evidence, 'valid': False}, after_sequence=500), [])
 
+    def test_scoped_resume_checks_require_an_exact_native_execution_and_passed_assertion(self):
+        import codex_events as events
+
+        capture = self.completed_no_write()
+        project, work, checkpoint, source = '01' * 16, '08' * 16, 'ab' * 16, 'ac' * 16
+        fingerprint = 'sha256:' + 'de' * 32
+        observed = events.NativeScopedSourceReceipt(30, 'command', project, work, source,
+            fingerprint, 'test', 120, (100, 130))
+        recorded = events.ScopedCheckReceipt(40, 'report', project, work, checkpoint, 1,
+            source, (100, 150), True, 39)
+        run = {'invocation_fingerprint': fingerprint, 'work_item_id': work,
+            'started_at_unix_micros': 110, 'ended_at_unix_micros': 120,
+            'target_unchanged_during_run': True, 'artifacts': [{'path': 'src/main.rs'}],
+            'assertion_state': 'passed', 'assertion_evidence': {'stream': 'stdout'}}
+        row = {'project_id': project, 'checkpoint_id': checkpoint, 'position': 0,
+            'source_id': source, 'verification_state': 'passed', 'scoped_run': json.dumps(run)}
+        bundle = events.CanonicalBundle('sealed', project, {
+            'checkpoints': ({'id': checkpoint, 'project_id': project, 'work_item_id': work,
+                'revision': 1, 'checkpoint_kind': 'pause'},),
+            'checkpoint_verifications': (row,),
+            'sources': ({'id': source, 'project_id': project, 'source_kind': 'command_execution',
+                'detail_one': fingerprint, 'exit_code': 0, 'termination': 'exited'},),
+        })
+        capture = replace(capture, native_scoped_source_receipts=(observed,), scoped_check_receipts=(recorded,))
+        self.assertEqual(h.scoped_resume_check_executions(capture, bundle, work, 29), [
+            {'source_id': source, 'checkpoint_id': checkpoint, 'execution_sequence': 30, 'report_sequence': 40}])
+        self.assertEqual(h.scoped_resume_check_executions(capture, bundle, work, 30), [])
+        for bad_capture in (replace(capture, native_scoped_source_receipts=(observed, observed)),
+                            replace(capture, native_scoped_source_receipts=(replace(observed, work_item_id='aa' * 16),)),
+                            replace(capture, scoped_check_receipts=(replace(recorded, process_succeeded=False),))):
+            self.assertEqual(h.scoped_resume_check_executions(bad_capture, bundle, work, 29), [])
+        for field, value in (('assertion_state', 'not_observed'), ('target_unchanged_during_run', False),
+                             ('ended_at_unix_micros', 131), ('invocation_fingerprint', 'foreign')):
+            invalid = replace(bundle, tables={**bundle.tables, 'checkpoint_verifications': (
+                {**row, 'scoped_run': json.dumps({**run, field: value})},)})
+            self.assertEqual(h.scoped_resume_check_executions(capture, invalid, work, 29), [])
+
     def test_goal_receipt_identifies_start_without_claiming_handoff(self):
         (self.root / "goal-only").mkdir()
         descriptor = h.real_session_fixture("volicord", 2, "0" * 40, self.root / "goal-only")

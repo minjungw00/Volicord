@@ -1995,7 +1995,11 @@ Use exact completion as well as handoff receipts for a fresh resume's immutable
 Goal basis. For the first Recall in another Work, include disjoint earlier
 sessions in the same sealed Project journey after successful current Project
 resolution. A later bundle can corroborate a witnessed record and revision;
-it cannot create a historical publication boundary. A successful native command
+it cannot create a historical publication boundary. An earlier session that only
+recorded scoped checks qualifies when its ordered receipt identifies the exact
+Project, Work, Checkpoint revision and canonical verification Source. An invalid
+or unsupported receipt cannot choose the latest record.
+A successful native command
 that directly ends with an explicit literal Python Path write can supply the
 observed repository path; the usual scope and immutable source checks still apply.
 After a completed Work is recalled and inspected without an observed material
@@ -2003,6 +2007,11 @@ write, a pre-write baseline is outside the observed verification scope. If the
 same continuation cannot be established due to execution transport, group that
 unknown with the validator transport evidence. Observed failures and changes
 outside the recalled scope retain their own findings.
+For a verification-only continuation, corroborate a scoped passing report with
+the same session's native Source receipt after inspection. Require exact
+Project/Work/Source, invocation fingerprint and execution window, an exited
+zero process, a retained passed assertion and stable sampled artifacts. Keep
+unsupported wrappers and other failed or unobserved checks as separate evidence.
 An exact reconciled terminal Checkpoint can establish numeric validator evidence in
 the resume as well as in the initial Work. In a resume, the recognized execution
 must follow the first inspection, any later material change, and any interruption.
@@ -2649,6 +2658,10 @@ status에서 verdict를 생성하거나 추천하지 않으며, structural prefl
 `satisfied`, `violated`, `insufficient_evidence`, `not_applicable`, `not_reviewed`를 구분한다.
 Missing observation은 inapplicability가 아니며 incomplete review는 만족으로 집계하지 않는다.
 Review artifact의 구조·hash·locator validation은 semantic judgment의 proof가 아니다.
+The routed inspection queue uses the specific interaction criteria needed by
+each finding. When two findings need the same criterion for the same Work,
+inspect it once and keep a reference from every applicable finding group.
+The full rubric and each finding's status remain available.
 각 citation은 exact criterion과 그 locator의 relevance를 보존한다. Viewer topology,
 concrete code behavior와 actual diagram usefulness는 서로의 group-level 판정을 상속하지
 않는다. Document usefulness는 primary semantic content와 placeholder/audit-only 여부를,
