@@ -86,10 +86,16 @@ async function main(){
     await context.route(targetRoute,async r=>{const response=await r.fetch();frameArrived();await heldFrame;await r.fulfill({response}).catch(()=>{});});
     if(target==='detail')await page.locator('a.work-row').first().click();else await nav(view);
     await bounded(frameArrival,'frame '+target);const pendingFrame=await frame(page,'.page-loading');
+    const pendingReturn=target==='detail'?await page.locator('.page-loading .breadcrumb a').evaluate(link=>[link.href,link.textContent]):null;
     assert(pendingFrame.text,'known Project/Work title is present while loading');
     await page.screenshot({path:path.join(config.output,`loading-${target}-${locale}-${width}.png`)});
     releaseFrame();await ready(view,locale);await context.unroute(targetRoute);
     const actualFrame=await frame(page);sameFrame(pendingFrame,actualFrame);assert.equal(pendingFrame.text,actualFrame.text,'same known header content');
+    if(pendingReturn){
+     const completeReturn=await page.locator('.doc .breadcrumb a').evaluate(link=>[link.href,link.textContent]);
+     assert.deepEqual(pendingReturn,completeReturn,'pending return retains exact list query, row and label');
+     assert.match(new URL(pendingReturn[0]).hash,/^#row-[0-9a-f]{32}$/);
+    }
     for(const field of ['x','width'])assert(Math.abs(overviewFrame[field]-actualFrame[field])<1,'all pages share the same horizontal measure');
     check(`matching-${target}-header-${locale}-${width}`);
    }

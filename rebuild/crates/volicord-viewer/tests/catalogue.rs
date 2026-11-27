@@ -43,7 +43,7 @@ fn featured_synopsis_remains_in_both_work_lists() -> TestResult<()> {
         }
         featured_synopses += card.matches(&format!("<p lang=\"en\">{synopsis}")).count();
     }
-    assert!(card.contains("<h2 lang=\"en\">"));
+    assert!(card.contains("<h2 lang=\"en\" data-title-basis=\"generated-interpretation\">"));
     assert_eq!(featured_synopses, 1);
     Ok(())
 }

@@ -1,4 +1,4 @@
-use super::presentation::{locale_key, text};
+use super::presentation::{document_back_label, locale_key, text};
 use super::{catalogue, ViewerLocale};
 
 #[derive(Clone, Copy)]
@@ -75,16 +75,11 @@ pub(super) fn unknown_title(locale: ViewerLocale) -> String {
 }
 
 fn article_header(html: &mut String, locale: ViewerLocale, work: bool) {
-    let (title, back) = if work {
-        (
-            text(locale, "Work explanation", "작업 설명"),
-            text(locale, "← Work", "← 작업"),
-        )
+    let back = document_back_label(locale, work);
+    let title = if work {
+        text(locale, "Work explanation", "작업 설명")
     } else {
-        (
-            text(locale, "Repository explanation", "저장소 설명"),
-            text(locale, "← Overview", "← 개요"),
-        )
+        text(locale, "Repository explanation", "저장소 설명")
     };
     html.push_str(&format!(concat!(
         "<article class=\"doc\" data-reading-layout=\"grouped\">",

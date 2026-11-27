@@ -730,8 +730,9 @@ a stable scrollbar gutter prevents centering shifts between short and long pages
 Pending Overview/catalogue headers use the same native classes, Project name and
 fixed labels. Live responses supply the localized pending frames as inert templates.
 Document frames preserve the same outline, breadcrumb, Work ID and
-title placement/typography. A title already visible on a matching Work link or
-in the displayed document may label that pending destination when the Project,
+title placement/typography. The breadcrumb retains the same scoped return and
+Work row as the delivered document. A published title already visible on a
+matching Work link or in the displayed document may label that pending destination when the Project,
 destination identity and languages match. Unknown
 authored titles use a heading-sized placeholder until the authoritative response;
 no unrelated generic title, hidden article prefetch or cross-page title cache

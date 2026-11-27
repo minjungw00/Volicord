@@ -45,13 +45,32 @@ function createPageNavigation({startReader}) {
     const {view:nextView,work}=target;
     let title=null;
     if(!loading&&sameProject&&sameLanguage){
-      if(nextView==='work'&&work&&trigger?.dataset.workLink===work)title=trigger.querySelector('h3')?.textContent||trigger.closest('.continue-card')?.querySelector('h2')?.textContent;
+      const publishedTitle='[data-title-basis="generated-interpretation"]';
+      if(nextView==='work'&&work&&trigger?.dataset.workLink===work){
+        title=trigger.querySelector('h3'+publishedTitle)||
+          trigger.closest('.continue-card')?.querySelector('h2'+publishedTitle);
+      }
       const article=document.querySelector('#viewer-content .doc');
       if(nextView===view&&((work&&article?.dataset.workId===work)||(view==='repository'&&!work))){
-        title=article?.querySelector('.doc-head h1')?.textContent||title;
+        title=article?.querySelector('.doc-head h1'+publishedTitle)||title;
       }
     }
     return {project,count,title};
+  }
+  function pendingReturnUrl(url){
+    const target=destination(url), query=url.searchParams;
+    const fromList=target.work&&query.get('from')==='list';
+    const fields=[['view',target.work?'work':'overview']];
+    if(fromList){
+      fields.push(['q',query.get('q')??''],['page',String(Number(query.get('page')??0))],['sort',query.get('sort')??'recent']);
+      for(const name of ['state','basis'])if(query.has(name))fields.push([name,query.get(name)]);
+    }
+    fields.push(['project',target.project],['locale',target.locale],['language',target.language]);
+    const encode=value=>encodeURIComponent(value).replace(/[!'()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase());
+    const back=new URL('/',url);
+    back.search=fields.filter(([,value])=>value!==undefined).map(([key,value])=>key+'='+encode(value)).join('&');
+    if(fromList)back.hash='row-'+target.work;
+    return back.href;
   }
   function fillLoadingHeader(section,url,context){
     const title=section.querySelector('[data-loading-title]');
@@ -61,16 +80,17 @@ function createPageNavigation({startReader}) {
     if(project)project.textContent=context.project||'';
     if(count){if(context.count)count.textContent=context.count;else count.remove();}
     if(mark)mark.textContent=context.project?Array.from(context.project)[0]:'';
-    const label=mark?context.project:context.title;
-    if(title&&label){title.textContent=label;title.removeAttribute('aria-label');}
+    const label=mark?context.project:context.title?.textContent;
+    if(title&&label){
+      title.textContent=label;
+      title.removeAttribute('aria-label');
+      if(context.title?.hasAttribute('lang'))title.setAttribute('lang',context.title.lang);
+    }
     const back=section.querySelector('[data-loading-return]');
     if(back){
       const work=url.searchParams.get('work');
       if(work)section.querySelector('[data-loading-work-id]').textContent=work;
-      const returnUrl=new URL(url);
-      for(const key of ['work','from'])returnUrl.searchParams.delete(key);
-      returnUrl.searchParams.set('view',work?'work':'overview');
-      back.href=returnUrl.href;
+      back.href=pendingReturnUrl(url);
     }
     return section.querySelector('[data-loading-content]')||section;
   }

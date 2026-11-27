@@ -10,6 +10,14 @@ use volicord_projections::{
 fn href(r: &ViewerRequest, query: WorkCatalogueQuery) -> String {
     reader_url(r, &ViewerView::WorkQuery { query })
 }
+fn name_basis(entry: &WorkCatalogueEntry) -> &'static str {
+    if entry.name.is_some() {
+        "generated-interpretation"
+    } else {
+        "neutral-label"
+    }
+}
+
 struct CardText<'a> {
     value: &'a str,
     language: String,
@@ -88,7 +96,7 @@ fn row(
         escape(&summary_text.language),
         crate::authored_text::code_only(summary_text.value)
     );
-    html.push_str(&format!("<a class=\"work-row\" id=\"row-{}\" data-work-link=\"{}\" data-work-id=\"{}\" data-work-state=\"{}\" href=\"{}\"><div class=\"work-main\"><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{summary}</div><div class=\"work-row-state\">{}<span class=\"catalogue-reading-status\"><span class=\"catalogue-status-icon\" data-article-state=\"{:?}\" title=\"{article}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M6 3h8l4 4v14H6zM14 3v5h4M8 12h7m-7 4h5\"/></svg><span>{article}</span></span><span class=\"catalogue-status-icon\" data-comparison-state=\"{comparison_state}\" title=\"{comparison}\">{}<span>{comparison}</span></span></span>{warning}</div><div class=\"work-row-date\">",e.id,e.id,e.id,work_state_key(e.state),escape(&target),escape(&name.language),if e.name.is_some(){"generated-interpretation"}else{"neutral-label"},escape(name.value),reading::work_state_badge(e.state,r.locale),e.article,reading::publication::repository_comparison_icon()));
+    html.push_str(&format!("<a class=\"work-row\" id=\"row-{}\" data-work-link=\"{}\" data-work-id=\"{}\" data-work-state=\"{}\" href=\"{}\"><div class=\"work-main\"><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{summary}</div><div class=\"work-row-state\">{}<span class=\"catalogue-reading-status\"><span class=\"catalogue-status-icon\" data-article-state=\"{:?}\" title=\"{article}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M6 3h8l4 4v14H6zM14 3v5h4M8 12h7m-7 4h5\"/></svg><span>{article}</span></span><span class=\"catalogue-status-icon\" data-comparison-state=\"{comparison_state}\" title=\"{comparison}\">{}<span>{comparison}</span></span></span>{warning}</div><div class=\"work-row-date\">",e.id,e.id,e.id,work_state_key(e.state),escape(&target),escape(&name.language),name_basis(e),escape(name.value),reading::work_state_badge(e.state,r.locale),e.article,reading::publication::repository_comparison_icon()));
     date(html, r, e.updated_at);
     html.push_str(&format!(
         "<small>{} {}</small></div><span class=\"row-arrow\" aria-hidden=\"true\">›</span></a>",
@@ -365,13 +373,14 @@ pub(super) fn overview(
         let name = name(work, r);
         let summary = summary(work, r);
         html.push_str(&format!(
-            "<p class=\"card-topline\">{}</p><h2 lang=\"{}\">{}</h2><p lang=\"{}\">{}</p>",
+            "<p class=\"card-topline\">{}</p><h2 lang=\"{}\" data-title-basis=\"{}\">{}</h2><p lang=\"{}\">{}</p>",
             if c.current.is_some() {
                 text(r.locale, "Recent work in progress", "최근 진행 중인 작업")
             } else {
                 text(r.locale, "Most recently recorded Work", "최근 기록된 작업")
             },
             escape(&name.language),
+            name_basis(work),
             escape(name.value),
             escape(&summary.language),
             crate::authored_text::code_only(summary.value)

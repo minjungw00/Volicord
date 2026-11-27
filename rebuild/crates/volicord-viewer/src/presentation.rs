@@ -92,6 +92,14 @@ pub(super) fn hidden(html: &mut String, name: &str, value: &str) {
     ));
 }
 
+pub(super) fn document_back_label(locale: ViewerLocale, work: bool) -> &'static str {
+    if work {
+        text(locale, "← Work list", "← 작업 목록")
+    } else {
+        text(locale, "← Overview", "← 개요")
+    }
+}
+
 pub(crate) fn reader_url(request: &ViewerRequest, view: &ViewerView) -> String {
     let mut fields = view.fields();
     fields.push(("project", request.project_id.to_string()));

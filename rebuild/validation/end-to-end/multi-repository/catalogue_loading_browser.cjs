@@ -304,6 +304,22 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   assert(await input.evaluate(node=>node===document.querySelector('#work-search')&&node===document.activeElement));
   await input.dispose();
   check('history-uses-server-defaults-and-keeps-editor');
+  const unnamedList=new URL(url);unnamedList.searchParams.set('state','open');
+  await page.goto(unnamedList.href);
+  await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
+  const unnamedRow=page.locator('.work-row').filter({has:page.locator('h3[data-title-basis=neutral-label]')}).first();
+  const unnamedId=await unnamedRow.getAttribute('data-work-id');
+  let completeUnnamed,arriveUnnamed;
+  const unnamedHeld=new Promise(resolve=>completeUnnamed=resolve),unnamedArrived=new Promise(resolve=>arriveUnnamed=resolve);
+  releases.push(completeUnnamed);
+  await context.route(u=>u.searchParams.get('work')===unnamedId,async route=>{
+   const response=await route.fetch();arriveUnnamed();await unnamedHeld;await route.fulfill({response}).catch(()=>{});
+  },{times:1});
+  await unnamedRow.click();await bounded(unnamedArrived,'unnamed Work response');
+  assert.equal(await page.locator('.page-loading h1 .loading-title-placeholder').count(),1);
+  completeUnnamed();
+  await page.locator(`.doc[data-work-id="${unnamedId}"]`).waitFor();
+  check('neutral-list-title-keeps-the-pending-placeholder');
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';
