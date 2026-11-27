@@ -156,6 +156,15 @@ async function main(){
   await page.goBack();await ready('work','en');await page.waitForFunction(id=>document.activeElement?.id===id,rowId);
   assert(Math.abs(await page.locator('#'+rowId).evaluate(n=>n.getBoundingClientRect().top)-top)<3);check('back-restores-list-position-focus');
   await page.goForward();await page.waitForFunction(()=>new URL(location.href).searchParams.has('work')&&!document.querySelector('.page-loading'));check('forward-revalidates-work');
+  await page.evaluate(()=>document.addEventListener('viewer:navigated',()=>{
+   document.querySelector('#work-search').focus();
+  },{once:true}));
+  await page.locator('.doc .breadcrumb a').click();await ready('work','en');
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
+  assert(await page.locator('#work-search').evaluate(input=>input===document.activeElement));
+  check('deferred-row-return-respects-current-keyboard-focus');
+  await page.locator('#'+rowId).click();
+  await page.waitForFunction(()=>new URL(location.href).searchParams.has('work')&&!document.querySelector('.page-loading'));
   const breadcrumb=page.locator('.doc .breadcrumb a');
   const listReturn=new URL(await breadcrumb.getAttribute('href'),page.url());
   assert.equal(listReturn.hash,'#'+rowId);

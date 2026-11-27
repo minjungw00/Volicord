@@ -775,7 +775,8 @@ full-document path. New navigation aborts superseded page and citation reads
 so late responses cannot replace the selected page. Full page mounts get fresh
 reader handlers, buffers and observers. Partial catalogue updates retain the
 mounted controls and refresh the scoped row-return behavior. Back/Forward
-re-read the destination and restore scoped list position;
+re-read the destination and restore scoped list position when focus has not
+moved to another control;
 same-page evidence/diagram fragments retain their own navigation. Failed reads
 show an explicit retry/reload surface. Reload on the enhanced error surface
 performs a fresh document read and retains the selected fragment.

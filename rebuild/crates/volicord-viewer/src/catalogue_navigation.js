@@ -5,7 +5,11 @@
  const route=()=>new URL(catalogue.dataset.catalogueRoute,location.href).href;
  const storageKey='volicord:work-list-positions';
  const state=()=>history.state&&typeof history.state==='object'?history.state:{};
- const rows=()=>[...catalogue.querySelectorAll('.work-row')];
+ const main=catalogue.closest('main');
+ let restoreSequence=0,focusRevision=0;
+ lifetime.on(document,'focusin',event=>{
+  if(event.target!==main&&event.target!==document.body)focusRevision++;
+ });
  const controls=catalogue.querySelector('.catalog-controls');
  if(controls){
   catalogue.dataset.queryEnhanced='true';
@@ -29,13 +33,24 @@
   if(row&&event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey)save(row);
  });
  function restore(){
+  const sequence=++restoreSequence,href=location.href,revision=focusRevision;
   const own=state().workListPosition;
   const target=location.hash.slice(1);
-  const saved=valid(own)?own:positions().find(p=>valid(p)&&p.id===target);
+  const saved=valid(own)&&(!target||target===own.id)?own:positions().find(p=>valid(p)&&p.id===target);
   if(!valid(saved))return;
-  const row=rows().find(n=>n.id===saved.id);
-  if(!row){catalogue.querySelector('[role=status]')?.focus({preventScroll:true});return;}
+  const results=catalogue.querySelector('[data-catalogue-results]');
+  const row=results&&document.getElementById(saved.id);
   const apply=()=>{
+   if(sequence!==restoreSequence||location.href!==href||!valid(saved)||!results?.isConnected||
+      results.getAttribute('aria-busy')!=='false')return;
+   const active=document.activeElement;
+   if(active!==row&&(revision!==focusRevision||active!==document.body&&active!==main))return;
+   if(!row){
+    const status=results.querySelector('[role=status]');
+    if(status){status.tabIndex=-1;status.focus({preventScroll:true});}
+    return;
+   }
+   if(!row.matches('.work-row')||!results.contains(row))return;
    window.scrollTo(0,saved.y);
    window.scrollBy(0,row.getBoundingClientRect().top-saved.top);
    row.focus({preventScroll:true});row.dataset.returnSelected='true';
