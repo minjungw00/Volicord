@@ -435,11 +435,10 @@ impl ViewerServer {
                     .map_err(|error| ViewerError::new(error.to_string()));
             }
         };
-        let label = match selected.locale {
-            ViewerLocale::Korean => "내용을 불러오는 중입니다.",
-            ViewerLocale::English => "Loading content…",
-        };
-        let pending = format!("{prefix}<section class=\"page-loading\" role=\"status\"><p class=\"page-loading-message\"><span class=\"page-loading-spinner\" aria-hidden=\"true\"></span>{label}</p><div class=\"page-loading-skeleton\" aria-hidden=\"true\"><span></span><span></span><span></span></div></section></main></div><script data-viewer-reading>{}</script><div data-initial-content>", crate::interaction::SCRIPT);
+        let pending = format!(
+            "{prefix}<script data-viewer-reading>{}</script><div data-initial-content>",
+            crate::interaction::SCRIPT
+        );
         HttpResponse::html(String::new())
             .write_headers(writer, None)
             .and_then(|()| write_chunk(writer, pending.as_bytes()))
@@ -460,7 +459,7 @@ impl ViewerServer {
         } else {
             crate::render::render_initial_error(selected, &project, &html)
         };
-        let tail = format!("{body}</div><span data-initial-ready data-initial-status=\"{status}\" hidden></span></body></html>");
+        let tail = crate::render::finish_initial_document(body, status);
         write_chunk(writer, tail.as_bytes())
             .and_then(|()| writer.write_all(b"0\r\n\r\n"))
             .and_then(|()| writer.flush())

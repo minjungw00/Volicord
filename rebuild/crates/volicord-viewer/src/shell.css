@@ -4,7 +4,7 @@ html{scrollbar-gutter:stable}
 body > [data-initial-content]{display:none}
 body:not([data-initial-enhanced]):has(>[data-initial-ready]) > [data-initial-indicator]{display:none}
 body:not([data-initial-enhanced]):has(>[data-initial-ready]) > [data-initial-content]{display:contents}
-@supports not selector(body:has(*)){body:not([data-initial-enhanced]) > [data-initial-indicator]{display:none}body:not([data-initial-enhanced]) > [data-initial-content]{display:contents}}
+@supports not selector(body:has(*)){body:not([data-initial-enhanced]) > [data-initial-content]{display:contents}}
 .page-loading,.page-navigation-error{margin-block:0}
 .catalogue-results > .page-loading{padding:1px 0 28px;min-height:220px}
 .authored-example{max-width:100%;overflow:auto;white-space:pre;padding:16px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);font:13px/1.7 "SFMono-Regular",Consolas,monospace}

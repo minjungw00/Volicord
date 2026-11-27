@@ -1594,7 +1594,8 @@ folder. It gates actual response bytes through a local proxy: the real initial f
 is forwarded immediately and later body bytes are held. Host/Origin are rewritten
 to that owned upstream authority. The driver supplies no replacement HTML. The journeys
 cover en/ko Overview/catalogue/Work/repository entry, default route, reload, native
-no-JS content and exact Source fragments, reduced motion and incomplete-body retry.
+no-JS content and exact Source fragments, reduced motion, and scripted retry or
+native reload from an incomplete body.
 It holds history reads in both directions to check title reuse for the same Work
 and placeholders across languages. An optional `history_work` exercises a second
 Work from the same Project.

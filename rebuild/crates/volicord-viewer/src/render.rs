@@ -197,6 +197,18 @@ impl ViewerAdapter {
         reader_opening(&mut html, request, "", false, true);
         html.push_str("<div data-initial-indicator>");
         shell::start_identity(&mut html, request, &project, shell::IdentityShell::Loading);
+        let label = text(
+            request.locale,
+            "Loading content…",
+            "내용을 불러오는 중입니다.",
+        );
+        html.push_str(&format!("<section class=\"page-loading\" role=\"status\"><p class=\"page-loading-message\"><span class=\"page-loading-spinner\" aria-hidden=\"true\"></span>{label}</p><div class=\"page-loading-skeleton\" aria-hidden=\"true\"><span></span><span></span><span></span></div></section><p class=\"initial-recovery\">"));
+        navigation_error::reload_link(
+            &mut html,
+            request.locale,
+            Some(&reader_url(request, &request.view)),
+        );
+        html.push_str("</p></main></div>");
         Ok((html, project))
     }
 
@@ -604,6 +616,20 @@ pub(crate) fn render_initial_error(
         diagnostic,
     );
     html.push_str("</main>");
+    html
+}
+
+pub(crate) fn finish_initial_document(mut html: String, status: u16) -> String {
+    html.push_str(&format!(
+        "</div><span data-initial-ready data-initial-status=\"{status}\" hidden></span>"
+    ));
+    // The inline fallback can show the delivered document as it arrives.
+    // Keep the first-frame reload control until these completion bytes arrive.
+    html.push_str(concat!(
+        "<style>@supports not selector(body:has(*)){",
+        "body:not([data-initial-enhanced]) > [data-initial-indicator]{display:none}",
+        "}</style></body></html>"
+    ));
     html
 }
 

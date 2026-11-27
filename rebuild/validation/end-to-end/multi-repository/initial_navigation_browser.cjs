@@ -71,6 +71,14 @@ async function main(){
    assert.equal(settled,false,'the document is still loading while its animation is already visible');
    assert.equal(await page.locator('[data-reader-publication],[data-citation-url]').count(),0,'no old or premature body/source meaning');
    assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),null,'reader initialization waits for the whole response');
+   const initialReload=page.locator('.initial-recovery a[data-native-navigation]');
+   if(!scripted){
+    assert.equal(await initialReload.isVisible(),true,'the initially delivered frame offers native recovery');
+    const target=new URL(await initialReload.getAttribute('href'),base);
+    assert.equal(target.searchParams.get('project'),config.project);
+    assert.equal(target.searchParams.get('language'),locale);
+    if(work)assert.equal(target.searchParams.get('work'),work);
+   }
    const sample=()=>page.locator('.page-loading-spinner').evaluate(n=>({reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,animation:getComputedStyle(n).animationName,transform:getComputedStyle(n).transform,time:n.getAnimations()[0]?.currentTime}));
    const first=await sample();await page.waitForTimeout(230);const second=await sample();
    if(first.reduce)assert.equal(first.animation,'none');else assert(first.transform!==second.transform&&second.time>first.time,'first-entry CSS animation advances before body completion');
@@ -79,16 +87,24 @@ async function main(){
    if(truncate){g.truncated=true;g.response.end();g.released=true;g.buffer=[];}else g.release();
    const response=await navigation;assert.equal(response.status(),200);assert.equal(response.headers()['transfer-encoding'],'chunked');
    if(truncate){
-    await page.locator('.page-navigation-error').waitFor();gate=null;await page.locator('[data-retry-page]').click();await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true'&&!document.querySelector('.page-navigation-error,.page-loading'));
-   }else{
-    assert.equal(await page.locator('.page-loading:visible').count(),0);
-    assert.equal(await page.locator('#viewer-content').count(),1);
-    assert.equal(await page.locator('script[data-viewer-reading]').count(),1);
-    if(scripted){assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),'true');assert.equal(await page.locator('[data-initial-content]').count(),0);}
-    else assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),null);
-    const heading=page.locator('#viewer-content h1').first();assert(await heading.isVisible(),'the final native document is visible');
-    if(fragment){assert.equal(new URL(page.url()).hash,'#'+fragment);assert(await page.locator('[id="'+fragment+'"]').isVisible(),'exact deep fragment survives first entry');}
+    gate=null;
+    if(scripted){
+     await page.locator('.page-navigation-error').waitFor();await page.locator('[data-retry-page]').click();await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true'&&!document.querySelector('.page-navigation-error,.page-loading'));
+    }else{
+     assert.equal(await initialReload.isVisible(),true,'an interrupted native response keeps its reload link');
+     await capturePendingFrame(context,page,path.join(config.output,name+'-interrupted.png'));
+     const recovery=page.waitForNavigation();await initialReload.press('Enter');
+     assert.equal((await recovery).status(),200);
+     assert.equal(new URL(page.url()).searchParams.get('work'),work);
+    }
    }
+   assert.equal(await page.locator('.page-loading:visible,.initial-recovery:visible').count(),0);
+   assert.equal(await page.locator('#viewer-content').count(),1);
+   assert.equal(await page.locator('script[data-viewer-reading]').count(),1);
+   if(scripted){assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),'true');assert.equal(await page.locator('[data-initial-content]').count(),0);}
+   else assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),null);
+   const heading=page.locator('#viewer-content h1').first();assert(await heading.isVisible(),'the final native document is visible');
+   if(fragment){assert.equal(new URL(page.url()).hash,'#'+fragment);assert(await page.locator('[id="'+fragment+'"]').isVisible(),'exact deep fragment survives first entry');}
    assert.equal(await page.locator('body').getAttribute('data-requested-language'),locale,'streamed and ordinary reading retain the requested language');
    assert.deepEqual(errors,[]);result.conditions.push({name,scripted,reduce:first.reduce,locale,width,shell_ms:g.shell_ms,upstream_complete_ms:g.upstream_complete_ms});gate=null;console.log(name);
    return{context,page};
@@ -137,6 +153,7 @@ async function main(){
   const repository=await journey('native-repository',{view:'repository',locale:'en',scripted:false});await repository.context.close();
   const reduced=await journey('reduced-motion',{view:'overview',reduce:true});await reduced.context.close();
   const incomplete=await journey('incomplete-response-retry',{view:'work',work:config.work,truncate:true});await incomplete.context.close();
+  const nativeIncomplete=await journey('native-incomplete-response-reload',{view:'work',work:config.work,scripted:false,width:390,truncate:true});await nativeIncomplete.context.close();
   const scopedWork=(locale,work)=>{
    const url=new URL(target('work',locale,work));url.searchParams.set('project',config.project);return url.href;
   };

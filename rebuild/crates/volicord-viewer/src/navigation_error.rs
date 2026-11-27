@@ -65,12 +65,11 @@ fn render(
         "페이지를 새로고침하거나 다른 화면을 선택하세요.",
     );
     let retry = text(locale, "Try again", "다시 시도");
-    let reload_label = text(locale, "Reload page", "페이지 새로고침");
-    let href = reload.map_or_else(String::new, |url| format!(" href=\"{}\"", escape(url)));
     html.push_str(&format!(
-        "<section class=\"page-navigation-error\" role=\"alert\" data-navigation-error lang=\"{}\"><{heading}>{title}</{heading}><p>{message}</p><button type=\"button\" class=\"button\" data-retry-page=\"true\" hidden>{retry}</button><a class=\"button\" data-native-navigation=\"true\"{href}>{reload_label}</a>",
+        "<section class=\"page-navigation-error\" role=\"alert\" data-navigation-error lang=\"{}\"><{heading}>{title}</{heading}><p>{message}</p><button type=\"button\" class=\"button\" data-retry-page=\"true\" hidden>{retry}</button>",
         locale_key(locale)
     ));
+    reload_link(html, locale, reload);
     if let Some(detail) = diagnostic {
         html.push_str(&format!(
             "<details><summary>{}</summary><pre>{}</pre></details>",
@@ -79,4 +78,12 @@ fn render(
         ));
     }
     html.push_str("</section>");
+}
+
+pub(super) fn reload_link(html: &mut String, locale: ViewerLocale, target: Option<&str>) {
+    let label = text(locale, "Reload page", "페이지 새로고침");
+    let href = target.map_or_else(String::new, |url| format!(" href=\"{}\"", escape(url)));
+    html.push_str(&format!(
+        "<a class=\"button\" data-native-navigation=\"true\"{href}>{label}</a>"
+    ));
 }

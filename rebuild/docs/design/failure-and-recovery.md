@@ -850,8 +850,9 @@ is sent. A later read failure cannot revise already-sent
 HTTP headers: it completes with an explicit error body and a completion marker
 carrying the read status, never a successful article. The completed error retains
 the Project navigation from the identity read and a native reload link for the
-requested view. The localized recovery controls are shared with enhanced navigation,
-which also offers a scripted retry after a read failure or an interrupted body.
+requested view. The first frame includes the same native reload link for recovery
+if the body ends before completion. Enhanced navigation also offers a scripted
+retry after a read failure or an interrupted body.
 API/fetch reads and guarded actions retain complete
 response status behavior. Disconnects stop writing; reads do not create records,
 Source captures, retention renewal or background retries.

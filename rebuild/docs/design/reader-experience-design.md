@@ -777,8 +777,9 @@ states, authored titles and publication metadata stay absent until the read comp
 The CSP-pinned reader starts document controls only after the completion marker;
 without JavaScript the same complete native document becomes visible. Browsers
 without relational CSS use ordinary inline delivery instead of hiding the document. Exact deep
-fragments survive delivery. A truncated response offers retry/reload rather than
-leaving a permanent pending frame when script is available. First paint still
+fragments survive delivery. The pending frame includes a native reload link.
+Enhanced reading offers explicit retry and reload after a truncated response.
+First paint still
 requires connection and bounded identity checks; no instantaneous-display promise
 or elapsed-time progress estimate is implied.
 
