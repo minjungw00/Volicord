@@ -760,7 +760,6 @@ fn render_diagrams(
     related: bool,
 ) {
     let claim_heading = if related { "h5" } else { "h3" };
-    let evidence_heading = if related { "h4" } else { "h2" };
     let texts = answers
         .prose
         .iter()
@@ -1153,7 +1152,7 @@ fn diagram_source_contexts(
                 let context = format!("{claim}-evidence-context");
                 let wording = volicord_projections::diagram_label(label, &texts).unwrap_or("");
                 let caption = crate::diagram::element_caption(d, &id, &texts, r.locale.fixed());
-                html.push_str(&format!("<section class=\"source-origin-context\" id=\"{context}\"{}><div class=\"point-bar reading-panel-header\"><strong>{}</strong><a class=\"return panel-close\" href=\"#{element}\" aria-label=\"{}\">×</a></div><p class=\"point-title\">{}</p><{evidence_heading} class=\"evidence-claim\" lang=\"{language}\">{}</{evidence_heading}><p class=\"evidence-selection-context\">{}</p>",publication_scope(answers),text(r.locale,"Evidence","근거"),text(r.locale,"Return to explanation","설명으로 돌아가기"),evidence_question(r,answers),escape(wording),escape(&caption)));
+                html.push_str(&format!("<section class=\"source-origin-context\" id=\"{context}\"{}><div class=\"point-bar reading-panel-header\"><strong>{}</strong><a class=\"return panel-close\" href=\"#{element}\" aria-label=\"{}\">×</a></div><p class=\"point-title\">{}</p><h2 class=\"evidence-claim\" lang=\"{language}\">{}</h2><p class=\"evidence-selection-context\">{}</p>",publication_scope(answers),text(r.locale,"Evidence","근거"),text(r.locale,"Return to explanation","설명으로 돌아가기"),evidence_question(r,answers),escape(wording),escape(&caption)));
                 if covering.len() > 1 {
                     html.push_str(&format!("<details class=\"native-range-selector\"><summary>{} · {}</summary><nav class=\"native-range-links\">",text(r.locale,"Choose evidence range","근거 범위 선택"),covering.len()));
                     for (n, other) in &covering {
