@@ -1,5 +1,6 @@
 //! Presentation of admitted independent facts. Never parse a quotation into a
 //! check identity, assertion, environment or a causal retest relationship.
+use super::notices::reading_notice;
 use super::*;
 use volicord_projections::*;
 
@@ -713,4 +714,227 @@ fn comparison_limit(reason: ComparisonLimit, locale: ViewerLocale) -> &'static s
             "하나 이상의 검사 조건 결과 미관측",
         ),
     }
+}
+
+pub(super) fn has_current_failure_notice(
+    answers: &ReaderAnswers<'_>,
+    work: Option<&UnderstandingWork>,
+) -> bool {
+    answers.cautions.iter().any(|caution| {
+        caution.kind == volicord_projections::ReadingCautionKind::FailedCheck
+            && !work.is_some_and(|work| {
+                let report = &work.reading.verification_report;
+                report.checks.iter().any(|check| {
+                    Some(&check.original) == caution.checkpoint.as_ref()
+                        && historical_check(check, report)
+                })
+            })
+    })
+}
+
+pub(super) fn render_opening_failure(
+    html: &mut String,
+    r: &ViewerRequest,
+    answers: &ReaderAnswers<'_>,
+    work: Option<&UnderstandingWork>,
+) {
+    if !has_current_failure_notice(answers, work) {
+        return;
+    }
+    let mut actions = String::new();
+    let pass_alongside_failure =
+        work.is_some_and(|w| has_pass_alongside_unresolved_failure(&w.reading.verification_report));
+    let completed = work.is_some_and(|w| w.state == UnderstandingWorkState::Completed);
+    if let Some(w) = work {
+        let unresolved =
+            indexed_unresolved_failures(&w.reading.verification_report).collect::<Vec<_>>();
+        let keys = unresolved
+            .iter()
+            .map(|(_, check)| failed_report_key(&check.original))
+            .collect::<Vec<_>>()
+            .join(" ");
+        html.push_str(&format!(
+            "<div data-failure-notice-work=\"{}\" data-failure-keys=\"{}\">",
+            w.work_item_id,
+            escape(&keys)
+        ));
+        actions.push_str(&format!("<div class=\"notice-actions failure-check-links\"><details class=\"notice-report-picker\"><summary class=\"inspection-action\">{}</summary><div class=\"notice-report-options\">",text(r.locale,"Inspect failed reports","실패 보고 확인")));
+        let visible_count =
+            unresolved.partition_point(|(index, _)| *index < INDIVIDUAL_REPORT_LIMIT);
+        for (index, check) in &unresolved[..visible_count] {
+            let target = check_target(answers, *index, check);
+            let name = match &check.intended_check {
+                volicord_projections::EvidenceDetail::Observed(name) if !name.trim().is_empty() => {
+                    Some(name.as_str())
+                }
+                _ => None,
+            };
+            actions.push_str(&format!(
+                "<div class=\"failure-report-option\"><a class=\"inspection-action\" href=\"#{target}\"><span>{}</span>",
+                escape(name.unwrap_or(text(
+                    r.locale,
+                    "Check name not recorded",
+                    "검증 이름 기록 없음"
+                )))
+            ));
+            if name.is_none() {
+                if let Some(original) = check
+                    .original_outcome
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    // A labelled raw quotation, never an inferred test name
+                    // or first-N semantic summary. The exact target below
+                    // retains the complete original without this display cap.
+                    let quote = original
+                        .chars()
+                        .take(volicord_projections::READING_TEXT_CHARACTER_LIMIT)
+                        .collect::<String>();
+                    let omitted = original.chars().count() - quote.chars().count();
+                    actions.push_str(&format!(
+                        "<small>{}</small><q lang=\"\">{}</q>",
+                        text(r.locale, "Original report quotation", "보고 원문 인용"),
+                        escape(&quote)
+                    ));
+                    if omitted > 0 {
+                        actions.push_str(&format!(
+                            "<small>{} {omitted} {}</small>",
+                            text(r.locale, "Excerpt;", "발췌 ·"),
+                            text(
+                                r.locale,
+                                "characters omitted; inspect this report for the complete original",
+                                "자 생략 · 이 보고에서 전체 원문 확인"
+                            )
+                        ));
+                    }
+                }
+            }
+            actions.push_str(&format!(
+                "<small>{}: {}</small></a>",
+                text(r.locale, "Reported", "보고 시각"),
+                escape(
+                    &observation_time(TimestampMicros::from_unix_micros(
+                        check.reported_at_unix_micros
+                    ))
+                    .map(|(instant, _)| instant)
+                    .unwrap_or_else(|| text(
+                        r.locale,
+                        "Date unavailable",
+                        "날짜 확인 불가"
+                    )
+                    .into())
+                )
+            ));
+            if completed && pass_alongside_failure {
+                actions.push_str(&format!("<button type=\"button\" class=\"failure-review-button\" data-failure-review=\"{}\" hidden>{}</button>",
+                    escape(&failed_report_key(&check.original)),
+                    text(r.locale,"Mark reviewed and hide warning","보고 확인 후 경고 숨기기")));
+            }
+            actions.push_str("</div>");
+        }
+        let outside = unresolved.len() - visible_count;
+        if outside > 0 {
+            actions.push_str(&format!(
+                "<a class=\"inspection-action\" href=\"#{}\">{} · {outside}</a>",
+                document_anchor(answers, "full-verification"),
+                text(
+                    r.locale,
+                    "Other failed reports in full originals",
+                    "전체 원문에서 나머지 실패 보고 확인"
+                )
+            ));
+        }
+        if unresolved.is_empty() {
+            actions.push_str(&format!(
+                "<a class=\"inspection-action\" href=\"#{}\">{}</a>",
+                document_anchor(answers, "full-verification"),
+                text(
+                    r.locale,
+                    "Inspect original verification records",
+                    "검증 원문 확인"
+                )
+            ));
+        }
+        render_linked_passing_retests(&mut actions, r, answers, &w.reading.verification_report);
+        actions.push_str("</div></details>");
+        if completed && pass_alongside_failure {
+            actions.push_str(
+                "<p class=\"source-note\" role=\"status\" data-failure-review-status></p>",
+            );
+        }
+        actions.push_str("</div>");
+    }
+    reading_notice(
+        html,
+        "failure",
+        if pass_alongside_failure {
+            "caution"
+        } else {
+            "danger"
+        },
+        if pass_alongside_failure {
+            text(
+                r.locale,
+                "Retest comparison not established",
+                "재검증 비교 미확인",
+            )
+        } else {
+            text(
+                r.locale,
+                "Recorded verification failure",
+                "기록된 검증 실패",
+            )
+        },
+        if completed && pass_alongside_failure {
+            text(
+                r.locale,
+                "Work complete. Some failures lack a comparable passing retest.",
+                "작업 완료. 일부 실패에는 비교 가능한 재검증 통과 기록이 없습니다.",
+            )
+        } else if pass_alongside_failure {
+            pass_with_unresolved_failure(r.locale)
+        } else {
+            text(
+                r.locale,
+                "No comparable passing retest is recorded.",
+                "비교 가능한 재검증 통과 기록이 없습니다.",
+            )
+        },
+        &actions,
+    );
+    if work.is_some() {
+        html.push_str("</div>");
+    }
+}
+
+fn pass_with_unresolved_failure(locale: ViewerLocale) -> &'static str {
+    text(locale,
+        "This Work also has passing reports. The record does not establish a comparable passing retest for every failed report listed here.",
+        "이 작업에는 통과 보고도 있습니다. 확인 목록의 각 실패 보고에 대해 비교 가능한 재검증에서 통과했는지는 기록상 확인되지 않았습니다.")
+}
+
+pub(in crate::render) fn failed_report_badge<'a>(
+    locale: ViewerLocale,
+    work: volicord_context::ContextItemId,
+    failures: impl Iterator<Item = &'a volicord_projections::VerificationReference>,
+    target: Option<&str>,
+) -> String {
+    let keys = failures.map(failed_report_key).collect::<Vec<_>>();
+    if keys.is_empty() {
+        return String::new();
+    }
+    let count = keys.len();
+    let keys = escape(&keys.join(" "));
+    let label = text(locale, "Failed reports need review", "실패 보고 확인 필요");
+    let (tag, link) = target.map_or(("span", String::new()), |href| {
+        ("a", format!(" href=\"{}\"", escape(href)))
+    });
+    format!("<{tag} class=\"verification-status-badge\" data-unresolved-failed-reports=\"{count}\" data-failure-work=\"{work}\" data-failure-keys=\"{keys}\"{link} title=\"{}\"><svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M12 3 2 21h20zM12 9v5m0 3v1\"/></svg><span>{label} · <span data-visible-failure-count>{count}</span></span></{tag}>",text(locale,"Count of records that need review","확인이 필요한 보고 건수"))
+}
+
+fn failed_report_key(reference: &volicord_projections::VerificationReference) -> String {
+    format!(
+        "{}:{}:{}",
+        reference.checkpoint_id, reference.checkpoint_revision, reference.verification_index
+    )
 }

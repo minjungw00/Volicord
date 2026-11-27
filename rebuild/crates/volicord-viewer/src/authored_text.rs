@@ -7,9 +7,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use volicord_context::{ContextItemId, DecisionId};
 
 #[derive(Clone, Copy, Default)]
+pub(crate) enum ReadingDelivery<'a> {
+    #[default]
+    Live,
+    // A snapshot links only to the Work pages bundled in the same document.
+    Snapshot(&'a BTreeSet<ContextItemId>),
+}
+
+impl ReadingDelivery<'_> {
+    pub(crate) fn is_snapshot(self) -> bool {
+        matches!(self, Self::Snapshot(_))
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ReferenceTargets<'a> {
-    // None uses the live exact-Work route. A snapshot supplies its actual pages.
-    pub(crate) snapshot_works: Option<&'a BTreeSet<ContextItemId>>,
+    pub(crate) delivery: ReadingDelivery<'a>,
     // Decision links are local to the containing Work article and its cards.
     pub(crate) decisions: Option<&'a BTreeMap<DecisionId, String>>,
 }
@@ -46,7 +59,7 @@ impl References<'_> {
         let korean = self.request.locale == ViewerLocale::Korean;
         match reference {
             Reference::Work(work) => {
-                let target = if let Some(included) = self.targets.snapshot_works {
+                let target = if let ReadingDelivery::Snapshot(included) = self.targets.delivery {
                     if !included.contains(&work) {
                         let note = if korean {
                             "이 스냅샷에 작업 미포함"
@@ -564,7 +577,7 @@ mod tests {
         assert!(!live.contains("href=\"https:"));
         let empty = BTreeSet::new();
         let missing = ReferenceTargets {
-            snapshot_works: Some(&empty),
+            delivery: ReadingDelivery::Snapshot(&empty),
             decisions: None,
         }
         .for_request(&request);
@@ -573,7 +586,7 @@ mod tests {
         assert!(output.contains("Work not included in this snapshot"));
         let included = BTreeSet::from([work]);
         let native = ReferenceTargets {
-            snapshot_works: Some(&included),
+            delivery: ReadingDelivery::Snapshot(&included),
             decisions: None,
         }
         .for_request(&request);

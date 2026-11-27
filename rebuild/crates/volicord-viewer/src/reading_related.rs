@@ -188,7 +188,7 @@ pub(super) fn decision_detail(
     work: ContextItemId,
     reader: ReaderAnswers<'_>,
 ) {
-    let snapshot = reader.references.snapshot_works.is_some();
+    let snapshot = reader.references.delivery.is_snapshot();
     let RelatedReading {
         body: html,
         sources,
