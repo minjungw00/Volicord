@@ -2,7 +2,7 @@
 const observationHead='meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]';
 const readerHead='style,'+observationHead;
 
-function readPageDocument(html,response,url,bundle){
+function readPageDocument(html,response,requestedProject,bundle){
   const parsed=new DOMParser().parseFromString(html,'text/html');
   const script=parsed.querySelector('script[data-viewer-reading]');
   // The server may have changed builds. Let a native load install that bundle.
@@ -11,10 +11,9 @@ function readPageDocument(html,response,url,bundle){
   const results=list?.querySelector(':scope > [data-catalogue-results]');
   const catalogue=results?{list,results}:null;
   const project=parsed.body.dataset.projectId;
-  const requestedProject=url.searchParams.get('project');
   const rejectedSearch=response.status===400&&catalogue?.list.querySelector('[data-catalogue-search-error]:not([hidden])');
   if(!parsed.querySelector('main#viewer-content')||parsed.body.dataset.viewerMode!=='live'||!script||
-      !/^[0-9a-f]{32}$/.test(project||'')||(requestedProject!==null&&project!==requestedProject.toLowerCase())||
+      !/^[0-9a-f]{32}$/.test(project||'')||(requestedProject!==undefined&&project!==requestedProject)||
       (!response.ok&&response.status!==404&&!rejectedSearch))throw Error('unavailable reader response');
   parsed.querySelectorAll('script').forEach(node=>node.remove());
   return {parsed,catalogue};

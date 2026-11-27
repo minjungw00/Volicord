@@ -5,6 +5,11 @@ function createPageNavigation({startReader}) {
   const lifetime=createReaderLifetime();
   const bundleNode=document.querySelector('script[data-viewer-reading]');
   const bundle=bundleNode?.textContent;
+  const defaults=document.head.querySelector('meta[name="volicord-navigation-defaults"]')?.dataset;
+  function destination(url){
+    const param=name=>url.searchParams.get(name)??defaults?.[name];
+    return {project:param('project')?.toLowerCase(),locale:param('locale'),language:param('language'),view:param('view'),work:url.searchParams.get('work')?.toLowerCase()};
+  }
   const route=url=>url.pathname+url.search;
   let currentRoute=route(location),sequence=0,pending=null,disposeReader=null,loading=false;
   const state=()=>history.state&&typeof history.state==='object'?history.state:{};
@@ -15,8 +20,9 @@ function createPageNavigation({startReader}) {
     node.textContent=text;
   }
   function labels(url){
-    const ko=(url.searchParams.get('locale')||document.documentElement.lang)==='ko';
-    const view=url.searchParams.get('view')||document.body.dataset.view||'overview';
+    const target=destination(url);
+    const ko=(target.locale||document.documentElement.lang)==='ko';
+    const view=target.view||document.body.dataset.view||'overview';
     const name=view==='overview'?(ko?'개요':'Overview'):view==='repository'?(ko?'저장소 설명':'Repository explanation'):(ko?'작업':'Work');
     return {ko,name,view};
   }
@@ -27,21 +33,20 @@ function createPageNavigation({startReader}) {
     // During popstate the URL already names the destination, while the DOM
     // still belongs to the last delivered document.
     const {projectId,requestedLanguage,view,initialRead}=document.body.dataset;
-    const sameProject=url.searchParams.get('project')?.toLowerCase()===projectId;
-    const sameLanguage=url.searchParams.get('language')===requestedLanguage&&
-      url.searchParams.get('locale')===document.documentElement.lang;
+    const target=destination(url);
+    const sameProject=target.project===projectId;
+    const sameLanguage=target.language===requestedLanguage&&target.locale===document.documentElement.lang;
     const picker=document.querySelector('.project-picker > :is(summary,.identity-project) [data-project-name]');
     const projectLink=trigger?.closest('.project-picker nav a');
     const project=(projectLink?.querySelector('[data-project-choice-name]')||
       (sameProject||initialRead==='pending'?picker:null))?.textContent.trim()||null;
     const count=sameProject?document.querySelector('.project-navigation [data-destination=work] .nav-count')?.textContent:null;
-    const destination=url.searchParams.get('view');
-    const work=url.searchParams.get('work')?.toLowerCase();
+    const {view:nextView,work}=target;
     let title=null;
     if(!loading&&sameProject&&sameLanguage){
-      if(destination==='work'&&work&&trigger?.dataset.workLink===work)title=trigger.querySelector('h3')?.textContent||trigger.closest('.continue-card')?.querySelector('h2')?.textContent;
+      if(nextView==='work'&&work&&trigger?.dataset.workLink===work)title=trigger.querySelector('h3')?.textContent||trigger.closest('.continue-card')?.querySelector('h2')?.textContent;
       const article=document.querySelector('#viewer-content .doc');
-      if(destination===view&&((work&&article?.dataset.workId===work)||(view==='repository'&&!work))){
+      if(nextView===view&&((work&&article?.dataset.workId===work)||(view==='repository'&&!work))){
         title=article?.querySelector('.doc-head h1')?.textContent||title;
       }
     }
@@ -76,7 +81,7 @@ function createPageNavigation({startReader}) {
     group.append(header);article.append(toc,breadcrumb,group);section.append(article);return group;
   }
   const mainSurface=()=>document.getElementById(document.body.dataset.initialRead==='pending'?'viewer-pending-content':'viewer-content');
-  const catalogueResults=createCatalogueResults({getSurface:mainSurface,appendLoading,announce});
+  const catalogueResults=createCatalogueResults({getSurface:mainSurface,appendLoading,announce,destination});
   function appendLoading(content,kind,ko){
     const language=ko?'ko':'en';
     const template=document.head.querySelector(`template[data-navigation-loading-template="${kind}"][lang="${language}"]`);
@@ -133,7 +138,7 @@ function createPageNavigation({startReader}) {
       if(token!==sequence||controller.signal.aborted)return;
       await paintLoadingFrame();
       if(token!==sequence||controller.signal.aborted)return;
-      const page=readPageDocument(html,response,url,bundle);
+      const page=readPageDocument(html,response,destination(url).project,bundle);
       if(!page){location.replace(url.href);return;}
       await paintLoadingFrame();
       if(token!==sequence||controller.signal.aborted)return;

@@ -266,6 +266,22 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   assert.equal(await page.locator('.pagination [aria-current=page]').textContent(),'1');
   assert.equal(await page.locator('[data-catalogue-results] .catalogue-refresh').count(),0);
   check('language-change-uses-the-applied-page-after-correction');
+  const implicit=new URL('/?view=work',base);
+  if(locale==='ko')implicit.searchParams.set('locale',locale);
+  await page.goto(implicit.href);
+  await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
+  const input=await search.elementHandle();
+  const allResults=await results.locator('[data-result-count]').getAttribute('data-result-count');
+  await search.fill('needle');await search.press('Enter');
+  await results.locator('[data-result-count="17"]').waitFor();
+  const implicitRead=page.waitForResponse(response=>response.url()===implicit.href&&response.request().resourceType()==='fetch');
+  await page.goBack();
+  assert.equal((await implicitRead).status(),200);
+  await results.locator(`[data-result-count="${allResults}"]`).waitFor();
+  assert.equal(await search.inputValue(),'');
+  assert(await input.evaluate(node=>node===document.querySelector('#work-search')&&node===document.activeElement));
+  await input.dispose();
+  check('history-uses-server-defaults-and-keeps-editor');
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';

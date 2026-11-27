@@ -4,7 +4,7 @@ mod citation;
 mod page_route;
 #[path = "http_wire.rs"]
 mod wire;
-use crate::render::ViewerDelivery;
+use crate::render::{NavigationDefaults, ViewerDelivery};
 use crate::{ViewerAdapter, ViewerError, ViewerLocale, ViewerRequest, ViewerView};
 use std::{
     io::{Read, Write},
@@ -75,11 +75,14 @@ impl ViewerServer {
                 return self.stream_initial(&selected, writer);
             }
             Ok((RoutedResponse::Page(selected), _)) => self
-                .render_selected(&selected, ViewerDelivery::Document)
+                .render_selected(
+                    &selected,
+                    ViewerDelivery::Document(Some(self.navigation_defaults())),
+                )
                 .unwrap_or_else(HttpResponse::error),
             Ok((RoutedResponse::RejectedCatalogueSearch { request, draft }, _)) => self
                 .adapter
-                .render_rejected_catalogue_search(&request, &draft)
+                .render_rejected_catalogue_search(&request, &draft, self.navigation_defaults())
                 .map(|html| {
                     let mut response = HttpResponse::html(html);
                     response.status = 400;
@@ -260,14 +263,11 @@ impl ViewerServer {
     fn render_selected(
         &self,
         selected: &ViewerRequest,
-        delivery: ViewerDelivery,
+        delivery: ViewerDelivery<'_>,
     ) -> Result<HttpResponse, HttpFailure> {
-        let page = match delivery {
-            ViewerDelivery::Document => self.adapter.render(selected, &self.request_authenticity),
-            ViewerDelivery::InitialContent => self
-                .adapter
-                .render_initial_content(selected, &self.request_authenticity),
-        };
+        let page = self
+            .adapter
+            .render_http_page(selected, &self.request_authenticity, delivery);
         match page {
             Ok(page) => Ok(HttpResponse::html(page.html)),
             Err(error) if error.not_found && selected.guarded_request.is_none() => {
@@ -289,13 +289,19 @@ impl ViewerServer {
         selected: &ViewerRequest,
         writer: &mut impl Write,
     ) -> Result<(), ViewerError> {
-        let (prefix, project) = match self.adapter.initial_shell(selected) {
+        let (prefix, project) = match self
+            .adapter
+            .initial_shell(selected, self.navigation_defaults())
+        {
             Ok(frame) => frame,
             Err(error) => {
                 // Preserve ordinary validation/error statuses before streaming.
                 let response = if error.not_found {
-                    self.render_selected(selected, ViewerDelivery::Document)
-                        .unwrap_or_else(HttpResponse::error)
+                    self.render_selected(
+                        selected,
+                        ViewerDelivery::Document(Some(self.navigation_defaults())),
+                    )
+                    .unwrap_or_else(HttpResponse::error)
                 } else {
                     HttpResponse::error(domain_failure(error))
                 };

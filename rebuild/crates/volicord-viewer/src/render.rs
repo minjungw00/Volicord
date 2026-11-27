@@ -90,9 +90,17 @@ pub struct ViewerRenderProfile {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ViewerDelivery {
-    Document,
+pub(crate) enum ViewerDelivery<'a> {
+    Document(Option<NavigationDefaults<'a>>),
     InitialContent,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct NavigationDefaults<'a> {
+    pub(crate) project: ProjectId,
+    pub(crate) locale: ViewerLocale,
+    pub(crate) view: &'static str,
+    pub(crate) language: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,9 +110,9 @@ enum LiveReaderSurface {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ViewerRenderMode {
+enum ViewerRenderMode<'a> {
     Live {
-        delivery: ViewerDelivery,
+        delivery: ViewerDelivery<'a>,
         surface: LiveReaderSurface,
     },
     Snapshot {
@@ -179,6 +187,7 @@ impl ViewerAdapter {
     pub(crate) fn initial_shell(
         &self,
         request: &ViewerRequest,
+        defaults: NavigationDefaults<'_>,
     ) -> Result<(String, Project), ViewerError> {
         let project = self
             .operations
@@ -196,7 +205,7 @@ impl ViewerAdapter {
             }
         }
         let mut html = String::new();
-        reader_opening(&mut html, request, "", false, true);
+        reader_opening(&mut html, request, "", false, true, Some(defaults));
         html.push_str("<div data-initial-indicator>");
         shell::start_identity(&mut html, request, &project, shell::IdentityShell::Loading);
         html.push_str("<section class=\"page-loading\" role=\"status\">");
@@ -225,20 +234,21 @@ impl ViewerAdapter {
         request: &ViewerRequest,
         request_authenticity: &str,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
-        self.render_live_profiled(request, request_authenticity, ViewerDelivery::Document)
-    }
-
-    pub(crate) fn render_initial_content(
-        &self,
-        request: &ViewerRequest,
-        request_authenticity: &str,
-    ) -> Result<ViewerPage, ViewerError> {
         self.render_live_profiled(
             request,
             request_authenticity,
-            ViewerDelivery::InitialContent,
+            ViewerDelivery::Document(None),
         )
-        .map(|(page, _)| page)
+    }
+
+    pub(crate) fn render_http_page(
+        &self,
+        request: &ViewerRequest,
+        request_authenticity: &str,
+        delivery: ViewerDelivery<'_>,
+    ) -> Result<ViewerPage, ViewerError> {
+        self.render_live_profiled(request, request_authenticity, delivery)
+            .map(|(page, _)| page)
     }
 
     /// Renders the same Project projection as the live Viewer without any
@@ -298,7 +308,7 @@ impl ViewerAdapter {
         &self,
         request: &ViewerRequest,
         request_authenticity: &str,
-        delivery: ViewerDelivery,
+        delivery: ViewerDelivery<'_>,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
         if let Some(identity) = request.guarded_request {
             return self.render_guarded_profiled(request, identity, request_authenticity);
@@ -365,7 +375,7 @@ impl ViewerAdapter {
     fn render_project_profiled(
         &self,
         request: &ViewerRequest,
-        mode: ViewerRenderMode,
+        mode: ViewerRenderMode<'_>,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
         let total_started = Instant::now();
         let snapshot = matches!(mode, ViewerRenderMode::Snapshot { .. });
@@ -389,7 +399,7 @@ impl ViewerAdapter {
     pub(crate) fn render_not_found(
         &self,
         request: &ViewerRequest,
-        delivery: ViewerDelivery,
+        delivery: ViewerDelivery<'_>,
     ) -> Result<ViewerPage, ViewerError> {
         let mut parent = request.clone();
         parent.view = request.view.list_return();
@@ -410,6 +420,7 @@ impl ViewerAdapter {
         &self,
         request: &ViewerRequest,
         draft: &str,
+        defaults: NavigationDefaults<'_>,
     ) -> Result<String, ViewerError> {
         let mut query = request
             .view
@@ -431,7 +442,7 @@ impl ViewerAdapter {
         };
         let choices = viewer_read::project_choices(&self.operations)?;
         let mut html = String::new();
-        reader_opening(&mut html, request, "", false, false);
+        reader_opening(&mut html, request, "", false, false, Some(defaults));
         shell::start(&mut html, request, &project, &choices, false, None);
         catalogue::rejected_search(&mut html, request, &project, &query, draft);
         finish_project_html(&mut html, request.locale, false, false);
@@ -463,7 +474,7 @@ impl ViewerAdapter {
 
 fn render_project_html(
     request: &ViewerRequest,
-    mode: ViewerRenderMode,
+    mode: ViewerRenderMode<'_>,
     read: &viewer_read::PreparedRead,
 ) -> Result<String, ViewerError> {
     use viewer_read::Observation;
@@ -489,7 +500,14 @@ fn render_project_html(
             "<template data-initial-head>{observation}</template>"
         ));
     } else {
-        reader_opening(&mut html, request, &observation, snapshot, false);
+        let defaults = match mode {
+            ViewerRenderMode::Live {
+                delivery: ViewerDelivery::Document(defaults),
+                ..
+            } => defaults,
+            _ => None,
+        };
+        reader_opening(&mut html, request, &observation, snapshot, false, defaults);
     }
     let projection = &read.projection;
     let understanding = &read.understanding;
@@ -554,6 +572,7 @@ fn reader_opening(
     observation: &str,
     snapshot: bool,
     pending: bool,
+    defaults: Option<NavigationDefaults<'_>>,
 ) {
     let mode = if snapshot { "snapshot" } else { "live" };
     let initial = if pending {
@@ -565,6 +584,15 @@ fn reader_opening(
         "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{observation}{STYLE}",
         locale_key(request.locale)
     ));
+    if let Some(defaults) = defaults {
+        html.push_str(&format!(
+            "<meta name=\"volicord-navigation-defaults\" data-project=\"{}\" data-locale=\"{}\" data-view=\"{}\" data-language=\"{}\">",
+            defaults.project,
+            locale_key(defaults.locale),
+            defaults.view,
+            escape(defaults.language)
+        ));
+    }
     if !snapshot {
         navigation_error::templates(html);
         navigation_loading::templates(html);

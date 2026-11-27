@@ -16,15 +16,16 @@ function checkCatalogueSearch(form,focus=false){
   return !invalid;
 }
 
-function createCatalogueResults({getSurface,appendLoading,announce}){
+function createCatalogueResults({getSurface,appendLoading,announce,destination}){
   function forDestination(url){
     const catalogue=getSurface()?.querySelector('#works[data-catalogue-route]');
     if(!catalogue?.querySelector('[data-catalogue-results]'))return null;
     const own=new URL(catalogue.dataset.catalogueRoute,location.href);
-    if(url.searchParams.get('view')!=='work'||url.searchParams.has('work')||
-        url.searchParams.get('project')?.toLowerCase()!==document.body.dataset.projectId||
-        (url.searchParams.get('locale')||document.documentElement.lang)!==document.documentElement.lang||
-        (url.searchParams.get('language')||'en')!==own.searchParams.get('language'))return null;
+    const target=destination(url);
+    if(target.view!=='work'||url.searchParams.has('work')||
+        target.project!==document.body.dataset.projectId||
+        (target.locale??document.documentElement.lang)!==document.documentElement.lang||
+        (target.language??'en')!==own.searchParams.get('language'))return null;
     return catalogue;
   }
   function selectQuery(catalogue,url){

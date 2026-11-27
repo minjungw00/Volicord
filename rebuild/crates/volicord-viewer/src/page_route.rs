@@ -1,6 +1,6 @@
 //! Reader route selection and guarded return fields over decoded HTTP form data.
 use super::{identity, FormData, HttpFailure, RoutedResponse, ViewerServer};
-use crate::render::percent_encode;
+use crate::render::{percent_encode, NavigationDefaults};
 use crate::{ViewerLocale, ViewerRequest, ViewerView};
 use std::collections::BTreeMap;
 use volicord_context::ProjectId;
@@ -19,6 +19,15 @@ pub(super) struct ViewParameters {
 }
 
 impl ViewerServer {
+    pub(super) fn navigation_defaults(&self) -> NavigationDefaults<'_> {
+        NavigationDefaults {
+            project: self.project_id,
+            locale: self.default_locale,
+            view: self.default_view.key(),
+            language: &self.requested_language,
+        }
+    }
+
     pub(super) fn select_page(
         &self,
         mut query: FormData,

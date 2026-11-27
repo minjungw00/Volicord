@@ -766,8 +766,8 @@ basis or display observation for the rejected query.
 Local failures retain controls and offer result retry/reload. Retry sends the
 last requested query with its existing history entry and preserves the current
 draft. When the retry button had focus, focus moves to the search field.
-Changing the query can recover without a page reload. History restores the selected
-query, and superseded result reads cannot replace a newer selection. First entry,
+Changing the query can recover without a page reload. History resolves omitted
+Project, view and language selectors with the listener defaults and restores the selected query, and superseded result reads cannot replace a newer selection. First entry,
 other destinations, Project/language changes and native navigation retain the
 full-document path. New navigation aborts superseded page and citation reads
 so late responses cannot replace the selected page. Full page mounts get fresh
