@@ -51,7 +51,7 @@ async function main(){
   result.transport='local proxy forwards real shell and holds later bytes; Host/Origin rewritten to the owned upstream authority';
   browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
   const target=(view,locale,work,fragment='')=>{const u=new URL(base);const q={locale,language:locale};if(view)q.view=view;if(work)q.work=work;u.search=new URLSearchParams(q);u.hash=fragment;return u.href;};
-  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',reload=false,truncate=false},reuse){
+  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',reload=false,truncate=false,reloadWhilePending=false},reuse){
    const context=reuse?.context||await browser.newContext({javaScriptEnabled:scripted,...(reduce?{reducedMotion:'reduce'}:{})});context.setDefaultTimeout(30000);
    if(!reuse)await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());
    const page=reuse?.page||await context.newPage();active=page;await page.setViewportSize({width,height:900});
@@ -65,8 +65,11 @@ async function main(){
    assert.equal(await page.locator('[data-reader-publication],[data-citation-url]').count(),0,'no old or premature body/source meaning');
    assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),null,'reader initialization waits for the whole response');
    const initialReload=page.locator('.initial-recovery a[data-native-navigation]');
-   if(!scripted){
-    assert.equal(await initialReload.isVisible(),true,'the initially delivered frame offers native recovery');
+   if(scripted)await page.locator('body[data-initial-enhanced=true]').waitFor({state:'attached'});
+   assert.equal(await initialReload.isVisible(),true,'the initially delivered frame offers recovery');
+   if(scripted){
+    assert.equal(await initialReload.getAttribute('href'),url,'enhanced recovery keeps the actual address');
+   }else{
     const target=new URL(await initialReload.getAttribute('href'),base);
     assert.equal(target.searchParams.get('project'),config.project);
     assert.equal(target.searchParams.get('language'),locale);
@@ -77,17 +80,32 @@ async function main(){
    if(first.reduce)assert.equal(first.animation,'none');else assert(first.transform!==second.transform&&second.time>first.time,'first-entry CSS animation advances before body completion');
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
    await capturePendingFrame(context,page,path.join(config.output,name+'-loading.png'));
-   if(truncate){g.truncated=true;g.response.end();g.released=true;g.buffer=[];}else g.release();
-   const response=await navigation;assert.equal(response.status(),200);assert.equal(response.headers()['transfer-encoding'],'chunked');
+   let response;
+   if(reloadWhilePending){
+    gate=null;
+    const recovery=page.waitForNavigation();
+    // A held main document can defer Playwright's normal click for fonts.
+    await initialReload.focus();
+    await page.keyboard.press('Enter');
+    response=await recovery;
+   }else{
+    if(truncate){g.truncated=true;g.response.end();g.released=true;g.buffer=[];}else g.release();
+    response=await navigation;
+   }
+   assert.equal(response.status(),200);assert.equal(response.headers()['transfer-encoding'],'chunked');
    if(truncate){
     gate=null;
     if(scripted){
      await page.locator('.page-navigation-error').waitFor();await page.locator('[data-retry-page]').click();await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true'&&!document.querySelector('.page-navigation-error,.page-loading'));
     }else{
      assert.equal(await initialReload.isVisible(),true,'an interrupted native response keeps its reload link');
+     assert.equal(await page.locator('[data-native-reload-note]:visible').count(),1,'script-free recovery explains exact browser reload');
      await capturePendingFrame(context,page,path.join(config.output,name+'-interrupted.png'));
-     const recovery=page.waitForNavigation();await initialReload.press('Enter');
-     assert.equal((await recovery).status(),200);
+     if(fragment)assert.equal((await page.reload()).status(),200);
+     else{
+      const recovery=page.waitForNavigation();await initialReload.press('Enter');
+      assert.equal((await recovery).status(),200);
+     }
      assert.equal(new URL(page.url()).searchParams.get('work'),work);
     }
    }
@@ -147,6 +165,8 @@ async function main(){
   const native=await journey('native-work',{view:'work',work:config.work,scripted:false});
   const point=await native.page.locator('.source-point').first().getAttribute('id');await native.context.close();
   const deep=await journey('native-deep-fragment',{view:'work',work:config.work,scripted:false,fragment:point,width:390});await deep.context.close();
+  const pendingReload=await journey('enhanced-pending-reload-fragment',{view:'work',work:config.work,fragment:point,width:390,reloadWhilePending:true});await pendingReload.context.close();
+  const nativeExactReload=await journey('native-incomplete-browser-reload-fragment',{view:'work',work:config.work,scripted:false,fragment:point,width:390,truncate:true});await nativeExactReload.context.close();
   const repository=await journey('native-repository',{view:'repository',locale:'en',scripted:false});await repository.context.close();
   const reduced=await journey('reduced-motion',{view:'overview',reduce:true});await reduced.context.close();
   const incomplete=await journey('incomplete-response-retry',{view:'work',work:config.work,truncate:true});await incomplete.context.close();
@@ -159,6 +179,27 @@ async function main(){
   await workHistory('same-work-history',first,inList.href,{reuseTitle:true});
   await workHistory('language-history',first,scopedWork('en',config.work));
   if(config.history_work)await workHistory('different-work-history',first,scopedWork('ko',config.history_work));
+  for(const locale of ['ko','en']){
+   const context=await browser.newContext();
+   const page=await context.newPage();active=page;
+   await page.goto(scopedWork(locale,config.work));
+   await page.locator('body[data-reader-enhanced=true]').waitFor({state:'attached'});
+   const missing=scopedWork(locale,'0'.repeat(32));
+   await page.evaluate(href=>{
+    const link=document.createElement('a');link.href=href;link.textContent='Open missing Work';
+    document.getElementById('viewer-content').prepend(link);
+   },missing);
+   const response=page.waitForResponse(reply=>reply.url()===missing);
+   await page.getByText('Open missing Work',{exact:true}).press('Enter');
+   assert.equal((await response).status(),404);
+   const heading=page.locator('.page-not-found h1');
+   const message=locale==='ko'?'작업을 이용할 수 없습니다':'Work unavailable';
+   assert.equal(await heading.textContent(),message);
+   const announcement=page.locator('#page-navigation-status[aria-live=polite]');
+   assert.equal(await announcement.textContent(),message);
+   result.conditions.push({name:'missing-work-announcement-'+locale,scripted:true});
+   await context.close();
+  }
   assert.equal(runtimeRows(config.runtime),before,'initial reads, completion and retry preserve canonical, Derived, provider and retention rows');result.get_state_unchanged=true;result.outcome='passed';
  }catch(error){startupFailure=error;result.error=error.stack||String(error);await active?.screenshot({path:path.join(config.output,'failure.png'),timeout:2000}).catch(()=>{});throw error;}
  finally{await browser?.close();if(gate?.response&&!gate.response.writableEnded)gate.response.destroy();if(proxy)await new Promise(r=>proxy.close(r));result.listener=await finishViewer(config.output,viewer,startupFailure);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}

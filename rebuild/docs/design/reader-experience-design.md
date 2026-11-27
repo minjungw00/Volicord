@@ -780,6 +780,8 @@ moved to another control;
 same-page evidence/diagram fragments retain their own navigation. Failed reads
 show an explicit retry/reload surface. Reload on the enhanced error surface
 performs a fresh document read and retains the selected fragment.
+An enhanced read of a missing Work or rejected catalogue search announces
+the delivered outcome in the requested interface language.
 Fetched scripts are never executed: only the current CSP-pinned reader factories
 initialize a response from the same bundle. A changed bundle falls back to native
 navigation. Native links/forms, guarded actions, new tabs, and script-free exports
@@ -795,7 +797,10 @@ states, authored titles and publication metadata stay absent until the read comp
 The CSP-pinned reader starts document controls only after the completion marker;
 without JavaScript the same complete native document becomes visible. Browsers
 without relational CSS use ordinary inline delivery instead of hiding the document. Exact deep
-fragments survive delivery. The pending frame includes a native reload link.
+fragments survive delivery. The pending frame keeps a reload link before and
+after enhancement. With enhancement, it reloads the full current address.
+Without script, browser reload keeps the exact fragment and the fallback link
+reopens the same document.
 Enhanced reading offers explicit retry and reload after a truncated response.
 First paint still
 requires connection and bounded identity checks; no instantaneous-display promise

@@ -19,6 +19,12 @@ function createPageNavigation({startReader}) {
     if(!node){node=document.createElement('p');node.id='page-navigation-status';node.className='sr-only';node.setAttribute('role','status');node.setAttribute('aria-live','polite');document.body.append(node);}
     node.textContent=text;
   }
+  function announceOutcome(url,outcome){
+    const {name,ko}=labels(url);
+    announce(outcome.message?.trim()||(outcome.kind==='loaded'
+      ?name+' · '+(ko?'불러왔습니다':'Loaded')
+      :ko?'요청을 완료하지 못했습니다':'Could not complete the request'));
+  }
   function labels(url){
     const target=destination(url);
     const ko=(target.locale||document.documentElement.lang)==='ko';
@@ -117,6 +123,17 @@ function createPageNavigation({startReader}) {
     section.querySelector('[data-retry-page]').hidden=false;
     section.querySelector('[data-native-navigation]').href=url.href;
   }
+  function plainClick(event){
+    return !event.defaultPrevented&&event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey;
+  }
+  lifetime.on(document,'click',event=>{
+    if(!plainClick(event))return;
+    const reload=event.target.closest('a[data-native-navigation][href]');
+    if(reload?.href===location.href){
+      event.preventDefault();
+      location.reload();
+    }
+  });
   function showError(url,surface=null,focusRetry=false){
     const main=surface||mainSurface(),{ko}=labels(url);if(!main)return;
     main.replaceChildren();main.setAttribute('aria-busy','false');delete document.body.dataset.pageLoading;
@@ -152,7 +169,7 @@ function createPageNavigation({startReader}) {
       if(token!==sequence||controller.signal.aborted)return;
       await paintLoadingFrame();
       if(token!==sequence||controller.signal.aborted)return;
-      const page=readPageDocument(html,response,destination(url).project,bundle);
+      const page=readPageDocument(html,response,destination(url),bundle);
       if(!page){location.replace(url.href);return;}
       await paintLoadingFrame();
       if(token!==sequence||controller.signal.aborted)return;
@@ -163,7 +180,7 @@ function createPageNavigation({startReader}) {
       if(!catalogue)disposeReader=startReader(go);
       if(pop&&saved&&Number.isFinite(saved.x)&&Number.isFinite(saved.y)&&saved.x>=0&&saved.y>=0&&saved.y<100000000)window.scrollTo(saved.x,saved.y);
       if(!url.hash&&!catalogue){const main=mainSurface();main.focus({preventScroll:true});}
-      announce(labels(url).name+' · '+(labels(url).ko?'불러왔습니다':'Loaded'));
+      announceOutcome(url,page.outcome);
       if(catalogue)document.dispatchEvent(new Event('viewer:catalogue-results'));
       document.dispatchEvent(new CustomEvent('viewer:navigated',{detail:{url:url.href}}));
     } catch(error){
@@ -174,7 +191,12 @@ function createPageNavigation({startReader}) {
   }
   if(document.body.dataset.initialRead==='pending'){
     const url=new URL(location.href),title=document.title;
+    const recovery=mainSurface()?.querySelector('.initial-recovery');
     showLoading(url,loadingContext(url,null));
+    if(recovery){
+      recovery.querySelector('[data-native-navigation]').href=url.href;
+      mainSurface().append(recovery);
+    }
     document.body.dataset.initialEnhanced='true';
     const finish=()=>{
       const delivered=attachInitialDocument(bundleNode);
@@ -195,19 +217,11 @@ function createPageNavigation({startReader}) {
     return;
   }
   lifetime.on(document,'click',event=>{
-    if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+    if(!plainClick(event))return;
     if(event.target.closest('button[data-retry-page]')){go(location.href,{retry:true});return;}
     const link=event.target.closest('a[href]');
-    if(!link||link.hasAttribute('download')||link.target&&link.target!=='_self')return;
+    if(!link||link.hasAttribute('data-native-navigation')||link.hasAttribute('download')||link.target&&link.target!=='_self')return;
     const url=new URL(link.href,location.href);
-    if(link.dataset.nativeNavigation){
-      // Following the current fragment can scroll the existing error document.
-      // A browser reload reads the document again with the same destination.
-      if(url.hash&&url.href===location.href){
-        event.preventDefault();location.reload();
-      }
-      return;
-    }
     if(!eligible(url)||(route(url)===route(location)&&url.hash))return;
     event.preventDefault();
     if(catalogueResults.prepareFilter(link,url))go(url.href,{trigger:link});

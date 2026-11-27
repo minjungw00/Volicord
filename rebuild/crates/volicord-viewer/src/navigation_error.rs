@@ -86,4 +86,14 @@ pub(super) fn reload_link(html: &mut String, locale: ViewerLocale, target: Optio
     html.push_str(&format!(
         "<a class=\"button\" data-native-navigation=\"true\"{href}>{label}</a>"
     ));
+    if target.is_some() {
+        html.push_str(&format!(
+            "<noscript> <span data-native-reload-note>{}</span></noscript>",
+            text(
+                locale,
+                "Use the browser’s reload command to keep the exact reading position.",
+                "정확한 읽기 위치를 유지하려면 브라우저의 새로고침을 사용하세요.",
+            )
+        ));
+    }
 }
