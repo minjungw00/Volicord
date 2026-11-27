@@ -1,14 +1,41 @@
-const {execFileSync}=require('node:child_process');
+const {execFileSync,spawn}=require('node:child_process');
 
-async function bounded(promise,message) {
+async function bounded(promise,message,timeout=30000) {
   let timer;
   const deadline=new Promise((_,reject)=>{
-    timer=setTimeout(()=>reject(Error(message)),30000);
+    timer=setTimeout(()=>reject(Error(message)),timeout);
   });
   try {
     return await Promise.race([promise,deadline]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function startViewer(viewer,{runtime,project}) {
+  const child=spawn(viewer,['--runtime',runtime,'--project',project,'--bind','127.0.0.1:0']);
+  let stdout='',stderr='';
+  child.stdout.on('data',bytes=>stdout+=bytes);
+  const closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal,stdout,stderr})));
+  async function stop(){
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
+    return bounded(closed,'Viewer did not terminate after SIGTERM',15000);
+  }
+  const listening=new Promise((resolve,reject)=>{
+    child.once('error',reject);
+    child.once('exit',code=>reject(Error('Viewer exited before listening: '+code+'\n'+stderr)));
+    child.stderr.on('data',bytes=>{
+      stderr+=bytes;
+      const address=stderr.match(/http:\/\/127\.0\.0\.1:\d+\//);
+      if(address)resolve(address[0]);
+    });
+  });
+  try{
+    const address=await bounded(listening,'Viewer startup timeout',15000);
+    return {address,stop};
+  }catch(error){
+    await stop().catch(()=>{});
+    throw error;
   }
 }
 
@@ -25,4 +52,15 @@ for path in sorted(pathlib.Path(sys.argv[1]).resolve().glob('*.sqlite3')):
 print(json.dumps(result,sort_keys=True))`,runtime],{encoding:'utf8'});
 }
 
-module.exports={bounded,runtimeRows};
+// These drivers assert that the logical schema and rows are unchanged.
+// Keep the dump digest distinct from the order-independent per-table row digest.
+function runtimeDumpArgs(runtime) {
+  return ['-c',`import sqlite3,pathlib,hashlib,json,sys
+result={}
+for path in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
+    with sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True) as db:
+        result[path.name]=hashlib.sha256(('\\n'.join(db.iterdump())).encode()).hexdigest()
+print(json.dumps(result,sort_keys=True))`,runtime];
+}
+
+module.exports={bounded,runtimeRows,runtimeDumpArgs,startViewer};

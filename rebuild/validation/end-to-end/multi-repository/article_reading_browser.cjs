@@ -1,6 +1,7 @@
 // Read-only exact Product article review. No generation or semantic/human verdict.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
-const {spawn, spawnSync, execFileSync} = require('node:child_process');
+const {spawnSync, execFileSync} = require('node:child_process');
+const {runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
 const {pathToFileURL} = require('node:url'), crypto = require('node:crypto');
 const {sourceTasks,criticalLink,criticalPoint,citationResponse,criticalBytes,citationPoint,nativeEvidenceContext}=require('../../viewer-design/product_review_controls.cjs');
 const config = JSON.parse(fs.readFileSync(process.argv[2]));
@@ -10,6 +11,7 @@ fs.mkdirSync(config.output, {recursive:false});
 const result = {candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
   diff_sha256:digest(execFileSync('git',['diff','HEAD','--','rebuild'])),
   viewer_sha256:digest(fs.readFileSync(config.viewer)),driver_sha256:digest(fs.readFileSync(__filename)),
+  navigation_support_sha256:digest(fs.readFileSync(require.resolve('./navigation_test_support.cjs'))),
   semantic_approval:'not_established',human_acceptance:'pending',checks:[],processes:[]};
 function command(label, binary, args) {
   const p = spawnSync(binary,args,{encoding:'utf8',timeout:60000});
@@ -19,24 +21,16 @@ function command(label, binary, args) {
   assert.equal(p.status,0,label+': '+p.stderr); return p.stdout;
 }
 function state(c,label) {
-  return command(label,'python3',['-c',`import sqlite3,pathlib,hashlib,json,sys
-r={}
-for p in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
- with sqlite3.connect(p.resolve().as_uri()+'?mode=ro',uri=True) as c:r[p.name]=hashlib.sha256(('\\n'.join(c.iterdump())).encode()).hexdigest()
-print(json.dumps(r,sort_keys=True))`,c.runtime]);
+  return command(label,'python3',runtimeDumpArgs(c.runtime));
 }
 async function serve(c) {
-  const child=spawn(config.viewer,['--runtime',c.runtime,'--project',c.project,'--bind','127.0.0.1:0']);
-  let stderr='',stdout='';child.stdout.on('data',b=>stdout+=b);
-  const address=await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>reject(Error('Viewer startup timeout')),15000);
-    child.stderr.on('data',b=>{stderr+=b;const m=stderr.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m){clearTimeout(timer);resolve(m[0]);}});
-    child.once('error',reject);child.once('exit',code=>{clearTimeout(timer);reject(Error('Viewer exited '+code+stderr));});
-  });
-  return {address,async stop(){await new Promise(resolve=>{child.once('exit',(code,signal)=>{
+  const server=await startViewer(config.viewer,c);
+  return {address:server.address,async stop(){
+    const {code,signal,stdout,stderr}=await server.stop();
     fs.writeFileSync(path.join(config.output,c.key+'-viewer.stderr'),stderr);
     fs.writeFileSync(path.join(config.output,c.key+'-viewer.stdout'),stdout);
-    result.processes.push({label:c.key+'-viewer',exit_code:code,signal,termination:'explicit cleanup'});resolve();});child.kill('SIGTERM');});}};
+    result.processes.push({label:c.key+'-viewer',exit_code:code,signal,termination:'explicit cleanup'});
+  }};
 }
 async function inspect(page,c,qa,url,width,mode,language) {
   const response=await page.goto(url);if(mode==='live')assert.equal(response.status(),200);

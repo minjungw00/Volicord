@@ -1,6 +1,7 @@
 // Exact current Product pages and whole offline documents. No generation or human verdict.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
-const {spawn, spawnSync, execFileSync} = require('node:child_process');
+const {spawnSync, execFileSync} = require('node:child_process');
+const {runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
 const {pathToFileURL} = require('node:url'), crypto = require('node:crypto');
 const c = JSON.parse(fs.readFileSync(process.argv[2]));
 const {chromium} = require(c.playwright);
@@ -8,6 +9,7 @@ fs.mkdirSync(c.output, {recursive:false});
 const hash = b => crypto.createHash('sha256').update(b).digest('hex');
 const result = {candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
   diff_sha256:hash(execFileSync('git',['diff','HEAD','--','rebuild'])), viewer_sha256:hash(fs.readFileSync(c.viewer)),driver_sha256:hash(fs.readFileSync(__filename)),
+  navigation_support_sha256:hash(fs.readFileSync(require.resolve('./navigation_test_support.cjs'))),
   fragment_helper_sha256:hash(fs.readFileSync(path.join(__dirname,'reader_fragments.cjs'))),
   semantic_approval:'not_established',human_acceptance:'unassessed',screen_reader:'not_observed',native_zoom:'not_observed',checks:[],processes:[]};
 function command(label, bin, args) {
@@ -16,15 +18,17 @@ function command(label, bin, args) {
   result.processes.push({label,argv:[bin,...args],exit:p.status,signal:p.signal});
   assert.equal(p.status,0,p.stderr); return p.stdout;
 }
-function state(x,label) {return command(label,'python3',['-c',`import sqlite3,pathlib,hashlib,json,sys
-r={}
-for p in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
- with sqlite3.connect(p.resolve().as_uri()+'?mode=ro',uri=True) as db:r[p.name]=hashlib.sha256(('\\n'.join(db.iterdump())).encode()).hexdigest()
-print(json.dumps(r,sort_keys=True))`,x.runtime]);}
+function state(x,label) {
+  return command(label,'python3',runtimeDumpArgs(x.runtime));
+}
 async function serve(x) {
- const child=spawn(c.viewer,['--runtime',x.runtime,'--project',x.project,'--bind','127.0.0.1:0']);let err='',out='';child.stdout.on('data',b=>out+=b);
- const base=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('listener timeout')),15000);child.stderr.on('data',b=>{err+=b;const m=err.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m){clearTimeout(timer);resolve(m[0]);}});child.on('error',reject);child.on('exit',()=>{clearTimeout(timer);reject(Error(err));});});
- return {base,async stop(){await new Promise(resolve=>{child.once('exit',(code,signal)=>{fs.writeFileSync(path.join(c.output,x.key+'-viewer.stderr'),err);fs.writeFileSync(path.join(c.output,x.key+'-viewer.stdout'),out);result.processes.push({label:x.key+'-viewer',exit:code,signal,termination:'explicit cleanup'});resolve();});child.kill();});}};
+  const server=await startViewer(c.viewer,x);
+  return {base:server.address,async stop(){
+    const {code,signal,stdout,stderr}=await server.stop();
+    fs.writeFileSync(path.join(c.output,x.key+'-viewer.stderr'),stderr);
+    fs.writeFileSync(path.join(c.output,x.key+'-viewer.stdout'),stdout);
+    result.processes.push({label:x.key+'-viewer',exit:code,signal,termination:'explicit cleanup'});
+  }};
 }
 async function fragments(page) {
  const errors=await page.evaluate(require('./reader_fragments.cjs').fragmentErrors);

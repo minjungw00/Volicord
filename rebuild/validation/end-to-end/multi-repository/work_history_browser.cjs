@@ -1,7 +1,8 @@
 // Technical reading controls over installed live/native/offline consumers.
 // No authoring, hidden capture, semantic verdict or simulated human observation.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {spawn,spawnSync,execFileSync}=require('node:child_process');
+const {spawnSync,execFileSync}=require('node:child_process');
+const {runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
 const {pathToFileURL}=require('node:url'),crypto=require('node:crypto');
 const {fragmentErrors}=require('./reader_fragments.cjs');
 const C=JSON.parse(fs.readFileSync(process.argv[2]));
@@ -10,7 +11,8 @@ fs.mkdirSync(C.output,{recursive:false});
 const result={status:'not_run',candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
  source_diff_sha256:sha(execFileSync('git',['diff','HEAD','--','rebuild'])),
  worktree_clean:execFileSync('git',['status','--porcelain'],{encoding:'utf8'}).trim()==='',
- driver_sha256:sha(fs.readFileSync(__filename)),viewer_sha256:sha(fs.readFileSync(C.viewer)),
+ driver_sha256:sha(fs.readFileSync(__filename)),
+  navigation_support_sha256:sha(fs.readFileSync(require.resolve('./navigation_test_support.cjs'))),viewer_sha256:sha(fs.readFileSync(C.viewer)),
  cli_sha256:sha(fs.readFileSync(C.cli)),browser_sha256:sha(fs.readFileSync(C.chromium)),
  human_observation:'not_performed',actual_browser_zoom:'unavailable_in_headless_shell',checks:[],processes:[]};
 if(C.require_clean)assert.equal(result.worktree_clean,true,'exact clean candidate required');
@@ -21,22 +23,17 @@ function command(label,binary,args){
  result.processes.push({label,binary,args,exit_code:p.status,signal:p.signal,error:p.error?.message});
  assert.equal(p.status,0,label+': '+p.stderr);return p.stdout;
 }
-function state(c,label){return command(label,'python3',['-c',`import sqlite3,pathlib,hashlib,json,sys
-r={}
-for p in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
- with sqlite3.connect(p.resolve().as_uri()+'?mode=ro',uri=True) as db:r[p.name]=hashlib.sha256(('\\n'.join(db.iterdump())).encode()).hexdigest()
-print(json.dumps(r,sort_keys=True))`,c.runtime]);}
-async function serve(c){
- const child=spawn(C.viewer,['--runtime',c.runtime,'--project',c.project,'--bind','127.0.0.1:0']);
- let stderr='',stdout='';child.stdout.on('data',b=>stdout+=b);
- const address=await new Promise((resolve,reject)=>{
-  const timer=setTimeout(()=>{child.kill();reject(Error('Viewer startup timeout'));},15000);
-  child.stderr.on('data',b=>{stderr+=b;const m=stderr.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m){clearTimeout(timer);resolve(m[0]);}});
-  child.once('error',reject);child.once('exit',code=>{clearTimeout(timer);reject(Error('Viewer exited '+code+stderr));});
- });
- return {address,async stop(){await new Promise(resolve=>{child.once('exit',(code,signal)=>{
-  fs.writeFileSync(path.join(C.output,c.key+'-viewer.stderr'),stderr);fs.writeFileSync(path.join(C.output,c.key+'-viewer.stdout'),stdout);
-  result.processes.push({label:c.key+'-viewer',exit_code:code,signal,termination:'explicit cleanup'});resolve();});child.kill('SIGTERM');});}};
+function state(c,label) {
+  return command(label,'python3',runtimeDumpArgs(c.runtime));
+}
+async function serve(c) {
+  const server=await startViewer(C.viewer,c);
+  return {address:server.address,async stop(){
+    const {code,signal,stdout,stderr}=await server.stop();
+    fs.writeFileSync(path.join(C.output,c.key+'-viewer.stderr'),stderr);
+    fs.writeFileSync(path.join(C.output,c.key+'-viewer.stdout'),stdout);
+    result.processes.push({label:c.key+'-viewer',exit_code:code,signal,termination:'explicit cleanup'});
+  }};
 }
 const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 async function statusAppearance(metadata){
