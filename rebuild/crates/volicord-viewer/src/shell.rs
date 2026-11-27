@@ -246,14 +246,7 @@ pub(super) fn start(
         "<div class=\"rail-states\"><p class=\"rail-heading\">{}</p>",
         text(r.locale, "Work by state", "상태별 작업")
     ));
-    for state in [
-        UnderstandingWorkState::InProgress,
-        UnderstandingWorkState::Paused,
-        UnderstandingWorkState::Completed,
-        UnderstandingWorkState::Abandoned,
-        UnderstandingWorkState::Open,
-        UnderstandingWorkState::Superseded,
-    ] {
+    for state in crate::work_state::ORDER {
         let count = project.state_counts.get(&state).copied().unwrap_or(0);
         if count == 0
             && matches!(

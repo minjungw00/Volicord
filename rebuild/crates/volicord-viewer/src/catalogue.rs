@@ -71,16 +71,6 @@ fn row(
         text(r.locale, "Checkpoint records", "개 진행 기록")
     ));
 }
-fn states() -> [UnderstandingWorkState; 6] {
-    [
-        UnderstandingWorkState::InProgress,
-        UnderstandingWorkState::Paused,
-        UnderstandingWorkState::Completed,
-        UnderstandingWorkState::Abandoned,
-        UnderstandingWorkState::Open,
-        UnderstandingWorkState::Superseded,
-    ]
-}
 pub(super) fn index(
     html: &mut String,
     r: &ViewerRequest,
@@ -267,7 +257,7 @@ fn start_index(
         "<nav class=\"status-filters\" aria-label=\"{}\">",
         text(r.locale, "Work state filter", "작업 상태 필터")
     ));
-    for state in std::iter::once(None).chain(states().into_iter().map(Some)) {
+    for state in std::iter::once(None).chain(crate::work_state::ORDER.into_iter().map(Some)) {
         let mut filter = query.clone();
         filter.state = state;
         filter.page = 0;
@@ -365,7 +355,7 @@ pub(super) fn overview(
         text(r.locale, "Project Work", "프로젝트 작업"),
         p.work_count
     ));
-    for state in states() {
+    for state in crate::work_state::ORDER {
         let count = p.work_state_counts.get(&state).copied().unwrap_or(0);
         if count > 0 {
             html.push_str(&format!(

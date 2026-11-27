@@ -1,7 +1,7 @@
 //! Shared escaped HTML primitives and bundled, dependency-free presentation.
 use super::{ViewerLocale, ViewerRequest};
+pub(crate) use crate::work_state::key as work_state_key;
 use crate::ViewerView;
-use volicord_projections::UnderstandingWorkState;
 
 pub(super) fn definition(html: &mut String, term: &str, description: &str) {
     html.push_str(&format!(
@@ -106,17 +106,6 @@ pub(crate) fn reader_url(request: &ViewerRequest, view: &ViewerView) -> String {
             .join("&")
     )
 }
-pub(crate) const fn work_state_key(state: UnderstandingWorkState) -> &'static str {
-    match state {
-        UnderstandingWorkState::Open => "open",
-        UnderstandingWorkState::InProgress => "in_progress",
-        UnderstandingWorkState::Paused => "paused",
-        UnderstandingWorkState::Completed => "completed",
-        UnderstandingWorkState::Abandoned => "abandoned",
-        UnderstandingWorkState::Superseded => "superseded",
-    }
-}
-
 pub(crate) fn percent_encode(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {

@@ -12,6 +12,7 @@ mod interaction;
 mod render;
 mod selection;
 mod source_highlight;
+mod work_state;
 pub use selection::ViewerView;
 
 pub use http::ViewerServer;

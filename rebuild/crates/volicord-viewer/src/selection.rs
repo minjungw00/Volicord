@@ -78,18 +78,12 @@ impl ViewerView {
                     .ok_or_else(|| ViewerError::new("invalid list page"))?,
                 _ => return Err(ViewerError::new("invalid list page")),
             };
-            let state = match value("state") {
-                None => None,
-                Some(s) => Some(match s {
-                    "open" => volicord_projections::UnderstandingWorkState::Open,
-                    "in_progress" => volicord_projections::UnderstandingWorkState::InProgress,
-                    "paused" => volicord_projections::UnderstandingWorkState::Paused,
-                    "completed" => volicord_projections::UnderstandingWorkState::Completed,
-                    "abandoned" => volicord_projections::UnderstandingWorkState::Abandoned,
-                    "superseded" => volicord_projections::UnderstandingWorkState::Superseded,
-                    _ => return Err(ViewerError::new("unknown Work state")),
-                }),
-            };
+            let state = value("state")
+                .map(|value| {
+                    crate::work_state::from_key(value)
+                        .ok_or_else(|| ViewerError::new("unknown Work state"))
+                })
+                .transpose()?;
             let order = match value("sort").unwrap_or("recent") {
                 "recent" => volicord_projections::WorkCatalogueOrder::Recent,
                 "oldest" => volicord_projections::WorkCatalogueOrder::Oldest,
@@ -201,7 +195,7 @@ impl ViewerView {
                     .into(),
                 ));
                 if let Some(state) = query.state {
-                    fields.push(("state", super::render::work_state_key(state).into()));
+                    fields.push(("state", crate::work_state::key(state).into()));
                 }
                 if let Some(basis) = &query.expected_basis {
                     fields.push(("basis", basis.clone()));
@@ -210,7 +204,7 @@ impl ViewerView {
             Self::WorkPage { page } => fields.push(("page", page.to_string())),
             Self::WorkFilter { state, page } => {
                 fields.push(("page", page.to_string()));
-                fields.push(("state", super::render::work_state_key(*state).into()));
+                fields.push(("state", crate::work_state::key(*state).into()));
             }
             Self::Work { work: Some(id) } => fields.push(("work", id.to_string())),
             _ => {}
