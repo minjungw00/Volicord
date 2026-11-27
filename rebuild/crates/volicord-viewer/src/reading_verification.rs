@@ -108,44 +108,6 @@ pub(super) fn check_target(
     }
 }
 
-pub(super) fn historical_check(
-    check: &VerificationReading,
-    report: &WorkVerificationReport,
-) -> bool {
-    check.applicability == VerificationApplicability::HistoricalAfterRecordedChange || report.checks.iter().any(|later|
-        matches!(&later.retest_comparison, RetestComparison::Comparable {previous,later_assertion:volicord_context::AssertionState::Passed,..} if previous == &check.original))
-}
-
-pub(super) fn unresolved_failures(
-    report: &WorkVerificationReport,
-) -> impl Iterator<Item = &VerificationReading> {
-    indexed_unresolved_failures(report).map(|(_, check)| check)
-}
-
-pub(super) fn indexed_unresolved_failures(
-    report: &WorkVerificationReport,
-) -> impl Iterator<Item = (usize, &VerificationReading)> {
-    report.checks.iter().enumerate().filter(|(_, check)| {
-        check.reported_state == ReportedCheckState::Failed && !historical_check(check, report)
-    })
-}
-
-pub(super) fn has_pass_alongside_unresolved_failure(report: &WorkVerificationReport) -> bool {
-    let mut latest_pass = None;
-    let mut checkpoints_with_pass = std::collections::BTreeSet::new();
-    for check in &report.checks {
-        if check.reported_state == ReportedCheckState::Passed {
-            latest_pass = latest_pass.max(Some(check.reported_at_unix_micros));
-            checkpoints_with_pass.insert(&check.original.checkpoint_id);
-        }
-    }
-    report.checks.iter().any(|failed| {
-        failed.reported_state == ReportedCheckState::Failed
-            && (latest_pass.is_some_and(|time| time > failed.reported_at_unix_micros)
-                || checkpoints_with_pass.contains(&failed.original.checkpoint_id))
-            && !historical_check(failed, report)
-    })
-}
 pub(super) fn render_digest(
     html: &mut String,
     r: &ViewerRequest,
@@ -720,14 +682,21 @@ pub(super) fn has_current_failure_notice(
     answers: &ReaderAnswers<'_>,
     work: Option<&UnderstandingWork>,
 ) -> bool {
+    let warnings = work.map(|work| work.reading.verification_report.warnings());
+    current_failure_notice(answers, warnings.as_ref())
+}
+
+fn current_failure_notice(
+    answers: &ReaderAnswers<'_>,
+    warnings: Option<&volicord_projections::WorkVerificationWarnings<'_>>,
+) -> bool {
     answers.cautions.iter().any(|caution| {
         caution.kind == volicord_projections::ReadingCautionKind::FailedCheck
-            && !work.is_some_and(|work| {
-                let report = &work.reading.verification_report;
-                report.checks.iter().any(|check| {
-                    Some(&check.original) == caution.checkpoint.as_ref()
-                        && historical_check(check, report)
-                })
+            && !warnings.is_some_and(|warnings| {
+                caution
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|reference| warnings.historical_reference(reference))
             })
     })
 }
@@ -738,16 +707,17 @@ pub(super) fn render_opening_failure(
     answers: &ReaderAnswers<'_>,
     work: Option<&UnderstandingWork>,
 ) {
-    if !has_current_failure_notice(answers, work) {
+    let warnings = work.map(|work| work.reading.verification_report.warnings());
+    if !current_failure_notice(answers, warnings.as_ref()) {
         return;
     }
     let mut actions = String::new();
-    let pass_alongside_failure =
-        work.is_some_and(|w| has_pass_alongside_unresolved_failure(&w.reading.verification_report));
+    let pass_alongside_failure = warnings
+        .as_ref()
+        .is_some_and(|warnings| warnings.has_pass_alongside_unresolved_failure());
     let completed = work.is_some_and(|w| w.state == UnderstandingWorkState::Completed);
-    if let Some(w) = work {
-        let unresolved =
-            indexed_unresolved_failures(&w.reading.verification_report).collect::<Vec<_>>();
+    if let Some((w, warnings)) = work.zip(warnings.as_ref()) {
+        let unresolved = warnings.unresolved_failures().collect::<Vec<_>>();
         let keys = unresolved
             .iter()
             .map(|(_, check)| failed_report_key(&check.original))

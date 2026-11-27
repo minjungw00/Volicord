@@ -521,8 +521,11 @@ fn render_work_metadata(
     html.push_str(&failed_report_badge(
         r.locale,
         w.work_item_id,
-        verification::unresolved_failures(&w.reading.verification_report)
-            .map(|check| &check.original),
+        w.reading
+            .verification_report
+            .warnings()
+            .unresolved_failures()
+            .map(|(_, check)| &check.original),
         Some(&format!("#{}", document_anchor(answers, "checks"))),
     ));
     html.push_str("</p>");

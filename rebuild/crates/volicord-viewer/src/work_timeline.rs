@@ -14,6 +14,7 @@ pub(super) fn render(
             text(r.locale, "No Checkpoint recorded", "Checkpoint 기록 없음")
         ));
     } else {
+        let warnings = work.reading.verification_report.warnings();
         html.push_str("<ol class=\"work-timeline\">");
         for (position, state) in work.reading.states.iter().enumerate().rev() {
             let time = if let Some((instant, calendar)) = observation_time(state.observed_at) {
@@ -111,8 +112,7 @@ pub(super) fn render(
                         && c.reported_state == volicord_projections::ReportedCheckState::Failed
                 })
             {
-                let historical =
-                    verification::historical_check(check, &work.reading.verification_report);
+                let historical = warnings.historical(check);
                 let target = verification::check_target(answers, index, check);
                 html.push_str(&format!(
                     "<p class=\"timeline-failure\"><a href=\"#{target}\">{} · {} {}</a></p>",

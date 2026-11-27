@@ -265,8 +265,11 @@ fn work_summary(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork, sna
     html.push_str(&failed_report_badge(
         r.locale,
         w.work_item_id,
-        verification::unresolved_failures(&w.reading.verification_report)
-            .map(|check| &check.original),
+        w.reading
+            .verification_report
+            .warnings()
+            .unresolved_failures()
+            .map(|(_, check)| &check.original),
         None,
     ));
     work_event_times(html, r, w);

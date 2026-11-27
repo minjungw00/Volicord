@@ -123,14 +123,16 @@ fn catalogue_failure_warning_matches_detail_without_materializing_work() -> Test
         assert_eq!(catalogue.cost.article_preparations, 0);
         assert_eq!(catalogue.cost.source_body_reads, 0);
         let report = f.operations.read_work_verification(f.project, entry.id)?;
+        let warnings = report.warnings();
+        let expected_references = warnings
+            .unresolved_failures()
+            .map(|(_, check)| check.original.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(expected_references.len(), expected);
+        assert_eq!(entry.unresolved_failure_references, expected_references);
         assert_eq!(
-            report
-                .checks
-                .iter()
-                .filter(|c| c.reported_state == ReportedCheckState::Failed
-                    && c.applicability != VerificationApplicability::HistoricalAfterRecordedChange)
-                .count(),
-            expected
+            entry.has_pass_alongside_unresolved_failure,
+            warnings.has_pass_alongside_unresolved_failure()
         );
         let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
         for locale in [ViewerLocale::English, ViewerLocale::Korean] {
@@ -157,6 +159,21 @@ fn catalogue_failure_warning_matches_detail_without_materializing_work() -> Test
                 !historical
             );
             assert_eq!(profile.projection.work_read_cost.materialized_works, 0);
+            let detail = viewer.render(
+                &ViewerRequest {
+                    view: ViewerView::Work {
+                        work: Some(entry.id),
+                    },
+                    ..request
+                },
+                "test",
+            )?;
+            assert_eq!(
+                detail
+                    .html
+                    .contains(&format!("data-failure-notice-work=\"{}\"", entry.id)),
+                !historical
+            );
         }
     }
     Ok(())

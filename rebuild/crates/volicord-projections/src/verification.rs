@@ -1,6 +1,11 @@
 //! Independent read-side facts, never a second verification authority. Free text
 //! stays quoted: labels, assertion IDs, environment and repair causality are not
 //! reconstructed from a Checkpoint outcome or a successful process exit.
+#[path = "verification_warning.rs"]
+mod warning;
+pub use warning::WorkVerificationWarnings;
+use warning::{passing_retest_of, WarningIndex};
+
 use crate::WorkStateObservation;
 use serde::Serialize;
 use volicord_context::{
@@ -85,7 +90,7 @@ pub enum ComparisonLimit {
 
 /// Original vector position within this exact Checkpoint revision, NOT an
 /// authoritative test ID or a comparable target retained by the old report.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct VerificationReference {
     pub checkpoint_id: String,
     pub checkpoint_revision: u64,
@@ -609,7 +614,7 @@ fn compare_retest_runs(run: &ScopedCheckRun, prior: Option<&ScopedCheckRun>) -> 
 pub(crate) fn unresolved_failed_report_status(
     checkpoints: &[&volicord_context::Checkpoint],
 ) -> (Vec<VerificationReference>, bool) {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     let facts = checkpoints
         .iter()
         .flat_map(|cp| {
@@ -619,56 +624,47 @@ pub(crate) fn unresolved_failed_report_status(
                 .map(move |(index, fact)| ((cp.id, cp.revision, index, fact.source_id), fact))
         })
         .collect::<BTreeMap<_, _>>();
-    let resolved = facts
-        .values()
-        .filter_map(|fact| {
-            let run = fact.scoped_run.as_ref()?;
-            let link = run.retest.as_ref()?;
-            let key = (
-                link.checkpoint_id,
-                link.checkpoint_revision,
-                link.verification_index,
-                Some(link.source_id),
-            );
-            let prior = facts.get(&key).and_then(|fact| fact.scoped_run.as_ref());
-            matches!(
-                compare_retest_runs(run, prior),
-                RetestComparison::Comparable {
-                    later_assertion: AssertionState::Passed,
-                    ..
-                }
-            )
-            .then_some(key)
-        })
-        .collect::<BTreeSet<_>>();
+    let resolved = facts.values().filter_map(|fact| {
+        let run = fact.scoped_run.as_ref()?;
+        let link = run.retest.as_ref()?;
+        let key = (
+            link.checkpoint_id,
+            link.checkpoint_revision,
+            link.verification_index,
+            Some(link.source_id),
+        );
+        let prior = facts.get(&key).and_then(|fact| fact.scoped_run.as_ref());
+        passing_retest_of(&compare_retest_runs(run, prior)).map(|_| key)
+    });
+    let mut warnings = WarningIndex::new(resolved);
     let last_change = checkpoints
         .iter()
         .rposition(|cp| crate::reading::has_reported_change(cp));
-    let mut latest_pass = None;
+    let current = &checkpoints[last_change.unwrap_or(0)..];
+    for cp in current {
+        if cp
+            .verification
+            .iter()
+            .any(|fact| fact.state == VerificationState::Passed)
+        {
+            warnings.record_pass(cp.id, cp.recorded_at.as_unix_micros());
+        }
+    }
     let mut failures = Vec::new();
     let mut has_pass_report = false;
-    for cp in checkpoints[last_change.unwrap_or(0)..].iter().rev() {
-        let mut same_checkpoint_pass = false;
-        let mut unresolved = 0;
+    for cp in current.iter().rev() {
         for (index, fact) in cp.verification.iter().enumerate() {
-            if fact.state == VerificationState::Passed {
-                same_checkpoint_pass = true;
-            } else if fact.state == VerificationState::Failed
-                && !resolved.contains(&(cp.id, cp.revision, index, fact.source_id))
-            {
-                unresolved += 1;
+            let key = (cp.id, cp.revision, index, fact.source_id);
+            if warnings.unresolved_failure(fact.state.into(), &key, false) {
                 failures.push(VerificationReference {
                     checkpoint_id: cp.id.to_string(),
                     checkpoint_revision: cp.revision,
                     verification_index: index,
                 });
+                has_pass_report |= warnings
+                    .has_later_or_same_checkpoint_pass(&cp.id, cp.recorded_at.as_unix_micros());
             }
         }
-        if same_checkpoint_pass {
-            latest_pass.get_or_insert(cp.recorded_at);
-        }
-        has_pass_report |= unresolved > 0
-            && (same_checkpoint_pass || latest_pass.is_some_and(|time| time > cp.recorded_at));
     }
     (failures, has_pass_report)
 }
