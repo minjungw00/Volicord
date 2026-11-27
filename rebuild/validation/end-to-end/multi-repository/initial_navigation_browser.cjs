@@ -21,6 +21,15 @@ function newGate(){
  g.arrive=arrive;g.release=()=>{g.released=true;for(const b of g.buffer)g.response.write(b);g.buffer=[];if(g.ended)g.response.end();};
  return g;
 }
+async function capturePendingFrame(context,page,destination){
+ // Playwright's normal screenshot waits for document.fonts.ready. The test
+ // deliberately holds the rest of the document until this frame is captured.
+ const session=await context.newCDPSession(page);
+ try{
+  const {data}=await session.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+  fs.writeFileSync(destination,Buffer.from(data,'base64'));
+ }finally{await session.detach();}
+}
 async function main(){
  try{
   result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.viewer_sha256=hash(fs.readFileSync(config.viewer));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
@@ -55,6 +64,9 @@ async function main(){
    const page=reuse?.page||await context.newPage();active=page;await page.setViewportSize({width,height:900});
    const errors=[];page.on('pageerror',e=>errors.push(e.message));gate=newGate();const g=gate;const url=target(view,locale,work,fragment);let settled=false;
    const navigation=(reload?page.reload():page.goto(url)).then(response=>{settled=true;return response;});
+   // The gated checks run before awaiting navigation. Preserve their first
+   // failure and observe a rejected navigation when the gate is released.
+   navigation.catch(()=>{});
    await bounded(g.arrival,'initial shell did not arrive');await page.locator('.page-loading-spinner').waitFor();
    assert.equal(settled,false,'the document is still loading while its animation is already visible');
    assert.equal(await page.locator('[data-reader-publication],[data-citation-url]').count(),0,'no old or premature body/source meaning');
@@ -63,7 +75,7 @@ async function main(){
    const first=await sample();await page.waitForTimeout(230);const second=await sample();
    if(first.reduce)assert.equal(first.animation,'none');else assert(first.transform!==second.transform&&second.time>first.time,'first-entry CSS animation advances before body completion');
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-   await page.screenshot({path:path.join(config.output,name+'-loading.png')});
+   await capturePendingFrame(context,page,path.join(config.output,name+'-loading.png'));
    if(truncate){g.truncated=true;g.response.end();g.released=true;g.buffer=[];}else g.release();
    const response=await navigation;assert.equal(response.status(),200);assert.equal(response.headers()['transfer-encoding'],'chunked');
    if(truncate){
@@ -91,8 +103,8 @@ async function main(){
   const reduced=await journey('reduced-motion',{view:'overview',reduce:true});await reduced.context.close();
   const incomplete=await journey('incomplete-response-retry',{view:'work',work:config.work,truncate:true});await incomplete.context.close();
   assert.equal(state(),before,'initial reads, completion and retry preserve canonical, Derived, provider and retention rows');result.get_state_unchanged=true;result.outcome='passed';
- }catch(error){result.error=error.stack||String(error);await active?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw error;}
- finally{await browser?.close();if(proxy)await new Promise(r=>proxy.close(r));if(child){child.kill('SIGTERM');result.listener=await exit;}fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),logs);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}
+ }catch(error){result.error=error.stack||String(error);await active?.screenshot({path:path.join(config.output,'failure.png'),timeout:2000}).catch(()=>{});throw error;}
+ finally{await browser?.close();if(gate?.response&&!gate.response.writableEnded)gate.response.destroy();if(proxy)await new Promise(r=>proxy.close(r));if(child){child.kill('SIGTERM');result.listener=await exit;}fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),logs);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}
  console.log(JSON.stringify({outcome:result.outcome,conditions:result.conditions.length}));
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

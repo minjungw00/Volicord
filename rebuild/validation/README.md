@@ -1594,7 +1594,9 @@ to that owned upstream authority; no replacement HTML is supplied. Fifteen journ
 cover en/ko Overview/catalogue/Work/repository entry, default route, reload, native
 no-JS content and exact Source fragments, reduced motion and incomplete-body retry.
 They check animated transforms before document completion, deferred reader controls,
-final native/scripted content, script identity and unchanged database rows. Shell
+final native/scripted content, script identity and unchanged database rows. The
+pending-frame screenshot captures the visible Chromium viewport while later
+response bytes are held. Shell
 receipt and upstream body completion times are separate local measurements, not
 article-readiness or production latency guarantees. Proxy delivery controls and
 normal unheld navigation checks remain separate evidence. No human acceptance is
