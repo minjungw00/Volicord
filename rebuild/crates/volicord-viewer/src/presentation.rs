@@ -109,7 +109,7 @@ pub(crate) fn reader_url(request: &ViewerRequest, view: &ViewerView) -> String {
 pub(crate) const fn work_state_key(state: UnderstandingWorkState) -> &'static str {
     match state {
         UnderstandingWorkState::Open => "open",
-        UnderstandingWorkState::InProgress => "in-progress",
+        UnderstandingWorkState::InProgress => "in_progress",
         UnderstandingWorkState::Paused => "paused",
         UnderstandingWorkState::Completed => "completed",
         UnderstandingWorkState::Abandoned => "abandoned",

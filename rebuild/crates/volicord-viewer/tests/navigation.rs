@@ -234,6 +234,9 @@ fn selected_work_keeps_project_navigation_totals_without_other_work_bodies(
                 work: Some(f.goals["older"]),
             },
             ViewerView::Work {
+                work: Some(f.goals["same_title"]),
+            },
+            ViewerView::Work {
                 work: Some(f.goals["goal_only"]),
             },
         ] {
@@ -279,8 +282,15 @@ fn selected_work_keeps_project_navigation_totals_without_other_work_bodies(
                     row.contains("<span class=\"nav-count\">1</span>"),
                     "{view:?}: {state}"
                 );
+                assert!(
+                    row.contains(&format!("state={state}")),
+                    "{view:?}: {state} route"
+                );
             }
-            if matches!(view, ViewerView::Work { work: Some(_) }) {
+            if matches!(view, ViewerView::Work { work: Some(id) } if id == f.goals["same_title"]) {
+                assert!(html
+                    .contains("class=\"work-badge work-state-badge\" data-state=\"in_progress\""));
+            } else if matches!(view, ViewerView::Work { work: Some(_) }) {
                 assert!(
                     !html.contains(&f.decisions["other_work"].to_string()),
                     "other Work Decision stays scoped"
