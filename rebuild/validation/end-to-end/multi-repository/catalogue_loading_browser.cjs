@@ -4,16 +4,9 @@ const {spawn,execFileSync}=require('node:child_process');const {createOutput}=re
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};let child,browser,exit,active,stdout='',stderr='';const releases=[];
-const bounded=(promise,label)=>{let timer;return Promise.race([promise,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error(label)),30000))]).finally(()=>clearTimeout(timer));};
-function state(){return execFileSync('python3',['-c',`import pathlib,sqlite3,json,hashlib,sys
-out={}
-for p in pathlib.Path(sys.argv[1]).glob('*.sqlite3'):
- c=sqlite3.connect('file:'+str(p)+'?mode=ro',uri=True)
- for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'"):
-  rows=c.execute('SELECT * FROM "'+t.replace('"','""')+'"').fetchall();out[p.name+':'+t]=hashlib.sha256(json.dumps(sorted(repr(r) for r in rows)).encode()).hexdigest()
-print(json.dumps(out,sort_keys=True))`,config.runtime],{encoding:'utf8'});}
+const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
 (async()=>{try{
- result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.viewer_sha256=hash(fs.readFileSync(config.viewer));const before=state();
+ result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.viewer_sha256=hash(fs.readFileSync(config.viewer));const before=runtimeRows(config.runtime);
  child=spawn(config.viewer,['--runtime',config.runtime,'--project',config.project,'--bind','127.0.0.1:0']);child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);exit=new Promise(r=>child.once('close',(code,signal)=>r({code,signal})));
  const base=await bounded(new Promise((resolve,reject)=>{child.once('error',reject);child.stderr.on('data',()=>{const m=stderr.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m)resolve(m[0]);});}),'listener unavailable');
  browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
@@ -79,5 +72,5 @@ print(json.dumps(out,sort_keys=True))`,config.runtime],{encoding:'utf8'});}
   await search.fill('needle');const obsolete=await hold(()=>search.press('Enter'));await pending();if(width<=980)await page.locator('.project-shell > summary').click();await page.locator('.project-navigation a[data-destination=overview]').click();await page.waitForFunction(()=>document.body.dataset.view==='overview'&&!document.querySelector('.page-loading'));obsolete();await page.waitForTimeout(70);assert.equal(await page.locator('#works').count(),0);check('leaving-list-aborts-local-update');
   assert.deepEqual(errors,[]);await context.close();
  }
- assert.equal(state(),before);result.database_rows_unchanged=true;result.outcome='passed';
+ assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';
 }catch(e){result.error=e.stack||String(e);await active?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw e;}finally{for(const release of releases)release();await browser?.close();if(child){child.kill('SIGTERM');result.listener=await exit;}fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),stderr);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}console.log(JSON.stringify({outcome:result.outcome,checks:result.checks.length}));})().catch(e=>{console.error(e);process.exitCode=1;});

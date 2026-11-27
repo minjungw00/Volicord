@@ -7,15 +7,7 @@ const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.ou
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',conditions:[],requests:[],human_acceptance:'unobserved'};
 let child,browser,proxy,exit,active,gate=null,logs='',stdout='';
-const bounded=(promise,label)=>{let timer;return Promise.race([promise,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error(label)),30000))]).finally(()=>clearTimeout(timer));};
-function state(){return execFileSync('python3',['-c',`import sqlite3,json,hashlib,pathlib,sys
-result={}
-for p in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
- c=sqlite3.connect('file:'+str(p)+'?mode=ro',uri=True)
- for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
-  rows=c.execute('SELECT * FROM "'+t.replace('"','""')+'"').fetchall()
-  result[p.name+':'+t]=hashlib.sha256(json.dumps(sorted([repr(r) for r in rows]),ensure_ascii=False).encode()).hexdigest()
-print(json.dumps(result,sort_keys=True))`,config.runtime],{encoding:'utf8'});}
+const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
 function newGate(){
  let arrive;const g={released:false,buffer:[],started:performance.now(),arrival:new Promise(r=>arrive=r),arrive};
  g.arrive=arrive;g.release=()=>{g.released=true;for(const b of g.buffer)g.response.write(b);g.buffer=[];if(g.ended)g.response.end();};
@@ -33,7 +25,7 @@ async function capturePendingFrame(context,page,destination){
 async function main(){
  try{
   result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.viewer_sha256=hash(fs.readFileSync(config.viewer));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
-  const before=state();child=spawn(config.viewer,['--runtime',config.runtime,'--project',config.project,'--bind','127.0.0.1:0','--view','work','--locale','ko','--language','ko']);child.stderr.on('data',b=>logs+=b);child.stdout.on('data',b=>stdout+=b);exit=new Promise(r=>child.once('close',(code,signal)=>r({code,signal})));
+  const before=runtimeRows(config.runtime);child=spawn(config.viewer,['--runtime',config.runtime,'--project',config.project,'--bind','127.0.0.1:0','--view','work','--locale','ko','--language','ko']);child.stderr.on('data',b=>logs+=b);child.stdout.on('data',b=>stdout+=b);exit=new Promise(r=>child.once('close',(code,signal)=>r({code,signal})));
   const upstream=await bounded(new Promise((resolve,reject)=>{child.once('error',reject);child.stderr.on('data',()=>{const m=logs.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m)resolve(new URL(m[0]));});}),'listener unavailable');
   proxy=http.createServer((request,response)=>{
    const initial=request.headers['sec-fetch-mode']==='navigate'&&request.headers['sec-fetch-dest']==='document';const g=initial?gate:null;
@@ -162,7 +154,7 @@ async function main(){
   await workHistory('same-work-history',first,inList.href,{reuseTitle:true});
   await workHistory('language-history',first,scopedWork('en',config.work));
   if(config.history_work)await workHistory('different-work-history',first,scopedWork('ko',config.history_work));
-  assert.equal(state(),before,'initial reads, completion and retry preserve canonical, Derived, provider and retention rows');result.get_state_unchanged=true;result.outcome='passed';
+  assert.equal(runtimeRows(config.runtime),before,'initial reads, completion and retry preserve canonical, Derived, provider and retention rows');result.get_state_unchanged=true;result.outcome='passed';
  }catch(error){result.error=error.stack||String(error);await active?.screenshot({path:path.join(config.output,'failure.png'),timeout:2000}).catch(()=>{});throw error;}
  finally{await browser?.close();if(gate?.response&&!gate.response.writableEnded)gate.response.destroy();if(proxy)await new Promise(r=>proxy.close(r));if(child){child.kill('SIGTERM');result.listener=await exit;}fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),logs);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}
  console.log(JSON.stringify({outcome:result.outcome,conditions:result.conditions.length}));
