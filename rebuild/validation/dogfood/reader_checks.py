@@ -102,6 +102,12 @@ def has_paired_extraction(blocks, prefix, fields):
         if any(has_piped_object_extraction(line, sed_prefix, fields) for line in lines):
             return True
         for source, output in zip(lines, lines[1:]):
+            # A shell continues the same pipeline on the line after a pipe.
+            # Apply the same restricted command and argument checks as above.
+            if source.rstrip().endswith('|') and has_piped_object_extraction(
+                f'{source} {output}', sed_prefix, fields,
+            ):
+                return True
             try:
                 sed, jq = shlex.split(source), shlex.split(output)
             except ValueError:

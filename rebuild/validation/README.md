@@ -556,6 +556,9 @@ the body of each opened Decision. Include the resulting `screenshots.json` in th
 reading requirements on first and final exports. `json_examples` lists required key sets
 for fenced JSON example objects. `measurements` lists expected numeric spellings from observed
 results. These checks establish selected content while semantic review uses the full explanation.
+For a declared JSON line extraction, a literal `sed` to `jq` pipeline can continue
+on the next line after a pipe. The same command, filename and projected-field
+checks apply to both layouts. The reader check reads the example as text.
 
 A `not_observed` assessment records an optional opportunity that did not
 arise and is separate from satisfied, violated and insufficient evidence.
