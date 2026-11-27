@@ -4,7 +4,7 @@ mod citation;
 mod page_route;
 #[path = "http_wire.rs"]
 mod wire;
-use crate::render::{NavigationDefaults, ViewerDelivery};
+use crate::render::ViewerDelivery;
 use crate::{ViewerAdapter, ViewerError, ViewerLocale, ViewerRequest, ViewerView};
 use std::{
     io::{Read, Write},

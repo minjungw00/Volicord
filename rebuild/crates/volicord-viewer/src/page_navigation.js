@@ -23,8 +23,9 @@ function createPageNavigation({startReader}) {
     const target=destination(url);
     const ko=(target.locale||document.documentElement.lang)==='ko';
     const view=target.view||document.body.dataset.view||'overview';
-    const name=view==='overview'?(ko?'개요':'Overview'):view==='repository'?(ko?'저장소 설명':'Repository explanation'):(ko?'작업':'Work');
-    return {ko,name,view};
+    const page=view==='overview'?'overview':view==='work'?(target.work?'work':'catalogue'):'repository';
+    const template=document.head.querySelector(`template[data-navigation-page-template="${page}"][lang="${ko?'ko':'en'}"]`);
+    return {ko,name:template.dataset.pageLabel,view,template};
   }
   function saveScroll(){
     if(!loading&&route(location)===currentRoute)history.replaceState({...state(),viewerPageScroll:{x:scrollX,y:scrollY}},'');
@@ -52,33 +53,26 @@ function createPageNavigation({startReader}) {
     }
     return {project,count,title};
   }
-  function loadingHeader(section,url,context){
-    const {ko,view}=labels(url),work=url.searchParams.get('work');
-    const node=(tag,className,text)=>{const n=document.createElement(tag);n.className=className;if(text)n.textContent=text;return n;};
-    const heading=(text,className='')=>{const h=node('h1',className,text);if(!text){h.append(node('span','loading-title-placeholder'));h.setAttribute('aria-label',ko?'제목을 불러오는 중':'Loading title');}return h;};
-    if(view==='overview'){
-      section.classList.add('overview-page');
-      const header=node('header','page-header'),title=node('div','project-title'),body=node('div','');
-      const emblem=node('span','project-emblem',context.project?Array.from(context.project)[0]:'');emblem.setAttribute('aria-hidden','true');
-      body.append(heading(context.project),node('p','project-meta',ko?'로컬 프로젝트 · 보존된 기록':'Local Project · retained records'));
-      title.append(emblem,body);header.append(node('p','eyebrow','PROJECT OVERVIEW'),title);section.append(header);return section;
+  function fillLoadingHeader(section,url,context){
+    const title=section.querySelector('[data-loading-title]');
+    const mark=section.querySelector('[data-loading-project-mark]');
+    const project=section.querySelector('[data-loading-project-name]');
+    const count=section.querySelector('[data-loading-work-count]');
+    if(project)project.textContent=context.project||'';
+    if(count){if(context.count)count.textContent=context.count;else count.remove();}
+    if(mark)mark.textContent=context.project?Array.from(context.project)[0]:'';
+    const label=mark?context.project:context.title;
+    if(title&&label){title.textContent=label;title.removeAttribute('aria-label');}
+    const back=section.querySelector('[data-loading-return]');
+    if(back){
+      const work=url.searchParams.get('work');
+      if(work)section.querySelector('[data-loading-work-id]').textContent=work;
+      const returnUrl=new URL(url);
+      for(const key of ['work','from'])returnUrl.searchParams.delete(key);
+      returnUrl.searchParams.set('view',work?'work':'overview');
+      back.href=returnUrl.href;
     }
-    if(view==='work'&&!work){
-      section.classList.add('catalogue-page');
-      const header=node('header','page-header'),title=node('div','heading-count');
-      title.append(heading(ko?'작업':'Work','index-title'));if(context.count)title.append(node('span','',context.count));
-      header.append(node('p','eyebrow',context.project),title,node('p','overview-lead',ko?'진행 중인 일부터 지난 조사까지, 목표와 결과를 함께 찾아 읽습니다.':'Find and read recorded goals, progress and investigations.'));
-      section.append(header);return section;
-    }
-    const article=node('article','doc');article.dataset.readingLayout='grouped';
-    const toc=node('details','document-nav');toc.dataset.overflow='true';toc.inert=true;toc.setAttribute('aria-hidden','true');
-    const summary=node('summary','');summary.append(node('span','toc-label',ko?'목차':'Contents'),node('span','toc-cue',work?(ko?'작업 설명':'Work explanation'):(ko?'저장소 설명':'Repository explanation')),node('span','toc-position'),node('span','','⌄'));toc.append(summary);
-    const breadcrumb=node('p','breadcrumb'),back=node('a','',work?(ko?'← 작업':'← Work'):(ko?'← 개요':'← Overview'));
-    const backUrl=new URL(url);for(const key of ['work','from'])backUrl.searchParams.delete(key);backUrl.searchParams.set('view',work?'work':'overview');breadcrumb.append(back);back.href=backUrl.href;
-    const group=node('section','work-reading-group'),header=node('header','doc-head');
-    header.append(heading(context.title));
-    if(work){const id=node('p','work-identifier');id.append(node('span','',ko?'작업 ID':'Work ID'),node('code','',work));header.append(id);}
-    group.append(header);article.append(toc,breadcrumb,group);section.append(article);return group;
+    return section.querySelector('[data-loading-content]')||section;
   }
   const mainSurface=()=>document.getElementById(document.body.dataset.initialRead==='pending'?'viewer-pending-content':'viewer-content');
   const catalogueResults=createCatalogueResults({getSurface:mainSurface,appendLoading,announce,destination});
@@ -88,14 +82,14 @@ function createPageNavigation({startReader}) {
     content.append(template.content.cloneNode(true));
   }
   function showLoading(url,context){
-    const {ko,name,view}=labels(url),main=mainSurface();
+    const {ko,name,view,template}=labels(url),main=mainSurface();
     if(!main)throw Error('missing reader surface');
     document.body.dataset.pageLoading='true';document.body.dataset.view=view;
     document.querySelectorAll('.project-navigation a').forEach(a=>{if(a.dataset.destination===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
     const mobile=document.querySelector('.mobile-location');if(mobile)mobile.textContent=name;
     main.replaceChildren();main.setAttribute('aria-busy','true');main.tabIndex=-1;
-    const section=document.createElement('section');section.className='snapshot-page page-loading';section.lang=ko?'ko':'en';
-    const content=loadingHeader(section,url,context);
+    const section=template.content.firstElementChild.cloneNode(true);
+    const content=fillLoadingHeader(section,url,context);
     appendLoading(content,'page',ko);main.append(section);window.scrollTo(0,0);main.focus({preventScroll:true});
     document.title=name+' · Volicord';announce(name+' · '+(ko?'불러오는 중':'Loading'));
   }

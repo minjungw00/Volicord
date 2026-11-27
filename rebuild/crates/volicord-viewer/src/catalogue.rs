@@ -210,7 +210,8 @@ fn start_index(
     let basis_attribute = basis.map_or_else(String::new, |value| {
         format!(" data-catalogue-basis=\"{}\"", escape(value))
     });
-    html.push_str(&format!("<section class=\"snapshot-page catalogue-page\" id=\"works\" data-catalogue-route=\"{}\"{basis_attribute}><header class=\"page-header\"><p class=\"eyebrow\" data-project-name>{}</p><div class=\"heading-count\"><h1 class=\"index-title\">{}</h1><span>{}</span></div><p class=\"overview-lead\">{}</p></header>",escape(&href(r,query.clone())),escape(project.name),text(r.locale,"Work","작업"),project.work_count,text(r.locale,"Find and read recorded goals, progress and investigations.","진행 중인 일부터 지난 조사까지, 목표와 결과를 함께 찾아 읽습니다.")));
+    html.push_str(&format!("<section class=\"snapshot-page catalogue-page\" id=\"works\" data-catalogue-route=\"{}\"{basis_attribute}>",escape(&href(r,query.clone()))));
+    catalogue_header(html, r.locale, Some((project.name, project.work_count)));
     html.push_str("<form class=\"catalog-controls\" method=\"get\" action=\"/\" role=\"search\">");
     for (key, value) in [
         ("project", r.project_id.to_string()),
@@ -310,6 +311,44 @@ fn start_index(
     ));
 }
 
+pub(super) fn catalogue_header(
+    html: &mut String,
+    locale: ViewerLocale,
+    project: Option<(&str, usize)>,
+) {
+    let (project_name, count) = match project {
+        Some((name, count)) => (
+            format!(
+                "<p class=\"eyebrow\" data-project-name>{}</p>",
+                escape(name)
+            ),
+            format!("<span>{count}</span>"),
+        ),
+        None => (
+            "<p class=\"eyebrow\" data-loading-project-name></p>".into(),
+            "<span data-loading-work-count></span>".into(),
+        ),
+    };
+    html.push_str(&format!("<header class=\"page-header\">{project_name}<div class=\"heading-count\"><h1 class=\"index-title\">{}</h1>{count}</div><p class=\"overview-lead\">{}</p></header>",text(locale,"Work","작업"),text(locale,"Find and read recorded goals, progress and investigations.","진행 중인 일부터 지난 조사까지, 목표와 결과를 함께 찾아 읽습니다.")));
+}
+
+// The caller may add the Project Purpose before closing this header.
+pub(super) fn overview_header(html: &mut String, locale: ViewerLocale, project: Option<&str>) {
+    let marker = if project.is_none() {
+        " data-loading-project-mark"
+    } else {
+        ""
+    };
+    let mark = project
+        .map(|name| name.chars().next().unwrap_or('V').to_string())
+        .unwrap_or_default();
+    let title = project.map_or_else(
+        || super::navigation_loading::unknown_title(locale),
+        |name| format!("<h1>{}</h1>", escape(name)),
+    );
+    html.push_str(&format!("<header class=\"page-header\"><p class=\"eyebrow\">PROJECT OVERVIEW</p><div class=\"project-title\"><span class=\"project-emblem\" aria-hidden=\"true\"{marker}>{}</span><div>{title}<p class=\"project-meta\">{}</p></div></div>",escape(&mark),text(locale,"Local Project · retained records","로컬 프로젝트 · 보존된 기록")));
+}
+
 pub(super) fn overview(
     html: &mut String,
     r: &ViewerRequest,
@@ -317,7 +356,8 @@ pub(super) fn overview(
     u: &ProjectUnderstanding,
     c: &WorkCataloguePage,
 ) {
-    html.push_str(&format!("<section id=\"overview\" class=\"snapshot-page overview-page\"><header class=\"page-header\"><p class=\"eyebrow\">PROJECT OVERVIEW</p><div class=\"project-title\"><span class=\"project-emblem\" aria-hidden=\"true\">{}</span><div><h1>{}</h1><p class=\"project-meta\">{}</p></div></div>",escape(&p.overview.project_name.chars().next().unwrap_or('V').to_string()),escape(&p.overview.project_name),text(r.locale,"Local Project · retained records","로컬 프로젝트 · 보존된 기록")));
+    html.push_str("<section id=\"overview\" class=\"snapshot-page overview-page\">");
+    overview_header(html, r.locale, Some(&p.overview.project_name));
     reading::project_purpose(html, r, u);
     html.push_str("</header><div class=\"overview-grid\"><section class=\"continue-card\">");
     let featured = c.current.as_ref().or(c.entries.first());

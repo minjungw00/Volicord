@@ -226,7 +226,12 @@ fn catalogue_searches_the_authorized_dataset_before_paging_and_never_prepares_ar
     };
     let (page, profile) = viewer.render_profiled(&request, "test")?;
     assert!(page.html.contains("role=\"search\""));
-    assert!(!page.html.contains("class=\"document-nav\""));
+    assert!(!page
+        .html
+        .split_once("</head>")
+        .expect("reader body")
+        .1
+        .contains("class=\"document-nav\""));
     assert_eq!(profile.projection.work_read_cost.materialized_works, 0);
     assert_eq!(profile.projection.explanation_basis_preparations, 0);
     assert_eq!(before, f.operations.canonical_basis(f.project)?);
@@ -431,6 +436,9 @@ fn detail_timeline_and_native_return_keep_typed_query_scope_without_invented_his
     assert_eq!(detail.matches(" data-checkpoint-id=").count(), 1);
     assert!(detail.contains("Synthetic report 016; no actual execution"));
     let breadcrumb = detail
+        .split_once("</head>")
+        .ok_or("reader body")?
+        .1
         .split("class=\"breadcrumb\"")
         .nth(1)
         .ok_or("breadcrumb")?
@@ -445,6 +453,9 @@ fn detail_timeline_and_native_return_keep_typed_query_scope_without_invented_his
     assert!(!breadcrumb.contains("work="));
     let direct = read(&format!("view=work&work={work}"))?;
     let direct_breadcrumb = direct
+        .split_once("</head>")
+        .ok_or("reader body")?
+        .1
         .split("class=\"breadcrumb\"")
         .nth(1)
         .ok_or("direct breadcrumb")?
@@ -462,7 +473,11 @@ fn detail_timeline_and_native_return_keep_typed_query_scope_without_invented_his
         assert!(missing.contains("q=needle"));
         assert!(missing.contains("page=1"));
         assert!(!missing.contains("Synthetic report 016"));
-        assert!(!missing.contains("class=\"document-nav\""));
+        assert!(!missing
+            .split_once("</head>")
+            .expect("reader body")
+            .1
+            .contains("class=\"document-nav\""));
     }
     for request in [
         format!("view=work&work={work}&from=https://elsewhere"),

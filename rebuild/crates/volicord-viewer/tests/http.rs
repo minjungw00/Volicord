@@ -175,7 +175,8 @@ fn document_shell_is_flushed_before_the_complete_body_with_one_pinned_script() {
     )));
     assert!(!prefix.contains("<span data-initial-ready"));
     assert!(!prefix.contains("<style>@supports not selector(body:has(*))"));
-    assert!(!prefix.contains("<article class=\"doc\""));
+    let (_, pending_body) = prefix.split_once("</head>").expect("initial body");
+    assert!(!pending_body.contains("<article class=\"doc\""));
     let body = decode_chunks(&output.bytes);
     assert_eq!(body.matches("<script data-viewer-reading>").count(), 1);
     assert_eq!(body.matches("id=\"viewer-content\"").count(), 1);

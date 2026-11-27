@@ -413,7 +413,11 @@ fn project_destinations_and_exact_related_records_are_readable_without_mutation(
         assert_eq!(navigation.matches("class=\"nav-link\"").count(), 3);
         assert!(!navigation.contains("Read-only"));
         assert!(!navigation.contains("읽기 전용"));
-        assert!(!overview.contains("class=\"document-nav\""));
+        assert!(!overview
+            .split_once("</head>")
+            .expect("reader body")
+            .1
+            .contains("class=\"document-nav\""));
         assert!(!overview.contains("<form"));
         request.view = ViewerView::Work {
             work: Some(f.goals["older"]),
@@ -427,7 +431,14 @@ fn project_destinations_and_exact_related_records_are_readable_without_mutation(
             ViewerLocale::Korean => "관련 결정",
         };
         assert!(work.contains(decision_heading));
-        assert_eq!(work.matches("class=\"document-nav\"").count(), 1);
+        assert_eq!(
+            work.split_once("</head>")
+                .expect("reader body")
+                .1
+                .matches("class=\"document-nav\"")
+                .count(),
+            1
+        );
         assert_eq!(work.matches("<article class=\"doc\"").count(), 1);
         assert!(work.contains("data-toc-entry"));
         assert!(!work.contains("DECISION DOCUMENT"));
@@ -696,7 +707,11 @@ fn explicit_project_choice_keeps_equal_names_and_foreign_work_separate(
     ))?;
     assert!(absent.starts_with("HTTP/1.1 404"));
     assert!(absent.contains("class=\"project-rail\""));
-    assert!(!absent.contains("class=\"document-nav\""));
+    assert!(!absent
+        .split_once("</head>")
+        .expect("reader body")
+        .1
+        .contains("class=\"document-nav\""));
     assert!(!absent.contains("class=\"reading-section recorded-choice\""));
     for state in [
         "open",

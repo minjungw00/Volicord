@@ -728,7 +728,8 @@ body with a labelled loading state while its authoritative GET completes. All pa
 and pending frames share one 940px content measure and responsive shell gutters;
 a stable scrollbar gutter prevents centering shifts between short and long pages.
 Pending Overview/catalogue headers use the same native classes, Project name and
-fixed labels. Document frames preserve the same outline, breadcrumb, Work ID and
+fixed labels. Live responses supply the localized pending frames as inert templates.
+Document frames preserve the same outline, breadcrumb, Work ID and
 title placement/typography. A title already visible on a matching Work link or
 in the displayed document may label that pending destination when the Project,
 destination identity and languages match. Unknown
