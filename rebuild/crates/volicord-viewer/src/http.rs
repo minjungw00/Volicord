@@ -1,3 +1,5 @@
+#[path = "citation_http.rs"]
+mod citation;
 #[path = "page_route.rs"]
 mod page_route;
 #[path = "http_wire.rs"]
@@ -8,7 +10,7 @@ use std::{
     io::{Read, Write},
     net::SocketAddr,
 };
-use volicord_context::{ContextItemId, ProjectId};
+use volicord_context::ProjectId;
 use volicord_operations::{ConfirmationDecision, ConfirmationRequestId};
 use wire::{write_chunk, FormData, HttpFailure, HttpRequest, HttpResponse};
 
@@ -215,95 +217,7 @@ impl ViewerServer {
         {
             return Err(HttpFailure::forbidden());
         }
-        let q = request.query;
-        q.require_only(&[
-            "project",
-            "subject",
-            "language",
-            "publication",
-            "realization",
-            "unit",
-            "citation",
-            "offset",
-        ])?;
-        let subject = match q.required("subject")?.split_once(':') {
-            Some(("work", id)) => volicord_projections::ExplanationSubject::Work(
-                ContextItemId::from_bytes(identity(id)?),
-            ),
-            Some(("work_summary", id)) => volicord_projections::ExplanationSubject::WorkSummary(
-                ContextItemId::from_bytes(identity(id)?),
-            ),
-            Some(("repository", id)) => volicord_projections::ExplanationSubject::Repository(
-                volicord_repository_intelligence::AnalysisSnapshotId::from_hex(id)
-                    .map_err(HttpFailure::bad_request)?,
-            ),
-            _ => {
-                return Err(HttpFailure::bad_request(
-                    "citation requires an exact Work or repository subject",
-                ))
-            }
-        };
-        let integer = |name| {
-            usize::try_from(q.u64(name)?)
-                .map_err(|_| HttpFailure::bad_request("citation selector is too large"))
-        };
-        let selection = volicord_operations::ExplanationCitationSelection {
-            publication_id: q.required("publication")?.into(),
-            realization_fingerprint: q.required("realization")?.into(),
-            unit_index: integer("unit")?,
-            citation_index: integer("citation")?,
-            offset: integer("offset")?,
-        };
-        let mut result = match self.adapter.operations().read_explanation_citation(q.optional("project").map(identity).transpose()?.map(ProjectId::from_bytes).unwrap_or(self.project_id),
-            subject,q.required("language")?,&selection) {
-            Ok(result) => result,
-            Err(error) => return Ok(HttpResponse {
-                status:409,reason:"Conflict",content_type:"application/json; charset=utf-8",location:None,
-                body:serde_json::to_vec(&serde_json::json!({"reason":error.reading_failure().unwrap_or(volicord_projections::ExplanationFailureReason::Unavailable),
-                    "publication_readable":error.publication_readable(),
-                    "error":"This exact citation is unavailable or changed. Return to the explanation and reopen its current permitted version."}))
-                    .map_err(|_|HttpFailure::bad_request("citation failure encoding failed"))?,
-            }),
-        };
-        // Decorate only the bytes returned by the scoped, current Source reader.
-        // This ephemeral presentation metadata has no retained format/authority.
-        let chunk = &result["chunk"];
-        if let (Ok(citation), Some(source)) = (
-            serde_json::from_value::<volicord_projections::ExplanationCitation>(
-                chunk["citation"].clone(),
-            ),
-            chunk["text"].as_str(),
-        ) {
-            let origin = serde_json::from_value::<volicord_projections::VerifiedCodeOrigin>(
-                chunk["code_origin"].clone(),
-            )
-            .ok();
-            let language =
-                crate::source_highlight::origin_language(origin.as_ref()).or_else(|| {
-                    crate::source_highlight::language(
-                        &citation,
-                        chunk["source_representation"].as_str(),
-                        !chunk["execution"].is_null(),
-                    )
-                });
-            result["highlight"] = crate::source_highlight::decoration(source, language);
-        }
-        let mut body = serde_json::to_vec(&result)
-            .map_err(|_| HttpFailure::bad_request("citation encoding failed"))?;
-        if body.len() > 32_768 {
-            // Decoration must fit the existing transport budget. Plain text is
-            // an honest visual fallback, never a reason to truncate Source.
-            result.as_object_mut().map(|o| o.remove("highlight"));
-            body = serde_json::to_vec(&result)
-                .map_err(|_| HttpFailure::bad_request("citation encoding failed"))?;
-        }
-        Ok(HttpResponse {
-            status: 200,
-            reason: "OK",
-            content_type: "application/json; charset=utf-8",
-            body,
-            location: None,
-        })
+        citation::read(self.adapter.operations(), self.project_id, &request.query)
     }
 
     fn validate_authority(&self, request: &HttpRequest) -> Result<(), HttpFailure> {
