@@ -92,9 +92,7 @@ pub(super) fn prepare(
     let choices = if snapshot {
         Vec::new()
     } else {
-        operations
-            .project_choices(0)
-            .map_err(|e| ViewerError::new(e.to_string()))?
+        project_choices(operations)?
     };
     Ok(PreparedRead {
         projection,
@@ -105,6 +103,12 @@ pub(super) fn prepare(
         understanding_duration,
         presentation_started,
     })
+}
+
+pub(super) fn project_choices(operations: &LocalOperations) -> Result<Vec<Project>, ViewerError> {
+    operations
+        .project_choices(0)
+        .map_err(|error| ViewerError::new(error.to_string()))
 }
 
 pub(super) fn page_with_receipt(

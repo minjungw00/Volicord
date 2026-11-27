@@ -61,14 +61,15 @@ pub use documents::{
 };
 pub use project::{
     build_canonical_inspection, build_memory_inspection, build_project_projection,
-    CandidateDependencyFailure, CandidateDependencyFailureKind, CandidateDependencyState,
-    CandidateProjectionInput, CanonicalInspectionItem, CanonicalInspectionKind, CapabilityGap,
-    CheckpointTimelineEntry, CodeRelationshipRole, CurrentWorkCodeLink, CurrentWorkPathBasis,
-    CurrentWorkTopology, DecisionContextCodeLink, MapEntity, MapInterpretation, MapRelation,
-    MapRelationClass, MemoryInspectionProjection, ProjectOverview, ProjectProjection,
-    ProjectProjectionInputs, ProjectReadSections, ProjectionBound, ProjectionDetail,
-    ProjectionHealth, ProjectionIssue, ProjectionIssueKind, ProjectionReadRequirements,
-    ReadSectionState, RepositoryMap, RepositoryScopeMetadata, SourceStatusSummary, WorkReadCost,
+    project_work_state_counts, CandidateDependencyFailure, CandidateDependencyFailureKind,
+    CandidateDependencyState, CandidateProjectionInput, CanonicalInspectionItem,
+    CanonicalInspectionKind, CapabilityGap, CheckpointTimelineEntry, CodeRelationshipRole,
+    CurrentWorkCodeLink, CurrentWorkPathBasis, CurrentWorkTopology, DecisionContextCodeLink,
+    MapEntity, MapInterpretation, MapRelation, MapRelationClass, MemoryInspectionProjection,
+    ProjectOverview, ProjectProjection, ProjectProjectionInputs, ProjectReadSections,
+    ProjectionBound, ProjectionDetail, ProjectionHealth, ProjectionIssue, ProjectionIssueKind,
+    ProjectionReadRequirements, ReadSectionState, RepositoryMap, RepositoryScopeMetadata,
+    SourceStatusSummary, WorkReadCost,
 };
 pub use recall::{
     build_resume_brief, build_resume_brief_from_metadata, BriefContextItem, BriefDecision,

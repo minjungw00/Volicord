@@ -85,114 +85,19 @@ pub(super) fn index(
     html: &mut String,
     r: &ViewerRequest,
     p: &ProjectProjection,
-    rejected_draft: Option<&str>,
 ) -> Result<(), ViewerError> {
     let c = p
         .work_catalogue
         .as_ref()
         .ok_or_else(|| ViewerError::new("Work catalogue projection unavailable"))?;
-    html.push_str(&format!("<section class=\"snapshot-page catalogue-page\" id=\"works\" data-catalogue-route=\"{}\" data-catalogue-basis=\"{}\"><header class=\"page-header\"><p class=\"eyebrow\" data-project-name>{}</p><div class=\"heading-count\"><h1 class=\"index-title\">{}</h1><span>{}</span></div><p class=\"overview-lead\">{}</p></header>",escape(&href(r,c.query.clone())),c.basis,escape(&p.overview.project_name),text(r.locale,"Work","작업"),p.work_count,text(r.locale,"Find and read recorded goals, progress and investigations.","진행 중인 일부터 지난 조사까지, 목표와 결과를 함께 찾아 읽습니다.")));
-    html.push_str("<form class=\"catalog-controls\" method=\"get\" action=\"/\" role=\"search\">");
-    for (key, value) in [
-        ("project", r.project_id.to_string()),
-        ("view", "work".into()),
-        ("locale", locale_key(r.locale).into()),
-        ("language", r.requested_language.clone()),
-    ] {
-        html.push_str(&format!(
-            "<input type=\"hidden\" name=\"{key}\" value=\"{}\">",
-            escape(&value)
-        ));
-    }
-    if let Some(state) = c.query.state {
-        html.push_str(&format!(
-            "<input type=\"hidden\" name=\"state\" value=\"{}\">",
-            work_state_key(state)
-        ));
-    }
-    let validation = if rejected_draft.is_some() {
-        " aria-invalid=\"true\" aria-errormessage=\"work-search-error\" autofocus"
-    } else {
-        ""
-    };
-    html.push_str(&format!("<div class=\"search-field\"><label class=\"sr-only\" for=\"work-search\">{}</label><input id=\"work-search\" type=\"search\" name=\"q\" maxlength=\"{WORK_CATALOGUE_SEARCH_MAX_BYTES}\" data-search-max-bytes=\"{WORK_CATALOGUE_SEARCH_MAX_BYTES}\" value=\"{}\" placeholder=\"{}\"{validation}><button type=\"submit\">{}</button></div><label class=\"sort-field\"><span class=\"sr-only\">{}</span><select name=\"sort\">",text(r.locale,"Search Work name or summary","작업 이름이나 요약으로 찾기"),escape(rejected_draft.unwrap_or(&c.query.term)),text(r.locale,"Search name or summary","작업 이름이나 요약으로 찾기"),text(r.locale,"Search","검색"),text(r.locale,"Order","정렬")));
-    for (order, key, label) in [
-        (
-            WorkCatalogueOrder::Recent,
-            "recent",
-            text(r.locale, "Recent update", "최근 변경순"),
-        ),
-        (
-            WorkCatalogueOrder::Oldest,
-            "oldest",
-            text(r.locale, "Oldest update", "오래된 순"),
-        ),
-        (
-            WorkCatalogueOrder::Name,
-            "name",
-            text(r.locale, "Name", "이름순"),
-        ),
-    ] {
-        html.push_str(&format!(
-            "<option value=\"{key}\"{}>{label}</option>",
-            if c.query.order == order {
-                " selected"
-            } else {
-                ""
-            }
-        ));
-    }
-    html.push_str(&format!(
-        "</select></label><button class=\"sort-apply\" type=\"submit\">{}</button></form>",
-        text(r.locale, "Apply order", "정렬 적용")
-    ));
-    let hidden = if rejected_draft.is_none() {
-        " hidden"
-    } else {
-        ""
-    };
-    let limit = WORK_CATALOGUE_SEARCH_MAX_BYTES;
-    let message = match r.locale {
-        ViewerLocale::English => {
-            format!("Shorten the search term to {limit} UTF-8 bytes or fewer.")
-        }
-        ViewerLocale::Korean => format!("검색어를 UTF-8 기준 {limit}바이트 이하로 줄이세요."),
-    };
-    html.push_str(&format!("<p class=\"catalogue-refresh\" id=\"work-search-error\" data-catalogue-search-error role=\"alert\"{hidden}>{message}</p>"));
-    html.push_str(&format!(
-        "<nav class=\"status-filters\" aria-label=\"{}\">",
-        text(r.locale, "Work state filter", "작업 상태 필터")
-    ));
-    for state in std::iter::once(None).chain(states().into_iter().map(Some)) {
-        let mut query = c.query.clone();
-        query.state = state;
-        query.page = 0;
-        query.expected_basis = None;
-        let label = state.map_or(text(r.locale, "All", "전체"), |s| {
-            understanding_work_state_label(s, r.locale)
-        });
-        let count = state.map_or(p.work_count, |s| {
-            p.work_state_counts.get(&s).copied().unwrap_or(0)
-        });
-        html.push_str(&format!(
-            "<a class=\"filter-tab\" href=\"{}\"{}>{label}<span>{count}</span></a>",
-            escape(&href(r, query)),
-            if state == c.query.state {
-                " aria-current=\"true\""
-            } else {
-                ""
-            }
-        ));
-    }
-    html.push_str("</nav>");
-    html.push_str(&format!(
-        "<div class=\"catalogue-results\" data-catalogue-results role=\"region\" aria-label=\"{}\" aria-busy=\"false\">",
-        text(r.locale, "Work search results", "작업 검색 결과")
-    ));
-    if rejected_draft.is_some() {
-        html.push_str("</div></section>");
-        return Ok(());
-    }
+    start_index(
+        html,
+        r,
+        &shell::ProjectNavigation::from(p),
+        &c.query,
+        Some(&c.basis),
+        None,
+    );
     if c.refreshed {
         html.push_str(&format!(
             "<p class=\"catalogue-refresh\" role=\"status\">{}</p>",
@@ -266,6 +171,128 @@ pub(super) fn index(
     }
     html.push_str("</div></section>");
     Ok(())
+}
+
+pub(super) fn rejected_search(
+    html: &mut String,
+    r: &ViewerRequest,
+    project: &shell::ProjectNavigation<'_>,
+    query: &WorkCatalogueQuery,
+    draft: &str,
+) {
+    start_index(html, r, project, query, None, Some(draft));
+    html.push_str("</div></section>");
+}
+
+fn start_index(
+    html: &mut String,
+    r: &ViewerRequest,
+    project: &shell::ProjectNavigation<'_>,
+    query: &WorkCatalogueQuery,
+    basis: Option<&str>,
+    rejected_draft: Option<&str>,
+) {
+    let basis_attribute = basis.map_or_else(String::new, |value| {
+        format!(" data-catalogue-basis=\"{}\"", escape(value))
+    });
+    html.push_str(&format!("<section class=\"snapshot-page catalogue-page\" id=\"works\" data-catalogue-route=\"{}\"{basis_attribute}><header class=\"page-header\"><p class=\"eyebrow\" data-project-name>{}</p><div class=\"heading-count\"><h1 class=\"index-title\">{}</h1><span>{}</span></div><p class=\"overview-lead\">{}</p></header>",escape(&href(r,query.clone())),escape(project.name),text(r.locale,"Work","작업"),project.work_count,text(r.locale,"Find and read recorded goals, progress and investigations.","진행 중인 일부터 지난 조사까지, 목표와 결과를 함께 찾아 읽습니다.")));
+    html.push_str("<form class=\"catalog-controls\" method=\"get\" action=\"/\" role=\"search\">");
+    for (key, value) in [
+        ("project", r.project_id.to_string()),
+        ("view", "work".into()),
+        ("locale", locale_key(r.locale).into()),
+        ("language", r.requested_language.clone()),
+    ] {
+        html.push_str(&format!(
+            "<input type=\"hidden\" name=\"{key}\" value=\"{}\">",
+            escape(&value)
+        ));
+    }
+    if let Some(state) = query.state {
+        html.push_str(&format!(
+            "<input type=\"hidden\" name=\"state\" value=\"{}\">",
+            work_state_key(state)
+        ));
+    }
+    let validation = if rejected_draft.is_some() {
+        " aria-invalid=\"true\" aria-errormessage=\"work-search-error\" autofocus"
+    } else {
+        ""
+    };
+    html.push_str(&format!("<div class=\"search-field\"><label class=\"sr-only\" for=\"work-search\">{}</label><input id=\"work-search\" type=\"search\" name=\"q\" maxlength=\"{WORK_CATALOGUE_SEARCH_MAX_BYTES}\" data-search-max-bytes=\"{WORK_CATALOGUE_SEARCH_MAX_BYTES}\" value=\"{}\" placeholder=\"{}\"{validation}><button type=\"submit\">{}</button></div><label class=\"sort-field\"><span class=\"sr-only\">{}</span><select name=\"sort\">",text(r.locale,"Search Work name or summary","작업 이름이나 요약으로 찾기"),escape(rejected_draft.unwrap_or(&query.term)),text(r.locale,"Search name or summary","작업 이름이나 요약으로 찾기"),text(r.locale,"Search","검색"),text(r.locale,"Order","정렬")));
+    for (order, key, label) in [
+        (
+            WorkCatalogueOrder::Recent,
+            "recent",
+            text(r.locale, "Recent update", "최근 변경순"),
+        ),
+        (
+            WorkCatalogueOrder::Oldest,
+            "oldest",
+            text(r.locale, "Oldest update", "오래된 순"),
+        ),
+        (
+            WorkCatalogueOrder::Name,
+            "name",
+            text(r.locale, "Name", "이름순"),
+        ),
+    ] {
+        html.push_str(&format!(
+            "<option value=\"{key}\"{}>{label}</option>",
+            if query.order == order {
+                " selected"
+            } else {
+                ""
+            }
+        ));
+    }
+    html.push_str(&format!(
+        "</select></label><button class=\"sort-apply\" type=\"submit\">{}</button></form>",
+        text(r.locale, "Apply order", "정렬 적용")
+    ));
+    let hidden = if rejected_draft.is_none() {
+        " hidden"
+    } else {
+        ""
+    };
+    let limit = WORK_CATALOGUE_SEARCH_MAX_BYTES;
+    let message = match r.locale {
+        ViewerLocale::English => {
+            format!("Shorten the search term to {limit} UTF-8 bytes or fewer.")
+        }
+        ViewerLocale::Korean => format!("검색어를 UTF-8 기준 {limit}바이트 이하로 줄이세요."),
+    };
+    html.push_str(&format!("<p class=\"catalogue-refresh\" id=\"work-search-error\" data-catalogue-search-error role=\"alert\"{hidden}>{message}</p>"));
+    html.push_str(&format!(
+        "<nav class=\"status-filters\" aria-label=\"{}\">",
+        text(r.locale, "Work state filter", "작업 상태 필터")
+    ));
+    for state in std::iter::once(None).chain(states().into_iter().map(Some)) {
+        let mut filter = query.clone();
+        filter.state = state;
+        filter.page = 0;
+        filter.expected_basis = None;
+        let label = state.map_or(text(r.locale, "All", "전체"), |s| {
+            understanding_work_state_label(s, r.locale)
+        });
+        let count = state.map_or(project.work_count, |s| {
+            project.state_counts.get(&s).copied().unwrap_or(0)
+        });
+        html.push_str(&format!(
+            "<a class=\"filter-tab\" href=\"{}\"{}>{label}<span>{count}</span></a>",
+            escape(&href(r, filter)),
+            if state == query.state {
+                " aria-current=\"true\""
+            } else {
+                ""
+            }
+        ));
+    }
+    html.push_str("</nav>");
+    html.push_str(&format!(
+        "<div class=\"catalogue-results\" data-catalogue-results role=\"region\" aria-label=\"{}\" aria-busy=\"false\">",
+        text(r.locale, "Work search results", "작업 검색 결과")
+    ));
 }
 
 pub(super) fn overview(

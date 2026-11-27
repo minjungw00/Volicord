@@ -758,8 +758,9 @@ remains available. Keyboard paging keeps focus in the result region while
 waiting and restores it to the selected page, or to the retry control on
 failure, when the user has kept focus there. The search editor uses the catalogue's UTF-8 byte limit.
 An oversized term stays editable with a localized field error. A native GET
-with an oversized term returns HTTP 400 with the editor and field error,
-without presenting results for the rejected query.
+with an oversized term returns HTTP 400 with the editor and field error.
+It reads canonical Project navigation and Work counts and issues no result
+basis or display observation for the rejected query.
 Local failures retain controls and offer result retry/reload. Retry sends the
 last requested query with its existing history entry and preserves the current
 draft. When the retry button had focus, focus moves to the search field.

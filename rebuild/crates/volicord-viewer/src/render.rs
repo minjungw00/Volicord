@@ -96,17 +96,16 @@ pub(crate) enum ViewerDelivery {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LiveReaderSurface<'a> {
+enum LiveReaderSurface {
     Project,
     MissingWork,
-    RejectedCatalogueSearch(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ViewerRenderMode<'a> {
+enum ViewerRenderMode {
     Live {
         delivery: ViewerDelivery,
-        surface: LiveReaderSurface<'a>,
+        surface: LiveReaderSurface,
     },
     Snapshot {
         generated_at: TimestampMicros,
@@ -366,7 +365,7 @@ impl ViewerAdapter {
     fn render_project_profiled(
         &self,
         request: &ViewerRequest,
-        mode: ViewerRenderMode<'_>,
+        mode: ViewerRenderMode,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
         let total_started = Instant::now();
         let snapshot = matches!(mode, ViewerRenderMode::Snapshot { .. });
@@ -412,15 +411,31 @@ impl ViewerAdapter {
         request: &ViewerRequest,
         draft: &str,
     ) -> Result<String, ViewerError> {
-        let read = viewer_read::prepare(&self.operations, request, false)?;
-        render_project_html(
-            request,
-            ViewerRenderMode::Live {
-                delivery: ViewerDelivery::Document,
-                surface: LiveReaderSurface::RejectedCatalogueSearch(draft),
-            },
-            &read,
-        )
+        let mut query = request
+            .view
+            .catalogue_query()
+            .ok_or_else(|| ViewerError::new("Work catalogue query unavailable"))?;
+        // An invalid term has no applied page or result-set basis.
+        query.page = 0;
+        query.expected_basis = None;
+        let canonical = self
+            .operations
+            .canonical_basis(request.project_id)
+            .map_err(|error| ViewerError::new(error.to_string()))?;
+        let state_counts = volicord_projections::project_work_state_counts(&canonical);
+        let project = shell::ProjectNavigation {
+            name: &canonical.project.display_name,
+            revision: canonical.project.revision,
+            work_count: state_counts.values().sum(),
+            state_counts: &state_counts,
+        };
+        let choices = viewer_read::project_choices(&self.operations)?;
+        let mut html = String::new();
+        reader_opening(&mut html, request, "", false, false);
+        shell::start(&mut html, request, &project, &choices, false);
+        catalogue::rejected_search(&mut html, request, &project, &query, draft);
+        finish_project_html(&mut html, request.locale, false, false);
+        Ok(html)
     }
 
     pub fn confirm_guarded(
@@ -448,7 +463,7 @@ impl ViewerAdapter {
 
 fn render_project_html(
     request: &ViewerRequest,
-    mode: ViewerRenderMode<'_>,
+    mode: ViewerRenderMode,
     read: &viewer_read::PreparedRead,
 ) -> Result<String, ViewerError> {
     use viewer_read::Observation;
@@ -460,20 +475,13 @@ fn render_project_html(
             ..
         }
     );
-    let rejected_search = matches!(
-        mode,
-        ViewerRenderMode::Live {
-            surface: LiveReaderSurface::RejectedCatalogueSearch(_),
-            ..
-        }
-    );
-    let observation = match (&read.observation, rejected_search) {
-        (_, true) | (Observation::Snapshot, false) => String::new(),
-        (Observation::Bound(observation), false) => format!(
+    let observation = match &read.observation {
+        Observation::Snapshot => String::new(),
+        Observation::Bound(observation) => format!(
             "<meta name=\"volicord-observation\" content=\"{}\">",
             escape(&observation.to_string())
         ),
-        (Observation::Unavailable, false) => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
+        Observation::Unavailable => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
     };
     let mut html = String::new();
     if initial_content {
@@ -485,7 +493,13 @@ fn render_project_html(
     }
     let projection = &read.projection;
     let understanding = &read.understanding;
-    shell::start(&mut html, request, projection, &read.choices, snapshot);
+    shell::start(
+        &mut html,
+        request,
+        &shell::ProjectNavigation::from(projection),
+        &read.choices,
+        snapshot,
+    );
     match mode {
         ViewerRenderMode::Snapshot { generated_at } => {
             reading::snapshot(&mut html, request, projection, understanding);
@@ -505,14 +519,20 @@ fn render_project_html(
         } => {
             reading::surface(&mut html, request, projection, understanding)?;
         }
-        ViewerRenderMode::Live {
-            surface: LiveReaderSurface::RejectedCatalogueSearch(draft),
-            ..
-        } => catalogue::index(&mut html, request, projection, Some(draft))?,
     }
+    finish_project_html(&mut html, request.locale, snapshot, initial_content);
+    Ok(html)
+}
+
+fn finish_project_html(
+    html: &mut String,
+    locale: ViewerLocale,
+    snapshot: bool,
+    initial_content: bool,
+) {
     html.push_str("</main>");
     if !snapshot {
-        reading::publication::render_live_comparison_copy(&mut html, request.locale);
+        reading::publication::render_live_comparison_copy(html, locale);
     }
     if !initial_content {
         if !snapshot {
@@ -522,7 +542,6 @@ fn render_project_html(
         }
         html.push_str("</body></html>");
     }
-    Ok(html)
 }
 
 fn reader_opening(

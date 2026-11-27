@@ -62,6 +62,7 @@ fn oversized_catalogue_query_keeps_the_native_editor_and_rejects_the_search() {
         format!("/?project={project}&view=work&locale=ko&language=ko&sort=name&state=paused");
     let at_limit = exchange(&server, initial_document(&format!("{prefix}&q={hangul}ab")));
     assert!(at_limit.starts_with("HTTP/1.1 200 OK"));
+    assert!(decode_chunks(at_limit.as_bytes()).contains("data-catalogue-basis=\"sha256:"));
 
     let over_limit = format!("{hangul}%EA%B0%80");
     let response = exchange(
@@ -76,6 +77,7 @@ fn oversized_catalogue_query_keeps_the_native_editor_and_rejects_the_search() {
     assert!(response.contains("name=\"state\" value=\"paused\""));
     assert!(response.contains("<option value=\"name\" selected>"));
     assert!(!response.contains("<div class=\"result-summary\""));
+    assert!(!response.contains("data-catalogue-basis=\""));
     assert!(!response.contains("<meta name=\"volicord-observation\""));
 
     let invalid_sort = exchange(

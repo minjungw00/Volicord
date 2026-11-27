@@ -370,6 +370,14 @@ impl<'a> WorkHistoryIndex<'a> {
         }
         Self(groups)
     }
+    pub fn state_counts(&self) -> BTreeMap<UnderstandingWorkState, usize> {
+        let mut counts = BTreeMap::new();
+        for work in self.0.values() {
+            *counts.entry(work.effective_state()).or_insert(0) += 1;
+        }
+        counts
+    }
+
     pub fn overview_selection(&self, limit: usize) -> WorkOverviewSelection {
         let section = |category: usize| {
             let mut groups = self

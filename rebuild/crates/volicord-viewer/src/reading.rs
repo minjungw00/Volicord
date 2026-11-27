@@ -907,7 +907,7 @@ pub(super) fn surface(
         | ViewerView::WorkPage { .. }
         | ViewerView::WorkFilter { .. }
         | ViewerView::WorkQuery { .. } => {
-            super::catalogue::index(html, r, p, None)?;
+            super::catalogue::index(html, r, p)?;
         }
         ViewerView::RepositoryExplanation => {
             repository_explanation(html, r, p, ReadingDelivery::Live)

@@ -1167,6 +1167,13 @@ fn sort_projection_issues(issues: &mut Vec<ProjectionIssue>) {
 
 /// Builds viewer/host-ready read models from immutable subsystem bases. The
 /// function owns no store, analyzer, Candidate lifecycle, or filesystem handle.
+/// Work navigation counts from the same canonical index as the full projection.
+pub fn project_work_state_counts(
+    canonical: &CanonicalReadBasis,
+) -> BTreeMap<crate::UnderstandingWorkState, usize> {
+    crate::reading::WorkHistoryIndex::new(canonical).state_counts()
+}
+
 pub fn build_project_projection(
     inputs: ProjectProjectionInputs<'_>,
 ) -> Result<ProjectProjection, crate::WorkSelectionError> {
@@ -1437,12 +1444,7 @@ pub fn build_project_projection(
     // Index references once, then retain the exact subject before materializing prose.
     let mut work_index = crate::reading::WorkHistoryIndex::new(inputs.canonical);
     let work_count = work_index.0.len();
-    let mut work_state_counts = BTreeMap::new();
-    for group in work_index.0.values() {
-        *work_state_counts
-            .entry(group.effective_state())
-            .or_insert(0) += 1;
-    }
+    let work_state_counts = work_index.state_counts();
     let indexed_checkpoints = work_index.0.values().map(|g| g.checkpoints.len()).sum();
     if let crate::WorkSelector::ExactWork(work) = inputs.selection {
         work_index.0.retain(|identity, _| *identity == work);

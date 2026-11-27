@@ -1,8 +1,27 @@
 //! Shared project navigation. Project identity is independent of authored prose.
 use super::{navigation_loading, presentation::*, ViewerLocale, ViewerRequest};
 use crate::ViewerView;
+use std::collections::BTreeMap;
 use volicord_context::Project;
 use volicord_projections::{ProjectProjection, UnderstandingWorkState};
+
+pub(super) struct ProjectNavigation<'a> {
+    pub(super) name: &'a str,
+    pub(super) revision: u64,
+    pub(super) work_count: usize,
+    pub(super) state_counts: &'a BTreeMap<UnderstandingWorkState, usize>,
+}
+
+impl<'a> From<&'a ProjectProjection> for ProjectNavigation<'a> {
+    fn from(projection: &'a ProjectProjection) -> Self {
+        Self {
+            name: &projection.overview.project_name,
+            revision: projection.overview.canonical_revision,
+            work_count: projection.work_count,
+            state_counts: &projection.work_state_counts,
+        }
+    }
+}
 
 fn href(r: &ViewerRequest, view: &ViewerView, snapshot: bool) -> String {
     if snapshot {
@@ -153,7 +172,7 @@ pub(super) fn start_identity(
 pub(super) fn start(
     html: &mut String,
     r: &ViewerRequest,
-    p: &ProjectProjection,
+    project: &ProjectNavigation<'_>,
     choices: &[Project],
     snapshot: bool,
 ) {
@@ -171,11 +190,11 @@ pub(super) fn start(
         page_label(r).into()
     };
     skip_link(html, r.locale);
-    start_chrome(html, r, &p.overview.project_name, &location, snapshot);
+    start_chrome(html, r, project.name, &location, snapshot);
     html.push_str("<details class=\"project-picker\"><summary>");
     project_label(
         html,
-        &p.overview.project_name,
+        project.name,
         text(r.locale, "Retained local context", "보존된 로컬 맥락"),
     );
     html.push_str("<span aria-hidden=\"true\">⌄</span></summary>");
@@ -221,7 +240,7 @@ pub(super) fn start(
         }
     }
     html.push_str("</details>");
-    navigation(html, r, snapshot, Some(p.work_count));
+    navigation(html, r, snapshot, Some(project.work_count));
     html.push_str(&format!(
         "<div class=\"rail-states\"><p class=\"rail-heading\">{}</p>",
         text(r.locale, "Work by state", "상태별 작업")
@@ -234,7 +253,7 @@ pub(super) fn start(
         UnderstandingWorkState::Open,
         UnderstandingWorkState::Superseded,
     ] {
-        let count = p.work_state_counts.get(&state).copied().unwrap_or(0);
+        let count = project.state_counts.get(&state).copied().unwrap_or(0);
         if count == 0
             && matches!(
                 state,
@@ -318,7 +337,7 @@ pub(super) fn start(
             text(r.locale, "Retained local records", "보존된 로컬 기록")
         },
         text(r.locale, "Canonical context revision", "정식 맥락 리비전"),
-        p.overview.canonical_revision
+        project.revision
     ));
     start_main(html, r, snapshot, "viewer-content");
 }
