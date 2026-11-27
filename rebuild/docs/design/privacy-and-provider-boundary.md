@@ -782,9 +782,9 @@ Reads, rendering and export never create copies, regenerate or renew retention.
 
 Repository copy retention expiry and complete observed metadata are bound into
 the File Source fingerprint. Managed expiry edits cannot extend the original grant.
-The observation time is the lower bound for its managed record's creation time
-if the system clock moves backwards during the write. The original observation
-and expiry stay bound to the File Source.
+For Work and repository Source copies, observation time is the lower bound for
+both canonical recording and managed creation if the system clock moves backwards
+during the write. The original observation and expiry stay bound to the File Source.
 Exact Source reads use verified snapshot metadata/inventory; this authorizes no
 uncited body access or assumption that a structural/semantic graph is complete.
 

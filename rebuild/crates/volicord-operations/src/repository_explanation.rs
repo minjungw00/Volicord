@@ -445,7 +445,7 @@ impl LocalOperations {
         let mut privacy = PrivacyStore::open(self.layout().privacy_store())
             .map_err(|e| Error::with_source("Source storage unavailable", e))?;
         let source = self
-            .open_canonical()?
+            .open_canonical_for_observation(now)?
             .record_source(
                 new_operation_id()?,
                 request.project_id,

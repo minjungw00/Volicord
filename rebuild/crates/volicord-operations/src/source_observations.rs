@@ -13,8 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 use volicord_context::{
-    Availability, CanonicalReadBasis, ContextItemId, ContextItemRole, Principal, PrincipalKind,
-    ProjectId, Source, SourceDraft, SourceId, SourcePayload, TimestampMicros,
+    Availability, CanonicalReadBasis, Clock, ContextItemId, ContextItemRole, Principal,
+    PrincipalKind, ProjectId, Source, SourceDraft, SourceId, SourcePayload, Store, SystemClock,
+    TimestampMicros,
 };
 use volicord_local_platform::{CancellationFlag, ProcessTermination, RepositoryRoot};
 use volicord_privacy::{
@@ -125,7 +126,29 @@ fn purpose(work: ContextItemId, source: SourceId) -> String {
     format!("work-source:{work}:{source}")
 }
 
+struct SourceRecordingClock<C> {
+    clock: C,
+    observed_at: TimestampMicros,
+}
+
+impl<C: Clock> Clock for SourceRecordingClock<C> {
+    fn now(&mut self) -> Result<TimestampMicros, volicord_context::Error> {
+        // A recording cannot precede the explicit observation it records.
+        Ok(self.clock.now()?.max(self.observed_at))
+    }
+}
+
 impl LocalOperations {
+    pub(crate) fn open_canonical_for_observation(
+        &self,
+        observed_at: TimestampMicros,
+    ) -> Result<Store, Error> {
+        self.open_canonical_with_clock(SourceRecordingClock {
+            clock: SystemClock,
+            observed_at,
+        })
+    }
+
     pub(crate) fn source_observation_read(
         &self,
         basis: &CanonicalReadBasis,
@@ -678,7 +701,7 @@ impl LocalOperations {
         // Open/check both stores before publishing the canonical identity.
         let mut privacy = PrivacyStore::open(self.layout().privacy_store())
             .map_err(|e| Error::with_source("source body store unavailable", e))?;
-        let mut canonical = self.open_canonical()?;
+        let mut canonical = self.open_canonical_for_observation(observed_at)?;
         let source = canonical
             .record_source(
                 new_operation_id()?,
@@ -764,11 +787,31 @@ impl LocalOperations {
                     .map_err(|e| Error::with_source("Source grounding failed", e))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        privacy.record_managed_derived(ManagedDerivedDraft {project_id:basis.project.id,kind:ManagedDerivedKind::SourceObservation,
-            provider:None,model:None,purpose:purpose(work,source.id),analysis_snapshot:Some(analysis.identity),included_sources,canonical_links:links,
-            content:serde_json::to_string(&observation).map_err(|e|Error::with_source("cannot encode Source copy",e))?,uncertainty:None,
-            retained_until:Some(retained_until),retention_basis:"Explicit local bounded Work Source observation; disposable copy; no background transmission".into(),
-        }).map_err(|e|Error::new(format!("Source {} recorded but body retention failed: {e}; body unavailable; do not infer bytes",source.id)))?;
+        privacy
+            .record_source_observation(
+                ManagedDerivedDraft {
+                    project_id: basis.project.id,
+                    kind: ManagedDerivedKind::SourceObservation,
+                    provider: None,
+                    model: None,
+                    purpose: purpose(work, source.id),
+                    analysis_snapshot: Some(analysis.identity),
+                    included_sources,
+                    canonical_links: links,
+                    content: serde_json::to_string(&observation)
+                        .map_err(|e| Error::with_source("cannot encode Source copy", e))?,
+                    uncertainty: None,
+                    retained_until: Some(retained_until),
+                    retention_basis: "Explicit local bounded Work Source observation; disposable copy; no background transmission".into(),
+                },
+                observed_at,
+            )
+            .map_err(|e| {
+                Error::new(format!(
+                    "Source {} recorded but body retention failed: {e}; body unavailable; do not infer bytes",
+                    source.id
+                ))
+            })?;
         Ok(SourceObservationReceipt {
             project_id: basis.project.id,
             work_item_id: work,
@@ -1079,6 +1122,21 @@ pub(crate) fn compatible_file_regions(before: &Value, after: &Value) -> bool {
 #[cfg(test)]
 mod clock_tests {
     use super::*;
+
+    #[test]
+    fn canonical_source_recording_respects_observation_order() -> Result<(), volicord_context::Error>
+    {
+        use volicord_context::FixedClock;
+        let observed_at = TimestampMicros::from_unix_micros(2_000_000);
+        for (current, expected) in [(1_900_000, 2_000_000), (2_100_000, 2_100_000)] {
+            let mut clock = SourceRecordingClock {
+                clock: FixedClock::new(TimestampMicros::from_unix_micros(current)),
+                observed_at,
+            };
+            assert_eq!(clock.now()?.as_unix_micros(), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_backward_utc_step_uses_the_measured_process_interval() -> Result<(), Error> {

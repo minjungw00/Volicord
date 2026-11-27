@@ -4220,8 +4220,15 @@ impl LocalOperations {
     }
 
     pub(crate) fn open_canonical(&self) -> Result<Store, Error> {
+        self.open_canonical_with_clock(SystemClock)
+    }
+
+    pub(crate) fn open_canonical_with_clock(
+        &self,
+        clock: impl Clock + 'static,
+    ) -> Result<Store, Error> {
         let path = self.layout.canonical_store();
-        let store = Store::open(&path)
+        let store = Store::open_with(&path, volicord_context::SystemIdGenerator, clock)
             .map_err(|error| Error::with_source("cannot open canonical store", error))?;
         volicord_local_platform::ensure_private_file(&path)
             .map_err(|error| Error::with_source("canonical store is not private", error))?;
