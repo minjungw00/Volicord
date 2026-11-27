@@ -114,6 +114,28 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   assert.equal(await projectChoice(addedProject.id).count(),0);
   await retainedChoice.dispose();
   check('partial-catalogue-reconciles-project-choices');
+  const controlOrder=html=>page.evaluate(html=>{
+   const fresh=new DOMParser().parseFromString(html,'text/html');
+   const filters=fresh.querySelector('.status-filters');
+   const paused=[...filters.querySelectorAll('.filter-tab')].find(link=>new URL(link.href,location.href).searchParams.get('state')==='paused');
+   paused.querySelector('span').textContent='731';
+   filters.prepend(paused);
+   const languages=fresh.querySelector('[data-language-picker]');
+   languages.prepend(languages.lastElementChild);
+   return '<!doctype html>'+fresh.documentElement.outerHTML;
+  },html);
+  const pausedTab=page.locator('.filter-tab').filter({hasText:locale==='ko'?'일시 중지':'Paused'});
+  const pausedNode=await pausedTab.elementHandle();
+  await search.fill('needle');release=await hold(()=>search.press('Enter'),controlOrder);await pending();
+  await pausedNode.focus();release();await ready();
+  assert(await pausedNode.evaluate(link=>link.isConnected&&link===document.activeElement&&
+   new URL(link.href).searchParams.get('state')==='paused'&&link.querySelector('span').textContent==='731'));
+  await pausedNode.dispose();
+  assert.deepEqual(await page.locator('[data-language-picker] option[value]').evaluateAll(options=>options.map(option=>{
+   const target=new URL(option.value,location.href).searchParams;
+   return [option.lang,target.get('locale'),target.get('language'),target.get('q')];
+  })),[['en','en','en','needle'],['ko','ko','ko','needle']]);
+  check('partial-response-controls-match-state-and-language-keys');
   const observation=page.locator('meta[name=volicord-observation]');
   const projectHeading=page.locator('.catalogue-page .page-header [data-project-name]');
   const priorObservation=await observation.getAttribute('content'),priorProject=await projectHeading.textContent();

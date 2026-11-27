@@ -91,6 +91,19 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
     const current=document.querySelector(selector),fresh=parsed.querySelector(selector);
     return current&&fresh?{current,fresh}:null;
   }
+  function matchControls(current,fresh,key){
+    const targets=new Map([...fresh].map(control=>[key(control),control]));
+    if(targets.size!==fresh.length||targets.size!==current.length)throw Error('incomplete catalogue controls');
+    return [...current].map(control=>{
+      const id=key(control),updated=targets.get(id);
+      if(!targets.delete(id))throw Error('unmatched catalogue control');
+      return [control,updated];
+    });
+  }
+  function optionKey(option){
+    const params=new URL(option.value,location.href).searchParams;
+    return JSON.stringify([params.get('locale'),params.get('language')]);
+  }
   function requireLinkLabels(regions,linkSelector,labelSelector){
     if(!regions)return;
     for(const region of [regions.current,regions.fresh]){
@@ -123,15 +136,16 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
     const form=catalogue.querySelector('.catalog-controls');
     const total=catalogue.querySelector('.heading-count > span');
     const nextTotal=next.querySelector('.heading-count > span');
-    const filters=[...catalogue.querySelectorAll('a.filter-tab[href]')];
-    const nextFilters=[...next.querySelectorAll('a.filter-tab[href]')];
-    if(!retainedResults||!form||!total||!nextTotal||!filters.length||filters.length!==nextFilters.length){
+    const filterSelector='a.filter-tab[href]';
+    const filters=catalogue.querySelectorAll(filterSelector);
+    if(!retainedResults||!form||!total||!nextTotal||!filters.length){
       throw Error('incomplete catalogue response');
     }
-    const counts=filters.map((link,i)=>{
-      const count=link.querySelector('span'),value=nextFilters[i].querySelector('span');
+    const filterKey=link=>new URL(link.getAttribute('href'),location.href).searchParams.get('state');
+    const counts=matchControls(filters,next.querySelectorAll(filterSelector),filterKey).map(([link,updated])=>{
+      const count=link.querySelector('span'),value=updated.querySelector('span');
       if(!count||!value)throw Error('incomplete catalogue filter');
-      return {link,count,value,href:nextFilters[i].href};
+      return {link,count,value,href:updated.href};
     });
     const choices=matchedRegions(parsed,'[data-project-choices]');
     const picker=choices?.current.closest('.project-picker');
@@ -141,6 +155,11 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
     requireLinkLabels(states,'[data-state]','.nav-count');
     const navCount=matchedRegions(parsed,'.project-navigation .nav-count');
     const language=matchedRegions(parsed,'select[data-language-picker]');
+    const options=language?matchControls(
+      language.current.querySelectorAll('option[value]'),
+      language.fresh.querySelectorAll('option[value]'),
+      optionKey,
+    ):[];
     // Update warnings within the detached results so a malformed badge cannot
     // interrupt attachment. The retained controls still own edits and focus.
     refreshFailureReviews(results);
@@ -173,10 +192,7 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
           if(count.textContent!==value)count.textContent=value;
         },()=>current.querySelector('a[aria-current]')||current.querySelector('a'));
       }
-      if(language){
-        const {current,fresh}=language;
-        [...current.options].forEach((option,i)=>{if(fresh.options[i])option.value=fresh.options[i].value;});
-      }
+      for(const [option,updated] of options)option.value=updated.value;
       if(restorePagingFocus){
         const currentPage=results.querySelector('.pagination a[aria-current="page"]');
         if(!currentPage)results.tabIndex=-1;
