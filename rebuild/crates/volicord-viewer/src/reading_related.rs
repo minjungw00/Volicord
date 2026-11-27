@@ -153,15 +153,26 @@ fn decision_answers(
     }
     answers
 }
+#[derive(Default)]
+pub(super) struct RelatedReading {
+    pub(super) body: String,
+    pub(super) sources: String,
+    pub(super) outline: Outline,
+}
+
 pub(super) fn decision_detail(
-    html: &mut String,
-    sources: &mut String,
+    related: &mut RelatedReading,
     r: &ViewerRequest,
     d: &volicord_projections::UnderstandingDecision,
     p: &ProjectProjection,
     work: ContextItemId,
     snapshot: bool,
 ) {
+    let RelatedReading {
+        body: html,
+        sources,
+        outline,
+    } = related;
     html.push_str(&format!("<section id=\"work-{work}-decision-{}\" class=\"decision-reading\" tabindex=\"-1\" data-decision-id=\"{}\" data-decision-scope=\"{}\">", d.decision.decision_id, d.decision.decision_id, decision_scope_key(d.decision.work_scope)));
     let answers = decision_answers(r, &d.decision);
     let mut records = String::new();
@@ -268,9 +279,19 @@ pub(super) fn decision_detail(
     let body_id = document_anchor(&reader, "reading");
     // The outline targets the hidden body, so native fragment navigation also
     // opens this exact Decision. Its summary retains the compact title/state.
-    html.push_str(&format!("<details class=\"record-box related-decision\"><summary id=\"{heading_id}\"><h3 data-toc-entry data-toc-target=\"{body_id}\"><span class=\"related-card-title\" lang=\"{}\"{}>{}</span><span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {}</span></h3>",
-        if heading.is_some() { escape(&content_language_tag(&r.requested_language)) } else { String::new() },
-        publication_scope(&reader),escape(&title),text(r.locale,"Decision","결정"),brief_decision_state_label(d.decision.state,r.locale)));
+    let title = format!(
+        "<span class=\"related-card-title\" lang=\"{}\"{}>{}</span>",
+        if heading.is_some() {
+            escape(&content_language_tag(&r.requested_language))
+        } else {
+            String::new()
+        },
+        publication_scope(&reader),
+        escape(&title)
+    );
+    html.push_str(&format!("<details class=\"record-box related-decision\"><summary id=\"{heading_id}\"><h3 data-toc-entry data-toc-target=\"{body_id}\">{title}<span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {}</span></h3>",
+        text(r.locale,"Decision","결정"),brief_decision_state_label(d.decision.state,r.locale)));
+    outline.related_card(&body_id, title);
     html.push_str(&format!(
         "</summary><div class=\"related-decision-body\" data-related-decision=\"{}\" id=\"{body_id}\" tabindex=\"-1\">",
         d.decision.decision_id
@@ -378,12 +399,17 @@ pub(super) fn related_learning(
 }
 
 pub(super) fn learning_card(
-    html: &mut String,
+    related: &mut RelatedReading,
     r: &ViewerRequest,
     work: ContextItemId,
     candidate: &volicord_projections::CandidateInspection,
     basis: &volicord_projections::LearningExplanationBasis,
 ) {
+    let RelatedReading {
+        body: html,
+        outline,
+        ..
+    } = related;
     use volicord_projections::LearningSelectionOutcome as O;
     let state = match &basis.selection_outcome {
         O::Selected {
@@ -417,13 +443,17 @@ pub(super) fn learning_card(
         .map(|alternative| alternative.choice_summary.as_str())
         .or(basis.problem.as_deref());
     let body_id = format!("learning-{}", candidate.candidate_id);
-    html.push_str(&format!(
-        "<div class=\"learning-reading\" data-candidate-id=\"{}\" data-work-id=\"{work}\" data-statement-role=\"session-candidate\"><details class=\"record-box related-learning\"><summary><h3 data-toc-entry data-toc-target=\"{body_id}\"><span class=\"related-card-title\"{}>{}</span><span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {state}</span></h3></summary><div class=\"learning-candidate-inspection\" id=\"{body_id}\" tabindex=\"-1\">",
-        candidate.candidate_id,
+    let title = format!(
+        "<span class=\"related-card-title\"{}>{}</span>",
         if title.is_some() { " lang=\"\"" } else { "" },
-        escape(title.unwrap_or(text(r.locale, "Recorded learning", "기록된 학습"))),
+        escape(title.unwrap_or(text(r.locale, "Recorded learning", "기록된 학습")))
+    );
+    html.push_str(&format!(
+        "<div class=\"learning-reading\" data-candidate-id=\"{}\" data-work-id=\"{work}\" data-statement-role=\"session-candidate\"><details class=\"record-box related-learning\"><summary><h3 data-toc-entry data-toc-target=\"{body_id}\">{title}<span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {state}</span></h3></summary><div class=\"learning-candidate-inspection\" id=\"{body_id}\" tabindex=\"-1\">",
+        candidate.candidate_id,
         text(r.locale, "Learning", "학습")
     ));
+    outline.related_card(&body_id, title);
     if let Some(problem) = &basis.problem {
         html.push_str(&format!(
             "<blockquote class=\"related-opening-question\" lang=\"\">{}</blockquote>",

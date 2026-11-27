@@ -14,10 +14,10 @@ use evidence::{
 };
 #[path = "reading_outline.rs"]
 mod outline;
-use outline::insert_contents;
+use outline::{Group as OutlineGroup, Outline};
 #[path = "reading_related.rs"]
 mod related;
-use related::{decision_detail, learning_card, related_learning};
+use related::{decision_detail, learning_card, related_learning, RelatedReading};
 
 #[path = "work_timeline.rs"]
 mod work_timeline;
@@ -435,7 +435,7 @@ fn reader_unit(html: &mut String, r: &ViewerRequest, answers: &ReaderAnswers<'_>
 
 struct SectionHeading<'a> {
     level: u8,
-    in_outline: bool,
+    outline: Option<(&'a mut Outline, OutlineGroup)>,
     label: Option<&'a str>,
 }
 
@@ -545,15 +545,29 @@ fn reader_unit_with_heading(
             )
         ));
     }
-    let outline = answer.question == "SectionHeading" && heading.is_some_and(|h| h.in_outline);
-    html.push_str(&format!("<{tag} class=\"unit-text\"{} data-question=\"{}\" lang=\"{}\" data-content-language=\"{}\">{}</{tag}>",if outline {" data-toc-entry"} else {""},escape(&answer.question),escape(&content_language_tag(language)),escape(language),content));
+    let mut outline_target = String::new();
+    let mut outline_entry = "";
+    if answer.question == "SectionHeading" {
+        if let Some(SectionHeading {
+            level,
+            outline: Some((outline, group)),
+            ..
+        }) = heading
+        {
+            outline_entry = " data-toc-entry";
+            if level <= 3 {
+                let target = outline.heading(answers, group, level, content.clone());
+                outline_target = format!(" id=\"{target}\" tabindex=\"-1\"");
+            }
+        }
+    }
+    html.push_str(&format!("<{tag}{outline_target} class=\"unit-text\"{outline_entry} data-question=\"{}\" lang=\"{}\" data-content-language=\"{}\">{}</{tag}>",escape(&answer.question),escape(&content_language_tag(language)),escape(language),content));
     reader_inline_citations(html, r, answers, index);
     html.push_str(&format!("</{outer}>"));
 }
 
-#[derive(Clone, Copy)]
-enum ArticleHeadings {
-    Outline(u8),
+enum ArticleHeadings<'a> {
+    Outline(&'a mut Outline, OutlineGroup, u8),
     RelatedDecision,
 }
 
@@ -564,7 +578,7 @@ fn render_article_sections<'a>(
     sections: impl IntoIterator<Item = &'a ArticleSection>,
     work: bool,
     snapshot: bool,
-    headings: ArticleHeadings,
+    mut headings: ArticleHeadings<'_>,
 ) {
     for section in sections {
         let role = match section.layer {
@@ -576,7 +590,7 @@ fn render_article_sections<'a>(
         if let Some(index) = section.heading_index {
             let authored = answers.prose[index].text.trim();
             let parent = text(r.locale, "Verification and limits", "검증과 한계");
-            let in_outline = matches!(headings, ArticleHeadings::Outline(_));
+            let in_outline = matches!(headings, ArticleHeadings::Outline(..));
             let heading_label = if in_outline && authored.eq_ignore_ascii_case(parent) {
                 match section.layer {
                     ArticleLayer::Verification => {
@@ -588,8 +602,10 @@ fn render_article_sections<'a>(
             } else {
                 None
             };
-            let level = match headings {
-                ArticleHeadings::Outline(level) => level,
+            let (level, outline) = match &mut headings {
+                ArticleHeadings::Outline(outline, group, level) => {
+                    (*level, Some((&mut **outline, *group)))
+                }
                 ArticleHeadings::RelatedDecision => {
                     let supporting = answers
                         .sections
@@ -598,11 +614,7 @@ fn render_article_sections<'a>(
                             &answers.sections,
                         ))
                         .any(|section| section.heading_index == Some(index));
-                    if supporting {
-                        5
-                    } else {
-                        4
-                    }
+                    (if supporting { 5 } else { 4 }, None)
                 }
             };
             reader_unit_with_heading(
@@ -612,7 +624,7 @@ fn render_article_sections<'a>(
                 index,
                 Some(SectionHeading {
                     level,
-                    in_outline,
+                    outline,
                     label: heading_label,
                 }),
             );
@@ -731,6 +743,7 @@ pub(super) fn render_answers(
 struct DocumentAttachments<'a> {
     records: &'a str,
     related: &'a str,
+    related_outline: Outline,
     work_has_delegated_response: bool,
 }
 
@@ -788,6 +801,7 @@ fn render_document_body(
         )
     };
     let article_start = html.len();
+    let mut outline = Outline::default();
     let work_attributes = work
         .map(|w| {
             format!(
@@ -797,7 +811,11 @@ fn render_document_body(
             )
         })
         .unwrap_or_default();
-    html.push_str(&format!("<article class=\"doc\" data-reading-layout=\"grouped\"{work_attributes}><p class=\"breadcrumb\"><a href=\"{}\">{back_label}</a></p><section class=\"work-reading-group\" data-reading-group=\"work\"><header class=\"doc-head\">",
+    html.push_str(&format!(
+        "<article class=\"doc\" data-reading-layout=\"grouped\"{work_attributes}>"
+    ));
+    let contents_offset = html.len();
+    html.push_str(&format!("<p class=\"breadcrumb\"><a href=\"{}\">{back_label}</a></p><section class=\"work-reading-group\" data-reading-group=\"work\"><header class=\"doc-head\">",
         if snapshot { format!("#{back_id}") } else {
             let mut target=url(r,&back_view);
             if let ViewerView::WorkContext {work,..}=&r.view { if !target.contains("work=") { target.push_str(&format!("#row-{work}")); } }
@@ -910,7 +928,7 @@ fn render_document_body(
         reading_sections,
         work.is_some(),
         snapshot,
-        ArticleHeadings::Outline(3),
+        ArticleHeadings::Outline(&mut outline, OutlineGroup::Work, 3),
     );
     html.push_str("</div>");
     if !attachments.related.is_empty() {
@@ -921,6 +939,7 @@ fn render_document_body(
             "<h2 class=\"reading-group-heading\" data-toc-group-heading>{label}</h2>"
         ));
         html.push_str(attachments.related);
+        outline.append(attachments.related_outline);
         html.push_str("</section>");
     }
     start_reading_group(
@@ -929,7 +948,15 @@ fn render_document_body(
         "checks",
         text(r.locale, "Verification and limits", "검증과 한계"),
     );
-    render_document_checks(html, r, answers, work, &supporting_sections, snapshot);
+    render_document_checks(
+        html,
+        r,
+        answers,
+        work,
+        &supporting_sections,
+        snapshot,
+        &mut outline,
+    );
     start_reading_group(
         html,
         answers,
@@ -938,7 +965,7 @@ fn render_document_body(
     );
     render_document_records(html, r, answers, work, attachments.records, snapshot);
     html.push_str("</section></article>");
-    insert_contents(html, article_start, r, answers, work.is_some());
+    html.insert_str(contents_offset, &outline.render(r, answers, work.is_some()));
     if work.is_some()
         && html[article_start..].contains(crate::authored_text::DECISION_REFERENCE_MARKER)
     {
@@ -1047,6 +1074,7 @@ fn render_document_checks(
     work: Option<&UnderstandingWork>,
     supporting_sections: &[&ArticleSection],
     snapshot: bool,
+    outline: &mut Outline,
 ) {
     let has_verification = work.is_some()
         || answers
@@ -1099,7 +1127,7 @@ fn render_document_checks(
                     supporting_sections[offset..end].iter().copied(),
                     work.is_some(),
                     snapshot,
-                    ArticleHeadings::Outline(3),
+                    ArticleHeadings::Outline(outline, OutlineGroup::Checks, 3),
                 );
                 offset = end;
                 continue;
@@ -1116,9 +1144,7 @@ fn render_document_checks(
             document_anchor(answers, &anchor)
         ));
         if !authored_heading {
-            html.push_str(&format!(
-                "<h3 class=\"reading-layer-heading\" data-toc-entry>{title}</h3>"
-            ));
+            render_layer_heading(html, answers, outline, title);
         }
         render_article_sections(
             html,
@@ -1127,13 +1153,26 @@ fn render_document_checks(
             supporting_sections[offset..end].iter().copied(),
             work.is_some(),
             snapshot,
-            ArticleHeadings::Outline(if authored_heading { 3 } else { 4 }),
+            ArticleHeadings::Outline(
+                outline,
+                OutlineGroup::Checks,
+                if authored_heading { 3 } else { 4 },
+            ),
         );
         html.push_str("</section>");
         offset = end;
     }
     if has_verification && !authored_verification {
-        html.push_str(&format!("<section class=\"reading-section verification-reading\" id=\"{}\" tabindex=\"-1\"><h3 class=\"reading-layer-heading\" data-toc-entry>{}</h3>", document_anchor(answers,"verification"),text(r.locale,"Verification report","검증 보고")));
+        html.push_str(&format!(
+            "<section class=\"reading-section verification-reading\" id=\"{}\" tabindex=\"-1\">",
+            document_anchor(answers, "verification")
+        ));
+        render_layer_heading(
+            html,
+            answers,
+            outline,
+            text(r.locale, "Verification report", "검증 보고"),
+        );
         if let Some(w) = work {
             verification::render_digest(html, r, answers, &w.reading.verification_report);
             html.push_str(&format!("<p class=\"verification-records-return\"><a class=\"evidence-link paragraph-evidence-action\" href=\"#{}\">{}</a></p>",document_anchor(answers,"verification-originals"),text(r.locale,"Inspect original verification records","검증 원문에서 개별 기록 확인")));
@@ -1159,6 +1198,16 @@ fn render_document_checks(
             )
         ));
     }
+}
+
+fn render_layer_heading(
+    html: &mut String,
+    answers: &ReaderAnswers<'_>,
+    outline: &mut Outline,
+    title: &str,
+) {
+    let target = outline.heading(answers, OutlineGroup::Checks, 3, title.into());
+    html.push_str(&format!("<h3 id=\"{target}\" tabindex=\"-1\" class=\"reading-layer-heading\" data-toc-entry>{title}</h3>"));
 }
 
 fn render_work_metadata(
@@ -2175,18 +2224,9 @@ fn work_detail(
         || learning
             .iter()
             .any(|(c, _)| c.latest_learning_response_origin == delegated);
-    let mut related = String::new();
-    let mut decision_sources = String::new();
+    let mut related = RelatedReading::default();
     for d in decisions {
-        decision_detail(
-            &mut related,
-            &mut decision_sources,
-            r,
-            d,
-            p,
-            w.work_item_id,
-            snapshot,
-        );
+        decision_detail(&mut related, r, d, p, w.work_item_id, snapshot);
     }
     for (candidate, basis) in learning {
         learning_card(&mut related, r, w.work_item_id, candidate, basis);
@@ -2206,12 +2246,13 @@ fn work_detail(
         Some(w),
         DocumentAttachments {
             records: &records,
-            related: &related,
+            related: &related.body,
+            related_outline: related.outline,
             work_has_delegated_response,
         },
         snapshot,
     );
-    html.push_str(&decision_sources);
+    html.push_str(&related.sources);
     html.push_str("</section>");
 }
 
