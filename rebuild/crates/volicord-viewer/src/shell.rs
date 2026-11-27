@@ -1,5 +1,5 @@
 //! Shared project navigation. Project identity is independent of authored prose.
-use super::{presentation::*, ViewerLocale, ViewerRequest};
+use super::{navigation_loading, presentation::*, ViewerLocale, ViewerRequest};
 use crate::ViewerView;
 use volicord_context::Project;
 use volicord_projections::{ProjectProjection, UnderstandingWorkState};
@@ -134,7 +134,7 @@ pub(super) fn start_identity(
             project_label(
                 html,
                 &project.display_name,
-                text(r.locale, "Loading content…", "내용을 불러오는 중입니다."),
+                navigation_loading::Scope::Page.message(r.locale),
             );
             html.push_str("</summary></details>");
             "viewer-pending-content"

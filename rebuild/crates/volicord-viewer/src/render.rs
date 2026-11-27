@@ -2,6 +2,8 @@
 mod catalogue;
 #[path = "navigation_error.rs"]
 mod navigation_error;
+#[path = "navigation_loading.rs"]
+mod navigation_loading;
 #[path = "presentation.rs"]
 mod presentation;
 #[path = "reading.rs"]
@@ -197,12 +199,9 @@ impl ViewerAdapter {
         reader_opening(&mut html, request, "", false, true);
         html.push_str("<div data-initial-indicator>");
         shell::start_identity(&mut html, request, &project, shell::IdentityShell::Loading);
-        let label = text(
-            request.locale,
-            "Loading content…",
-            "내용을 불러오는 중입니다.",
-        );
-        html.push_str(&format!("<section class=\"page-loading\" role=\"status\"><p class=\"page-loading-message\"><span class=\"page-loading-spinner\" aria-hidden=\"true\"></span>{label}</p><div class=\"page-loading-skeleton\" aria-hidden=\"true\"><span></span><span></span><span></span></div></section><p class=\"initial-recovery\">"));
+        html.push_str("<section class=\"page-loading\" role=\"status\">");
+        navigation_loading::render(&mut html, request.locale, navigation_loading::Scope::Page);
+        html.push_str("</section><p class=\"initial-recovery\">");
         navigation_error::reload_link(
             &mut html,
             request.locale,
@@ -595,6 +594,7 @@ fn reader_opening(
     ));
     if !snapshot {
         navigation_error::templates(html);
+        navigation_loading::templates(html);
     }
     html.push_str(&format!(
         "</head><body data-view=\"{}\" data-viewer-mode=\"{mode}\" data-project-id=\"{}\" data-requested-language=\"{}\"{initial}>",

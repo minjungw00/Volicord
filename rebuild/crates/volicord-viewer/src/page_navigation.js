@@ -101,13 +101,10 @@ function createPageNavigation({startReader}) {
       else link.removeAttribute('aria-current');
     });
   }
-  function appendLoading(content,ko,results=false){
-    const message=document.createElement('p');message.className='page-loading-message';
-    const spinner=document.createElement('span');spinner.className='page-loading-spinner';spinner.setAttribute('aria-hidden','true');
-    message.append(spinner,document.createTextNode(results?(ko?'결과를 불러오는 중입니다.':'Loading results…'):(ko?'내용을 불러오는 중입니다.':'Loading content…')));
-    const skeleton=document.createElement('div');skeleton.className='page-loading-skeleton';skeleton.setAttribute('aria-hidden','true');
-    for(let i=0;i<3;i++)skeleton.append(document.createElement('span'));
-    content.append(message,skeleton);
+  function appendLoading(content,kind,ko){
+    const language=ko?'ko':'en';
+    const template=document.head.querySelector(`template[data-navigation-loading-template="${kind}"][lang="${language}"]`);
+    content.append(template.content.cloneNode(true));
   }
   function showCatalogueLoading(catalogue,url){
     selectCatalogueQuery(catalogue,url);
@@ -117,7 +114,7 @@ function createPageNavigation({startReader}) {
     results.style.minHeight=Math.ceil(results.getBoundingClientRect().height)+'px';
     results.replaceChildren();results.setAttribute('aria-busy','true');
     const pending=document.createElement('div');pending.className='page-loading';pending.setAttribute('role','status');
-    appendLoading(pending,labels(url).ko,true);results.append(pending);
+    appendLoading(pending,'results',labels(url).ko);results.append(pending);
     document.body.dataset.pageLoading='true';announce(labels(url).ko?'결과를 불러오는 중':'Loading results');
   }
   function refreshProjectChoices(parsed){
@@ -209,7 +206,7 @@ function createPageNavigation({startReader}) {
     main.replaceChildren();main.setAttribute('aria-busy','true');main.tabIndex=-1;
     const section=document.createElement('section');section.className='snapshot-page page-loading';section.lang=ko?'ko':'en';
     const content=loadingHeader(section,url,context);
-    appendLoading(content,ko);main.append(section);window.scrollTo(0,0);main.focus({preventScroll:true});
+    appendLoading(content,'page',ko);main.append(section);window.scrollTo(0,0);main.focus({preventScroll:true});
     document.title=name+' · Volicord';announce(name+' · '+(ko?'불러오는 중':'Loading'));
   }
   function enableRecovery(section,url){
