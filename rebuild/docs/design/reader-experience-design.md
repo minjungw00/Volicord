@@ -750,8 +750,9 @@ filter controls and input focus remain usable while a labelled result loader rep
 old rows, result counts and pagination. Edits made while awaiting a response stay
 in the same input nodes; a later response cannot overwrite an unsubmitted draft.
 State changes include the currently edited search and ordering. Applied query
-identity, result links/counts, list basis and language destinations refresh from the
-authoritative response. Local failures retain controls and offer result retry/reload;
+identity, result links/counts, list basis, Project name and revision, and language
+destinations refresh from the same authoritative response. Local failures retain
+controls and offer result retry/reload;
 changing the query can recover without a page reload. History restores the selected
 query, and superseded result reads cannot replace a newer selection. First entry,
 other destinations, Project/language changes and native navigation retain the

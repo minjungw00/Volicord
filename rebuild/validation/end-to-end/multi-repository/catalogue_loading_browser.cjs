@@ -28,8 +28,12 @@ print(json.dumps(out,sort_keys=True))`,config.runtime],{encoding:'utf8'});}
    assert(await search.isVisible());assert(await search.isEnabled());assert(await sort.isEnabled());assert.equal(await page.locator('main[aria-busy=true],.snapshot-page.page-loading').count(),0);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   };
   const matcher=u=>u.pathname==='/'&&u.searchParams.get('view')==='work'&&!u.searchParams.has('work');
-  async function hold(action){let release,arrive;const held=new Promise(r=>release=r),arrival=new Promise(r=>arrive=r);releases.push(release);
-   await context.route(matcher,async route=>{try{const response=await route.fetch();arrive();await held;await route.fulfill({response}).catch(()=>{});}catch(e){arrive();}},{times:1});await action();await bounded(arrival,'held catalogue response');return release;
+  async function hold(action,rewrite=null){let release,arrive,failure;const held=new Promise(r=>release=r),arrival=new Promise(r=>arrive=r);releases.push(release);
+   await context.route(matcher,async route=>{try{
+    const response=await route.fetch(),options={response};
+    if(rewrite)options.body=await rewrite(await response.text());
+    arrive();await held;await route.fulfill(options).catch(()=>{});
+   }catch(e){failure=e;arrive();}},{times:1});await action();await bounded(arrival,'held catalogue response');if(failure)throw failure;return release;
   }
   const pending=async()=>{await page.locator('.page-loading').waitFor();await stable();assert.equal(await results.getAttribute('aria-busy'),'true');assert.equal(await page.locator('.work-row,[data-result-count]').count(),0,'old rows and counts disappear while the new query loads');};
   const ready=async()=>{await page.waitForFunction(()=>document.querySelector('[data-catalogue-results]')?.getAttribute('aria-busy')==='false'&&!document.querySelector('.page-loading,.page-navigation-error'));await stable();};
@@ -37,6 +41,29 @@ print(json.dumps(out,sort_keys=True))`,config.runtime],{encoding:'utf8'});}
   const check=name=>{result.checks.push({locale,width,name});console.log(locale,width,name);};
   await search.fill('needle');await search.evaluate(n=>n.setSelectionRange(3,3));const rect=await search.boundingBox();
   let release=await hold(()=>search.press('Enter'));await pending();await page.screenshot({path:path.join(config.output,'pending-'+locale+'-'+width+'.png')});assert(await search.evaluate(n=>n===document.activeElement&&n.selectionStart===3));assert.deepEqual(await search.boundingBox(),rect);await search.fill('needle draft');release();await ready();assert.equal(await search.inputValue(),'needle draft','typing during the request survives the completed response');assert.equal(await page.locator('[data-result-count]').getAttribute('data-result-count'),'17');check('search-focus-and-unsubmitted-draft');
+  // Supply fresh Project metadata in a controlled copy of the real response.
+  // The fixture's database stays read-only during browser navigation.
+  const renamed=locale==='ko'?'가나다 <프로젝트>':'Renamed <Project>';
+  const identity={name:renamed,mark:[...renamed][0],revision:'42'};
+  const replaceIdentity=html=>page.evaluate(({html,identity})=>{
+   const fresh=new DOMParser().parseFromString(html,'text/html');
+   for(const [field,value] of Object.entries(identity)){
+    const targets=fresh.querySelectorAll(`[data-project-${field}]`);
+    if(!targets.length)throw Error('missing Project field '+field);
+    for(const target of targets)target.textContent=value;
+   }
+   return '<!doctype html>'+fresh.documentElement.outerHTML;
+  },{html,identity});
+  await search.fill('needle');release=await hold(()=>search.press('Enter'),replaceIdentity);await pending();
+  await search.fill('needle draft');release();await ready();
+  assert.equal(await search.inputValue(),'needle draft');
+  assert(await search.evaluate(n=>n===document.activeElement),'Project label refresh retains search focus');
+  for(const selector of ['.catalogue-page .page-header .eyebrow','.mobile-project','.project-picker > summary [data-project-name]','.project-picker nav a[aria-current=true] [data-project-choice-name]']){
+   assert.equal(await page.locator(selector).textContent(),identity.name,'current Project label refreshed: '+selector);
+  }
+  assert.equal(await page.locator('.project-picker .project-mark').textContent(),identity.mark);
+  assert.equal(await page.locator('.rail-bottom [data-project-revision]').textContent(),identity.revision);
+  check('project-metadata-refresh-keeps-editor');
   await search.fill('needle');await sort.focus();release=await hold(()=>sort.selectOption('oldest'));await pending();assert(await sort.evaluate(n=>n===document.activeElement));release();await ready();assert.deepEqual(await ids(),expected().slice(0,8));check('sort-keeps-focus-and-current-search');
   await search.fill('other');
   const inProgress=page.locator('.filter-tab').filter({hasText:locale==='ko'?'진행 중':'In progress'});release=await hold(()=>inProgress.click());await pending();assert.equal(new URL(page.url()).searchParams.get('q'),'other');assert.equal(new URL(page.url()).searchParams.get('sort'),'oldest');assert.equal(await page.locator('.catalog-controls input[name=state]').inputValue(),'in_progress');release();await ready();assert.deepEqual(await ids(),Object.entries(config.ids).filter(([k])=>Number(k.slice(8))%2===1&&Number(k.slice(8))%3===0).sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v));check('filter-includes-edited-query-and-sort');

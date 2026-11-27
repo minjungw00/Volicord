@@ -85,7 +85,7 @@ pub(super) fn index(
     p: &ProjectProjection,
     c: &WorkCataloguePage,
 ) {
-    html.push_str(&format!("<section class=\"snapshot-page catalogue-page\" id=\"works\" data-catalogue-route=\"{}\" data-catalogue-basis=\"{}\"><header class=\"page-header\"><p class=\"eyebrow\">{}</p><div class=\"heading-count\"><h1 class=\"index-title\">{}</h1><span>{}</span></div><p class=\"overview-lead\">{}</p></header>",escape(&href(r,c.query.clone())),c.basis,escape(&p.overview.project_name),text(r.locale,"Work","작업"),p.work_count,text(r.locale,"Find and read recorded goals, progress and investigations.","진행 중인 일부터 지난 조사까지, 목표와 결과를 함께 찾아 읽습니다.")));
+    html.push_str(&format!("<section class=\"snapshot-page catalogue-page\" id=\"works\" data-catalogue-route=\"{}\" data-catalogue-basis=\"{}\"><header class=\"page-header\"><p class=\"eyebrow\" data-project-name>{}</p><div class=\"heading-count\"><h1 class=\"index-title\">{}</h1><span>{}</span></div><p class=\"overview-lead\">{}</p></header>",escape(&href(r,c.query.clone())),c.basis,escape(&p.overview.project_name),text(r.locale,"Work","작업"),p.work_count,text(r.locale,"Find and read recorded goals, progress and investigations.","진행 중인 일부터 지난 조사까지, 목표와 결과를 함께 찾아 읽습니다.")));
     html.push_str("<form class=\"catalog-controls\" method=\"get\" action=\"/\" role=\"search\">");
     for (key, value) in [
         ("project", r.project_id.to_string()),

@@ -71,7 +71,7 @@ pub(super) fn start_identity(
     };
     let name = escape(&project.display_name);
     let close_label = text(r.locale, "Close project menu", "프로젝트 메뉴 닫기");
-    html.push_str(&format!("<details class=\"project-shell\"><summary class=\"mobile-header\"><span class=\"menu-label\">{}</span><span class=\"menu-glyph\" aria-hidden=\"true\">☰</span><span class=\"mobile-project\">{name}</span><span class=\"mobile-location\">{}</span></summary><aside class=\"project-rail\" aria-label=\"{}\"><div class=\"rail-top\"><div class=\"brand-line\"><a class=\"brand\" href=\"{}\"><span class=\"v-mark\" aria-hidden=\"true\">V</span>volicord</a><button class=\"rail-close\" type=\"button\" hidden aria-label=\"{close_label}\">×</button></div><p class=\"rail-heading\">{}</p><{container} class=\"project-picker\"><{label_tag}{label_class}><span class=\"project-mark\" aria-hidden=\"true\">{}</span><span>{name}{note}</span></{label_tag}></{container}></div><div class=\"rail-navigation\"><nav class=\"project-navigation\" aria-label=\"Viewer\">",
+    html.push_str(&format!("<details class=\"project-shell\"><summary class=\"mobile-header\"><span class=\"menu-label\">{}</span><span class=\"menu-glyph\" aria-hidden=\"true\">☰</span><span class=\"mobile-project\" data-project-name>{name}</span><span class=\"mobile-location\">{}</span></summary><aside class=\"project-rail\" aria-label=\"{}\"><div class=\"rail-top\"><div class=\"brand-line\"><a class=\"brand\" href=\"{}\"><span class=\"v-mark\" aria-hidden=\"true\">V</span>volicord</a><button class=\"rail-close\" type=\"button\" hidden aria-label=\"{close_label}\">×</button></div><p class=\"rail-heading\">{}</p><{container} class=\"project-picker\"><{label_tag}{label_class}><span class=\"project-mark\" aria-hidden=\"true\" data-project-mark>{}</span><span><span data-project-name>{name}</span>{note}</span></{label_tag}></{container}></div><div class=\"rail-navigation\"><nav class=\"project-navigation\" aria-label=\"Viewer\">",
         text(r.locale,"Open project menu","프로젝트 메뉴 열기"),page_label(r),text(r.locale,"Project navigation","프로젝트 내 이동"),escape(&href(r,&ViewerView::Overview,false)),text(r.locale,"Project","프로젝트"),escape(&project.display_name.chars().next().unwrap_or('V').to_string())));
     for (i, view, label) in [
         (0, ViewerView::Overview, text(r.locale, "Overview", "개요")),
@@ -121,8 +121,8 @@ pub(super) fn start(
     } else {
         format!("<button class=\"rail-close\" type=\"button\" hidden aria-label=\"{close_label}\">×</button>")
     };
-    html.push_str(&format!("<a class=\"skip skip-link\" href=\"#viewer-content\">{}</a><details class=\"project-shell\"><summary class=\"mobile-header\"><span class=\"menu-label\">{}</span><span class=\"menu-glyph\" aria-hidden=\"true\">☰</span><span class=\"mobile-project\">{name}</span><span class=\"mobile-location\">{location}</span></summary><aside class=\"project-rail\" aria-label=\"{}\"><div class=\"rail-top\"><div class=\"brand-line\"><a class=\"brand\" href=\"{}\"><span class=\"v-mark\" aria-hidden=\"true\">V</span>volicord</a>{rail_close}</div><p class=\"rail-heading\">{}</p>",text(r.locale,"Skip to content","본문으로 건너뛰기"),text(r.locale,"Open project menu","프로젝트 메뉴 열기"),text(r.locale,"Project navigation","프로젝트 내 이동"),escape(&href(r,&ViewerView::Overview,snapshot)),text(r.locale,"Project","프로젝트")));
-    html.push_str(&format!("<details class=\"project-picker\"><summary><span class=\"project-mark\" aria-hidden=\"true\">{}</span><span>{name}<small>{}</small></span><span aria-hidden=\"true\">⌄</span></summary>",escape(&p.overview.project_name.chars().next().unwrap_or('V').to_string()),text(r.locale,"Retained local context","보존된 로컬 맥락")));
+    html.push_str(&format!("<a class=\"skip skip-link\" href=\"#viewer-content\">{}</a><details class=\"project-shell\"><summary class=\"mobile-header\"><span class=\"menu-label\">{}</span><span class=\"menu-glyph\" aria-hidden=\"true\">☰</span><span class=\"mobile-project\" data-project-name>{name}</span><span class=\"mobile-location\">{location}</span></summary><aside class=\"project-rail\" aria-label=\"{}\"><div class=\"rail-top\"><div class=\"brand-line\"><a class=\"brand\" href=\"{}\"><span class=\"v-mark\" aria-hidden=\"true\">V</span>volicord</a>{rail_close}</div><p class=\"rail-heading\">{}</p>",text(r.locale,"Skip to content","본문으로 건너뛰기"),text(r.locale,"Open project menu","프로젝트 메뉴 열기"),text(r.locale,"Project navigation","프로젝트 내 이동"),escape(&href(r,&ViewerView::Overview,snapshot)),text(r.locale,"Project","프로젝트")));
+    html.push_str(&format!("<details class=\"project-picker\"><summary><span class=\"project-mark\" aria-hidden=\"true\" data-project-mark>{}</span><span><span data-project-name>{name}</span><small>{}</small></span><span aria-hidden=\"true\">⌄</span></summary>",escape(&p.overview.project_name.chars().next().unwrap_or('V').to_string()),text(r.locale,"Retained local context","보존된 로컬 맥락")));
     if snapshot {
         html.push_str(&format!(
             "<p class=\"project-selection-note\">{}</p>",
@@ -141,10 +141,15 @@ pub(super) fn start(
             let mut selected = r.clone();
             selected.project_id = project.id;
             html.push_str(&format!(
-                "<a href=\"{}\"{}>{}<small>{}</small></a>",
+                "<a href=\"{}\"{}><span data-project-choice-name{}>{}</span><small>{}</small></a>",
                 escape(&href(&selected, &ViewerView::Overview, false)),
                 if project.id == r.project_id {
                     " aria-current=\"true\""
+                } else {
+                    ""
+                },
+                if project.id == r.project_id {
+                    " data-project-name"
                 } else {
                     ""
                 },
@@ -272,5 +277,5 @@ pub(super) fn start(
         }
         html.push_str(&format!("</select><noscript>{fallback}</noscript>"));
     }
-    html.push_str(&format!("</nav><p>{}</p><p>{}</p><small>{}: {}</small></footer></aside></details>{backdrop}<main class=\"shell viewer-shell\" id=\"viewer-content\" tabindex=\"-1\">",text(r.locale,"Read-only","읽기 전용"),if snapshot{text(r.locale,"Export-time local context","내보낸 시점의 로컬 맥락")}else{text(r.locale,"Retained local records","보존된 로컬 기록")},text(r.locale,"Canonical context revision","정식 맥락 리비전"),p.overview.canonical_revision));
+    html.push_str(&format!("</nav><p>{}</p><p>{}</p><small>{}: <span data-project-revision>{}</span></small></footer></aside></details>{backdrop}<main class=\"shell viewer-shell\" id=\"viewer-content\" tabindex=\"-1\">",text(r.locale,"Read-only","읽기 전용"),if snapshot{text(r.locale,"Export-time local context","내보낸 시점의 로컬 맥락")}else{text(r.locale,"Retained local records","보존된 로컬 기록")},text(r.locale,"Canonical context revision","정식 맥락 리비전"),p.overview.canonical_revision));
 }

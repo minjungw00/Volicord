@@ -1584,7 +1584,9 @@ and the `ids` map from the explicit `catalogue::seed_catalogue_browser` fixture
 English/Korean UI at 390/768/1440 covers focus/caret/drafts, ordering, edited query
 with state filtering, empty results, error correction/retry, reset, exact pagination,
 superseded responses, history and leaving the list. Database row hashes must remain
-unchanged. This supports technical navigation evidence, not semantic/human approval.
+unchanged. A controlled copy of a real response changes the Project metadata and
+checks the mounted labels, revision and input focus together. This supports
+technical navigation evidence, not semantic/human approval.
 
 `end-to-end/multi-repository/initial_navigation_browser.cjs CONFIG` uses the same
 absolute browser/runtime configuration plus an exact `work` ID and a fresh output

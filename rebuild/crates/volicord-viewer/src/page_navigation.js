@@ -26,9 +26,9 @@ function createPageNavigation({startReader}) {
   function loadingContext(url,trigger){
     const sameProject=!url.searchParams.has('project')||url.searchParams.get('project').toLowerCase()===document.body.dataset.projectId;
     const sameLanguage=(url.searchParams.get('language')||'en')===(new URL(location.href).searchParams.get('language')||'en');
-    const picker=document.querySelector('.project-picker > summary > span:nth-child(2)');
+    const picker=document.querySelector('.project-picker > :is(summary,.identity-project) [data-project-name]');
     const projectLink=trigger?.closest('.project-picker nav a');
-    const project=(projectLink||(sameProject?picker:null))?.childNodes[0]?.textContent.trim()||null;
+    const project=(projectLink?.querySelector('[data-project-choice-name]')||(sameProject?picker:null))?.textContent.trim()||null;
     const count=sameProject?document.querySelector('.project-navigation [data-destination=work] .nav-count')?.textContent:null;
     const work=url.searchParams.get('work');
     let title=null;
@@ -120,6 +120,16 @@ function createPageNavigation({startReader}) {
     refreshFailureReviews(catalogue);
     catalogue.dataset.catalogueRoute=next.dataset.catalogueRoute;
     catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
+    // Context labels and the result page come from the same response. Keep
+    // the already mounted controls so edits and focus survive.
+    for(const field of ['name','mark','revision']){
+      const selector=`[data-project-${field}]`;
+      const value=parsed.querySelector(selector)?.textContent;
+      if(value===undefined)continue;
+      for(const label of document.querySelectorAll(selector)){
+        if(label.textContent!==value)label.textContent=value;
+      }
+    }
     // Refresh response-owned counts/links without replacing the editable form.
     const total=next.querySelector('.heading-count > span');
     if(total)catalogue.querySelector('.heading-count > span').textContent=total.textContent;
