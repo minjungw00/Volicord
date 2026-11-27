@@ -2224,8 +2224,9 @@ fn spatial_entry_has_an_exact_native_location_before_the_canvas() -> Result<(), 
                 .contains(label));
             assert!(html.contains(&format!("<a id=\"{target}\"")));
             assert!(html.find("data-diagram-start") < html.find("class=\"diagram-viewport\""));
+            assert!(html.contains("data-native-scale=\"auto\" checked"));
             assert!(html.contains("data-native-scale=\"read\""));
-            assert!(html.contains("data-native-scale=\"fit\""));
+            assert!(html.contains("data-native-scale=\"full\""));
         }
     }
     assert_eq!(f.answers()?.diagrams, r.diagrams);
