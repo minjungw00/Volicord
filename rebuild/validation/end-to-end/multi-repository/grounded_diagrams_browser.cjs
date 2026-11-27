@@ -102,9 +102,9 @@ async function nativeLinkNavigation(page, link, receipt) {
           // expansion, pan, selection, Source lookup or DOM geometry inspection.
           await figure.evaluate(n=>n.scrollIntoView({block:'start'}));
           await page.screenshot({path:path.join(output,`${c.key}-${width}-${mode}-initial.png`)});
-          const entry=await require('./overview_entry.cjs').observeOverview(figure,d);
+          const entry=await require('./overview_entry.cjs').observeFigureEntry(figure,d);
           fs.writeFileSync(path.join(output,`${c.key}-${width}-${mode}-entry.json`),JSON.stringify(entry,null,2),{flag:'wx'});
-          assert.deepEqual(entry.errors,[],'ordinary connected overview entry');
+          assert.deepEqual(entry.errors,[],'ordinary figure entry and explicit graphical disclosure');
           if(config.outline && mode==='live') {
             const toc=page.locator('.document-nav');await toc.locator(':scope > summary').click();
             await toc.locator('a.toc-figure[href=\"#'+await figure.getAttribute('id')+'\"]').click();

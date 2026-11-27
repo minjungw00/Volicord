@@ -1,7 +1,7 @@
 // Negative controls use an actual public export, in separate disposable pages.
 // These mutations are counterexamples, never authored repository facts.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
-const {observeOverview,installEntryObserver}=require('./overview_entry.cjs');
+const {observeOverview,observeFigureEntry,installEntryObserver}=require('./overview_entry.cjs');
 const {inspectDiagram}=require('./diagram_geometry.cjs');
 const C=JSON.parse(fs.readFileSync(process.argv[2]));
 const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
@@ -22,18 +22,15 @@ const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'
    const figure=page.locator('.admitted-diagram[data-semantic-fingerprint="'+d.semantic_fingerprint+'"]');
    await figure.evaluate(n=>n.scrollIntoView({block:'start'}));
    await page.screenshot({path:path.join(C.output,c.key+'-'+control+'-initial.png')});
-   await installEntryObserver(page);assert.deepEqual((await observeOverview(figure,d)).errors,[],'unmodified actual entry');
+   await installEntryObserver(page);assert.deepEqual((await observeFigureEntry(figure,d)).errors,[],'unmodified actual entry');
+   const observeGraphical=()=>observeOverview(figure,d,{revealed:true});
    if(control==='navigable-detail'){
     await figure.evaluate(n=>{
-     const scene=n.querySelector(':scope > .diagram-full-view svg');
-     const timeline=n.querySelector('.diagram-timeline svg').cloneNode(true);
-     const ns=n.id;
-     for(const a of [timeline,...timeline.querySelectorAll('*')])for(const attribute of [...a.attributes]){
-      if(attribute.value.includes(ns+':timeline'))a.setAttribute(attribute.name,attribute.value.replaceAll(ns+':timeline',ns));
-     }
-     scene.replaceWith(timeline);
+     const viewport=n.querySelector(':scope > .diagram-full-view .diagram-viewport');
+     viewport.style.width='100px';
+     viewport.style.overflowX='auto';
     });
-    const observed=await observeOverview(figure,d);
+    const observed=await observeGraphical();
     assert.equal(observed.travel.horizontal,true,'record the directed movement requirement');
     assert.deepEqual(observed.errors,[],'readable purpose/start and labelled native navigation permit deliberate movement');
     rows.push({case:c.key,control,observed});
@@ -49,7 +46,7 @@ const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'
       }
       if(control==='missing-purpose')n.querySelector('figcaption').textContent='';
     },control);
-    const observed=await observeOverview(figure,d);
+    const observed=await observeGraphical();
     const expected={'missing-navigation':'navigation missing for spatial reading','missing-start':'readable starting element absent','missing-purpose':'entry purpose absent'}[control];
     assert(observed.errors.includes(expected),control+' must fail independently');rows.push({case:c.key,control,observed});
    }else if(control==='missing-guard'){
@@ -66,13 +63,13 @@ const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'
      await figure.locator('.counterexample-hidden-map > summary').click();
      await installEntryObserver(page); // Cannot reset evidence of assisted entry.
     }
-    const observed=await observeOverview(figure,d);
+    const observed=await observeGraphical();
     fs.writeFileSync(path.join(C.output,c.key+'-'+control+'-observation.json'),JSON.stringify(observed,null,2),{flag:'wx'});
     assert(observed.errors.includes(control==='hidden-card'?'connected map hidden or absent':'orientation was assisted before its initial observation'));
     rows.push({case:c.key,control,observed});
    }else if(control==='miniature'){
     await figure.locator(':scope > .diagram-full-view svg').evaluate(n=>{n.style.transform='scale(.15)';n.style.transformOrigin='0 0';});
-    const observed=await observeOverview(figure,d);assert(observed.errors.includes('essential text scaled below native reading size'));rows.push({case:c.key,control,observed});
+    const observed=await observeGraphical();assert(observed.errors.includes('essential text scaled below native reading size'));rows.push({case:c.key,control,observed});
    }else if(control==='invisible-focus'){
     const {inspectTextOriginFocus}=require('./diagram_focus.cjs');
     const before=await inspectTextOriginFocus(figure);

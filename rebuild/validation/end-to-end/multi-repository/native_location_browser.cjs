@@ -3,6 +3,7 @@ const {nativeEvidenceContext}=require('../../viewer-design/product_review_contro
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),{spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
+const {revealGraphicalDiagram}=require('./overview_entry.cjs');
 const {createOutput,citationPoint,openEmbeddedCode,returnFromEmbeddedCode}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const write=(n,x)=>fs.writeFileSync(path.join(config.output,n),JSON.stringify(x,null,2),{flag:'wx'});
@@ -44,9 +45,8 @@ async function navigate(page,destination,width){
  if(width<=980&&await page.locator('.project-shell[open]').count()){await page.locator('.project-shell>summary').focus();await page.keyboard.press('Enter');}
  await pause(page);
 }
-async function timelineReturn(page,details,element,origin,c,state){
+async function timelineReturn(page,element,origin,c,state){
  assert.equal(new URL(page.url()).hash,'#'+origin,'native primary return retains the exact sequence role');
- if(await details.count())assert.equal(await details.getAttribute('open'),'','native return reveals the exact timeline');
  assert(await element.isVisible());await cue(page,state.kind,c,state.width,state.snapshot,state.projectName);
 }
 // Check the actual page owner and exact role on return. The first participant
@@ -60,13 +60,13 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
  const observations=[];
  for(const d of publication.diagrams.filter(d=>d.meaning.kind==='sequence')){
   const figure=page.locator(`.admitted-diagram[data-semantic-fingerprint="${d.semantic_fingerprint}"]`);
-  const ns=await figure.getAttribute('id'),details=figure.locator(':scope > .diagram-timeline');
+  const ns=await figure.getAttribute('id');
   const groups=d.meaning.groups,guard=groups.findIndex(g=>g.condition);
   const last=groups.flatMap(g=>g.messages).at(-1);
   const selections=[{id:last.id,label:last.label},...(guard<0?[]:[{id:'guard:'+(guard+1),label:groups[guard].condition}])];
   for(const selection of selections){
    await page.goto(documentAddress.href);await pause(page);
-   if(await details.count()&&!await details.evaluate(n=>n.open))await details.locator(':scope > summary').click();await pause(page);
+   await revealGraphicalDiagram(figure);
    const origin=ns+'-'+selection.id,element=figure.locator(`a[id="${origin}"]`);
    await element.focus();assert(await element.evaluate(n=>n===document.activeElement),'activate the actual visible timeline role');await page.keyboard.press('Enter');await pause(page);
    const claim=page.locator(`[id="${origin}-claim"]`),unit=publication.prose[selection.label.unit];
@@ -84,7 +84,7 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
    for(const deep of [false,true]){
     if(deep){await page.goto(directCode);await page.reload();await pause(page);await cue(page,kind,c,width,snapshot,projectName);}
     await returnFromEmbeddedCode(point);await (await nativeEvidenceContext(point)).locator('a.return:visible').click();await pause(page);
-    await timelineReturn(page,details,element,origin,c,{kind,width,snapshot,projectName});
+    await timelineReturn(page,element,origin,c,{kind,width,snapshot,projectName});
    }
    await page.screenshot({path:path.join(config.output,`${prefix}-${d.id}-${selection.id.replaceAll(':','-')}-timeline-returned.png`)});
    // The current sequence has one scene. Select a genuinely different admitted
@@ -96,7 +96,7 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
    assert.equal(await figure.locator(`a[id="${wrongOrigin}"]`).count(),1,'wrong origin is a real same-publication role');
    const back=(await nativeEvidenceContext(point)).locator('a.return:visible');await back.evaluate((a,target)=>a.setAttribute('href','#'+target),wrongOrigin);
    await back.click();await pause(page);
-   await assert.rejects(()=>timelineReturn(page,details,element,origin,c,{kind,width,snapshot,projectName}),{code:'ERR_ASSERTION'},'another admitted role cannot satisfy exact return');
+   await assert.rejects(()=>timelineReturn(page,element,origin,c,{kind,width,snapshot,projectName}),{code:'ERR_ASSERTION'},'another admitted role cannot satisfy exact return');
    observations.push({diagram:d.id,element:selection.id,origin,source:citation.source_id,range: citation.range_sha256,wrong_origin:wrongOrigin,wrong_origin_rejected:true});
   }
  }

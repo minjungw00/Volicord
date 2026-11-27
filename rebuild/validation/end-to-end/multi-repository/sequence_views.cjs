@@ -22,7 +22,8 @@ async function inspect(page,figure,diagram,answers,{scripted,write,screenshot,se
  const citation=unit.citations[citationIndex],action=claim.locator(`a.evidence-link[href$="-c${citationIndex+1}"]`),point=await citationPoint(page,await action.getAttribute('href'));
  await element.focus();await settled();
  const before=await element.evaluate(n=>({top:n.getBoundingClientRect().top,left:n.getBoundingClientRect().left,pan:n.closest('.diagram-viewport').scrollLeft}));
- await screenshot('timeline-before');await element.press('Enter');await settled();if(!scripted){await action.click();await settled();}
+ await screenshot('timeline-before');await element.press('Enter');await settled();
+ await action.click();await settled();
  let bytes;
  if(scripted){bytes=await (await citationReady(point)).textContent();}
  else {bytes=await(await openEmbeddedCode(point)).textContent();await returnFromEmbeddedCode(point);}

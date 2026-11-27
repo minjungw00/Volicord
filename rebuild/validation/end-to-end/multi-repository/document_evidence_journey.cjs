@@ -6,7 +6,7 @@ const {spawn,execFileSync}=require('node:child_process'),{pathToFileURL}=require
 const crypto=require('node:crypto');
 const {createOutput,openEmbeddedCode,returnFromEmbeddedCode,citationPoint,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const {inspectDiagram}=require('./diagram_geometry.cjs');
-const {observeOverview,installEntryObserver}=require('./overview_entry.cjs');
+const {observeFigureEntry,installEntryObserver}=require('./overview_entry.cjs');
 const {citationBytes}=require('./citation_originals.cjs');
 const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -63,7 +63,7 @@ async function run(config){
     assert.equal(await figure.evaluate(n=>{const description=n.querySelector(':scope > .diagram-caption,:scope > .shared-diagram-basis'),visual=n.querySelector(':scope > .diagram-full-view');return !!description&&!!visual&&!!(description.compareDocumentPosition(visual)&Node.DOCUMENT_POSITION_FOLLOWING);}),true,'authored figure description comes before the visual');
     const baseKey=prefix+'-'+d.id;await page.screenshot({path:path.join(config.output,baseKey+'-initial.png')});
     await figure.screenshot({path:path.join(config.output,baseKey+'-figure.png')});
-    const entry=await observeOverview(figure,d);write(baseKey+'-entry.json',JSON.stringify(entry,null,2));assert.deepEqual(entry.errors,[],'ordinary figure entry');
+    const entry=await observeFigureEntry(figure,d);write(baseKey+'-entry.json',JSON.stringify(entry,null,2));assert.deepEqual(entry.errors,[],'ordinary figure entry and explicit graphical disclosure');
     assert.equal(await figure.getAttribute('data-reader-publication'),c.publication,'exact managed publication');
     const svg=figure.locator(':scope > .diagram-full-view svg');assert.equal(await svg.getAttribute('data-renderer'),config.renderer||'volicord-static-svg/23');
     if(scripted&&await svg.evaluate(n=>n.classList.contains('spatial-world'))){await figure.locator('[data-diagram-action=reset]').click();await figure.locator('[data-diagram-action=in]').click();}

@@ -2121,8 +2121,10 @@ primary link, including after alternate-range/shared-body reading; a secondary
 index or scripted history cannot complete missing Product navigation. Each case additionally supplies `public`
 (the ordinary CLI public answer JSON), `offline` (the ordinary Viewer export),
 `repository` (the exact local cited source tree), and `publication`. It checks
-every declared figure before interaction, complete cited bytes, publication and
-claim identity, evidence modality, and visible element return. `modes` accepts
+every declared figure before interaction. At narrow widths it checks the visible
+linear reading and collapsed graphic before opening the graphic by keyboard.
+It then checks the visible scene, complete cited bytes, publication and claim
+identity, evidence modality, and visible element return. `modes` accepts
 `live`, `offline`, `no-js` (file export), and `live-no-js` (actual listener with
 JavaScript disabled). Optional `interactions: true` adds modifier/history/reload,
 resize, expansion, delayed real-response, shared-alias and foreign-fragment
