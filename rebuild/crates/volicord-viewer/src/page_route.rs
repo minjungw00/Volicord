@@ -7,9 +7,9 @@ use volicord_context::ProjectId;
 use volicord_operations::ConfirmationRequestId;
 use volicord_projections::WORK_CATALOGUE_SEARCH_MAX_BYTES;
 
-const PAGE_FIELDS: &[&str] = &[
-    "project", "from", "q", "sort", "basis", "state", "page", "view", "work", "scope", "entity",
-    "decision", "tool", "locale", "language", "guarded",
+const PAGE_CONTEXT_FIELDS: &[&str] = &[
+    "from", "q", "sort", "basis", "state", "page", "view", "work", "scope", "entity", "decision",
+    "tool", "locale", "language", "guarded",
 ];
 
 pub(super) struct ViewParameters {
@@ -24,7 +24,7 @@ impl ViewerServer {
         mut query: FormData,
         guarded_path: Option<ConfirmationRequestId>,
     ) -> Result<RoutedResponse, HttpFailure> {
-        query.require_only(PAGE_FIELDS)?;
+        require_page_fields(&query, &["project"])?;
         let project_id = query
             .optional("project")
             .map(identity)
@@ -120,9 +120,13 @@ impl ViewerServer {
     }
 }
 
+pub(super) fn require_page_fields(form: &FormData, extra: &[&str]) -> Result<(), HttpFailure> {
+    form.require_only(&[PAGE_CONTEXT_FIELDS, extra].concat())
+}
+
 pub(super) fn return_location(form: &FormData) -> String {
     let mut fields = Vec::new();
-    for &key in PAGE_FIELDS {
+    for &key in PAGE_CONTEXT_FIELDS {
         if let Some(value) = form.optional(key) {
             fields.push(format!("{key}={}", percent_encode(value)));
         }

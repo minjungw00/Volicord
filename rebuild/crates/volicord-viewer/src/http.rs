@@ -155,24 +155,17 @@ impl ViewerServer {
         form: &FormData,
         guarded_return: Option<ConfirmationRequestId>,
     ) -> Result<HttpResponse, HttpFailure> {
-        form.require_only(&[
-            "confirmation_request_id",
-            "request_revision",
-            "effect_fingerprint",
-            "confirmation_decision",
-            "user_turn",
-            "page",
-            "view",
-            "work",
-            "scope",
-            "entity",
-            "decision",
-            "tool",
-            "locale",
-            "language",
-            "guarded",
-            "request_authenticity",
-        ])?;
+        page_route::require_page_fields(
+            form,
+            &[
+                "confirmation_request_id",
+                "request_revision",
+                "effect_fingerprint",
+                "confirmation_decision",
+                "user_turn",
+                "request_authenticity",
+            ],
+        )?;
         let decision = match form.required("confirmation_decision")? {
             "confirm" => ConfirmationDecision::Confirmed,
             "deny" => ConfirmationDecision::Denied,

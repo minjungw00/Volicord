@@ -874,6 +874,10 @@ hidden-field filter, relevance ranking or hidden aggregate participates.
 | Guarded / `/guarded/ID`, `POST /guarded/confirm` | `guarded_request`, `record_confirmation`; Project, request/revision/effect fingerprint | exact effect, confirm/deny and receipt | Origin + authenticity + exact scope; inspection never dispatches |
 | Static Viewer snapshot | existing snapshot publication and source readers | explicitly included bounded records, disclosure/omission and native anchors | no live queries/forms/script/authenticity; no new default bulk export |
 
+A Viewer confirmation form retains its validated view, locale, content language
+and optional Work list context in the response destination. These fields do
+not change the listener's Project or the identity of the confirmed effect.
+
 All query stages operate on admitted rows, including count, snippet, stable sort,
 page continuation, related targets and exact detail. Canonical Source rows use safe
 observation metadata rather than the legacy user-turn summary. Candidate omission

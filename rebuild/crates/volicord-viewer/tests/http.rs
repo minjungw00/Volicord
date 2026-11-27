@@ -563,6 +563,99 @@ fn guarded_http_fallback_preserves_exact_request_revision_and_source() {
 }
 
 #[test]
+fn guarded_form_round_trips_work_catalogue_context() {
+    let (_temporary, server, project) = setup();
+    let basis = format!("sha256:{}", "a".repeat(64));
+    for (query, expected) in [
+        (
+            "view=work".to_owned(),
+            vec!["view=work", "page=0", "sort=recent"],
+        ),
+        (
+            format!("view=work&q=needle&page=2&sort=name&state=paused&basis={basis}"),
+            vec![
+                "view=work",
+                "q=needle",
+                "page=2",
+                "sort=name",
+                "state=paused",
+            ],
+        ),
+    ] {
+        let candidate = new_guarded_request(&server, project);
+        let shown = exchange(
+            &server,
+            format!(
+                "GET /guarded/{}?{query} HTTP/1.1\r\nHost: {AUTHORITY}\r\n\r\n",
+                candidate.confirmation_request_identity,
+            ),
+        );
+        assert!(shown.starts_with("HTTP/1.1 200 OK"));
+        let form = shown
+            .split_once("<form class=\"action-form\"")
+            .expect("rendered Guarded form")
+            .1
+            .split_once("</form>")
+            .expect("end of Guarded form")
+            .0;
+        let encode = |value: &str| value.replace(':', "%3A");
+        let mut fields = form
+            .split("<input type=\"hidden\" name=\"")
+            .skip(1)
+            .map(|field| {
+                let (name, value) = field.split_once("\" value=\"").expect("hidden field");
+                let (value, _) = value.split_once('"').expect("end of hidden value");
+                format!("{name}={}", encode(value))
+            })
+            .collect::<Vec<_>>();
+        fields.push("confirmation_decision=deny".into());
+        fields.push("user_turn=Local+synthetic+response".into());
+        let post_form = |fields: &[String]| {
+            exchange(
+                &server,
+                post_with_context(
+                    "/guarded/confirm",
+                    &fields.join("&"),
+                    Some(AUTHORITY),
+                    Some(&format!("http://{AUTHORITY}")),
+                    Some("same-origin"),
+                ),
+            )
+        };
+        let mut with_project = fields.clone();
+        with_project.push(format!("project={project}"));
+        let rejected = post_form(&with_project);
+        assert!(rejected.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(rejected.ends_with("unknown field: project\n"));
+        let response = post_form(&fields);
+        assert!(response.starts_with("HTTP/1.1 303 See Other"), "{response}");
+        let location = response
+            .lines()
+            .find_map(|line| line.strip_prefix("Location: "))
+            .expect("Guarded return URL");
+        let retained = location.split_once('?').expect("return context").1;
+        for field in expected.into_iter().chain(["locale=en", "language=en"]) {
+            assert!(
+                retained.split('&').any(|value| value == field),
+                "{location}"
+            );
+        }
+        if query.contains("basis=") {
+            assert!(retained.contains(&format!("basis={}", encode(&basis))));
+        }
+        let stored = GuardedStore::open(server.adapter().operations().layout().guarded_store())
+            .expect("open Guarded store")
+            .response(
+                candidate.confirmation_request_identity,
+                candidate.request_revision,
+            )
+            .expect("read exact response")
+            .expect("stored response");
+        assert_eq!(stored.decision, ConfirmationDecision::Denied);
+    }
+}
+
+#[test]
 fn concurrent_guarded_http_responses_commit_one_source_and_preserve_unrelated_context() {
     let (_temporary, server, project) = setup();
     let operations = server.adapter().operations();
