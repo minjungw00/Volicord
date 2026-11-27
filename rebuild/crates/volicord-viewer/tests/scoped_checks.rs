@@ -405,6 +405,18 @@ fn scoped_comparison_has_equal_cli_mcp_public_live_and_offline_facts_without_an_
         for html in [&live, &snapshot.html] {
             assert!(html.contains(label));
             assert!(html.contains("value.equals.seven"));
+            let section = html
+                .split_once("class=\"reading-section verification-report\"")
+                .ok_or("verification disclosure")?
+                .1;
+            let summary = section.split_once("</summary>").ok_or("group summary")?.0;
+            let (count, explanation) = if language == "en" {
+                ("2 groups", "Each group shows one observed execution with its linked reports, or one standalone Checkpoint verification report.")
+            } else {
+                ("2개 묶음", "각 묶음은 관측된 실행 한 건과 이에 연결된 보고, 또는 단독 Checkpoint 검증 보고 한 건을 보여 줍니다.")
+            };
+            assert!(summary.contains(count), "{summary}");
+            assert!(section.contains(explanation));
             for check in &report.checks {
                 assert!(html.contains(check.original_outcome.as_deref().ok_or("quote")?));
             }

@@ -801,6 +801,11 @@ First paint still
 requires connection and bounded identity checks; no instantaneous-display promise
 or elapsed-time progress estimate is implied.
 
+Individual verification records count display groups. Each group is one exact
+observed execution with its linked reports or one standalone Checkpoint report.
+The footer counts displayed reports and executions separately. Reported test
+counts remain attributed to the original report text.
+
 Opening alerts describe current failed checks, unestablished comparable retests,
 rejections and other current limitations. Historical adversity alone belongs with
 the folded original verification and record flow. Moving it there does not claim
