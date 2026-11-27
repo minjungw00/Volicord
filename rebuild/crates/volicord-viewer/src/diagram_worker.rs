@@ -1,6 +1,7 @@
 //! A native fault owns one local geometry worker, never the reader process.
 //! The transient transport carries only bounded graph rectangles/identities.
-use super::engine::{Engine, DEADLINE, OUTPUT_LIMIT};
+use super::engine::{Engine, DEADLINE};
+use super::wire::{self, ReplyKind, HELLO};
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
     fs::{fcntl_getfl, fcntl_setfl, OFlags},
@@ -14,8 +15,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
-const INPUT_LIMIT: usize = 65_536;
-const HELLO: &[u8] = b"volicord-layout/1\n";
 static FIRST_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
 thread_local! { static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) }; }
 
@@ -194,26 +193,17 @@ impl Worker {
         Ok(worker)
     }
     fn response(&mut self, end: Instant) -> Result<String, String> {
-        let mut header = [0; 5];
-        read_exact(&mut self.output, &mut header, end)?;
-        let count = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if header[0] > 1 || count > OUTPUT_LIMIT || (header[0] == 1 && count > 512) {
-            return Err("local layout worker response budget/protocol rejected".into());
-        }
-        let mut bytes = vec![0; count];
-        read_exact(&mut self.output, &mut bytes, end)?;
-        let value =
-            String::from_utf8(bytes).map_err(|_| "local layout worker returned invalid UTF-8")?;
-        if header[0] == 1 {
+        let (kind, text) = wire::read_reply(|bytes| read_exact(&mut self.output, bytes, end))?;
+        match kind {
+            ReplyKind::Success => Ok(text),
             // Engine errors have a closed, content-free diagnostic. Never echo
             // native stderr, arbitrary exception values or malformed transport.
-            return Err(format!("local layout worker rejected execution: {value}"));
+            ReplyKind::Rejected => Err(format!("local layout worker rejected execution: {text}")),
         }
-        Ok(value)
     }
-    fn layout(&mut self, input: &str) -> Result<String, String> {
+    fn layout(&mut self, header: [u8; 4], input: &str) -> Result<String, String> {
         let end = Instant::now() + DEADLINE;
-        write_all(&mut self.input, &(input.len() as u32).to_be_bytes(), end)?;
+        write_all(&mut self.input, &header, end)?;
         write_all(&mut self.input, input.as_bytes(), end)?;
         let output = self.response(end)?;
         if output.is_empty() {
@@ -259,9 +249,7 @@ impl Drop for Worker {
 }
 
 pub(super) fn layout(input: &str) -> Result<String, String> {
-    if input.len() > INPUT_LIMIT {
-        return Err("local layout input budget exceeded".into());
-    }
+    let header = wire::request_header(input.len())?;
     let started = Instant::now();
     let result = WORKER
         .with(|slot| {
@@ -272,7 +260,7 @@ pub(super) fn layout(input: &str) -> Result<String, String> {
                 *slot = Some(Worker::start()?);
             }
             let worker = slot.as_mut().ok_or("local layout worker unavailable")?;
-            match worker.layout(input) {
+            match worker.layout(header, input) {
                 Ok(output) => Ok(output),
                 Err(error) => {
                     let failure = worker.failure("request", &error);
@@ -310,12 +298,6 @@ pub(super) fn layout(input: &str) -> Result<String, String> {
     }
     result
 }
-fn frame(output: &mut impl Write, failed: bool, bytes: &[u8]) -> io::Result<()> {
-    output.write_all(&[u8::from(failed)])?;
-    output.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    output.write_all(bytes)?;
-    output.flush()
-}
 // The worker owns no Runtime Home, Source bodies or canonical handle. Kernel
 // process disposal reclaims failed native state without calling into a damaged VM.
 pub(super) fn run() -> i32 {
@@ -343,37 +325,27 @@ fn serve(engine: Result<Engine, String>) -> i32 {
     let engine = match engine {
         Ok(engine) => engine,
         Err(error) => {
-            let _ = frame(&mut output, true, error.as_bytes());
+            let _ = wire::write_reply(&mut output, ReplyKind::Rejected, error.as_bytes());
             return 1;
         }
     };
-    if frame(&mut output, false, &[]).is_err() {
+    if wire::write_reply(&mut output, ReplyKind::Success, &[]).is_err() {
         std::process::exit(2);
     }
     loop {
-        let mut header = [0; 4];
-        if input.read_exact(&mut header).is_err() {
-            std::process::exit(0);
-        }
-        let count = u32::from_be_bytes(header) as usize;
-        if count > INPUT_LIMIT {
-            std::process::exit(2);
-        }
-        let mut bytes = vec![0; count];
-        if input.read_exact(&mut bytes).is_err() {
-            std::process::exit(2);
-        }
-        let Ok(graph) = std::str::from_utf8(&bytes) else {
-            std::process::exit(2);
+        let graph = match wire::read_request(&mut input) {
+            Ok(Some(graph)) => graph,
+            Ok(None) => std::process::exit(0),
+            Err(_) => std::process::exit(2),
         };
-        match engine.layout(graph) {
+        match engine.layout(&graph) {
             Ok(value) => {
-                if frame(&mut output, false, value.as_bytes()).is_err() {
+                if wire::write_reply(&mut output, ReplyKind::Success, value.as_bytes()).is_err() {
                     std::process::exit(2);
                 }
             }
             Err(error) => {
-                let _ = frame(&mut output, true, error.as_bytes());
+                let _ = wire::write_reply(&mut output, ReplyKind::Rejected, error.as_bytes());
                 std::process::exit(1);
             }
         }
@@ -514,7 +486,7 @@ pub(super) mod proof {
     pub fn assert_geometry(output: &str) {
         use serde_json::Value;
         let graph: Value = serde_json::from_str(output).expect("complete JSON geometry");
-        assert!(output.len() <= super::OUTPUT_LIMIT);
+        assert!(output.len() <= super::wire::OUTPUT_LIMIT);
         assert_eq!(graph["id"], "root");
         let coordinate = |v: &Value| {
             let n = v.as_f64().expect("numeric coordinate");
@@ -594,7 +566,7 @@ mod tests {
         }
         let mut output = io::stderr().lock();
         output.write_all(HELLO).unwrap();
-        frame(&mut output, false, &[]).unwrap();
+        wire::write_reply(&mut output, ReplyKind::Success, &[]).unwrap();
         let mut header = [0; 4];
         io::stdin().read_exact(&mut header).unwrap();
         output.write_all(&[0, 0, 0, 0, 20, b'x']).unwrap();
@@ -608,7 +580,7 @@ mod tests {
         }
         let mut output = io::stderr().lock();
         output.write_all(HELLO).unwrap();
-        frame(&mut output, false, &[]).unwrap();
+        wire::write_reply(&mut output, ReplyKind::Success, &[]).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(60));
         std::process::exit(8);
     }
@@ -640,7 +612,12 @@ mod tests {
         }
         let mut output = io::stderr().lock();
         output.write_all(HELLO).unwrap();
-        frame(&mut output, true, b"controlled initialization failure").unwrap();
+        wire::write_reply(
+            &mut output,
+            ReplyKind::Rejected,
+            b"controlled initialization failure",
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
     #[test]
@@ -736,7 +713,10 @@ mod tests {
         select_test_worker("diagram::overview::worker::tests::partial_child");
         let mut worker = Worker::start()?;
         let pid = rustix::process::Pid::from_raw(worker.child.id() as i32).ok_or("pid")?;
-        let primary = worker.layout(GRAPH).expect_err("partial output is failure");
+        let header = wire::request_header(GRAPH.len())?;
+        let primary = worker
+            .layout(header, GRAPH)
+            .expect_err("partial output is failure");
         let failure = worker.failure("request", &primary);
         assert!(failure.contains("exit:7"), "{failure}");
         assert!(matches!(

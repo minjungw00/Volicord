@@ -4,6 +4,8 @@ use super::{elements, esc, open, DiagramLayout, DiagramSvg, RENDERER_ID};
 use std::collections::BTreeMap;
 #[path = "diagram_engine.rs"]
 mod engine;
+#[path = "diagram_wire.rs"]
+mod wire;
 #[path = "diagram_worker.rs"]
 mod worker;
 pub(super) fn run_layout_worker() -> i32 {

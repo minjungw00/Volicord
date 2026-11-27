@@ -1,5 +1,6 @@
 //! Local ELK execution. Only trusted installed code runs; graph data is a JSON
 //! argument. There are no filesystem, network, process, module or timer hosts.
+use super::wire::OUTPUT_LIMIT;
 use rquickjs::{Context, Function, Runtime};
 use std::{
     mem::ManuallyDrop,
@@ -14,7 +15,6 @@ pub(super) const ENGINE_ID: &str =
     "elkjs/0.11.1;quickjs-ng/rquickjs-0.11.0;layered-polyline/1;metrics/2;worker/1";
 const SOURCE: &str = include_str!("../vendor/elkjs/elk.bundled.js");
 const HEAP_LIMIT: usize = 64 * 1024 * 1024;
-pub(super) const OUTPUT_LIMIT: usize = 262_144;
 pub(super) const DEADLINE: Duration = Duration::from_secs(3);
 const HOST: &str = r#"var global=globalThis;
 var setTimeout=function(callback){Promise.resolve().then(callback);};
