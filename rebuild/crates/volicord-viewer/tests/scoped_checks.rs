@@ -405,7 +405,11 @@ fn scoped_comparison_has_equal_cli_mcp_public_live_and_offline_facts_without_an_
         for html in [&live, &snapshot.html] {
             assert!(html.contains(label));
             assert!(html.contains("value.equals.seven"));
-            let section = html
+            let article = html
+                .split_once(&format!("id=\"work-{}\"", f.work))
+                .ok_or("exact Work article")?
+                .1;
+            let section = article
                 .split_once("class=\"reading-section verification-report\"")
                 .ok_or("verification disclosure")?
                 .1;
