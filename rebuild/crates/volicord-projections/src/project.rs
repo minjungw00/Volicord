@@ -1165,8 +1165,6 @@ fn sort_projection_issues(issues: &mut Vec<ProjectionIssue>) {
     issues.dedup();
 }
 
-/// Builds viewer/host-ready read models from immutable subsystem bases. The
-/// function owns no store, analyzer, Candidate lifecycle, or filesystem handle.
 /// Work navigation counts from the same canonical index as the full projection.
 pub fn project_work_state_counts(
     canonical: &CanonicalReadBasis,
@@ -1174,6 +1172,8 @@ pub fn project_work_state_counts(
     crate::reading::WorkHistoryIndex::new(canonical).state_counts()
 }
 
+/// Builds viewer/host-ready read models from immutable subsystem bases. The
+/// function owns no store, analyzer, Candidate lifecycle, or filesystem handle.
 pub fn build_project_projection(
     inputs: ProjectProjectionInputs<'_>,
 ) -> Result<ProjectProjection, crate::WorkSelectionError> {

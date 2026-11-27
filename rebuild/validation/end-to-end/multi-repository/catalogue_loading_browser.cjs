@@ -193,29 +193,38 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   beforeLanguage.searchParams.set('q','other');
   beforeLanguage.searchParams.set('sort','oldest');
   beforeLanguage.searchParams.set('state','in_progress');
-  await page.goto(beforeLanguage.href);
-  await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
-  await search.fill('needle');
-  const pendingLanguage=await hold(()=>search.press('Enter'));
-  await results.locator('.page-loading').waitFor();
-  await search.fill('other draft');
-  if(width<=980){
-   await page.locator('.project-shell > summary').click();
-   await page.locator('body[data-nav-open=true]').waitFor();
+  for(const failed of [false,true]){
+   await page.goto(beforeLanguage.href);
+   await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
+   await search.fill('needle');
+   let pendingLanguage;
+   if(failed){
+    await context.route(matcher,route=>route.abort(),{times:1});
+    await search.press('Enter');
+    await results.locator('[data-navigation-error]').waitFor();
+   }else{
+    pendingLanguage=await hold(()=>search.press('Enter'));
+    await results.locator('.page-loading').waitFor();
+   }
+   await search.fill('other draft');
+   if(width<=980){
+    await page.locator('.project-shell > summary').click();
+    await page.locator('body[data-nav-open=true]').waitFor();
+   }
+   const nextLocale=locale==='ko'?'en':'ko';
+   try{
+    await page.locator('[data-language-picker]').selectOption({label:nextLocale==='ko'?'한국어':'English'});
+    await page.waitForFunction(language=>document.documentElement.lang===language&&document.body.dataset.readerEnhanced==='true'&&document.querySelector('[data-catalogue-results][aria-busy=false]'),nextLocale);
+    const target=new URL(page.url()).searchParams;
+    assert.equal(target.get('q'),'needle');
+    assert.equal(target.get('sort'),'oldest');
+    assert.equal(target.get('state'),'in_progress');
+    assert.equal(target.get('language'),nextLocale);
+    assert(!target.has('basis'));
+    assert.equal(await search.inputValue(),'needle');
+   }finally{pendingLanguage?.();}
+   check(failed?'language-change-retains-the-failed-query':'language-change-retains-the-pending-query');
   }
-  const nextLocale=locale==='ko'?'en':'ko';
-  try{
-   await page.locator('[data-language-picker]').selectOption({label:nextLocale==='ko'?'한국어':'English'});
-   await page.waitForFunction(language=>document.documentElement.lang===language&&document.body.dataset.readerEnhanced==='true'&&document.querySelector('[data-catalogue-results][aria-busy=false]'),nextLocale);
-   const target=new URL(page.url()).searchParams;
-   assert.equal(target.get('q'),'needle');
-   assert.equal(target.get('sort'),'oldest');
-   assert.equal(target.get('state'),'in_progress');
-   assert.equal(target.get('language'),nextLocale);
-   assert(!target.has('basis'));
-   assert.equal(await search.inputValue(),'needle');
-  }finally{pendingLanguage();}
-  check('language-change-retains-the-requested-query');
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';
