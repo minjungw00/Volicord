@@ -54,6 +54,47 @@ fn initial_document(target: &str) -> String {
     format!("GET {target} HTTP/1.1\r\nHost: {AUTHORITY}\r\nSec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n")
 }
 
+#[test]
+fn oversized_catalogue_query_keeps_the_native_editor_and_rejects_the_search() {
+    let (_temporary, server, project) = setup();
+    let hangul = "%EA%B0%80".repeat(42);
+    let prefix =
+        format!("/?project={project}&view=work&locale=ko&language=ko&sort=name&state=paused");
+    let at_limit = exchange(&server, initial_document(&format!("{prefix}&q={hangul}ab")));
+    assert!(at_limit.starts_with("HTTP/1.1 200 OK"));
+
+    let over_limit = format!("{hangul}%EA%B0%80");
+    let response = exchange(
+        &server,
+        initial_document(&format!("{prefix}&q={over_limit}%22%3C")),
+    );
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(response.contains("Content-Type: text/html; charset=utf-8"));
+    assert!(response.contains("검색어를 UTF-8 기준 128바이트 이하로 줄이세요."));
+    assert!(response.contains(&format!("value=\"{}&quot;&lt;\"", "가".repeat(43))));
+    assert!(response.contains("aria-invalid=\"true\" aria-errormessage=\"work-search-error\""));
+    assert!(response.contains("name=\"state\" value=\"paused\""));
+    assert!(response.contains("<option value=\"name\" selected>"));
+    assert!(!response.contains("<div class=\"result-summary\""));
+    assert!(!response.contains("<meta name=\"volicord-observation\""));
+
+    let invalid_sort = exchange(
+        &server,
+        initial_document(&format!("/?view=work&sort=invalid&q={over_limit}")),
+    );
+    assert!(invalid_sort.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(invalid_sort.ends_with("unknown Work ordering\n"));
+    let exact_work = "0".repeat(32);
+    let invalid_work = exchange(
+        &server,
+        initial_document(&format!(
+            "/?view=work&work={exact_work}&from=list&q={over_limit}"
+        )),
+    );
+    assert!(invalid_work.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(invalid_work.ends_with("invalid Work query\n"));
+}
+
 #[derive(Default)]
 struct StreamingCapture {
     bytes: Vec<u8>,

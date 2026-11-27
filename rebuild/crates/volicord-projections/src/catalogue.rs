@@ -4,6 +4,7 @@ use crate::{ExplanationProvenance, RepositoryComparisonState, UnderstandingWorkS
 use volicord_context::{CanonicalReadBasis, CanonicalRecordKind, ContextItemId};
 
 pub const WORK_CATALOGUE_PAGE_SIZE: usize = 8;
+pub const WORK_CATALOGUE_SEARCH_MAX_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum WorkCatalogueOrder {
@@ -24,7 +25,7 @@ pub struct WorkCatalogueQuery {
 }
 impl WorkCatalogueQuery {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.term.len() > 128
+        if self.term.len() > WORK_CATALOGUE_SEARCH_MAX_BYTES
             || self.term.chars().any(char::is_control)
             || self.page >= 1_000_000
         {

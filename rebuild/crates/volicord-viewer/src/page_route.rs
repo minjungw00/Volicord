@@ -1,10 +1,11 @@
 //! Reader route selection and guarded return fields over decoded HTTP form data.
-use super::{identity, FormData, HttpFailure, ViewerServer};
+use super::{identity, FormData, HttpFailure, RoutedResponse, ViewerServer};
 use crate::render::percent_encode;
 use crate::{ViewerLocale, ViewerRequest, ViewerView};
 use std::collections::BTreeMap;
 use volicord_context::ProjectId;
 use volicord_operations::ConfirmationRequestId;
+use volicord_projections::WORK_CATALOGUE_SEARCH_MAX_BYTES;
 
 const PAGE_FIELDS: &[&str] = &[
     "project", "from", "q", "sort", "basis", "state", "page", "view", "work", "scope", "entity",
@@ -20,9 +21,9 @@ pub(super) struct ViewParameters {
 impl ViewerServer {
     pub(super) fn select_page(
         &self,
-        query: FormData,
+        mut query: FormData,
         guarded_path: Option<ConfirmationRequestId>,
-    ) -> Result<ViewerRequest, HttpFailure> {
+    ) -> Result<RoutedResponse, HttpFailure> {
         query.require_only(PAGE_FIELDS)?;
         let project_id = query
             .optional("project")
@@ -34,6 +35,26 @@ impl ViewerServer {
             .operations()
             .project_identity(project_id)
             .map_err(|_| HttpFailure::not_found())?;
+        // Give a plain catalogue GET an editable error view when only the
+        // term is too long. All other route fields still pass normal parsing.
+        let oversized_search = guarded_path.is_none()
+            && query.optional("guarded").is_none()
+            && !query.values.contains_key("work")
+            && !query.values.contains_key("from")
+            && query
+                .values
+                .get("view")
+                .map(String::as_str)
+                .unwrap_or(self.default_view.key())
+                == "work"
+            && query.optional("q").is_some_and(|term| {
+                term.len() > WORK_CATALOGUE_SEARCH_MAX_BYTES && !term.chars().any(char::is_control)
+            });
+        let draft = if oversized_search {
+            query.values.remove("q")
+        } else {
+            None
+        };
         let view = self.view_parameters(&query.values)?;
         let guarded_query = query
             .optional("guarded")
@@ -56,7 +77,13 @@ impl ViewerServer {
             requested_language: view.language,
             guarded_request: guarded,
         };
-        Ok(selected)
+        Ok(match draft {
+            Some(draft) => RoutedResponse::RejectedCatalogueSearch {
+                request: selected,
+                draft,
+            },
+            None => RoutedResponse::Page(selected),
+        })
     }
 
     pub(super) fn view_parameters(

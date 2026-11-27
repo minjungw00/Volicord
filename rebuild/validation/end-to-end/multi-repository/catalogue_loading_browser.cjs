@@ -14,7 +14,7 @@ const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
  for(const locale of ['ko','en'])for(const width of config.widths||[390,768,1440]){
   const context=await browser.newContext({viewport:{width,height:900}});context.setDefaultTimeout(10000);await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());const page=await context.newPage();active=page;const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const url=new URL(base);url.search=new URLSearchParams({project:config.project,view:'work',locale,language:'en'});await page.goto(url.href);await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
-  await page.evaluate(()=>window.keptCatalogue={form:document.querySelector('.catalog-controls'),search:document.querySelector('#work-search'),sort:document.querySelector('select[name=sort]'),filters:document.querySelector('.status-filters'),header:document.querySelector('.catalogue-page .page-header'),sideFilters:[...document.querySelectorAll('.status-side-link')],rail:document.querySelector('.project-rail')});
+  await page.evaluate(()=>window.keptCatalogue={form:document.querySelector('.catalog-controls'),search:document.querySelector('#work-search'),sort:document.querySelector('select[name=sort]'),filters:document.querySelector('.status-filters'),header:document.querySelector('.catalogue-page .page-header'),sideFilters:[...document.querySelectorAll('.status-side-link:not([data-state=open],[data-state=superseded])')],rail:document.querySelector('.project-rail')});
   const search=page.locator('#work-search'),sort=page.locator('select[name=sort]'),results=page.locator('[data-catalogue-results]');
   const stable=async()=>{
    assert(await page.evaluate(()=>{const n=keptCatalogue;return n.form===document.querySelector('.catalog-controls')&&n.search===document.querySelector('#work-search')&&n.sort===document.querySelector('select[name=sort]')&&n.filters===document.querySelector('.status-filters')&&n.header===document.querySelector('.catalogue-page .page-header')&&n.rail===document.querySelector('.project-rail')&&n.sideFilters.every(link=>link.isConnected);}),'basic controls keep their original DOM nodes');
@@ -32,8 +32,41 @@ const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
   const ready=async()=>{await page.waitForFunction(()=>document.querySelector('[data-catalogue-results]')?.getAttribute('aria-busy')==='false'&&!document.querySelector('.page-loading,.page-navigation-error'));await stable();};
   const ids=()=>page.locator('.work-row').evaluateAll(nodes=>nodes.map(n=>n.dataset.workId));
   const check=name=>{result.checks.push({locale,width,name});console.log(locale,width,name);};
+  const oversized='가'.repeat(43),atLimit='가'.repeat(42)+'ab';
+  const searchError=page.locator('[data-catalogue-search-error]');
+  const originalUrl=page.url();
+  let invalidRequests=0;
+  const countInvalid=request=>{if(new URL(request.url()).searchParams.get('q')===oversized)invalidRequests++;};
+  page.on('request',countInvalid);
+  await search.fill(oversized);await search.press('Enter');
+  assert.equal(page.url(),originalUrl);
+  assert.equal(invalidRequests,0);
+  assert.equal(await search.inputValue(),oversized);
+  assert.equal(await search.getAttribute('aria-errormessage'),await searchError.getAttribute('id'));
+  assert(await searchError.isVisible());
+  assert.match(await searchError.textContent(),locale==='ko'?/128바이트/:/128 UTF-8 bytes/);
+  await search.fill(atLimit);
+  assert(!await searchError.isVisible());
+  let release=await hold(()=>search.press('Enter'));await pending();release();await ready();
+  assert.equal(new URL(page.url()).searchParams.get('q'),atLimit);
+  page.off('request',countInvalid);check('search-uses-utf8-byte-limit');
+  const native=await browser.newPage({javaScriptEnabled:false,viewport:{width,height:900}});
+  try{
+   await native.goto(url.href);
+   const search=native.locator('#work-search');
+   await search.fill(oversized);
+   const response=native.waitForResponse(r=>new URL(r.url()).searchParams.get('q')===oversized);
+   await search.press('Enter');assert.equal((await response).status(),400);
+   assert.equal(await search.inputValue(),oversized);
+   assert.equal(await search.getAttribute('aria-invalid'),'true');
+   assert(await native.locator('[data-catalogue-search-error]').isVisible());
+   assert.equal(await native.locator('.work-row,[data-result-count]').count(),0);
+   await search.fill(atLimit);await search.press('Enter');
+   await native.locator('[data-result-count]').waitFor();
+  }finally{await native.close();}
+  check('native-search-error-retains-editable-term');
   await search.fill('needle');await search.evaluate(n=>n.setSelectionRange(3,3));const rect=await search.boundingBox();
-  let release=await hold(()=>search.press('Enter'));await pending();await page.screenshot({path:path.join(config.output,'pending-'+locale+'-'+width+'.png')});assert(await search.evaluate(n=>n===document.activeElement&&n.selectionStart===3));assert.deepEqual(await search.boundingBox(),rect);await search.fill('needle draft');release();await ready();assert.equal(await search.inputValue(),'needle draft','typing during the request survives the completed response');assert.equal(await page.locator('[data-result-count]').getAttribute('data-result-count'),'17');check('search-focus-and-unsubmitted-draft');
+  release=await hold(()=>search.press('Enter'));await pending();await page.screenshot({path:path.join(config.output,'pending-'+locale+'-'+width+'.png')});assert(await search.evaluate(n=>n===document.activeElement&&n.selectionStart===3));assert.deepEqual(await search.boundingBox(),rect);await search.fill('needle draft');release();await ready();assert.equal(await search.inputValue(),'needle draft','typing during the request survives the completed response');assert.equal(await page.locator('[data-result-count]').getAttribute('data-result-count'),'17');check('search-focus-and-unsubmitted-draft');
   // Supply fresh Project metadata in a controlled copy of the real response.
   // The fixture's database stays read-only during browser navigation.
   const renamed=locale==='ko'?'가나다 <프로젝트>':'Renamed <Project>';
@@ -85,13 +118,57 @@ const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
   const inProgress=page.locator('.filter-tab').filter({hasText:locale==='ko'?'진행 중':'In progress'});release=await hold(()=>inProgress.click());await pending();assert.equal(new URL(page.url()).searchParams.get('q'),'other');assert.equal(new URL(page.url()).searchParams.get('sort'),'oldest');assert.equal(await page.locator('.catalog-controls input[name=state]').inputValue(),'in_progress');release();await ready();assert.deepEqual(await ids(),Object.entries(config.ids).filter(([k])=>Number(k.slice(8))%2===1&&Number(k.slice(8))%3===0).sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v));check('filter-includes-edited-query-and-sort');
   await context.route(matcher,r=>r.abort(),{times:1});await search.fill('needle');await search.press('Enter');await results.locator('.page-navigation-error').waitFor();await stable();assert.equal(await results.getAttribute('aria-busy'),'false');
   release=await hold(()=>sort.selectOption('name'));await pending();release();await ready();check('local-error-can-be-corrected-with-live-controls');
-  await context.route(matcher,r=>r.abort(),{times:1});await search.press('Enter');await results.locator('.page-navigation-error').waitFor();release=await hold(()=>page.locator('[data-retry-page]').click());await pending();release();await ready();check('local-error-retry');
+  await context.route(matcher,r=>r.abort(),{times:1});await search.press('Enter');await results.locator('.page-navigation-error').waitFor();
+  const failedQuery=new URL(page.url()).searchParams.get('q');
+  await search.fill('different draft');
+  await page.locator('[data-retry-page]').focus();
+  release=await hold(()=>page.keyboard.press('Enter'));await pending();
+  assert.equal(await search.inputValue(),'different draft');
+  assert(await search.evaluate(n=>n===document.activeElement));
+  assert.equal(new URL(page.url()).searchParams.get('q'),failedQuery);
+  release();await ready();
+  assert.equal(await search.inputValue(),'different draft');
+  assert(await search.evaluate(n=>n===document.activeElement));
+  check('local-error-keyboard-retry-keeps-draft-and-focus');
   const all=page.locator('.filter-tab').first();await search.fill('not-a-match');release=await hold(()=>all.click());await pending();release();await ready();assert.equal(await page.locator('.work-row').count(),0);assert(await page.locator('.catalogue-empty').isVisible());check('empty-results-keep-controls');
   await page.locator('.result-summary a').click();await ready();assert.equal(await search.inputValue(),'');assert.equal(await sort.inputValue(),'recent');assert.equal(await page.locator('.catalog-controls input[name=state]').count(),0);check('reset-applies-to-retained-controls');
   await search.fill('needle');await sort.selectOption('oldest');await ready();release=await hold(()=>page.locator('.pagination a').filter({hasText:/^2$/}).click());await pending();release();await ready();assert.deepEqual(await ids(),expected().slice(8,16));check('pagination-replaces-results-only');
   await search.fill('needle');const old=await hold(()=>search.press('Enter'));await pending();await search.fill('other');const latest=await hold(()=>search.press('Enter'));await pending();latest();await ready();old();await page.waitForTimeout(70);assert.equal(await search.inputValue(),'other');assert.deepEqual(await ids(),expected(true).slice(0,8));check('last-query-wins');
   release=await hold(()=>page.goBack());await pending();assert.equal(await search.inputValue(),'needle');release();await ready();assert.deepEqual(await ids(),expected().slice(0,8));release=await hold(()=>page.goForward());await pending();release();await ready();assert.equal(await search.inputValue(),'other');assert.deepEqual(await ids(),expected(true).slice(0,8));check('history-restores-query-without-replacing-controls');
   const side=page.locator('.status-side-link[data-state=paused]');if(width<=980)await page.locator('.project-shell > summary').click();release=await hold(()=>side.click());await pending();release();await ready();assert.equal(await search.inputValue(),'');assert.equal(await page.locator('.catalog-controls input[name=state]').inputValue(),'paused');assert.equal(await side.getAttribute('aria-current'),'true');check('sidebar-state-controls-stay-connected');
+  const rail=page.locator('.rail-states');
+  const optionalStates=rail.locator('[data-state=open],[data-state=superseded]');
+  const rewriteStates=wanted=>html=>page.evaluate(({html,wanted})=>{
+   const document=new DOMParser().parseFromString(html,'text/html');
+   const rail=document.querySelector('.rail-states');
+   rail.querySelectorAll('[data-state=open],[data-state=superseded]').forEach(link=>link.remove());
+   for(const state of wanted){
+    const link=rail.querySelector('[data-state=abandoned]').cloneNode(true);
+    const url=new URL(link.getAttribute('href'),location.href);url.searchParams.set('state',state);
+    link.setAttribute('href',url.pathname+url.search);
+    link.dataset.state=state;
+    link.childNodes[1].textContent=state;
+    link.querySelector('.nav-count').textContent='1';
+    rail.append(link);
+   }
+   return '<!doctype html>'+document.documentElement.outerHTML;
+  },{html,wanted});
+  await search.fill('needle');release=await hold(()=>search.press('Enter'),rewriteStates(['superseded']));await pending();release();await ready();
+  assert.deepEqual(await optionalStates.evaluateAll(links=>links.map(link=>link.dataset.state)),['superseded']);
+  const superseded=await optionalStates.first().elementHandle();
+  await search.fill('other');release=await hold(()=>search.press('Enter'),rewriteStates(['open','superseded']));await pending();
+  if(width<=980){
+   await page.locator('.project-shell > summary').click();
+   await page.locator('body[data-nav-open=true]').waitFor();
+  }
+  await superseded.focus();
+  assert(await superseded.evaluate(link=>document.activeElement===link),'focus is on the retained link before the response');
+  release();await ready();
+  assert.deepEqual(await optionalStates.evaluateAll(links=>links.map(link=>link.dataset.state)),['open','superseded']);
+  assert(await superseded.evaluate(link=>link.isConnected&&document.activeElement===link));
+  await superseded.dispose();
+  if(width<=980)await page.locator('.rail-close').click();
+  check('sidebar-keeps-authoritative-order-and-focus');
   await search.fill('needle');const obsolete=await hold(()=>search.press('Enter'));await pending();if(width<=980)await page.locator('.project-shell > summary').click();await page.locator('.project-navigation a[data-destination=overview]').click();await page.waitForFunction(()=>document.body.dataset.view==='overview'&&!document.querySelector('.page-loading'));obsolete();await page.waitForTimeout(70);assert.equal(await page.locator('#works').count(),0);check('leaving-list-aborts-local-update');
   assert.deepEqual(errors,[]);await context.close();
  }

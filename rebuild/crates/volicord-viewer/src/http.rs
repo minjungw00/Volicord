@@ -75,6 +75,16 @@ impl ViewerServer {
             Ok((RoutedResponse::Page(selected), _)) => self
                 .render_selected(&selected, ViewerDelivery::Document)
                 .unwrap_or_else(HttpResponse::error),
+            Ok((RoutedResponse::RejectedCatalogueSearch { request, draft }, _)) => self
+                .adapter
+                .render_rejected_catalogue_search(&request, &draft)
+                .map(|html| {
+                    let mut response = HttpResponse::html(html);
+                    response.status = 400;
+                    response.reason = "Bad Request";
+                    response
+                })
+                .unwrap_or_else(|error| HttpResponse::error(domain_failure(error))),
             Ok((RoutedResponse::Complete(response), _)) => response,
             Err(error) => HttpResponse::error(error),
         };
@@ -118,9 +128,7 @@ impl ViewerServer {
             };
         }
         match (request.method.as_str(), request.path.as_str()) {
-            ("GET", "/") => self
-                .select_page(request.query, None)
-                .map(RoutedResponse::Page),
+            ("GET", "/") => self.select_page(request.query, None),
             ("GET", "/citation") => self.read_citation(request).map(RoutedResponse::Complete),
             (_, path) if path.starts_with("/guarded/") => {
                 if request.method != "GET" {
@@ -134,7 +142,6 @@ impl ViewerServer {
                     request.query,
                     Some(ConfirmationRequestId::from_bytes(identity(value)?)),
                 )
-                .map(RoutedResponse::Page)
             }
             ("GET", _) => Err(HttpFailure::not_found()),
             _ => Err(HttpFailure::method_not_allowed("GET, POST")),
@@ -427,6 +434,10 @@ impl ViewerServer {
 enum RoutedResponse {
     Complete(HttpResponse),
     Page(ViewerRequest),
+    RejectedCatalogueSearch {
+        request: ViewerRequest,
+        draft: String,
+    },
 }
 
 fn domain_failure(error: ViewerError) -> HttpFailure {

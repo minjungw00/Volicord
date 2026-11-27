@@ -390,6 +390,7 @@
     if(!event.defaultPrevented&&event.key==='Escape'&&selected){event.preventDefault();selected.querySelector('a.return')?.click();}
   });
   lifetime.on(window,'hashchange', apply);
+  lifetime.on(document,'viewer:catalogue-results', apply);
   lifetime.on(window,'popstate', () => {apply();lifetime.frame(()=>{if(fragment().target?.matches('.diagram-element')) apply();});});
   lifetime.on(narrow,'change', apply);
   const evidenceBackdrop=document.createElement('button');evidenceBackdrop.className='evidence-backdrop';evidenceBackdrop.type='button';evidenceBackdrop.tabIndex=-1;evidenceBackdrop.hidden=true;evidenceBackdrop.setAttribute('aria-label',ko?'근거 닫기':'Close evidence');document.body.append(evidenceBackdrop);

@@ -96,16 +96,17 @@ pub(crate) enum ViewerDelivery {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LiveReaderSurface {
+enum LiveReaderSurface<'a> {
     Project,
     MissingWork,
+    RejectedCatalogueSearch(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ViewerRenderMode {
+enum ViewerRenderMode<'a> {
     Live {
         delivery: ViewerDelivery,
-        surface: LiveReaderSurface,
+        surface: LiveReaderSurface<'a>,
     },
     Snapshot {
         generated_at: TimestampMicros,
@@ -365,7 +366,7 @@ impl ViewerAdapter {
     fn render_project_profiled(
         &self,
         request: &ViewerRequest,
-        mode: ViewerRenderMode,
+        mode: ViewerRenderMode<'_>,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
         let total_started = Instant::now();
         let snapshot = matches!(mode, ViewerRenderMode::Snapshot { .. });
@@ -406,6 +407,22 @@ impl ViewerAdapter {
         Ok(page)
     }
 
+    pub(crate) fn render_rejected_catalogue_search(
+        &self,
+        request: &ViewerRequest,
+        draft: &str,
+    ) -> Result<String, ViewerError> {
+        let read = viewer_read::prepare(&self.operations, request, false)?;
+        render_project_html(
+            request,
+            ViewerRenderMode::Live {
+                delivery: ViewerDelivery::Document,
+                surface: LiveReaderSurface::RejectedCatalogueSearch(draft),
+            },
+            &read,
+        )
+    }
+
     pub fn confirm_guarded(
         &self,
         request: ConfirmationRequestId,
@@ -431,7 +448,7 @@ impl ViewerAdapter {
 
 fn render_project_html(
     request: &ViewerRequest,
-    mode: ViewerRenderMode,
+    mode: ViewerRenderMode<'_>,
     read: &viewer_read::PreparedRead,
 ) -> Result<String, ViewerError> {
     use viewer_read::Observation;
@@ -443,13 +460,20 @@ fn render_project_html(
             ..
         }
     );
-    let observation = match &read.observation {
-        Observation::Snapshot => String::new(),
-        Observation::Bound(observation) => format!(
+    let rejected_search = matches!(
+        mode,
+        ViewerRenderMode::Live {
+            surface: LiveReaderSurface::RejectedCatalogueSearch(_),
+            ..
+        }
+    );
+    let observation = match (&read.observation, rejected_search) {
+        (_, true) | (Observation::Snapshot, false) => String::new(),
+        (Observation::Bound(observation), false) => format!(
             "<meta name=\"volicord-observation\" content=\"{}\">",
             escape(&observation.to_string())
         ),
-        Observation::Unavailable => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
+        (Observation::Unavailable, false) => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
     };
     let mut html = String::new();
     if initial_content {
@@ -481,6 +505,10 @@ fn render_project_html(
         } => {
             reading::surface(&mut html, request, projection, understanding)?;
         }
+        ViewerRenderMode::Live {
+            surface: LiveReaderSurface::RejectedCatalogueSearch(draft),
+            ..
+        } => catalogue::index(&mut html, request, projection, Some(draft))?,
     }
     html.push_str("</main>");
     if !snapshot {

@@ -2,24 +2,27 @@
 ((lifetime) => {
  const catalogue=document.querySelector('#works[data-catalogue-route]');
  if(!catalogue)return;
- const route=new URL(catalogue.dataset.catalogueRoute,location.href).href;
+ const route=()=>new URL(catalogue.dataset.catalogueRoute,location.href).href;
  const storageKey='volicord:work-list-positions';
  const state=()=>history.state&&typeof history.state==='object'?history.state:{};
  const rows=()=>[...catalogue.querySelectorAll('.work-row')];
  const controls=catalogue.querySelector('.catalog-controls');
  if(controls){
   catalogue.dataset.queryEnhanced='true';
+  lifetime.on(controls,'input',event=>{
+   if(event.target.matches('[data-search-max-bytes]'))checkCatalogueSearch(controls);
+  });
   lifetime.on(controls,'change',event=>{
    if(event.target.matches('select[name=sort]'))controls.requestSubmit();
   });
  }
  const shape=value=>value&&typeof value.route==='string'&&value.route.length<4096&&typeof value.id==='string'&&/^row-[0-9a-f]{32}$/.test(value.id)&&Number.isFinite(value.top)&&Math.abs(value.top)<100000&&Number.isFinite(value.y)&&value.y>=0&&value.y<100000000;
- const valid=value=>shape(value)&&value.route===route;
+ const valid=value=>shape(value)&&value.route===route();
  function positions(){try{const data=JSON.parse(sessionStorage.getItem(storageKey)||'[]');return Array.isArray(data)?data.filter(shape).slice(-24):[];}catch{return [];}}
  function save(row){
-  const position={route,id:row.id,top:row.getBoundingClientRect().top,y:scrollY};
+  const position={route:route(),id:row.id,top:row.getBoundingClientRect().top,y:scrollY};
   history.replaceState({...state(),workListPosition:position},'');
-  try{const saved=positions().filter(p=>p.route!==route);saved.push(position);sessionStorage.setItem(storageKey,JSON.stringify(saved.slice(-24)));}catch{}
+  try{const saved=positions().filter(p=>p.route!==position.route);saved.push(position);sessionStorage.setItem(storageKey,JSON.stringify(saved.slice(-24)));}catch{}
  }
  lifetime.on(catalogue,'click',event=>{
   const row=event.target.closest('a.work-row');
@@ -47,4 +50,5 @@
  });
  // Fragment history within a restored list keeps its scoped selected row.
  lifetime.on(window,'popstate',restore);
+ lifetime.on(document,'viewer:catalogue-results',restore);
 })(readerLifetime);

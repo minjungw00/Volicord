@@ -907,11 +907,7 @@ pub(super) fn surface(
         | ViewerView::WorkPage { .. }
         | ViewerView::WorkFilter { .. }
         | ViewerView::WorkQuery { .. } => {
-            let catalogue = p
-                .work_catalogue
-                .as_ref()
-                .ok_or_else(|| ViewerError::new("Work catalogue projection unavailable"))?;
-            super::catalogue::index(html, r, p, catalogue);
+            super::catalogue::index(html, r, p, None)?;
         }
         ViewerView::RepositoryExplanation => {
             repository_explanation(html, r, p, ReadingDelivery::Live)

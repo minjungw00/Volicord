@@ -15,6 +15,8 @@ pub(crate) const SCRIPT: &str = concat!(
     include_str!("shell.js"),
     "\n",
     include_str!("reader_failure_reviews.js"),
+    "\n",
+    include_str!("catalogue_results.js"),
     "\nlet readerGeneration=0;\nfunction startReader(navigatePage) {\nconst readerNavigationScope=String(performance.timeOrigin)+':'+String(++readerGeneration);\nconst readerLifetime=createReaderLifetime();\nconst readerModal=createReaderModal(readerLifetime);\n",
     include_str!("reading.js"),
     "\n",

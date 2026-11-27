@@ -75,127 +75,11 @@ function createPageNavigation({startReader}) {
     header.append(heading(context.title));group.append(header);article.append(toc,breadcrumb,group);section.append(article);return group;
   }
   const mainSurface=()=>document.getElementById(document.body.dataset.initialRead==='pending'?'viewer-pending-content':'viewer-content');
-  function catalogueSurface(url){
-    const catalogue=mainSurface()?.querySelector('#works[data-catalogue-route]');
-    if(!catalogue?.querySelector('[data-catalogue-results]'))return null;
-    const own=new URL(catalogue.dataset.catalogueRoute,location.href);
-    if(url.searchParams.get('view')!=='work'||url.searchParams.has('work')||
-        url.searchParams.get('project')?.toLowerCase()!==document.body.dataset.projectId||
-        (url.searchParams.get('locale')||document.documentElement.lang)!==document.documentElement.lang||
-        (url.searchParams.get('language')||'en')!==own.searchParams.get('language'))return null;
-    return catalogue;
-  }
-  function selectCatalogueQuery(catalogue,url){
-    const form=catalogue.querySelector('.catalog-controls');
-    for(const [name,fallback] of [['q',''],['sort','recent']]){
-      const control=form.elements.namedItem(name),value=url.searchParams.get(name)||fallback;
-      if(control.value!==value)control.value=value;
-    }
-    let state=form.elements.namedItem('state');
-    if(url.searchParams.has('state')){
-      if(!state){state=document.createElement('input');state.type='hidden';state.name='state';form.append(state);}
-      state.value=url.searchParams.get('state');
-    }else state?.remove();
-    catalogue.querySelectorAll('.filter-tab').forEach(link=>{
-      if(new URL(link.href).searchParams.get('state')===url.searchParams.get('state'))link.setAttribute('aria-current','true');
-      else link.removeAttribute('aria-current');
-    });
-  }
+  const catalogueResults=createCatalogueResults({getSurface:mainSurface,appendLoading,announce});
   function appendLoading(content,kind,ko){
     const language=ko?'ko':'en';
     const template=document.head.querySelector(`template[data-navigation-loading-template="${kind}"][lang="${language}"]`);
     content.append(template.content.cloneNode(true));
-  }
-  function showCatalogueLoading(catalogue,url){
-    selectCatalogueQuery(catalogue,url);
-    const results=catalogue.querySelector('[data-catalogue-results]');
-    // Retain the form, filters, heading, their DOM identities and input focus.
-    // Old rows/counts cannot masquerade as results of the newly selected query.
-    results.style.minHeight=Math.ceil(results.getBoundingClientRect().height)+'px';
-    results.replaceChildren();results.setAttribute('aria-busy','true');
-    const pending=document.createElement('div');pending.className='page-loading';pending.setAttribute('role','status');
-    appendLoading(pending,'results',labels(url).ko);results.append(pending);
-    document.body.dataset.pageLoading='true';announce(labels(url).ko?'결과를 불러오는 중':'Loading results');
-  }
-  function refreshProjectChoices(parsed){
-    const current=document.querySelector('[data-project-choices]');
-    const fresh=parsed.querySelector('[data-project-choices]');
-    if(!current||!fresh)return;
-    const picker=current.closest('.project-picker');
-    const focused=picker.contains(document.activeElement)?document.activeElement:null;
-    const remaining=new Map([...current.children].map(link=>[link.dataset.projectChoice,link]));
-    let cursor=current.firstElementChild;
-    for(const choice of fresh.querySelectorAll(':scope > [data-project-choice]')){
-      const id=choice.dataset.projectChoice,existing=remaining.get(id);
-      const link=existing||document.importNode(choice,true);
-      if(existing){
-        remaining.delete(id);
-        link.setAttribute('href',choice.getAttribute('href'));
-        if(choice.hasAttribute('aria-current'))link.setAttribute('aria-current',choice.getAttribute('aria-current'));
-        else link.removeAttribute('aria-current');
-        const label=link.querySelector('[data-project-choice-name]');
-        const next=choice.querySelector('[data-project-choice-name]');
-        label.toggleAttribute('data-project-name',next.hasAttribute('data-project-name'));
-        if(label.textContent!==next.textContent)label.textContent=next.textContent;
-      }
-      if(link!==cursor)current.insertBefore(link,cursor);
-      cursor=link.nextElementSibling;
-    }
-    for(const link of remaining.values())link.remove();
-    const lookup=picker.querySelector('[data-project-lookup]');
-    const nextLookup=fresh.parentElement.querySelector('[data-project-lookup]');
-    if(!lookup&&nextLookup)picker.append(document.importNode(nextLookup,true));
-    else if(lookup&&!nextLookup)lookup.remove();
-    if(focused&&document.activeElement!==focused){
-      (focused.isConnected?focused:picker.querySelector('summary')).focus({preventScroll:true});
-    }
-  }
-  function mountCatalogue(catalogue,parsed){
-    const next=parsed.querySelector('#works[data-catalogue-route]');
-    const results=next?.querySelector('[data-catalogue-results]');
-    if(!results)throw Error('missing catalogue results');
-    catalogue.querySelector('[data-catalogue-results]').replaceWith(document.adoptNode(results));
-    refreshFailureReviews(catalogue);
-    catalogue.dataset.catalogueRoute=next.dataset.catalogueRoute;
-    catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
-    refreshProjectChoices(parsed);
-    // Context labels and the result page come from the same response. Keep
-    // the already mounted controls so edits and focus survive.
-    for(const field of ['name','mark','revision']){
-      const selector=`[data-project-${field}]`;
-      const value=parsed.querySelector(selector)?.textContent;
-      if(value===undefined)continue;
-      for(const label of document.querySelectorAll(selector)){
-        if(label.textContent!==value)label.textContent=value;
-      }
-    }
-    // Refresh response-owned counts/links without replacing the editable form.
-    const total=next.querySelector('.heading-count > span');
-    if(total)catalogue.querySelector('.heading-count > span').textContent=total.textContent;
-    const freshFilters=[...next.querySelectorAll('.filter-tab')];
-    catalogue.querySelectorAll('.filter-tab').forEach((link,i)=>{
-      const fresh=freshFilters[i];link.href=fresh.href;
-      link.querySelector('span').textContent=fresh.querySelector('span').textContent;
-    });
-    for(const selector of ['.project-navigation .nav-count','.rail-states','select[data-language-picker]']){
-      const current=document.querySelector(selector),fresh=parsed.querySelector(selector);
-      if(!current||!fresh)continue;
-      if(selector==='.rail-states'){
-        const links=[...current.querySelectorAll('[data-state]')];
-        for(const link of links){
-          const next=fresh.querySelector('[data-state="'+link.dataset.state+'"]');
-          if(!next){link.remove();continue;}
-          link.href=next.href;link.querySelector('.nav-count').textContent=next.querySelector('.nav-count').textContent;
-          if(next.hasAttribute('aria-current'))link.setAttribute('aria-current',next.getAttribute('aria-current'));else link.removeAttribute('aria-current');
-        }
-        for(const link of fresh.querySelectorAll('[data-state]')){
-          if(!links.some(n=>n.dataset.state===link.dataset.state))current.append(document.adoptNode(link));
-        }
-      }
-      else if(selector.startsWith('select')){
-        [...current.options].forEach((option,i)=>{if(fresh.options[i])option.value=fresh.options[i].value;});
-      }else current.textContent=fresh.textContent;
-    }
   }
   function showLoading(url,context){
     const {ko,name,view}=labels(url),main=mainSurface();
@@ -231,7 +115,7 @@ function createPageNavigation({startReader}) {
   async function go(destination,{pop=false,retry=false,trigger=null}={}){
     const url=new URL(destination,location.href);if(!eligible(url)){location.assign(url.href);return;}
     const context=loadingContext(url,trigger);
-    const catalogue=catalogueSurface(url);
+    const catalogue=catalogueResults.forDestination(url);
     const token=++sequence;pending?.abort();pending=new AbortController();const controller=pending;
     const saved=pop?state().viewerPageScroll:null;
     if(!pop&&!retry)saveScroll();
@@ -239,7 +123,7 @@ function createPageNavigation({startReader}) {
     if(!pop&&!retry)history.pushState({},'',url.href);
     currentRoute=route(url);loading=true;
     try {
-      if(catalogue)showCatalogueLoading(catalogue,url);else showLoading(url,context);
+      if(catalogue)catalogueResults.begin(catalogue,url,retry);else showLoading(url,context);
       const response=await fetch(url.href,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
       const html=await response.text();
       if(token!==sequence||controller.signal.aborted)return;
@@ -248,11 +132,13 @@ function createPageNavigation({startReader}) {
       const parsed=new DOMParser().parseFromString(html,'text/html');
       const script=parsed.querySelector('script[data-viewer-reading]');
       if(script&&script.textContent!==bundle){location.replace(url.href);return;}
+      const returnedCatalogue=catalogueResults.findResponse(parsed);
+      const rejectedSearch=response.status===400&&returnedCatalogue?.list.querySelector('[data-catalogue-search-error]:not([hidden])');
       if(!parsed.querySelector('main#viewer-content')||parsed.body.dataset.viewerMode!=='live'||!script||
           !/^[0-9a-f]{32}$/.test(parsed.body.dataset.projectId||'')||
           (url.searchParams.has('project')&&parsed.body.dataset.projectId!==url.searchParams.get('project').toLowerCase())||
-          (!response.ok&&response.status!==404))throw Error('unavailable reader response');
-      if(catalogue&&!parsed.querySelector('#works[data-catalogue-route] > [data-catalogue-results]'))throw Error('unavailable catalogue response');
+          (!response.ok&&response.status!==404&&!rejectedSearch))throw Error('unavailable reader response');
+      if(catalogue&&!returnedCatalogue)throw Error('unavailable catalogue response');
       // Reuse only the already CSP-pinned factories. Fetched scripts are never
       // executed, and a different running build uses native document navigation.
       parsed.querySelectorAll('script').forEach(node=>node.remove());
@@ -263,17 +149,18 @@ function createPageNavigation({startReader}) {
       const selector='style,meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]';
       document.head.querySelectorAll(selector).forEach(node=>node.remove());
       parsed.head.querySelectorAll(selector).forEach(node=>document.head.append(document.importNode(node,true)));
-      if(catalogue){mountCatalogue(catalogue,parsed);disposeReader?.();disposeReader=null;delete document.body.dataset.pageLoading;}
+      if(catalogue){catalogueResults.mount(catalogue,parsed,returnedCatalogue);delete document.body.dataset.pageLoading;}
       else document.body.replaceWith(document.adoptNode(parsed.body));
       // Moving the already executed script preserves the current bundle witness;
       // no script from the response is inserted or evaluated.
       document.body.append(bundleNode);
       loading=false;pending=null;
       if(!url.hash&&!catalogue)window.scrollTo(0,0);
-      disposeReader=startReader(go);
+      if(!catalogue)disposeReader=startReader(go);
       if(pop&&saved&&Number.isFinite(saved.x)&&Number.isFinite(saved.y)&&saved.x>=0&&saved.y>=0&&saved.y<100000000)window.scrollTo(saved.x,saved.y);
       if(!url.hash&&!catalogue){const main=mainSurface();main.focus({preventScroll:true});}
       announce(labels(url).name+' · '+(labels(url).ko?'불러왔습니다':'Loaded'));
+      if(catalogue)document.dispatchEvent(new Event('viewer:catalogue-results'));
       document.dispatchEvent(new CustomEvent('viewer:navigated',{detail:{url:url.href}}));
     } catch(error){
       if(token!==sequence||controller.signal.aborted)return;
@@ -313,19 +200,17 @@ function createPageNavigation({startReader}) {
     if(!link||link.hasAttribute('download')||link.dataset.nativeNavigation||link.target&&link.target!=='_self')return;
     const url=new URL(link.href,location.href);
     if(!eligible(url)||(route(url)===route(location)&&url.hash))return;
-    if(link.matches('.filter-tab')&&catalogueSurface(url)){
-      const form=link.closest('#works').querySelector('.catalog-controls');
-      for(const name of ['q','sort'])url.searchParams.set(name,form.elements.namedItem(name).value);
-      url.searchParams.delete('basis');url.searchParams.set('page','0');
-    }
-    event.preventDefault();go(url.href,{trigger:link});
+    event.preventDefault();
+    if(catalogueResults.prepareFilter(link,url))go(url.href,{trigger:link});
   });
   lifetime.on(document,'submit',event=>{
     const form=event.target;if(event.defaultPrevented||form.method.toLowerCase()!=='get'||form.target&&form.target!=='_self')return;
     const url=new URL(form.action,location.href);if(!eligible(url))return;
     const values=new FormData(form);if(event.submitter?.name)values.append(event.submitter.name,event.submitter.value);
     if([...values.values()].some(value=>typeof value!=='string'))return;
-    url.search=new URLSearchParams(values).toString();event.preventDefault();go(url.href);
+    event.preventDefault();
+    if(!checkCatalogueSearch(form,true))return;
+    url.search=new URLSearchParams(values).toString();go(url.href);
   });
   lifetime.on(document,'change',event=>{const select=event.target.closest('select[data-language-picker]');if(select?.value)go(select.value);});
   lifetime.on(window,'popstate',()=>{if(route(location)!==currentRoute)go(location.href,{pop:true});});

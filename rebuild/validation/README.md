@@ -1583,9 +1583,11 @@ and the `ids` map from the explicit `catalogue::seed_catalogue_browser` fixture
 (`VOLICORD_CATALOGUE_FIXTURE`, 33 synthetic controls). A fresh output is required.
 English/Korean UI at 390/768/1440 covers focus/caret/drafts, ordering, edited query
 with state filtering, empty results, error correction/retry, reset, exact pagination,
-superseded responses, history and leaving the list. Database row hashes must remain
-unchanged. A controlled copy of a real response changes the Project metadata and
-checks the mounted labels, revision and input focus together. This supports
+superseded responses, history and leaving the list. It checks the exact UTF-8
+search boundary in enhanced and native forms, and the retained draft and search
+focus after keyboard retry. Database row hashes must remain unchanged.
+Controlled copies of real responses check refreshed Project metadata and
+authoritative state-link order while retaining existing control nodes and focus. This supports
 technical navigation evidence, not semantic/human approval.
 
 `end-to-end/multi-repository/initial_navigation_browser.cjs CONFIG` uses the same

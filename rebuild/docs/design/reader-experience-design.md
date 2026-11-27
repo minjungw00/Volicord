@@ -753,14 +753,22 @@ in the same input nodes; a later response cannot overwrite an unsubmitted draft.
 State changes include the currently edited search and ordering. Applied query
 identity, result links/counts, list basis, the Project picker, Project name and
 revision, and language destinations refresh from the same authoritative response.
-Local failures retain
-controls and offer result retry/reload;
-changing the query can recover without a page reload. History restores the selected
+State links follow the server's order while retaining focus on a link that
+remains available. The search editor uses the catalogue's UTF-8 byte limit.
+An oversized term stays editable with a localized field error. A native GET
+with an oversized term returns HTTP 400 with the editor and field error,
+without presenting results for the rejected query.
+Local failures retain controls and offer result retry/reload. Retry sends the
+last requested query with its existing history entry and preserves the current
+draft. When the retry button had focus, focus moves to the search field.
+Changing the query can recover without a page reload. History restores the selected
 query, and superseded result reads cannot replace a newer selection. First entry,
 other destinations, Project/language changes and native navigation retain the
-full-document path. New navigation aborts superseded page and citation reads; late responses cannot replace
-the selected page. Each mounted page gets fresh reader handlers, buffers and
-observers. Back/Forward re-read the destination and restore scoped list position;
+full-document path. New navigation aborts superseded page and citation reads
+so late responses cannot replace the selected page. Full page mounts get fresh
+reader handlers, buffers and observers. Partial catalogue updates retain the
+mounted controls and refresh the scoped row-return behavior. Back/Forward
+re-read the destination and restore scoped list position;
 same-page evidence/diagram fragments retain their own navigation. Failed reads
 show an explicit retry/reload surface, never the old page as the new destination.
 Fetched scripts are never executed: only the current CSP-pinned reader factories
