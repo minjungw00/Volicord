@@ -78,11 +78,10 @@ async function observeOverview(figure, diagram, {revealed=false}={}) {
 
 async function revealGraphicalDiagram(figure) {
   const toggle=figure.locator(':scope > .diagram-visibility [data-diagram-visibility]');
-  if(!await toggle.isVisible())return false;
+  if(!await toggle.isVisible()||await toggle.isChecked())return;
   await toggle.focus();
   await toggle.press('Space');
   await figure.locator(':scope > .diagram-full-view svg.connected-overview').waitFor({state:'visible'});
-  return true;
 }
 
 async function observeFigureEntry(figure,diagram) {

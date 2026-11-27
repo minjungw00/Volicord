@@ -11,6 +11,7 @@ const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',scope:'actual script-free file/HTTP and live-no-JS navigation; no human/assistive verdict',checks:[],external:[],viewer:hash(fs.readFileSync(config.viewer)),driver:hash(fs.readFileSync(__filename))};
 let browser,files,child,active;
 const pause=p=>p.waitForTimeout(100);
+const projectShell=page=>page.locator('body > .project-shell, body > [data-initial-content] > .project-shell');
 async function linkedDocument(page,context,address,launcher){
  // Route interception can omit Fetch Metadata from Playwright Request headers.
  // Observe final browser wire headers instead, without changing the request.
@@ -30,19 +31,21 @@ async function linkedDocument(page,context,address,launcher){
 }
 async function cue(page,kind,c,width,snapshot,projectName){
  const names=c.locale==='ko'?{overview:'개요',repository:'저장소 설명',work:'작업'}:{overview:'Overview',repository:'Repository explanation',work:'Work'};
- if(width<=980){assert.equal(await page.locator('.mobile-location').isVisible(),true,'the location cue cannot be hidden');assert.equal((await page.locator('.mobile-location').innerText()).trim(),names[kind],'native location must match owning destination');}
- assert.equal(await page.locator('.mobile-project').textContent(),projectName,'exact Project identity display');
- const selected=await page.locator('.project-navigation .nav-link').evaluateAll(ns=>ns.filter(n=>getComputedStyle(n).backgroundColor==='rgb(226, 242, 253)').map(n=>n.dataset.destination));
+ const shell=projectShell(page);
+ if(width<=980){assert.equal(await shell.locator('.mobile-location').isVisible(),true,'the location cue cannot be hidden');assert.equal((await shell.locator('.mobile-location').innerText()).trim(),names[kind],'native location must match owning destination');}
+ assert.equal(await shell.locator('.mobile-project').textContent(),projectName,'exact Project identity display');
+ const selected=await shell.locator('.project-navigation .nav-link').evaluateAll(ns=>ns.filter(n=>getComputedStyle(n).backgroundColor==='rgb(226, 242, 253)').map(n=>n.dataset.destination));
  assert.deepEqual(selected,[kind],'one truthful native destination');
  if(snapshot){assert.equal(await page.locator('script').count(),0,'genuine script-free export');assert.equal(await page.locator('main>.snapshot-page:visible').count(),1,'exactly the owning document, including Overview');
-  const accessible=await page.locator('.project-navigation .native-current').evaluateAll(ns=>ns.filter(n=>getComputedStyle(n).display!=='none').map(n=>n.closest('a').dataset.destination));assert.deepEqual(accessible,[kind],'accessible current-page text shares native ownership');
-  assert.equal(await page.locator('.project-shell>summary').getAttribute('aria-label'),null,'a frozen label must not override Project and native context');
+  const accessible=await shell.locator('.project-navigation .native-current').evaluateAll(ns=>ns.filter(n=>getComputedStyle(n).display!=='none').map(n=>n.closest('a').dataset.destination));assert.deepEqual(accessible,[kind],'accessible current-page text shares native ownership');
+  assert.equal(await shell.locator(':scope > summary').getAttribute('aria-label'),null,'a frozen label must not override Project and native context');
  }
 }
 async function navigate(page,destination,width){
- if(width<=980){await page.locator('.project-shell>summary').focus();await page.keyboard.press('Enter');}
- await page.locator(`.project-navigation a[data-destination="${destination}"]`).click();
- if(width<=980&&await page.locator('.project-shell[open]').count()){await page.locator('.project-shell>summary').focus();await page.keyboard.press('Enter');}
+ const shell=projectShell(page), summary=shell.locator(':scope > summary');
+ if(width<=980){await summary.focus();await page.keyboard.press('Enter');}
+ await shell.locator(`.project-navigation a[data-destination="${destination}"]`).click();
+ if(width<=980&&await shell.evaluate(n=>n.open)){await summary.focus();await page.keyboard.press('Enter');}
  await pause(page);
 }
 async function timelineReturn(page,element,origin,c,state){
@@ -132,7 +135,7 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
     assert.equal(response.status(),200,'user activation from the delivered local launcher opens the actual Viewer');
    }
    await pause(page);
-   const projectName=await page.locator('.mobile-project').textContent();
+   const projectName=await projectShell(page).locator('.mobile-project').textContent();
    await cue(page,'overview',c,width,snapshot,projectName);await page.screenshot({path:path.join(config.output,prefix+'-overview.png')});
    await navigate(page,c.work?'work':'repository',width);
    await cue(page,c.work?'work':'repository',c,width,snapshot,projectName);
@@ -141,6 +144,7 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
    const toc=page.locator('.document-nav').first();if(await toc.count()){if(await toc.locator('summary').isVisible())await toc.locator('summary').click();await toc.locator('a').first().click();await pause(page);await cue(page,kind,c,width,snapshot,projectName);}
    const element=page.locator('.admitted-diagram a.diagram-element').first();
    if(await element.count()){
+    await revealGraphicalDiagram(element.locator('xpath=ancestor::figure[1]'));
     const origin=await element.getAttribute('id'),claim=(await element.getAttribute('href')).slice(1);
     await element.focus();await page.keyboard.press('Enter');await pause(page);await cue(page,kind,c,width,snapshot,projectName);
     const link=page.locator(`[id="${claim}"] a.evidence-link`).first(),href=await link.getAttribute('href'),point=await citationPoint(page,href);await link.click();await pause(page);await cue(page,kind,c,width,snapshot,projectName);
@@ -155,7 +159,7 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
    await navigate(page,'overview',width);await cue(page,'overview',c,width,snapshot,projectName);
    result.checks.push({case:c.key,transport,width,publication:c.publication,export_sha256:hash(fs.readFileSync(c.offline)),timelines});await context.close();active=null;
   }
-  const context=await browser.newContext({javaScriptEnabled:false,viewport:{width:390,height:900}}),page=await context.newPage();await page.goto(pathToFileURL(c.offline).href+'#'+(c.work?'work-'+c.work:'repository-explanation'));await pause(page);await cue(page,c.work?'work':'repository',c,390,true,await page.locator('.mobile-project').textContent());await context.close();
+  const context=await browser.newContext({javaScriptEnabled:false,viewport:{width:390,height:900}}),page=await context.newPage();await page.goto(pathToFileURL(c.offline).href+'#'+(c.work?'work-'+c.work:'repository-explanation'));await pause(page);await cue(page,c.work?'work':'repository',c,390,true,await projectShell(page).locator('.mobile-project').textContent());await context.close();
   child.kill('SIGTERM');await done;write(c.key+'-listener.json',{stderr});child=null;
  }
  assert.deepEqual(result.external,[]);result.outcome='passed';

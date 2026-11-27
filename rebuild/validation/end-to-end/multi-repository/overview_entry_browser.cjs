@@ -9,9 +9,14 @@ const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'
  fs.mkdirSync(C.output,{recursive:false});
  const browser=await require(C.playwright).chromium.launch({executablePath:C.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:C.fontconfig}});
  const rows=[];
+ const linearControls={
+  'missing-linear-reading':'linear diagram reading absent or out of order',
+  'missing-graphical-disclosure':'keyboard graphical disclosure absent',
+  'premature-graphic':'graphical diagram open before disclosure'
+ };
  try{
  for(const c of C.cases){const pub=JSON.parse(fs.readFileSync(c.public));const d=pub.diagrams.find(d=>d.id===c.diagram);
-  for(const control of ['hidden-card','miniature','assisted-entry','incomplete-label','reversed-edge','merged-routes','invisible-focus','missing-navigation','missing-start','missing-purpose',...(d.meaning.kind==='sequence'?['navigable-detail','missing-guard']:[])]){
+  for(const control of [...Object.keys(linearControls),'hidden-card','miniature','assisted-entry','incomplete-label','reversed-edge','merged-routes','invisible-focus','missing-navigation','missing-start','missing-purpose',...(d.meaning.kind==='sequence'?['navigable-detail','missing-guard']:[])]){
    // The export itself is script-free. Enable evaluation callbacks for the
    // observer's event/MutationObserver negative control; no-JS product journeys
    // run separately through grounded_diagrams_browser.cjs.
@@ -22,8 +27,23 @@ const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'
    const figure=page.locator('.admitted-diagram[data-semantic-fingerprint="'+d.semantic_fingerprint+'"]');
    await figure.evaluate(n=>n.scrollIntoView({block:'start'}));
    await page.screenshot({path:path.join(C.output,c.key+'-'+control+'-initial.png')});
-   await installEntryObserver(page);assert.deepEqual((await observeFigureEntry(figure,d)).errors,[],'unmodified actual entry');
+   await installEntryObserver(page);
    const observeGraphical=()=>observeOverview(figure,d,{revealed:true});
+   if(Object.hasOwn(linearControls,control)){
+    assert.deepEqual((await observeOverview(figure,d)).errors,[],'unmodified linear entry');
+    await figure.evaluate((n,control)=>{
+     const toggle=n.querySelector('[data-diagram-visibility]');
+     if(control==='missing-linear-reading')n.querySelector('.diagram-narrow-reading').remove();
+     if(control==='missing-graphical-disclosure')toggle.disabled=true;
+     if(control==='premature-graphic')toggle.checked=true;
+    },control);
+    const observed=await observeOverview(figure,d);
+    assert(observed.errors.includes(linearControls[control]),control+' must fail independently');
+    rows.push({case:c.key,control,observed});
+    await context.close();
+    continue;
+   }
+   assert.deepEqual((await observeFigureEntry(figure,d)).errors,[],'unmodified actual entry');
    if(control==='navigable-detail'){
     await figure.evaluate(n=>{
      const viewport=n.querySelector(':scope > .diagram-full-view .diagram-viewport');
