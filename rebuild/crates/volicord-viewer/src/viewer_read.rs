@@ -1,5 +1,6 @@
 //! The projection and surrounding read context used for one Viewer response.
 use super::{ViewerError, ViewerPage, ViewerRequest};
+use crate::projected_readings;
 use crate::ViewerView;
 use std::time::{Duration, Instant};
 use volicord_context::Project;
@@ -119,21 +120,9 @@ pub(super) fn page_with_receipt(
     ViewerPage {
         verification_basis: volicord_projections::work_verification_publication_basis(projection),
         canonical_read_fingerprint: projection.canonical_read_fingerprint.clone(),
-        explanations: projection
-            .work_history
-            .iter()
-            .chain(projection.selected_work.iter())
-            .chain(&projection.work_overview.current.items)
-            .chain(&projection.work_overview.completed.items)
-            .chain(&projection.work_overview.remaining.items)
-            .chain(&projection.work_overview.next_steps.items)
-            .flat_map(|w| {
-                w.reading
-                    .explanations
-                    .iter()
-                    .chain(&w.reading.name_explanations)
-                    .chain(&w.reading.summary_explanations)
-            })
+        explanations: projected_readings::works(projection)
+            .flat_map(projected_readings::work_explanations)
+            .flat_map(|(_, readings)| readings)
             .chain(&projection.repository_explanations)
             .chain(
                 projection
@@ -155,10 +144,7 @@ pub(super) fn page_with_receipt(
             })
             .filter_map(volicord_projections::ExplanationReading::provenance)
             .chain(
-                projection
-                    .work_catalogue
-                    .iter()
-                    .flat_map(|c| c.entries.iter().chain(c.current.iter()))
+                projected_readings::catalogue_entries(projection)
                     .flat_map(|e| e.publications.iter().cloned()),
             )
             .collect(),

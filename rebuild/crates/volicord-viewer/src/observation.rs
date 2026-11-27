@@ -1,5 +1,5 @@
 //! Read-only render context; no observation or human verdict is inferred here.
-use crate::{ViewerError, ViewerRequest};
+use crate::{projected_readings, ViewerError, ViewerRequest};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path, sync::OnceLock};
@@ -69,20 +69,8 @@ pub(crate) fn context(
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     let mut subjects = std::collections::BTreeMap::new();
-    for w in projection
-        .work_history
-        .iter()
-        .chain(projection.selected_work.iter())
-        .chain(&projection.work_overview.current.items)
-        .chain(&projection.work_overview.completed.items)
-        .chain(&projection.work_overview.remaining.items)
-        .chain(&projection.work_overview.next_steps.items)
-    {
-        for (kind, readings) in [
-            ("work", &w.reading.explanations),
-            ("work_name", &w.reading.name_explanations),
-            ("work_summary", &w.reading.summary_explanations),
-        ] {
+    for w in projected_readings::works(projection) {
+        for (kind, readings) in projected_readings::work_explanations(w) {
             subjects.insert(
                 format!("{kind}:{}", w.work_item_id),
                 explanation(
@@ -94,11 +82,7 @@ pub(crate) fn context(
             );
         }
     }
-    for card in projection
-        .work_catalogue
-        .iter()
-        .flat_map(|c| c.entries.iter().chain(c.current.iter()))
-    {
+    for card in projected_readings::catalogue_entries(projection) {
         for p in &card.publications {
             subjects.insert(p.subject.key(), json!({"kind":match p.subject { volicord_projections::ExplanationSubject::WorkName(_)=>"work_name",_=>"work_summary" },"identity":card.id.to_string(),"state":"current","plan_fingerprint":p.fingerprint,"generated_at_unix_micros":p.generated_at_unix_micros,"realization_sha256":p.realization_fingerprint.strip_prefix("sha256:").unwrap_or(&p.realization_fingerprint)}));
         }

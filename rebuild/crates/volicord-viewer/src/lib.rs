@@ -21,6 +21,7 @@ pub use render::{
 };
 
 mod observation;
+mod projected_readings;
 
 /// Internal child-process entry only; uses process exit to dispose native state.
 /// Bounded local geometry transport; no Project or Source authority.
