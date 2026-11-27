@@ -71,8 +71,9 @@ function createPageNavigation({startReader}) {
     const breadcrumb=node('p','breadcrumb'),back=node('a','',work?(ko?'← 작업':'← Work'):(ko?'← 개요':'← Overview'));
     const backUrl=new URL(url);for(const key of ['work','from'])backUrl.searchParams.delete(key);backUrl.searchParams.set('view',work?'work':'overview');breadcrumb.append(back);back.href=backUrl.href;
     const group=node('section','work-reading-group'),header=node('header','doc-head');
+    header.append(heading(context.title));
     if(work){const id=node('p','work-identifier');id.append(node('span','',ko?'작업 ID':'Work ID'),node('code','',work));header.append(id);}
-    header.append(heading(context.title));group.append(header);article.append(toc,breadcrumb,group);section.append(article);return group;
+    group.append(header);article.append(toc,breadcrumb,group);section.append(article);return group;
   }
   const mainSurface=()=>document.getElementById(document.body.dataset.initialRead==='pending'?'viewer-pending-content':'viewer-content');
   const catalogueResults=createCatalogueResults({getSurface:mainSurface,appendLoading,announce});
