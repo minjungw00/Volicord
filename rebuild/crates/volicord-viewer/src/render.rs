@@ -432,6 +432,9 @@ impl ViewerAdapter {
             reading::surface(&mut html, request, &projection, &understanding);
         }
         html.push_str("</main>");
+        if !snapshot {
+            reading::render_live_comparison_copy(&mut html, request.locale);
+        }
         if !initial_content {
             if !snapshot {
                 html.push_str("<script data-viewer-reading>");

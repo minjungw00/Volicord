@@ -94,33 +94,26 @@
     }
     outline.updateCue();
   }
+  const comparisonTemplate = document.querySelector('template[data-live-comparison-copy]');
+  const comparisonCopy = new Map(Array.from(comparisonTemplate?.content.children ?? [], node => [
+    node.dataset.comparisonState, {status:node.dataset.status, detail:node.dataset.detail}
+  ]));
   function updateComparison(publication, basis) {
-    const statuses = {
-      verified_at_read: ko ? '저장소 일치' : 'Repository matched',
-      changed: ko ? '스냅샷 다름' : 'Snapshot differs',
-      unavailable: ko ? '저장소 비교 불가' : 'Comparison unavailable',
-      not_checked: ko ? '저장소 미비교' : 'Repository not compared'
-    };
-    const labels = {
-      verified_at_read: ko ? '이번 비교에서 로컬 저장소가 작성 당시 스냅샷과 일치했습니다. 원격 최신성은 확인하지 않았습니다.' : 'This local comparison matched the original snapshot. Remote freshness was not checked.',
-      changed: ko ? '관찰한 스냅샷이 설명의 작성 당시 스냅샷과 다릅니다. 파일·디렉터리 범위와 Git 정보가 비교에 포함됩니다. 코드 변경 여부와 설명에 미친 영향은 확인이 필요합니다.' : 'The observed snapshot differs from the explanation’s original snapshot. The comparison includes files, directory boundaries and Git metadata. Code change and semantic impact are undetermined.',
-      unavailable: ko ? '현재 저장소 비교를 이용할 수 없습니다. 설명은 작성 당시 근거로 보존됩니다.' : 'Current repository comparison is unavailable. The explanation retains its original basis.',
-      not_checked: ko ? '현재 저장소 비교가 확립되지 않았습니다.' : 'No current repository comparison is established.'
-    };
-    if (!basis || !Object.hasOwn(labels,basis.repository_comparison)) return;
+    const state = basis?.repository_comparison;
+    const copy = comparisonCopy.get(state);
+    if (!copy) return;
     for(const point of document.querySelectorAll('.source-point')){
       if(point.dataset.readerPublication!==publication)continue;
-      const note=point.querySelector('[data-evidence-comparison]');if(note)note.textContent=labels[basis.repository_comparison];
+      const note=point.querySelector('[data-evidence-comparison]');if(note)note.textContent=copy.detail;
     }
     for (const region of document.querySelectorAll('.applicability')) {
       if (region.dataset.readerPublication !== publication) continue;
-      const status = statuses[basis.repository_comparison];
-      region.dataset.comparisonState = basis.repository_comparison;
-      region.querySelector('[data-comparison-label]').textContent = status;
+      region.dataset.comparisonState = state;
+      region.querySelector('[data-comparison-label]').textContent = copy.status;
       const preview = region.closest('.publication-metadata')?.querySelector('[data-preview-comparison]');
-      if (preview) preview.textContent = status;
+      if (preview) preview.textContent = copy.status;
       const metadata = region.closest('.reading-metadata');
-      metadata.querySelector('.comparison-detail').textContent = labels[basis.repository_comparison];
+      metadata.querySelector('.comparison-detail').textContent = copy.detail;
       const time = metadata.querySelector('[data-comparison-time]');
       if (time) {
         const raw=basis.checked_at_unix_micros;

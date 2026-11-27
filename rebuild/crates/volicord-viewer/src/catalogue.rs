@@ -51,10 +51,7 @@ fn row(
     let warning =
         reading::failed_report_badge(r.locale, e.id, e.unresolved_failure_references.iter(), None);
     let comparison = reading::repository_comparison_label(r.locale, e.repository_comparison);
-    let comparison_state = serde_json::to_value(e.repository_comparison)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let comparison_state = reading::repository_comparison_key(e.repository_comparison);
     let summary = format!(
         "<p lang=\"{}\">{}</p>",
         if e.summary.is_some() {

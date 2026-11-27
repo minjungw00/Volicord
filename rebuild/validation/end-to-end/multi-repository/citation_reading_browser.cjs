@@ -76,8 +76,12 @@ async function main(){
  page.on('response',r=>{if(new URL(r.url()).pathname==='/citation')responses.push((async()=>{try{const body=await r.body();result.reads.push({status:r.status(),bytes:body.length,url:r.url()});}catch{result.reads.push({status:r.status(),url:r.url(),body:'navigation/abort'});}})());});
  for(const locale of ['en','ko'])for(const width of [1440,1024,768,390,320]){
   await page.setViewportSize({width,height:900});await page.goto(base+'?view=repository&language=en&locale='+locale);const included=await initial(page);
+  const comparison=page.locator('article.doc .publication-metadata .comparison-detail');
+  const comparisonBefore=await comparison.textContent();
   for(const index of [8,9,10,11]){
    const p=await activate(page,index);await exact(p,fixture.originals[index===11?8:index]);
+   assert.equal(await comparison.textContent(),comparisonBefore,'a citation refresh uses the same comparison wording as the initial response');
+   assert.equal(await p.locator('[data-evidence-comparison]').textContent(),comparisonBefore);
    const pane=p.locator('xpath=..');assert.equal(await pane.getAttribute('aria-modal'),width<1200?'true':null);assert(await pane.evaluate(n=>n.contains(document.activeElement)),'focus belongs to evidence');
    const pre=(await code(p)).locator('xpath=..');await pre.focus();assert(await pre.evaluate(n=>n===document.activeElement));assert.equal(await pre.evaluate(n=>getComputedStyle(n).fontSize),'14px','selected CE1 code typography');
    if(index===9){for(const scheme of ['light','dark']){await page.emulateMedia({colorScheme:scheme});const colors=await contrast(page,p);assert(colors.every(c=>c.ratio>=4.5));}await page.emulateMedia({colorScheme:'light'});}

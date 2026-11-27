@@ -2722,6 +2722,32 @@ pub(super) fn repository_comparison_label(
     }
 }
 
+pub(super) fn repository_comparison_key(
+    state: volicord_projections::RepositoryComparisonState,
+) -> &'static str {
+    use volicord_projections::RepositoryComparisonState as C;
+    match state {
+        C::VerifiedAtRead => "verified_at_read",
+        C::Changed => "changed",
+        C::Unavailable => "unavailable",
+        C::NotChecked => "not_checked",
+    }
+}
+
+pub(super) fn render_live_comparison_copy(html: &mut String, locale: ViewerLocale) {
+    use volicord_projections::RepositoryComparisonState as C;
+    html.push_str("<template data-live-comparison-copy>");
+    for state in [C::VerifiedAtRead, C::Changed, C::Unavailable, C::NotChecked] {
+        html.push_str(&format!(
+            "<span data-comparison-state=\"{}\" data-status=\"{}\" data-detail=\"{}\"></span>",
+            repository_comparison_key(state),
+            escape(repository_comparison_label(locale, state)),
+            escape(comparison_label(locale, false, state)),
+        ));
+    }
+    html.push_str("</template>");
+}
+
 pub(super) fn repository_comparison_icon() -> &'static str {
     "<svg class=\"comparison-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M8 5V3H3v13h3M8 7h13v14H8z\"/><path data-comparison-icon=\"verified_at_read\" d=\"m11 14 2 2 5-5\"/><path data-comparison-icon=\"changed\" d=\"m12 11 5 5m0-5-5 5\"/><path data-comparison-icon=\"unavailable\" d=\"M14.5 10v5m0 2v1\"/><path data-comparison-icon=\"not_checked\" d=\"M11 14h7\"/></svg>"
 }
@@ -2771,10 +2797,7 @@ fn render_applicability(
     html.push_str(&format!(
         "<{comparison_tag} class=\"applicability\"{} data-comparison-state=\"{}\"><{badge_tag} class=\"comparison-status\">{}<span data-comparison-label>{label}</span></{badge_tag}>",
         publication_scope(answers),
-        serde_json::to_value(basis.repository_comparison)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default(),
+        repository_comparison_key(basis.repository_comparison),
         repository_comparison_icon()
     ));
     if !comparison_disclosure {

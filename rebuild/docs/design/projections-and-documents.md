@@ -4298,7 +4298,8 @@ collapsed status box that previews explanation availability and repository
 comparison, revealing the full caveats, snapshot identities and times on
 opening. Work retains its comparison control within Work and publication
 details. A match describes the recorded local basis. Live citation reads
-update the state, collapsed preview, icon and calendar time together. Exact raw
+update the state, collapsed preview, icon and calendar time together using the
+same localized live wording as the initial render. Exact raw
 timestamps remain machine attributes/provenance, not a competing visible date format.
 Related Work-scoped Decisions omit redundant scope prose from their primary body;
 project-wide or unresolved scope remains explicit, and every original applicability
