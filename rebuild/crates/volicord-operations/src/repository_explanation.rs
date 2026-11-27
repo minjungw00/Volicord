@@ -482,27 +482,30 @@ impl LocalOperations {
             })
             .collect::<Result<Vec<_>, _>>()?;
         privacy
-            .record_managed_derived(ManagedDerivedDraft {
-                project_id: request.project_id,
-                kind: ManagedDerivedKind::SourceObservation,
-                provider: None,
-                model: None,
-                purpose: purpose(analysis.identity, source.id),
-                analysis_snapshot: Some(analysis.identity),
-                included_sources,
-                canonical_links: vec![
-                    ManagedCanonicalLink::Project(request.project_id),
-                    ManagedCanonicalLink::Source(source.id),
-                    ManagedCanonicalLink::Source(analysis.repository_source.identity()),
-                ],
-                content: serde_json::to_string(&observation)
-                    .map_err(|e| Error::with_source("cannot encode observation", e))?,
-                uncertainty: None,
-                retained_until: Some(until),
-                retention_basis:
-                    "Explicit bounded repository Source observation; no background transmission"
-                        .into(),
-            })
+            .record_source_observation(
+                ManagedDerivedDraft {
+                    project_id: request.project_id,
+                    kind: ManagedDerivedKind::SourceObservation,
+                    provider: None,
+                    model: None,
+                    purpose: purpose(analysis.identity, source.id),
+                    analysis_snapshot: Some(analysis.identity),
+                    included_sources,
+                    canonical_links: vec![
+                        ManagedCanonicalLink::Project(request.project_id),
+                        ManagedCanonicalLink::Source(source.id),
+                        ManagedCanonicalLink::Source(analysis.repository_source.identity()),
+                    ],
+                    content: serde_json::to_string(&observation)
+                        .map_err(|e| Error::with_source("cannot encode observation", e))?,
+                    uncertainty: None,
+                    retained_until: Some(until),
+                    retention_basis:
+                        "Explicit bounded repository Source observation; no background transmission"
+                            .into(),
+                },
+                now,
+            )
             .map_err(|e| {
                 Error::new(format!(
                     "Source {} recorded but body retention failed: {e}; body unavailable",

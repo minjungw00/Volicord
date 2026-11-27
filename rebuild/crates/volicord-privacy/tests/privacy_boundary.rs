@@ -682,6 +682,39 @@ fn provider_degradation_preserves_local_state_and_truthful_transmission(
 }
 
 #[test]
+fn source_observation_creation_respects_observation_order_and_original_expiry(
+) -> Result<(), Box<dyn Error>> {
+    let fixture = canonical_fixture()?;
+    // The store's current clock reads NOW + 100 for both writes.
+    let privacy_root = tempdir()?;
+    let mut privacy = privacy_store(&privacy_root)?;
+    let deadline = TimestampMicros::from_unix_micros(NOW + 10_000);
+    for (observation_time, creation_time) in [(NOW + 200, NOW + 200), (NOW, NOW + 100)] {
+        let record = privacy.record_source_observation(
+            ManagedDerivedDraft {
+                project_id: fixture.project.id,
+                kind: ManagedDerivedKind::SourceObservation,
+                provider: None,
+                model: None,
+                purpose: format!("retained local observation at {observation_time}"),
+                analysis_snapshot: Some(analysis(2)?),
+                included_sources: vec![fixture.source_refs[0].clone()],
+                canonical_links: vec![ManagedCanonicalLink::Source(fixture.source_ids[0])],
+                content: "captured observation".into(),
+                uncertainty: None,
+                retained_until: Some(deadline),
+                retention_basis: "explicit Source retention".into(),
+            },
+            TimestampMicros::from_unix_micros(observation_time),
+        )?;
+        let persisted = privacy.get_derived(fixture.project.id, record.id)?;
+        assert_eq!(persisted.created_at.as_unix_micros(), creation_time);
+        assert_eq!(persisted.retained_until, Some(deadline));
+    }
+    Ok(())
+}
+
+#[test]
 fn managed_retention_expiry_is_local_scoped_and_does_not_infer_provider_deletion(
 ) -> Result<(), Box<dyn Error>> {
     let fixture = canonical_fixture()?;

@@ -489,6 +489,7 @@ impl PrivacyStore {
                         retention_basis: current_policy.policy.retention.local_basis.clone(),
                     },
                     derived_state,
+                    None,
                 )?;
             }
             record.outcome = outcome;
@@ -503,7 +504,24 @@ impl PrivacyStore {
         &mut self,
         draft: ManagedDerivedDraft,
     ) -> Result<ManagedDerivedRecord, Error> {
-        self.record_derived_with_state(draft, ManagedDerivedState::Current)
+        self.record_derived_with_state(draft, ManagedDerivedState::Current, None)
+    }
+
+    /// Records a retained body whose observation preceded this write. The
+    /// observation time is a lower bound if the wall clock moved backwards.
+    pub fn record_source_observation(
+        &mut self,
+        draft: ManagedDerivedDraft,
+        observed_at: TimestampMicros,
+    ) -> Result<ManagedDerivedRecord, Error> {
+        if draft.kind != ManagedDerivedKind::SourceObservation || observed_at.as_unix_micros() <= 0
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a Source Observation and positive observation time are required",
+            ));
+        }
+        self.record_derived_with_state(draft, ManagedDerivedState::Current, Some(observed_at))
     }
 
     pub fn delete_managed(
@@ -1058,10 +1076,12 @@ impl PrivacyStore {
         &mut self,
         draft: ManagedDerivedDraft,
         state: ManagedDerivedState,
+        observed_at: Option<TimestampMicros>,
     ) -> Result<ManagedDerivedRecord, Error> {
         validate_derived_draft(&draft)?;
         let id = ManagedDerivedId::from_bytes(self.ids.next_id().map_err(id_error)?);
         let created_at = self.clock.now().map_err(clock_error)?;
+        let created_at = observed_at.map_or(created_at, |observed| created_at.max(observed));
         let record = ManagedDerivedRecord {
             id,
             project_id: draft.project_id,
