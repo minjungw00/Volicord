@@ -2024,7 +2024,7 @@ fn render_document_records(
             );
         }
         html.push_str("</div></details>");
-        render_verification(html, r, answers, &w.reading.verification_report, snapshot);
+        render_verification(html, r, answers, &w.reading.verification_report);
         html.push_str(&format!("<details id=\"{}\" data-verification-work=\"{}\"><summary>{}</summary><pre>{}</pre></details>",document_anchor(answers,"full-verification"),w.work_item_id,text(r.locale,"Complete verification read model (JSON)","전체 검증 읽기 모델 (JSON)"),escape(&serde_json::to_string_pretty(&w.reading.verification_report).unwrap_or_default())));
 
         html.push_str("</div></details>");
@@ -2340,8 +2340,12 @@ fn opening_context(
         });
         let completed = work.is_some_and(|w| w.state == UnderstandingWorkState::Completed);
         if let Some(w) = work {
-            let keys = verification::unresolved_failures(&w.reading.verification_report)
-                .map(|check| failed_report_key(&check.original))
+            let unresolved =
+                verification::indexed_unresolved_failures(&w.reading.verification_report)
+                    .collect::<Vec<_>>();
+            let keys = unresolved
+                .iter()
+                .map(|(_, check)| failed_report_key(&check.original))
                 .collect::<Vec<_>>()
                 .join(" ");
             html.push_str(&format!(
@@ -2349,20 +2353,11 @@ fn opening_context(
                 w.work_item_id,
                 escape(&keys)
             ));
-            let unresolved = w
-                .reading
-                .verification_report
-                .checks
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| {
-                    c.reported_state == volicord_projections::ReportedCheckState::Failed
-                        && !verification::historical_check(c, &w.reading.verification_report)
-                })
-                .collect::<Vec<_>>();
             actions.push_str(&format!("<div class=\"notice-actions failure-check-links\"><details class=\"notice-report-picker\"><summary class=\"inspection-action\">{}</summary><div class=\"notice-report-options\">",text(r.locale,"Inspect failed reports","실패 보고 확인")));
-            for (_, check) in unresolved.iter().filter(|(index, _)| *index < 64) {
-                let target = verification::check_anchor(answers, check);
+            let visible_count = unresolved
+                .partition_point(|(index, _)| *index < verification::INDIVIDUAL_REPORT_LIMIT);
+            for (index, check) in &unresolved[..visible_count] {
+                let target = verification::check_target(answers, *index, check);
                 let name = match &check.intended_check {
                     volicord_projections::EvidenceDetail::Observed(name)
                         if !name.trim().is_empty() =>
@@ -2426,7 +2421,7 @@ fn opening_context(
                 }
                 actions.push_str("</div>");
             }
-            let outside = unresolved.iter().filter(|(index, _)| *index >= 64).count();
+            let outside = unresolved.len() - visible_count;
             if outside > 0 {
                 actions.push_str(&format!(
                     "<a class=\"inspection-action\" href=\"#{}\">{} · {outside}</a>",

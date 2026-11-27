@@ -3,6 +3,9 @@
 use super::*;
 use volicord_projections::*;
 
+pub(super) const INDIVIDUAL_REPORT_LIMIT: usize = 64;
+const INDIVIDUAL_EXECUTION_LIMIT: usize = 32;
+
 fn detail(value: &EvidenceDetail<String>, locale: ViewerLocale) -> &str {
     match value {
         EvidenceDetail::Observed(value) => value,
@@ -79,7 +82,7 @@ fn stream(html: &mut String, label: &str, stream: &StreamCapture, locale: Viewer
             .unwrap_or_else(|| text(locale, "Not observed", "관측되지 않음").into()),
     );
 }
-pub(super) fn check_anchor(answers: &ReaderAnswers<'_>, check: &VerificationReading) -> String {
+fn check_anchor(answers: &ReaderAnswers<'_>, check: &VerificationReading) -> String {
     let key = serde_json::json!([
         check.original.checkpoint_id,
         check.original.checkpoint_revision,
@@ -91,6 +94,19 @@ pub(super) fn check_anchor(answers: &ReaderAnswers<'_>, check: &VerificationRead
         volicord_projections::explanation_text_hash(&key.to_string()).trim_start_matches("sha256:")
     )
 }
+
+pub(super) fn check_target(
+    answers: &ReaderAnswers<'_>,
+    index: usize,
+    check: &VerificationReading,
+) -> String {
+    if index < INDIVIDUAL_REPORT_LIMIT {
+        check_anchor(answers, check)
+    } else {
+        document_anchor(answers, "full-verification")
+    }
+}
+
 pub(super) fn historical_check(
     check: &VerificationReading,
     report: &WorkVerificationReport,
@@ -102,7 +118,13 @@ pub(super) fn historical_check(
 pub(super) fn unresolved_failures(
     report: &WorkVerificationReport,
 ) -> impl Iterator<Item = &VerificationReading> {
-    report.checks.iter().filter(|check| {
+    indexed_unresolved_failures(report).map(|(_, check)| check)
+}
+
+pub(super) fn indexed_unresolved_failures(
+    report: &WorkVerificationReport,
+) -> impl Iterator<Item = (usize, &VerificationReading)> {
+    report.checks.iter().enumerate().filter(|(_, check)| {
         check.reported_state == ReportedCheckState::Failed && !historical_check(check, report)
     })
 }
@@ -148,11 +170,7 @@ pub(super) fn render_followup(
         &volicord_context::ScopedCheckRun,
     ),
 ) {
-    let target = if index < 64 {
-        check_anchor(answers, check)
-    } else {
-        document_anchor(answers, "full-verification")
-    };
+    let target = check_target(answers, index, check);
     let purpose = run
         .declaration
         .purpose
@@ -173,11 +191,7 @@ pub(super) fn render_linked_passing_retests(
     report: &WorkVerificationReport,
 ) {
     for (index, check, previous, reason) in rejected_passing_retests(report) {
-        let target = if index < 64 {
-            check_anchor(answers, check)
-        } else {
-            document_anchor(answers, "full-verification")
-        };
+        let target = check_target(answers, index, check);
         html.push_str(&format!(
             "<p class=\"source-note linked-passing-retest\">{} <a href=\"#{target}\">{}</a>",
             escape(comparison_limit(reason, r.locale)),
@@ -193,11 +207,7 @@ pub(super) fn render_linked_passing_retests(
             .enumerate()
             .find(|(_, prior)| &prior.original == previous)
         {
-            let target = if prior_index < 64 {
-                check_anchor(answers, prior)
-            } else {
-                document_anchor(answers, "full-verification")
-            };
+            let target = check_target(answers, prior_index, prior);
             html.push_str(&format!(
                 " · <a href=\"#{target}\">{}</a>",
                 text(r.locale, "Earlier report", "이전 보고")
@@ -432,26 +442,21 @@ pub(super) fn render_verification(
     r: &ViewerRequest,
     answers: &ReaderAnswers<'_>,
     report: &WorkVerificationReport,
-    snapshot: bool,
 ) {
-    let displayed_entries = report.executions.len().min(32)
-        + report
-            .checks
-            .iter()
-            .take(64)
-            .filter(|check| {
-                !report
-                    .executions
-                    .iter()
-                    .take(32)
-                    .any(|execution| check.source_id.as_deref() == Some(&execution.source_id))
-            })
-            .count();
+    let checks = &report.checks[..report.checks.len().min(INDIVIDUAL_REPORT_LIMIT)];
+    let executions = &report.executions[..report.executions.len().min(INDIVIDUAL_EXECUTION_LIMIT)];
+    let standalone_checks = || {
+        checks.iter().filter(|check| {
+            !executions
+                .iter()
+                .any(|execution| check.source_id.as_deref() == Some(&execution.source_id))
+        })
+    };
+    let displayed_entries = executions.len() + standalone_checks().count();
     html.push_str(&format!("<details class=\"reading-section verification-report\" id=\"{}\" tabindex=\"-1\"><summary>{} · {}{}</summary><p>{}</p><p class=\"source-note\">{}</p>",
         document_anchor(answers,"verification-records"),text(r.locale,"Individual verification records", "개별 검증 기록"),displayed_entries,text(r.locale," entries","개 항목"),
         text(r.locale,"Each entry is a Checkpoint verification report, not a test. Reported test counts remain attributed original text; repeated reports are not extra tests or newly observed runs. Observed executions have separate provenance. Exit status proves no assertions.", "각 항목은 테스트 개수가 아닌 Checkpoint 검증 보고입니다. 보고된 테스트 수는 원문에 귀속하며 반복 보고를 추가 테스트나 새 관측 실행으로 세지 않습니다. 실행 관측의 출처는 별도이며 종료 코드만으로 검사 조건의 충족 여부를 확정하지 않습니다."),
         if report.checks.iter().all(|c|matches!(c.scoped_run,EvidenceDetail::NotObserved)) {text(r.locale,"Comparison unresolved: no explicit comparable check/run relationship is retained. Environment, assertion detail and coverage are shown only when observed.","비교 미해결: 비교 가능한 검증·실행 관계가 명시적으로 보존되지 않았습니다. 환경·검사 조건 상세·확인 범위는 관측되었을 때만 표시합니다.")} else {text(r.locale,"Only explicit recorded relationships support comparison. Earlier failures remain original facts; environment and coverage descriptions are attributed operator reports.","명시적으로 기록된 관계만 비교를 뒷받침합니다. 이전 실패는 원래 사실로 보존하며 환경과 확인 범위 설명은 작업자 보고로 표시합니다.")}));
-    let _ = snapshot; // Authored report is rendered once in the reading layer.
     if report.checks.is_empty() {
         html.push_str(&format!(
             "<p>{}</p>",
@@ -463,7 +468,7 @@ pub(super) fn render_verification(
         ));
     }
     // Identity joins only. Equal labels, statuses and adjacent times never merge runs.
-    for execution in report.executions.iter().take(32) {
+    for execution in executions {
         html.push_str(&format!("<details class=\"verification-execution\" data-execution-source=\"{}\"><summary>{}</summary><header><p class=\"source-note\">{}</p></header><dl>",escape(&execution.source_id),escape(&execution.command_label),text(r.locale,"Recorded command label · one exact Source execution", "기록된 명령 라벨 · 하나의 정확한 Source 실행")));
         definition(
             html,
@@ -545,10 +550,8 @@ pub(super) fn render_verification(
             },
             EvidenceDetail::NotObserved | EvidenceDetail::Unavailable => html.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,"Execution window, selected target and output capture are unavailable; only surviving canonical metadata is shown.","실행 시각·선택 대상·출력 캡처를 이용할 수 없습니다. 남아 있는 canonical 메타데이터만 표시합니다."))),
         }
-        for c in report
-            .checks
+        for c in checks
             .iter()
-            .take(64)
             .filter(|c| c.source_id.as_deref() == Some(&execution.source_id))
         {
             check(html, r, answers, c);
@@ -583,13 +586,7 @@ pub(super) fn render_verification(
         );
         html.push_str("</dl></details></details>");
     }
-    for c in report.checks.iter().take(64).filter(|c| {
-        !report
-            .executions
-            .iter()
-            .take(32)
-            .any(|e| c.source_id.as_deref() == Some(&e.source_id))
-    }) {
+    for c in standalone_checks() {
         html.push_str(&format!(
             "<details class=\"verification-record-only\"><summary>{}</summary>",
             text(
@@ -608,14 +605,14 @@ pub(super) fn render_verification(
             "Displayed verification reports / total reports",
             "표시된 검증 보고 / 전체 보고"
         ),
-        report.checks.len().min(64),
+        checks.len(),
         report.checks.len(),
         text(
             r.locale,
             "Displayed executions / total",
             "표시된 실행 / 전체"
         ),
-        report.executions.len().min(32),
+        executions.len(),
         report.executions.len(),
         document_anchor(answers, "audit"),
         text(r.locale, "Inspect complete originals", "전체 원본 검사")

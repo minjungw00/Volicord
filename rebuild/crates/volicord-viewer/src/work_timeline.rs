@@ -98,6 +98,7 @@ pub(super) fn render(
                 html.push_str("</p>");
             }
             // Failure routes stay visible even while every original is folded.
+            let checkpoint = state.checkpoint_id.to_string();
             for (index, check) in work
                 .reading
                 .verification_report
@@ -105,18 +106,14 @@ pub(super) fn render(
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| {
-                    c.original.checkpoint_id == state.checkpoint_id.to_string()
+                    c.original.checkpoint_id == checkpoint
                         && c.original.checkpoint_revision == state.checkpoint_revision
                         && c.reported_state == volicord_projections::ReportedCheckState::Failed
                 })
             {
                 let historical =
                     verification::historical_check(check, &work.reading.verification_report);
-                let target = if index < 64 {
-                    verification::check_anchor(answers, check)
-                } else {
-                    document_anchor(answers, "full-verification")
-                };
+                let target = verification::check_target(answers, index, check);
                 html.push_str(&format!(
                     "<p class=\"timeline-failure\"><a href=\"#{target}\">{} · {} {}</a></p>",
                     if historical {
