@@ -1218,8 +1218,11 @@ republication is needed for these Derived captions.
 
 ### Reader interaction ownership and bounded FE decision
 
-The selected implementation is scoped native modules. `reading.js` owns fragment
-selection, history and exact return memories. `reader_citations.js` owns code DOM,
+The selected implementation is scoped native modules. `reading.js` coordinates
+fragment navigation, history and exact return memories. `reader_fragment.js`
+resolves the link, `reader_source_selection.js` applies the Source panel selection,
+and `reader_returns.js` restores the exact focus and figure position.
+`reader_citations.js` owns code DOM,
 bounded buffers, request cancellation, binding checks and original-body expiry.
 `reader_figures.js` owns responsive figure geometry and expansion;
 `reader_outline.js` owns the contents disclosure and section cues; `shell.js`

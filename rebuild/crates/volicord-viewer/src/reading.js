@@ -27,37 +27,9 @@
     lifetime.frame(apply);
   }
   const narrow = matchMedia('(max-width:1199px)');
-  let selected = null;
-  let selectedReturnToken = null;
-  let focusedHash = null;
   let lastAppliedHash = null;
   const ko = document.documentElement.lang === 'ko';
-  // A deep Source fragment carries its exact originating diagram claim. The
-  // native href remains script-free; only JS adds this bounded return selector.
-  function fragment() {
-    const [id, encodedOrigin, extra] = location.hash.slice(1).split('!');
-    let origin=encodedOrigin;
-    let target = document.getElementById(id);
-    if(target?.matches('.cited-code,.source-metadata')){
-      const point=document.getElementById(target.dataset.defaultPoint||target.dataset.sourceContext);
-      if(!point?.matches('.source-point')||point.closest('.appendix')!==target.closest('.appendix')||point.dataset.readerPublication!==target.dataset.readerPublication||point.dataset.sourceId!==target.dataset.sourceId)return {target:null};
-      target=point;
-    }
-    if(target?.matches('.shared-source-target,.source-origin-target')){
-      const nativeOrigin=target.dataset.origin;
-      const selectedPoint=document.getElementById(target.dataset.selectedPoint);
-      if(!selectedPoint?.matches('.source-point')||selectedPoint.dataset.readerPublication!==target.closest('.source-point')?.dataset.readerPublication)return {target:null};
-      if(nativeOrigin){if(origin&&origin!==nativeOrigin)return {target:null};origin=nativeOrigin;}
-      target=selectedPoint;
-    }
-    if (extra !== undefined) return {target:null};
-    if (origin !== undefined) {
-      const claim = document.getElementById(origin);
-      if (!target?.matches('.source-point') || !claim?.matches('.diagram-claim') ||
-          !evidence.targets(claim).some(href=>href==='#'+id||href+'-shared-code'==='#'+id)) return {target:null};
-    }
-    return {target, origin};
-  }
+  const fragment=()=>resolveReaderFragment(location.hash,evidence.targets);
   function withholdPublication(publication, reason) {
     // A citation failure invalidates all dependent meaning, not just its file.
     // Retain opaque return positions, but no hidden code, prose or alternatives.
@@ -134,9 +106,11 @@
   const outline=createReaderOutline({lifetime,navigate,closeDrawer:()=>shell?.closeForContents()});
   shell=createReaderShell({lifetime,modal,contents:outline,navigatePage});
   const figures=createReaderFigures({lifetime,modal});
-  const citations=createCitationReader({lifetime,isSelected:point=>selected===point,
-    selectedSource:()=>selected?.dataset.sourceId,withholdPublication,updateComparison});
+  const sourceSelection=createReaderSourceSelection({narrow,outline,modal,figures,ko,state,sourceReturns});
+  const citations=createCitationReader({lifetime,isSelected:point=>sourceSelection.current()===point,
+    selectedSource:()=>sourceSelection.current()?.dataset.sourceId,withholdPublication,updateComparison});
   const evidence=createReaderEvidence({lifetime,navigate,state});
+  const returns=createReaderReturns({lifetime,figures,sourceIsSelected:()=>!!sourceSelection.current(),state,diagramReturns});
   const fragmentNotice = document.createElement('p');
   fragmentNotice.className = 'fragment-unavailable';
   fragmentNotice.setAttribute('role', 'status');
@@ -146,165 +120,20 @@
   document.querySelector('main')?.prepend(fragmentNotice);
   function apply() {
     const {target,origin:diagramOrigin} = fragment();
-    let restoredSource = false;
     const navigationChanged = lastAppliedHash !== location.hash;
     lastAppliedHash = location.hash;
     fragmentNotice.hidden = !location.hash || !!target;
-    if (target) {
-      if (target.matches('details')) target.open = true;
-      for (let parent = target.parentElement; parent; parent = parent.parentElement) {
-        if (parent.matches('details')) parent.open = true;
-      }
-    }
-    // A deep evidence/claim link can originate in the disclosed timeline. The
-    // claim lives beside both scenes, so reveal the exact mapped visual origin
-    // before focus or return; no name-based or publication-wide fallback.
-    const originClaim=diagramOrigin?document.getElementById(diagramOrigin):target?.matches('.diagram-claim')?target:null;
-    const visualOrigin=originClaim&&document.getElementById(originClaim.dataset.element);
-    if(visualOrigin?.closest('.admitted-diagram')===originClaim?.closest('.admitted-diagram')){
-      for(let parent=visualOrigin?.parentElement;parent;parent=parent.parentElement){if(parent.matches('details'))parent.open=true;}
-    }
+    revealReaderFragment(target,diagramOrigin);
     if (navigationChanged && target?.matches('h2,h3')) {
       target.focus({preventScroll:true});lifetime.frame(()=>target.scrollIntoView({block:'start'}));
     }
-    const point = target?.closest('.source-point');
-    document.body.dataset.sourceOpen=point?'true':'false';
-    document.querySelectorAll('.source-point[data-selected],.appendix[data-open],.cited-code[data-open],.source-metadata[data-open],.diagram-claim[data-active]').forEach(n=>{delete n.dataset.selected;delete n.dataset.open;delete n.dataset.active;});
-    if (point) {
-      point.dataset.selected='true';point.closest('.appendix').dataset.open='true';
-      for(const id of [point.dataset.citedCode,point.dataset.sourceMetadata]){
-        const region=document.getElementById(id);
-        if(region&&region.dataset.readerPublication===point.dataset.readerPublication&&region.dataset.sourceId===point.dataset.sourceId)region.dataset.open='true';
-      }
-      const returnId=diagramOrigin || point.dataset.origin;
-      point.querySelector('a.return').setAttribute('href','#'+returnId);
-      const claim=document.getElementById(returnId);
-      if (claim?.matches('.diagram-claim')) claim.dataset.active='true';
+    const {point,restoredSource}=sourceSelection.apply(target,diagramOrigin,{
+      citations,evidence,restoreSourceFocus:returns.restoreSourceFocus
+    });
+    if(!point&&!restoredSource&&navigationChanged&&target?.matches('.diagram-claim')){
+      returns.restoreDiagramClaim(target);
     }
-    if(!point&&target?.matches('.diagram-claim'))target.dataset.active='true';
-    outline.updateCue();
-    const expanded=document.querySelector('.diagram-expanded');
-    modal.set('figure',!point?expanded:null,()=>figures.closeExpansion(expanded));
-    modal.set('evidence',point&&narrow.matches?point.closest('.appendix'):null,()=>point?.querySelector('a.return')?.click());
-    const backdrop=document.querySelector('.evidence-backdrop');if(backdrop)backdrop.hidden=!(point&&narrow.matches);
-    document.querySelectorAll('.diagram-element[data-selected]').forEach(n=>delete n.dataset.selected);
-    if(diagramOrigin){const element=document.getElementById(document.getElementById(diagramOrigin)?.dataset.element);if(element)element.dataset.selected='true';}
-    if (selected && selected !== point) {
-      citations.cancel();
-    }
-    if (point) {
-      const changed = focusedHash !== location.hash;
-      selected = point;
-      selectedReturnToken = state().sourceReturn || null;
-      focusedHash = location.hash;
-      if (narrow.matches) point.closest('.appendix').setAttribute('aria-label',point.querySelector('.source-path')?.textContent || (ko?'근거를 사용할 수 없습니다':'Evidence unavailable'));
-      const origin = document.getElementById(diagramOrigin || point.dataset.origin);
-      const title=point.querySelector(':scope > .evidence-claim');
-      const context=point.querySelector(':scope > .evidence-selection-context');
-      const wording=origin?.querySelector('.diagram-selected-label')?.textContent;
-      if(title){
-        const format=point.querySelector(':scope > template.claim-format');
-        if(wording)title.textContent=wording;
-        else if(format)title.replaceChildren(format.content.cloneNode(true));
-        else title.textContent=point.querySelector('.claim-quote')?.textContent||'';
-      }
-      const original=point.querySelector(':scope > .evidence-original');
-      if(original){original.hidden=!wording||wording.replace(/\s+/g,' ').trim()===point.querySelector('.claim-quote')?.textContent.replace(/\s+/g,' ').trim();original.querySelector('summary').textContent=ko?'연결된 본문':'Connected explanation';}
-
-      if(context){
-        const heading = wording && origin.querySelector('.diagram-claim-header > :is(h3,h5)');
-        context.textContent = heading?.textContent ?? '';
-        context.hidden = !heading;
-      }
-      if (changed) {evidence.show(point,diagramOrigin);citations.read(point);}
-      if (changed && !narrow.matches && !state().sourceReturn) origin?.scrollIntoView({block:'center'});
-      if (!point.contains(document.activeElement)) (point.querySelector('a.return')||point).focus({preventScroll:true});
-    } else if (selected) {
-      restoredSource = true;
-      citations.cancel();
-      selected = null;
-      focusedHash = null;
-      if (target) {
-        const sourceReturn = sourceReturns.get(selectedReturnToken || state().sourceBack || state().sourceReturn);
-        selectedReturnToken = null;
-        const trigger = sourceReturn?.claim === target.id ? sourceReturn.trigger : null;
-        const element=target.matches('.diagram-claim')?document.getElementById(target.dataset.element):null;
-        const destination = trigger?.isConnected ? trigger : element||target;
-        const offset = sourceReturn?.claim === target.id ? sourceReturn.y : undefined;
-        const hash = location.hash;
-        const restore = () => {
-          if (selected || location.hash !== hash || !destination.isConnected) return;
-          const active = document.activeElement;
-          // Native fragment navigation may focus the paragraph after this
-          // event. Restore the activating Source button once more after that
-          // navigation, without taking focus from another user-selected control.
-          if (active !== target && active !== destination && active !== document.body) return;
-          if(sourceReturn?.viewport?.isConnected){if(!figures.restore(sourceReturn.figure,sourceReturn.camera)){sourceReturn.viewport.scrollLeft=sourceReturn.left;sourceReturn.viewport.scrollTop=sourceReturn.top;}}
-          // Expansion changes the outer scroll container. Restore it after
-          // the scene dimensions, so anchoring cannot retain the selected claim.
-          if(sourceReturn?.figure?.isConnected){sourceReturn.figure.scrollLeft=sourceReturn.figureLeft;sourceReturn.figure.scrollTop=sourceReturn.figureTop;}
-          destination.focus({preventScroll:true});
-          if (offset !== undefined) {window.scrollTo(0, offset);if(sourceReturn.triggerTop!==undefined)window.scrollBy(0,destination.getBoundingClientRect().top-sourceReturn.triggerTop);}
-          else destination.scrollIntoView({block:'center'});
-        };
-        destination.focus({preventScroll:true});
-        if (offset !== undefined) window.scrollTo(0, offset);
-        else destination.scrollIntoView({block:'center'});
-        lifetime.frame(()=>lifetime.frame(restore));
-      }
-    }
-    if (!point && !restoredSource && navigationChanged && target?.matches('.diagram-claim')) {
-      target.dataset.active='true';
-      const candidate=diagramReturns.get(state().diagramReturn);
-      const activation=candidate?.element===target.dataset.element?candidate:null;
-      const step=activation?.descriptionStep;
-      const stepControl=step && target.querySelector('[data-description-step="'+step+'"]');
-      const destination=stepControl || (step && target.querySelector('[data-description-step]')) || target;
-      destination.focus({preventScroll:true});
-      if(activation?.keepFigure && activation.element===target.dataset.element) {
-        // Ordinary element selection reveals its local explanation without
-        // replacing the visible graph with a fragment's top-aligned paragraph.
-        // Explicit explanation links and direct deep links still navigate there.
-        const hash=location.hash;
-        const restore=()=>{
-          if(selected || location.hash!==hash || !activation.trigger?.isConnected)return;
-          const active=document.activeElement;
-          if(active!==target && active!==destination && active!==activation.trigger && active!==document.body)return;
-          // Native fragment targeting can focus the section after activation.
-          // Continue keyboard stepping at the corresponding new control too.
-          if(step)destination.focus({preventScroll:true});
-          const figure=activation.trigger.closest('.admitted-diagram');
-          const viewport=activation.trigger.closest('.diagram-viewport');
-          if(viewport?.isConnected) {
-            figures.restore(figure,activation.camera);
-            // Revealing a claim can change the available viewport slightly;
-            // selection must not turn that layout adjustment into recentering.
-            viewport.scrollLeft=activation.left;viewport.scrollTop=activation.top;
-          }
-          if(figure?.isConnected){figure.scrollLeft=activation.figureLeft;figure.scrollTop=activation.figureTop;}
-          window.scrollTo(activation.x||0,activation.y);
-          if(!step)window.scrollBy(0,activation.trigger.getBoundingClientRect().top-activation.triggerTop);
-        };
-        restore();lifetime.frame(()=>lifetime.frame(restore));
-      } else target.scrollIntoView({block:'nearest'});
-    }
-    if (!point && target?.matches('.diagram-element')) {
-      const candidate=diagramReturns.get(state().diagramReturn);
-      const prior=candidate?.element===target.id?candidate:null;
-      if (!navigationChanged && document.activeElement !== target && document.activeElement !== prior?.trigger) return;
-      (prior?.trigger?.isConnected?prior.trigger:target).focus({preventScroll:true});
-      if (prior) {
-        const viewport=target.closest('.diagram-viewport');
-        const figure=target.closest('.admitted-diagram');
-        const claim=document.getElementById(prior.claim);
-        if (claim?.matches('.diagram-claim') && claim.closest('.admitted-diagram')===figure) claim.dataset.active='true';
-        if(!figures.restore(figure,prior.camera)){viewport.scrollLeft=prior.left;viewport.scrollTop=prior.top;}
-        figure.scrollLeft=prior.figureLeft;figure.scrollTop=prior.figureTop;
-        window.scrollTo(0,prior.y);
-        const trigger=prior.trigger?.isConnected?prior.trigger:target;
-        window.scrollBy(0,trigger.getBoundingClientRect().top-prior.triggerTop);
-      } else target.scrollIntoView({block:'center',inline:'center'});
-    }
+    if(!point&&target?.matches('.diagram-element'))returns.restoreDiagramElement(target,navigationChanged);
   }
   lifetime.on(window,'popstate',()=>{
     if (!location.hash) {
@@ -331,6 +160,7 @@
       const prior=sourceReturns.get(token);
       if(prior&&state().sourceReturn===token&&fragment().target?.matches('.source-point'))window.scrollTo(0,prior.y);
     });
+    const selected=sourceSelection.current();
     if(repeated&&selected)citations.read(selected);
   }
   lifetime.on(document,'click', event => {
@@ -387,6 +217,7 @@
     }
   });
   lifetime.on(document,'keydown',event=>{
+    const selected=sourceSelection.current();
     if(!event.defaultPrevented&&event.key==='Escape'&&selected){event.preventDefault();selected.querySelector('a.return')?.click();}
   });
   lifetime.on(window,'hashchange', apply);
@@ -394,9 +225,9 @@
   lifetime.on(window,'popstate', () => {apply();lifetime.frame(()=>{if(fragment().target?.matches('.diagram-element')) apply();});});
   lifetime.on(narrow,'change', apply);
   const evidenceBackdrop=document.createElement('button');evidenceBackdrop.className='evidence-backdrop';evidenceBackdrop.type='button';evidenceBackdrop.tabIndex=-1;evidenceBackdrop.hidden=true;evidenceBackdrop.setAttribute('aria-label',ko?'근거 닫기':'Close evidence');document.body.append(evidenceBackdrop);
-  lifetime.on(evidenceBackdrop,'click',()=>selected?.querySelector('a.return')?.click());
+  lifetime.on(evidenceBackdrop,'click',()=>sourceSelection.current()?.querySelector('a.return')?.click());
   lifetime.on(window,'pagehide',event=>{citations.cancel();if(!event.persisted)lifetime.dispose();});
-  lifetime.on(window,'pageshow',event=>{if(event.persisted){citations.expire();focusedHash=null;apply();}});
+  lifetime.on(window,'pageshow',event=>{if(event.persisted){citations.expire();sourceSelection.invalidateFocus();apply();}});
   lifetime.cleanup(()=>{
     const nativeHash=location.hash.split('!')[0];
     if(!navigatePage&&fragment().target&&nativeHash!==location.hash)location.replace(nativeHash);
