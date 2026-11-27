@@ -423,6 +423,7 @@ fn project_destinations_and_exact_related_records_are_readable_without_mutation(
             work: Some(f.goals["older"]),
         };
         let work = viewer.render(&request, "test-authenticity")?.html;
+        let (_, work) = work.split_once("</head>").ok_or("reader body")?;
         let opening = work.split("class=\"audit\"").next().ok_or("opening")?;
         assert!(opening.contains(&f.decisions["explicit"].to_string()));
         assert!(!work.contains(&f.decisions["other_work"].to_string()));
@@ -431,14 +432,7 @@ fn project_destinations_and_exact_related_records_are_readable_without_mutation(
             ViewerLocale::Korean => "관련 결정",
         };
         assert!(work.contains(decision_heading));
-        assert_eq!(
-            work.split_once("</head>")
-                .expect("reader body")
-                .1
-                .matches("class=\"document-nav\"")
-                .count(),
-            1
-        );
+        assert_eq!(work.matches("class=\"document-nav\"").count(), 1);
         assert_eq!(work.matches("<article class=\"doc\"").count(), 1);
         assert!(work.contains("data-toc-entry"));
         assert!(!work.contains("DECISION DOCUMENT"));
