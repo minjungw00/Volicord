@@ -773,7 +773,8 @@ reader handlers, buffers and observers. Partial catalogue updates retain the
 mounted controls and refresh the scoped row-return behavior. Back/Forward
 re-read the destination and restore scoped list position;
 same-page evidence/diagram fragments retain their own navigation. Failed reads
-show an explicit retry/reload surface, never the old page as the new destination.
+show an explicit retry/reload surface. Reload on the enhanced error surface
+performs a fresh document read and retains the selected fragment.
 Fetched scripts are never executed: only the current CSP-pinned reader factories
 initialize a response from the same bundle. A changed bundle falls back to native
 navigation. Native links/forms, guarded actions, new tabs, and script-free exports
@@ -998,9 +999,11 @@ Static exports contain their one Project and do not imply live Project switching
 
 The sidebar footer selects the available reading/UI languages with one labeled
 native dropdown. Live selection preserves the Project, route, selected Work and
-catalogue query while dropping the previous language's catalogue basis. While a
-catalogue query is pending or has failed, the language selection preserves that
-submitted query. Unsubmitted search edits stay in their current editor. Without
+catalogue query while dropping the previous language's catalogue basis. A
+completed catalogue uses the server's applied page, including a return to the
+first page after a basis change or an out-of-range request. While a catalogue
+query is pending or has failed, the language selection preserves the submitted
+query. Unsubmitted search edits stay in their current editor. Without
 script, explicit language links remain available; an export truthfully identifies
 its one published language. Related Decision titles retain their heading semantics
 but inherit the smaller child-disclosure typography used by original/evidence

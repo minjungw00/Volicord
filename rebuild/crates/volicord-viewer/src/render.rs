@@ -432,7 +432,7 @@ impl ViewerAdapter {
         let choices = viewer_read::project_choices(&self.operations)?;
         let mut html = String::new();
         reader_opening(&mut html, request, "", false, false);
-        shell::start(&mut html, request, &project, &choices, false);
+        shell::start(&mut html, request, &project, &choices, false, None);
         catalogue::rejected_search(&mut html, request, &project, &query, draft);
         finish_project_html(&mut html, request.locale, false, false);
         Ok(html)
@@ -499,6 +499,10 @@ fn render_project_html(
         &shell::ProjectNavigation::from(projection),
         &read.choices,
         snapshot,
+        projection
+            .work_catalogue
+            .as_ref()
+            .map(|catalogue| &catalogue.query),
     );
     match mode {
         ViewerRenderMode::Snapshot { generated_at } => {

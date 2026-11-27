@@ -150,6 +150,20 @@ async function main(){
   await page.goBack();await ready('work','en');await page.waitForFunction(id=>document.activeElement?.id===id,rowId);
   assert(Math.abs(await page.locator('#'+rowId).evaluate(n=>n.getBoundingClientRect().top)-top)<3);check('back-restores-list-position-focus');
   await page.goForward();await page.waitForFunction(()=>new URL(location.href).searchParams.has('work')&&!document.querySelector('.page-loading'));check('forward-revalidates-work');
+  const breadcrumb=page.locator('.doc .breadcrumb a');
+  const listReturn=new URL(await breadcrumb.getAttribute('href'),page.url());
+  assert.equal(listReturn.hash,'#'+rowId);
+  const returnRequest=url=>url.origin===listReturn.origin&&url.pathname===listReturn.pathname&&url.search===listReturn.search;
+  await context.route(returnRequest,request=>request.abort(),{times:1});
+  await breadcrumb.click();await page.locator('.page-navigation-error').waitFor();
+  assert.equal(new URL(page.url()).hash,listReturn.hash);
+  const reload=page.locator('.page-navigation-error [data-native-navigation]');
+  assert.equal(new URL(await reload.getAttribute('href'),page.url()).href,listReturn.href);
+  const documentReload=page.waitForRequest(request=>request.isNavigationRequest()&&returnRequest(new URL(request.url())));
+  await reload.click();await documentReload;await ready('work','en');
+  assert.equal(new URL(page.url()).hash,listReturn.hash);
+  await page.waitForFunction(id=>document.activeElement?.id===id,rowId);
+  check('native-reload-restores-exact-work-list-return');
   // HTTP accepts both hexadecimal cases for a Project ID. Client-side binding
   // must preserve that same identity rather than reject the normalized response.
   await page.evaluate(href=>{const a=document.createElement('a');a.href=href;a.textContent='Project selection';document.getElementById('viewer-content').append(a);a.click();},url('overview','en',{project:config.project.toUpperCase()}));

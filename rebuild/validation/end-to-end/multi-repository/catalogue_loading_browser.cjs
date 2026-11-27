@@ -225,6 +225,26 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
    }finally{pendingLanguage?.();}
    check(failed?'language-change-retains-the-failed-query':'language-change-retains-the-pending-query');
   }
+  const outOfRange=new URL(url);
+  outOfRange.searchParams.set('language',locale);
+  outOfRange.searchParams.set('page','99');
+  await page.goto(outOfRange.href);
+  await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
+  assert.equal(await page.locator('.pagination [aria-current=page]').textContent(),'1');
+  assert(await page.locator('[data-catalogue-results] .catalogue-refresh').isVisible());
+  if(width<=980){
+   await page.locator('.project-shell > summary').click();
+   await page.locator('body[data-nav-open=true]').waitFor();
+  }
+  const nextLocale=locale==='ko'?'en':'ko';
+  await page.locator('[data-language-picker]').selectOption({label:nextLocale==='ko'?'한국어':'English'});
+  await page.waitForFunction(language=>document.documentElement.lang===language&&document.body.dataset.readerEnhanced==='true'&&document.querySelector('[data-catalogue-results][aria-busy=false]'),nextLocale);
+  const translated=new URL(page.url()).searchParams;
+  assert.equal(translated.get('page'),'0');
+  assert(!translated.has('basis'));
+  assert.equal(await page.locator('.pagination [aria-current=page]').textContent(),'1');
+  assert.equal(await page.locator('[data-catalogue-results] .catalogue-refresh').count(),0);
+  check('language-change-uses-the-applied-page-after-correction');
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';

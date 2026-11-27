@@ -96,7 +96,7 @@ function createPageNavigation({startReader}) {
   }
   function enableRecovery(section,url){
     section.querySelector('[data-retry-page]').hidden=false;
-    section.querySelector('[data-native-navigation]').href=url.pathname+url.search;
+    section.querySelector('[data-native-navigation]').href=url.href;
   }
   function showError(url,surface=null,focusRetry=false){
     const main=surface||mainSurface(),{ko}=labels(url);if(!main)return;
@@ -202,8 +202,16 @@ function createPageNavigation({startReader}) {
     if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
     if(event.target.closest('button[data-retry-page]')){go(location.href,{retry:true});return;}
     const link=event.target.closest('a[href]');
-    if(!link||link.hasAttribute('download')||link.dataset.nativeNavigation||link.target&&link.target!=='_self')return;
+    if(!link||link.hasAttribute('download')||link.target&&link.target!=='_self')return;
     const url=new URL(link.href,location.href);
+    if(link.dataset.nativeNavigation){
+      // Following the current fragment can scroll the existing error document.
+      // A browser reload reads the document again with the same destination.
+      if(url.hash&&url.href===location.href){
+        event.preventDefault();location.reload();
+      }
+      return;
+    }
     if(!eligible(url)||(route(url)===route(location)&&url.hash))return;
     event.preventDefault();
     if(catalogueResults.prepareFilter(link,url))go(url.href,{trigger:link});

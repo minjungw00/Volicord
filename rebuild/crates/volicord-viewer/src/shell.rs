@@ -3,7 +3,7 @@ use super::{navigation_loading, presentation::*, ViewerLocale, ViewerRequest};
 use crate::ViewerView;
 use std::collections::BTreeMap;
 use volicord_context::Project;
-use volicord_projections::{ProjectProjection, UnderstandingWorkState};
+use volicord_projections::{ProjectProjection, UnderstandingWorkState, WorkCatalogueQuery};
 
 pub(super) struct ProjectNavigation<'a> {
     pub(super) name: &'a str,
@@ -175,6 +175,7 @@ pub(super) fn start(
     project: &ProjectNavigation<'_>,
     choices: &[Project],
     snapshot: bool,
+    applied_query: Option<&WorkCatalogueQuery>,
 ) {
     let location = if snapshot {
         destinations(r.locale)
@@ -303,6 +304,13 @@ pub(super) fn start(
             let mut selected = r.clone();
             selected.locale = locale;
             selected.requested_language = language.into();
+            if r.view.key() == "work" && r.view.exact_work().is_none() {
+                if let Some(query) = applied_query {
+                    selected.view = ViewerView::WorkQuery {
+                        query: query.clone(),
+                    };
+                }
+            }
             match &mut selected.view {
                 ViewerView::WorkQuery { query } | ViewerView::WorkContext { query, .. } => {
                     query.expected_basis = None
