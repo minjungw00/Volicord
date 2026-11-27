@@ -57,7 +57,7 @@
    if(saved){
     window.scrollTo(0,saved.y);
     window.scrollBy(0,row.getBoundingClientRect().top-saved.top);
-   }else if(active!==row)row.scrollIntoView({block:'nearest'});
+   }else if(active!==row)row.scrollIntoView({block:'start'});
    row.focus({preventScroll:true});row.dataset.returnSelected='true';
   };
   Promise.resolve(document.fonts?.ready).then(()=>lifetime.frame(()=>lifetime.frame(apply)));

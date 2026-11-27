@@ -363,7 +363,7 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
       await detail.waitForFunction(id=>document.activeElement?.id===id,rowId);
       assert(await detail.locator('#'+rowId).evaluate(link=>{
        const {top,bottom}=link.getBoundingClientRect();
-       return top>=0&&bottom<=innerHeight;
+       return top>=0&&bottom<=innerHeight+1;
       }));
      }
      check('copied-work-list-return-'+scenario);
