@@ -17,7 +17,7 @@ const config=JSON.parse(fs.readFileSync(process.argv[2]));
         const pub=JSON.parse(fs.readFileSync(c.public)),d=pub.diagrams.find(x=>x.id===c.diagram);
         assert(d,'actual admitted figure');
         const figure=page.locator('.admitted-diagram[data-semantic-fingerprint="'+d.semantic_fingerprint+'"]');
-        const modes=await figure.locator('[data-native-scale]').count()?['auto','fit','read','full']:['inline'];
+        const modes=await figure.locator('[data-native-scale]').count()?['auto','read','full']:['inline'];
         for(const scale of modes) {
           if(scale!=='inline'){
             const input=figure.locator('[data-native-scale="'+scale+'"]');

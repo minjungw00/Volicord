@@ -812,8 +812,7 @@ fn render_diagrams(
                         text(r.locale, "Figure view", "도식 보기")
                     ));
                     for (value, label) in [
-                        ("auto", text(r.locale, "Readable fit", "읽기 맞춤")),
-                        ("fit", text(r.locale, "Fit width", "가로 맞춤")),
+                        ("auto", text(r.locale, "Fit width", "가로 맞춤")),
                         ("read", text(r.locale, "Read at 75%", "읽기 75%")),
                         ("full", "100%"),
                     ] {
@@ -1417,6 +1416,21 @@ fn render_document_body(
         ));
     }
 
+    let followup = work.and_then(|w| {
+        let publication = answers
+            .provenance
+            .as_ref()
+            .or_else(|| answers.work_summary.as_ref()?.provenance.as_ref())?;
+        w.reading
+            .verification_report
+            .latest_scoped_check_after(publication.generated_at_unix_micros)
+    });
+    if followup.is_some() {
+        html.push_str(&format!(
+            "<p class=\"source-note\">{}</p>",
+            text(r.locale, "Published explanation", "게시 당시 설명")
+        ));
+    }
     for (index, lead) in answers
         .prose
         .iter()
@@ -1434,6 +1448,9 @@ fn render_document_body(
         }
     }
     if let Some(w) = work {
+        if let Some(check) = followup {
+            verification::render_followup(html, r, answers, check);
+        }
         render_work_metadata(html, r, answers, w, snapshot);
     } else {
         if decision.is_none() {

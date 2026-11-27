@@ -683,7 +683,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         assert!(!opening.contains("failure-notice-original"));
         assert!(!html.contains("class=\"verification-comparison-note\""));
     }
-    let mut historical = w.clone();
+    let mut historical = later_pass.clone();
     for check in &mut historical.reading.verification_report.checks {
         check.applicability = VerificationApplicability::HistoricalAfterRecordedChange;
     }
@@ -707,6 +707,17 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         historical_html.contains("Historical"),
         "historical failed originals remain inspectable"
     );
+    let note = historical_html
+        .split_once("class=\"verification-comparison-note\"")
+        .ok_or("historical comparison")?
+        .1;
+    let note = note.split_once("</div>").ok_or("comparison end")?.0;
+    let (summary, report) = note
+        .split_once("</summary>")
+        .ok_or("historical comparison disclosure")?;
+    assert!(!summary.contains("Check identity, purpose or intended assertion differs"));
+    assert!(report.contains("Check identity, purpose or intended assertion differs"));
+    assert!(report.contains("Earlier report"));
     // Distinct unnamed reports at the same instant must remain distinguishable
     // without inventing names or substituting a semantic summary for the report.
     for (index, prefix) in [

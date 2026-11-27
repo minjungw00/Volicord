@@ -13,18 +13,17 @@ return; Source denial clears code and origin together.
 Status: accepted experience requirements, adopted 2026-10-19. Implementation,
 focused technical checks, semantic quality and human acceptance are separate.
 
-Readable spatial entry retains the selected 75% minimum and Fit width control.
-Its initial camera locates the first declared node rather than assuming that
-the layout origin contains content. A visible, localized link to that same
-admitted node also supports native script-free navigation. This location is a
-reading entry, not an inferred causal start or newly authored diagram meaning.
+Spatial entry initially fits the width so the complete orientation is visible
+without side-to-side travel. Deliberate reading at 75%, a visible localized link
+to the first declared node, and the linear representation are available in
+script-free reading as well as live reading.
 
 Graph relation panels reserve explicit clearance when 13px supporting wording
 precedes a 16px owner or condition. Label geometry and its cache metrics identity
 include that clearance; multilingual glyph bounds are checked in actual consumers.
 Diagram controls occupy a separate row above the scrollable world, so camera
-movement cannot put labels or relationship cards beneath them. The same controls,
-75% entry, direct scale input and Fit width remain available in their existing card.
+movement cannot put labels or relationship cards beneath them. The card offers
+Fit width, 75% reading and direct scale input in live reading.
 
 This is the maintained entry for D-01–D-37 and AC-01–AC-35.
 D-19–D-27 adopt the subsequent 2026-10-19 user decisions; they do not
@@ -1848,3 +1847,8 @@ available, as a quotation ahead of generated interpretation. Its synopsis
 appears in the same body after the question.
 The originals disclosure preserves the full recorded choice and supporting
 facts, including the original question for deliberate inspection.
+
+Work verification places detailed rejected-comparison reasons inside one native
+report disclosure. A current failure uses its opening disclosure. Work with
+only historical comparison limits offers the same access in Verification.
+Each entry links to the exact earlier and later records when available.

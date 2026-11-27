@@ -42,12 +42,9 @@ function createReaderFigures({lifetime,modal}) {
     scene.figure.querySelector('.diagram-scale').textContent=Math.round(scene.scale*100)+'%';
     scene.figure.querySelector('[data-diagram-scale]').value=String(Math.round(scene.scale*100));
   }
-  function fit(scene,all=false,minimum=0) {
-    scale(scene,Math.max(minimum,Math.min(1,(scene.viewport.clientWidth-24)/scene.width,all?(scene.viewport.clientHeight-88)/scene.height:1)));
-    scene.viewport.scrollTo(0,0);scene.entry=all?false:minimum?'readable':'width';
-    // A spatial layout may put its first node far from the world's origin.
-    // Keep readable entry on admitted content rather than empty route space.
-    if(minimum)center(scene,anchor(scene,scene.figure.querySelector('[data-diagram-start]')?.dataset.diagramTarget));
+  function fit(scene) {
+    scale(scene,Math.min(1,(scene.viewport.clientWidth-24)/scene.width));
+    scene.viewport.scrollTo(0,0);scene.entry='width';
   }
   function inset(scene) {
     const top='12px'; // Controls occupy their own row outside the scrollable world.
@@ -73,7 +70,7 @@ function createReaderFigures({lifetime,modal}) {
     // admitted transition wording is long. Start on its first actual node,
     // retaining its native layout and scale rather than empty route space.
     if(scene.entry==='inline')center(scene,anchor(scene,scene.figure.querySelector('[data-diagram-start]')?.dataset.diagramTarget));
-    else if(scene.entry&&scene.spatial)fit(scene,false,scene.entry==='readable'?.75:0);
+    else if(scene.entry&&scene.spatial)fit(scene);
     else if(scene.selected)center(scene,anchor(scene,scene.selected));
     clamp(scene);
   }
@@ -112,7 +109,7 @@ function createReaderFigures({lifetime,modal}) {
     const svg=figure.querySelector('svg'),viewport=svg?.closest('.diagram-viewport');if(!svg||!viewport)continue;
     const spatial=svg.classList.contains('spatial-world');
     const controller=new AbortController();
-    const scene={figure,svg,viewport,spatial,controller,scale:1,entry:spatial?'readable':'inline',selected:null,
+    const scene={figure,svg,viewport,spatial,controller,scale:1,entry:spatial?'width':'inline',selected:null,
       width:Number(svg.getAttribute('width')),height:Number(svg.getAttribute('height')),disconnect:null};
     scenes.set(figure,scene);figure.querySelector('.diagram-controls').hidden=false;
     figure.dataset.cameraReady='true';

@@ -245,6 +245,34 @@ impl Serialize for WorkVerificationReport {
 }
 
 impl WorkVerificationReport {
+    /// A later execution on sampled artifacts is a new observation. Its place
+    /// here neither reclassifies an older check nor extends its declared scope.
+    pub fn latest_scoped_check_after(
+        &self,
+        published_at: i64,
+    ) -> Option<(usize, &VerificationReading, &ScopedCheckRun)> {
+        self.checks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, check)| {
+                let EvidenceDetail::Observed(run) = &check.scoped_run else {
+                    return None;
+                };
+                (run.started_at_unix_micros > published_at
+                    && check.applicability
+                        == VerificationApplicability::CapturedArtifactsAtExecution
+                    && run.assertion_state != AssertionState::NotObserved)
+                    .then_some((index, check, run))
+            })
+            .max_by_key(|(index, check, run)| {
+                (
+                    run.ended_at_unix_micros,
+                    check.reported_at_unix_micros,
+                    *index,
+                )
+            })
+    }
+
     /// Count canonical report entries across the selected Work's Checkpoint
     /// history. Repeated Source references remain distinct reports. Neither
     /// free-text outcomes nor execution identities supply a test count.

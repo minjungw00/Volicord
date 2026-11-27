@@ -26,16 +26,24 @@ async function observeOverview(figure, diagram) {
     const bounds=viewport?.getBoundingClientRect();
     const inViewport=n=>{if(!visible(n))return false;const b=n.getBoundingClientRect();return !bounds||(b.right>bounds.left&&b.left<bounds.right&&b.bottom>bounds.top&&b.top<bounds.bottom);};
     if(!nodes.some(id=>[...document.getElementById(figure.id+'-'+id)?.querySelectorAll('text')||[]].some(inViewport))&&!visible(figure.querySelector('a[data-diagram-start]')))errors.push('readable starting element absent');
+    const labelsOutsideEntry=[];
+    const widthFitEntry=svg?.classList.contains('spatial-world')&&window.innerWidth>760&&bounds;
     for(const id of nodes){
       const anchor=document.getElementById(figure.id+'-'+id);
       if(!anchor||![...anchor.querySelectorAll('text')].some(visible))errors.push('node not in visible map: '+id);
+      if(widthFitEntry){
+        const label=anchor?.querySelector('.diagram-node-label');
+        const b=label?.getBoundingClientRect();
+        if(!visible(label)||b.left<bounds.left-1||b.right>bounds.left+viewport.clientWidth+1)labelsOutsideEntry.push(id);
+      }
     }
+    if(labelsOutsideEntry.length)errors.push('node labels cut off horizontally at entry: '+labelsOutsideEntry.join(', '));
     const glyphs=[...svg?.querySelectorAll('text tspan')||[]].filter(visible);
     // getScreenCTM accounts for CSS/SVG transforms, including miniature maps.
     let belowReadingSize=0;
     for(const g of glyphs){const m=g.getScreenCTM();const size=parseFloat(getComputedStyle(g).fontSize)*Math.hypot(m.a,m.b);if(size<(g.closest('.diagram-node-kind,.diagram-label-support')?11.9:g.closest('.relation-wording,.diagram-condition,.world-support,.world-identifier')?12.9:15.9))belowReadingSize++;}
     const native=figure.querySelector('.native-diagram-controls');
-    const nativeFit=visible(native)&&native.querySelector('[data-native-scale=auto]')?.checked&&['fit','read','full'].every(scale=>{const input=native.querySelector('[data-native-scale='+scale+']');return input&&!input.disabled&&visible(input.closest('label'));});
+    const nativeFit=visible(native)&&native.querySelector('[data-native-scale=auto]')?.checked&&['read','full'].every(scale=>{const input=native.querySelector('[data-native-scale='+scale+']');return input&&!input.disabled&&visible(input.closest('label'));});
     const fitOrientation=svg?.classList.contains('spatial-world')&&((visible(figure.querySelector('[data-diagram-action=reset]'))&&visible(figure.querySelector('[data-diagram-action=in]')))||nativeFit);
     if(belowReadingSize&&!fitOrientation)errors.push('essential text scaled below native reading size');
     if(!glyphs.length)errors.push('no rendered labels');
@@ -52,7 +60,7 @@ async function observeOverview(figure, diagram) {
       });
       if(covered)errors.push('figure controls obscure the map');
     }
-    return {errors,readable_entry:belowReadingSize===0,belowReadingSize,fit_orientation:!!fitOrientation,initialInteractions,travel,nodes:nodes.length,renderedGlyphRuns:glyphs.length,canvas:b?{width:b.width,height:b.height}:null,scroll:{pageY:scrollY,left:viewport?.scrollLeft,top:viewport?.scrollTop},classification:'technical supporting observation; comprehension assessment remains separate'};
+    return {errors,readable_entry:belowReadingSize===0,belowReadingSize,fit_orientation:!!fitOrientation,labelsOutsideEntry,initialInteractions,travel,nodes:nodes.length,renderedGlyphRuns:glyphs.length,canvas:b?{width:b.width,height:b.height}:null,scroll:{pageY:scrollY,left:viewport?.scrollLeft,top:viewport?.scrollTop},classification:'technical supporting observation; comprehension assessment remains separate'};
   },{nodes,sequence:diagram.meaning.kind==='sequence'});
 }
 module.exports={observeOverview};

@@ -4393,6 +4393,10 @@ Project/language scope from the current request and delegates Work target
 admission to the ordinary exact Work read. Offline targets must exist in that
 export; other/malformed link syntax remains escaped. No borrowed Work
 Source authority, inferred relation, separate lifetime or background lookup exists.
+
+An exported document resolves a Work reference to an exact Work summary included
+once in that document. It identifies an omitted destination in the output locale.
+Quotations, examples and arbitrary URLs retain their normal literal rendering.
 Authorship checks every diagram relation kind and direction independently, and
 keeps next actions in a purposeful section instead of appending them to an
 unrelated mechanism. This is not a renderer keyword classifier or semantic pass.
@@ -4477,6 +4481,15 @@ exact Goal statements in a supporting disclosure so repeated operator
 instructions remain available without preceding the primary reading path.
 The document preserves Project Purpose and recorded risks, assumptions and
 limits. Behavioral context and learning continuity are available through Recall.
+A scoped check that began after the displayed publication belongs beside the
+publication's summary as a later observation. Present its own assertion state,
+declared scope and environment. Leave earlier outcomes and their comparison
+verdicts inspectable. A changed scope or environment does not resolve an older
+failed check. Work status, approval and the original publication remain distinct.
+Revalidate the publication against its original Checkpoint grounding, omitting
+only later evidence-only scoped check reports. A new explanation uses the full
+current history. Corrections, ordinary Work changes, and Source availability and
+forgetting rules continue to govern readability.
 
 For each applicable obligation the host records addressed, justified not-applicable,
 insufficient-evidence or needs-revision, a bounded rationale and exact unit indices.

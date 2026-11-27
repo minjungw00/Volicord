@@ -1107,12 +1107,8 @@ impl LocalOperations {
             )
             .map_err(Error::new)
         } else {
-            volicord_projections::explanation_basis(
-                canonical,
-                retained.subject,
-                &retained.realization.language,
-            )
-            .map_err(Error::new)
+            volicord_projections::explanation_basis_at_publication(canonical, retained)
+                .map_err(Error::new)
         }
     }
 

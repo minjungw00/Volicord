@@ -30,6 +30,57 @@ fn captured_checkpoints_preserve_actual_assertions_targets_and_retest_across_res
     assert_ne!(failed.operation_id, passed.operation_id);
     assert!(failed.target_unchanged_during_run && passed.target_unchanged_during_run);
     assert!(failed.ended_at_unix_micros < passed.started_at_unix_micros);
+    for subject in [
+        volicord_projections::ExplanationSubject::Work(f.work),
+        volicord_projections::ExplanationSubject::WorkSummary(f.work),
+    ] {
+        use volicord_projections::{
+            explanation_basis, explanation_basis_at_publication, prepare_explanation,
+            retain_explanation, ExplanationGenerator, ExplanationRealization,
+        };
+        let mut original = basis.clone();
+        original.checkpoint_history.pop();
+        original.latest_checkpoint = Some(first.clone());
+        let plan = prepare_explanation(&original, subject, "en")?;
+        let retained = retain_explanation(
+            &plan,
+            ExplanationRealization {
+                format_kind: String::new(),
+                format_version: 1,
+                plan_fingerprint: plan.fingerprint.clone(),
+                language: "en".into(),
+                generator: ExplanationGenerator {
+                    host: "test-host".into(),
+                    session: "test-session".into(),
+                    agent: None,
+                    model: None,
+                },
+                paragraphs: Vec::new(),
+                diagrams: Vec::new(),
+            },
+            first.recorded_at.as_unix_micros(),
+        );
+        let selected = explanation_basis_at_publication(&basis, &retained)?;
+        assert_eq!(
+            selected.evidence,
+            explanation_basis(&original, subject, "en")?.evidence
+        );
+        assert_ne!(
+            explanation_basis(&basis, subject, "en")?.evidence,
+            selected.evidence
+        );
+        let mut changed = basis.clone();
+        let later = changed
+            .checkpoint_history
+            .last_mut()
+            .ok_or("later checkpoint")?;
+        later.changed_paths.push("src/material-change".into());
+        changed.latest_checkpoint = Some(later.clone());
+        assert_ne!(
+            explanation_basis_at_publication(&changed, &retained)?.evidence,
+            selected.evidence
+        );
+    }
     for (receipt, code, stdout) in [
         (&f.failed, 1, "actual=3; expected=7\n"),
         (&f.passed, 0, "actual=7; expected=7\n"),
@@ -274,6 +325,17 @@ fn comparison_requires_explicit_identity_coverage_environment_and_measured_targe
             ..
         }
     ));
+    let EvidenceDetail::Observed(first_run) = &original.checks[0].scoped_run else {
+        return Err("missing scoped failure".into());
+    };
+    let (index, later, run) = original
+        .latest_scoped_check_after(first_run.ended_at_unix_micros)
+        .ok_or("missing post-publication check")?;
+    assert_eq!(index, 1);
+    assert_eq!(later, &original.checks[1]);
+    assert!(original
+        .latest_scoped_check_after(run.started_at_unix_micros)
+        .is_none());
     let catalogue = f.ops.query_work_catalogue(
         f.project,
         &volicord_projections::WorkCatalogueQuery::default(),

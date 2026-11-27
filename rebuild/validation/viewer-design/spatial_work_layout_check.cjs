@@ -92,7 +92,7 @@ function inventory(){
             }else{
               await figure.locator('[data-native-scale="read"]').check();
               assert.equal(await svg.evaluate(n=>getComputedStyle(n).zoom),'0.75');
-              await figure.locator('[data-native-scale="fit"]').check();
+              await figure.locator('[data-native-scale="auto"]').check();
             }
 
             // The complete citation set of every paragraph remains accessible.

@@ -1284,7 +1284,22 @@ fn work_summary_claim(
         short_work_field(name.reading_title().unwrap_or(&work.title), 160),
         work_state_label_from_understanding(work.state, locale)
     )];
+    let published = if summary.synopsis().is_some() {
+        summary.provenance.as_ref()
+    } else {
+        article
+            .as_ref()
+            .and_then(|reading| reading.provenance.as_ref())
+    };
+    let followup = published.and_then(|publication| {
+        work.reading
+            .verification_report
+            .latest_scoped_check_after(publication.generated_at_unix_micros)
+    });
     if let Some(synopsis) = synopsis {
+        if followup.is_some() {
+            parts.push(fixed(locale, "Published summary", "게시 당시 요약").into());
+        }
         parts.push(short_work_field(&synopsis.text, 480));
     } else if let Some(result) = work
         .reading
@@ -1321,6 +1336,28 @@ fn work_summary_claim(
         });
     }
     parts.push(work.reading.verification_report.report_summary(locale));
+    if let Some((_, check, run)) = followup {
+        parts.push(format!(
+            "{} · {} · {}",
+            fixed(locale, "Check after publication", "게시 이후 검증"),
+            check.reported_state.label(locale),
+            short_work_field(&run.declaration.purpose, 180)
+        ));
+        if let Some(scope) = &run.declaration.coverage {
+            parts.push(format!(
+                "{} · {}",
+                fixed(locale, "Declared coverage", "기록된 검증 범위"),
+                short_work_field(scope, 240)
+            ));
+        }
+        if let Some(environment) = &run.declaration.environment {
+            parts.push(format!(
+                "{} · {}",
+                fixed(locale, "Declared environment", "기록된 검증 환경"),
+                short_work_field(environment, 240)
+            ));
+        }
+    }
     parts.extend(crate::answers::work_verification_coverage_notice(
         work, locale,
     ));
@@ -1372,6 +1409,9 @@ fn work_summary_claim(
         .chain(limits.iter().flatten())
     {
         sources.extend(answer_source_ids(answer));
+    }
+    if let Some((_, check, _)) = followup {
+        sources.extend(check.source_id.as_deref().and_then(document_source_id));
     }
     GeneratedDocumentClaim {
         identity: format!("work-summary:{}", work.work_item_id),
@@ -2025,7 +2065,7 @@ fn inference_claim(
         analysis_basis: Vec::new(),
         explicit_inference: true,
         historical_uncertainty: Vec::new(),
-        uncertainty: vec!["explicit inference or missing-basis marker".to_owned()],
+        uncertainty: Vec::new(),
     }
 }
 
@@ -2065,7 +2105,7 @@ fn bound_rendered_body(body: &mut DocumentBody, locale: FixedLocale) {
                 fixed(
                     locale,
                     "additional grounded items are omitted from this rendered section",
-                    "개의 추가 grounded 항목을 이 렌더링 섹션에서 생략했습니다"
+                    "개의 추가 근거 항목을 이 렌더링 섹션에서 생략했습니다"
                 ),
                 fixed(
                     locale,
@@ -2617,6 +2657,7 @@ fn render_markdown(
     body: &DocumentBody,
     locale: FixedLocale,
 ) -> String {
+    let work_targets = document_work_targets(body);
     let mut output = String::new();
     output.push_str("# ");
     output.push_str(&escape_markdown(&bounded_rendered_field(
@@ -2675,21 +2716,27 @@ fn render_markdown(
         )));
         output.push_str("\n\n");
         if section.claims.is_empty() {
-            output.push_str(fixed(locale, "No grounded items.", "grounded 항목 없음."));
+            output.push_str(empty_section_label(&section.key, locale));
             output.push_str("\n\n");
         }
         for claim in &section.claims {
+            if let Some(id) = claim_work_target(claim, &work_targets) {
+                output.push_str(&format!("<a id=\"work-{id}\"></a>\n\n"));
+            }
             output.push_str("- ");
             if claim.explicit_inference {
                 output.push_str("**[");
                 output.push_str(fixed(locale, "Inference", "추론"));
                 output.push_str("]** ");
             }
-            output.push_str(&render_markdown_claim(&bounded_rendered_field(
-                &claim.text,
-                "claim text",
-                locale,
-            )));
+            output.push_str(&render_markdown_claim(
+                &bounded_rendered_field(&claim.text, "claim text", locale),
+                if section.role == DocumentSectionRole::Reading {
+                    Some((&work_targets, locale))
+                } else {
+                    None
+                },
+            ));
             if !claim.uncertainty.is_empty() {
                 output.push_str("  \n  ");
                 output.push_str(fixed(
@@ -2715,6 +2762,7 @@ fn render_markdown(
 }
 
 fn render_html(metadata: &DocumentMetadata, body: &DocumentBody, locale: FixedLocale) -> String {
+    let work_targets = document_work_targets(body);
     let mut output = String::from("<!doctype html><html lang=\"");
     output.push_str(&metadata.html_language_tag);
     output.push_str(
@@ -2753,23 +2801,33 @@ fn render_html(metadata: &DocumentMetadata, body: &DocumentBody, locale: FixedLo
         output.push_str("</h2>");
         if section.claims.is_empty() {
             output.push_str("<p>");
-            output.push_str(&escape_html(fixed(
-                locale,
-                "No grounded items.",
-                "grounded 항목 없음.",
-            )));
+            output.push_str(&escape_html(empty_section_label(&section.key, locale)));
             output.push_str("</p>");
         }
         for claim in &section.claims {
-            output.push_str("<article class=\"claim\">");
+            if let Some(id) = claim_work_target(claim, &work_targets) {
+                output.push_str(&format!("<article class=\"claim\" id=\"work-{id}\">"));
+            } else {
+                output.push_str("<article class=\"claim\">");
+            }
             if claim.explicit_inference {
                 output.push_str("<span class=\"inference\">[");
                 output.push_str(&escape_html(fixed(locale, "Inference", "추론")));
                 output.push_str("]</span> ");
             }
+            let mut fenced = false;
             for paragraph in claim.text.split("\n\n") {
                 output.push_str("<p>");
-                output.push_str(&escape_html(paragraph));
+                for line in paragraph.split_inclusive('\n') {
+                    if line.starts_with("```") {
+                        fenced = if fenced { line.trim() != "```" } else { true };
+                        output.push_str(&escape_html(line));
+                    } else if !fenced && section.role == DocumentSectionRole::Reading {
+                        output.push_str(&render_work_references(line, &work_targets, locale, true));
+                    } else {
+                        output.push_str(&escape_html(line));
+                    }
+                }
                 output.push_str("</p>");
             }
             if !claim.uncertainty.is_empty() {
@@ -3798,7 +3856,10 @@ const fn fixed(locale: FixedLocale, english: &'static str, korean: &'static str)
 /// escaping belongs to ordinary text, never to the literal bytes of an example.
 /// Only closed, explicit fences are recognized; no HTML or general
 /// Markdown interpretation is introduced for the remaining text.
-fn render_markdown_claim(value: &str) -> String {
+fn render_markdown_claim(
+    value: &str,
+    references: Option<(&BTreeSet<&str>, FixedLocale)>,
+) -> String {
     let lines: Vec<_> = value.split_inclusive('\n').collect();
     let mut output = String::new();
     let mut index = 0;
@@ -3839,14 +3900,130 @@ fn render_markdown_claim(value: &str) -> String {
             );
             break;
         } else {
-            output.push_str(
-                &escape_markdown(lines[index])
-                    .replace('`', "\\`")
-                    .replace('\n', "  \n  "),
+            let rendered = references.map_or_else(
+                || escape_markdown(lines[index]).replace('`', "\\`"),
+                |(targets, locale)| render_work_references(lines[index], targets, locale, false),
             );
+            output.push_str(&rendered.replace('\n', "  \n  "));
             index += 1;
         }
     }
+    output
+}
+
+fn empty_section_label(key: &str, locale: FixedLocale) -> &'static str {
+    match key {
+        "questions" => fixed(
+            locale,
+            "No open Questions are recorded.",
+            "기록된 열린 질문이 없습니다.",
+        ),
+        _ => fixed(
+            locale,
+            "No items are recorded for this section.",
+            "이 섹션에 기록된 항목이 없습니다.",
+        ),
+    }
+}
+
+fn valid_work_reference(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn document_work_targets(body: &DocumentBody) -> BTreeSet<&str> {
+    let mut counts = BTreeMap::new();
+    for id in body
+        .sections
+        .iter()
+        .flat_map(|section| &section.claims)
+        .filter_map(|claim| claim.identity.strip_prefix("work-summary:"))
+        .filter(|id| valid_work_reference(id))
+    {
+        *counts.entry(id).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .filter_map(|(id, count)| (count == 1).then_some(id))
+        .collect()
+}
+
+fn claim_work_target<'a>(
+    claim: &'a GeneratedDocumentClaim,
+    targets: &BTreeSet<&str>,
+) -> Option<&'a str> {
+    claim
+        .identity
+        .strip_prefix("work-summary:")
+        .filter(|id| targets.contains(id))
+}
+
+fn work_reference_at(text: &str) -> Option<(&str, &str, &str)> {
+    let (label, suffix) = text.strip_prefix('[')?.split_once("](work:")?;
+    let (id, tail) = suffix.split_once(')')?;
+    (!label.trim().is_empty()
+        && !label.contains(['[', ']', '`', '\r', '\n'])
+        && valid_work_reference(id))
+    .then_some((label, id, tail))
+}
+
+fn render_work_references(
+    line: &str,
+    targets: &BTreeSet<&str>,
+    locale: FixedLocale,
+    html: bool,
+) -> String {
+    let escape = |value: &str| {
+        if html {
+            escape_html(value)
+        } else {
+            escape_markdown(value).replace('`', "\\`")
+        }
+    };
+    let mut output = String::new();
+    let mut rest = line;
+    let mut ticks = 0;
+    while let Some(index) = rest.find(['[', '`']) {
+        let literal = rest[..index].ends_with(['!', '\\']);
+        output.push_str(&escape(&rest[..index]));
+        rest = &rest[index..];
+        if rest.starts_with('`') {
+            let run = rest.bytes().take_while(|byte| *byte == b'`').count();
+            if ticks == 0 {
+                ticks = run;
+            } else if ticks == run {
+                ticks = 0;
+            }
+            output.push_str(&escape(&rest[..run]));
+            rest = &rest[run..];
+            continue;
+        }
+        if let Some((label, id, tail)) = (ticks == 0 && !literal)
+            .then(|| work_reference_at(rest))
+            .flatten()
+        {
+            let label = escape(label);
+            if !targets.contains(id) {
+                output.push_str(&label);
+                output.push_str(fixed(
+                    locale,
+                    " (Work not included in this document)",
+                    " (이 문서에 포함되지 않은 작업)",
+                ));
+            } else if html {
+                output.push_str(&format!("<a href=\"#work-{id}\">{label}</a>"));
+            } else {
+                output.push_str(&format!("[{label}](#work-{id})"));
+            }
+            rest = tail;
+            continue;
+        }
+        output.push_str(&escape("["));
+        rest = &rest[1..];
+    }
+    output.push_str(&escape(rest));
     output
 }
 
@@ -3868,4 +4045,30 @@ fn escape_html(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod work_reference_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_included_work_gets_an_escaped_local_link() {
+        let included = "0123456789abcdef0123456789abcdef";
+        let missing = "fedcba9876543210fedcba9876543210";
+        let targets = BTreeSet::from([included]);
+        let input = format!("[작업 <a>](work:{included})와 [다른 작업](work:{missing})");
+        let html = render_work_references(&input, &targets, FixedLocale::Korean, true);
+        assert_eq!(html, format!("<a href=\"#work-{included}\">작업 &lt;a&gt;</a>와 다른 작업 (이 문서에 포함되지 않은 작업)"));
+        let markdown = render_work_references(&input, &targets, FixedLocale::English, false);
+        assert_eq!(markdown, format!("[작업 &lt;a&gt;](#work-{included})와 다른 작업 (Work not included in this document)"));
+    }
+
+    #[test]
+    fn source_literals_and_untrusted_link_syntax_remain_text() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let input = format!("`[ex](work:{id})` ![image](work:{id}) \\[escaped](work:{id}) [other](javascript:a) [broken](work:bad) <a>");
+        let rendered =
+            render_work_references(&input, &BTreeSet::from([id]), FixedLocale::English, true);
+        assert_eq!(rendered, input.replace("<a>", "&lt;a&gt;"));
+    }
 }

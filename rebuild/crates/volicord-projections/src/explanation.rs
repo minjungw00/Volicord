@@ -410,6 +410,29 @@ pub fn explanation_basis(
     subject: ExplanationSubject,
     language: &str,
 ) -> Result<ExplanationBasis, String> {
+    explanation_basis_with_publication(canonical, subject, language, None)
+}
+
+/// Reconstruct the Work evidence the publication could have used. Later
+/// evidence-only reports are read through the independent verification view.
+pub fn explanation_basis_at_publication(
+    canonical: &CanonicalReadBasis,
+    publication: &RetainedExplanation,
+) -> Result<ExplanationBasis, String> {
+    explanation_basis_with_publication(
+        canonical,
+        publication.subject,
+        &publication.realization.language,
+        Some(publication.generated_at_unix_micros),
+    )
+}
+
+fn explanation_basis_with_publication(
+    canonical: &CanonicalReadBasis,
+    subject: ExplanationSubject,
+    language: &str,
+    published_at: Option<i64>,
+) -> Result<ExplanationBasis, String> {
     if language.trim().is_empty() || language.len() > 128 || language.chars().any(char::is_control)
     {
         return Err("a bounded nonempty requested language is required".into());
@@ -427,8 +450,16 @@ pub fn explanation_basis(
             )
         }
     };
-    let index = crate::reading::WorkHistoryIndex::new(canonical);
-    let history = index.0.get(&work).ok_or("Work not found in this Project")?;
+    let mut index = crate::reading::WorkHistoryIndex::new(canonical);
+    let history = index
+        .0
+        .get_mut(&work)
+        .ok_or("Work not found in this Project")?;
+    if let Some(published_at) = published_at {
+        history.checkpoints.retain(|cp| {
+            cp.recorded_at.as_unix_micros() <= published_at || !cp.is_scoped_check_report()
+        });
+    }
     if matches!(
         subject,
         ExplanationSubject::WorkName(_) | ExplanationSubject::WorkSummary(_)

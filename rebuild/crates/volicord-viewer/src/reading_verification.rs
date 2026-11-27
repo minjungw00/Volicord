@@ -138,6 +138,33 @@ pub(super) fn render_digest(
     ));
 }
 
+pub(super) fn render_followup(
+    html: &mut String,
+    r: &ViewerRequest,
+    answers: &ReaderAnswers<'_>,
+    (index, check, run): (
+        usize,
+        &VerificationReading,
+        &volicord_context::ScopedCheckRun,
+    ),
+) {
+    let target = if index < 64 {
+        check_anchor(answers, check)
+    } else {
+        document_anchor(answers, "full-verification")
+    };
+    let purpose = run
+        .declaration
+        .purpose
+        .chars()
+        .take(140)
+        .collect::<String>();
+    html.push_str(&format!("<p class=\"source-note publication-followup\"><strong>{}</strong> · {} <q lang=\"\">{}</q> <a href=\"#{target}\">{}</a></p>",
+        text(r.locale, "Check after publication", "게시 이후 검증"),
+        check.reported_state.label(r.locale.fixed()), escape(&purpose),
+        text(r.locale,"Scope and environment","범위와 환경")));
+}
+
 /// Surface explicitly linked passing retries without resolving their earlier failure.
 pub(super) fn render_linked_passing_retests(
     html: &mut String,
@@ -145,31 +172,63 @@ pub(super) fn render_linked_passing_retests(
     answers: &ReaderAnswers<'_>,
     report: &WorkVerificationReport,
 ) {
-    let failures = unresolved_failures(report)
-        .map(|check| &check.original)
-        .collect::<Vec<_>>();
-    for (index, check) in report.checks.iter().enumerate() {
-        let RetestComparison::NotComparable { previous, reason } = &check.retest_comparison else {
-            continue;
-        };
-        if check.reported_state != ReportedCheckState::Passed || !failures.contains(&previous) {
-            continue;
-        }
+    for (index, check, previous, reason) in rejected_passing_retests(report) {
         let target = if index < 64 {
             check_anchor(answers, check)
         } else {
             document_anchor(answers, "full-verification")
         };
         html.push_str(&format!(
-            "<p class=\"source-note linked-passing-retest\">{} <a href=\"#{target}\">{}</a></p>",
-            escape(comparison_limit(*reason, r.locale)),
+            "<p class=\"source-note linked-passing-retest\">{} <a href=\"#{target}\">{}</a>",
+            escape(comparison_limit(reason, r.locale)),
             text(
                 r.locale,
                 "Read the linked passing retry",
                 "연결된 통과 재시도 보기"
             ),
         ));
+        if let Some((prior_index, prior)) = report
+            .checks
+            .iter()
+            .enumerate()
+            .find(|(_, prior)| &prior.original == previous)
+        {
+            let target = if prior_index < 64 {
+                check_anchor(answers, prior)
+            } else {
+                document_anchor(answers, "full-verification")
+            };
+            html.push_str(&format!(
+                " · <a href=\"#{target}\">{}</a>",
+                text(r.locale, "Earlier report", "이전 보고")
+            ));
+        }
+        html.push_str("</p>");
     }
+}
+
+fn rejected_passing_retests(
+    report: &WorkVerificationReport,
+) -> impl Iterator<
+    Item = (
+        usize,
+        &VerificationReading,
+        &VerificationReference,
+        ComparisonLimit,
+    ),
+> {
+    report
+        .checks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, check)| {
+            let RetestComparison::NotComparable { previous, reason } = &check.retest_comparison
+            else {
+                return None;
+            };
+            (check.reported_state == ReportedCheckState::Passed)
+                .then_some((index, check, previous, *reason))
+        })
 }
 
 /// Preserve the structured comparison verdict beside the authored verification
@@ -182,41 +241,18 @@ pub(super) fn render_pass_comparison_limits(
     report: &WorkVerificationReport,
     has_failure_picker: bool,
 ) {
-    let covered_failures = has_failure_picker.then(|| {
-        unresolved_failures(report)
-            .map(|check| &check.original)
-            .collect::<Vec<_>>()
-    });
-    let mut reasons = std::collections::BTreeSet::new();
-    for check in &report.checks {
-        if let (ReportedCheckState::Passed, RetestComparison::NotComparable { previous, reason }) =
-            (check.reported_state, &check.retest_comparison)
-        {
-            if !covered_failures
-                .as_ref()
-                .is_some_and(|failures| failures.contains(&previous))
-            {
-                reasons.insert(comparison_limit(*reason, r.locale));
-            }
-        }
-    }
-    if reasons.is_empty() {
+    if has_failure_picker || rejected_passing_retests(report).next().is_none() {
         return;
     }
     html.push_str(&format!(
-        "<div class=\"verification-comparison-note\"><p>{}</p><ul>",
+        "<div class=\"verification-comparison-note\"><p>{}</p><details class=\"comparison-report-picker\"><summary>{}</summary>",
         text(r.locale,
-            "Passing reports include reruns whose recorded comparison was rejected. Matching file samples alone do not establish comparable execution conditions.",
-            "통과 보고 중에는 기록된 비교가 성립하지 않은 재실행이 있습니다. 표본 파일의 해시가 같아도 실행 조건의 비교 가능성이 확인되는 것은 아닙니다.")
+            "Some passing reruns could not be compared with their earlier reports.",
+            "일부 통과 재실행은 이전 보고와 비교할 수 없습니다."),
+        text(r.locale, "Inspect failed reports", "실패 보고 확인"),
     ));
-    for reason in reasons {
-        html.push_str(&format!("<li>{}</li>", escape(reason)));
-    }
-    html.push_str(&format!(
-        "</ul><a href=\"#{}\">{}</a></div>",
-        document_anchor(answers, "verification-originals"),
-        text(r.locale, "Read verification records", "검증 원문 보기")
-    ));
+    render_linked_passing_retests(html, r, answers, report);
+    html.push_str("</details></div>");
 }
 fn check(
     html: &mut String,

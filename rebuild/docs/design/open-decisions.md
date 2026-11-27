@@ -578,7 +578,11 @@ clean install
 
 ## Spatial reading comparison and selection boundary — 2026-10-30
 
-- 2026-11-13 current selection: after opening the actual 390/1440 default-fit
+- 2026-11-27 current selection: the request to fix the observed default clipping
+  follows direct comparison on the delivered Tree-sitter and pipx pages. Full
+  horizontal orientation fits the available width on entry. Explicit reading
+  at 75%, exact element navigation, and direct live scale remain available.
+- 2026-11-13 prior selection: after opening the actual 390/1440 default-fit
   versus 75% comparison, the user selected “긴 도식은 기본 75%, 가로 맞춤 버튼
   유지”. Initial spatial entry therefore uses available-width fit bounded below
   by 75% and above by 100%. Explicit Fit width still shows the complete width,
