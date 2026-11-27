@@ -1,9 +1,10 @@
 //! Claim evidence, retained Source excerpts, and their live and native controls.
 use super::diagrams::{diagram_source_contexts, diagram_source_origins, diagram_source_returns};
+use super::publication::{comparison_label, limitation_label};
 use super::{
-    answer_title, comparison_label, content_language_tag, document_anchor, empty_state, escape,
-    limitation_label, percent_encode, publication_scope, reader_claim_anchor, source_point_anchor,
-    text, timestamp_label, ReaderAnswers, TimestampMicros, ViewerLocale, ViewerRequest,
+    answer_title, content_language_tag, document_anchor, empty_state, escape, percent_encode,
+    publication_scope, reader_claim_anchor, source_point_anchor, text, timestamp_label,
+    ReaderAnswers, TimestampMicros, ViewerLocale, ViewerRequest,
 };
 use volicord_projections::ArticleLayer;
 

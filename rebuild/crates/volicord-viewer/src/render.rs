@@ -449,7 +449,7 @@ impl ViewerAdapter {
         }
         html.push_str("</main>");
         if !snapshot {
-            reading::render_live_comparison_copy(&mut html, request.locale);
+            reading::publication::render_live_comparison_copy(&mut html, request.locale);
         }
         if !initial_content {
             if !snapshot {

@@ -1,3 +1,4 @@
+use super::publication::{comparison_label, repository_comparison_label};
 use super::*;
 
 #[cfg(test)]
