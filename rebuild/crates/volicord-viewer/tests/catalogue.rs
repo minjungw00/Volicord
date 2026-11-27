@@ -158,6 +158,7 @@ fn catalogue_failure_warning_matches_detail_without_materializing_work() -> Test
                 row.contains("data-unresolved-failed-reports=\"1\""),
                 !historical
             );
+            assert_eq!(profile.understanding, std::time::Duration::ZERO);
             assert_eq!(profile.projection.work_read_cost.materialized_works, 0);
             let detail = viewer.render(
                 &ViewerRequest {
@@ -481,14 +482,25 @@ fn detail_timeline_and_native_return_keep_typed_query_scope_without_invented_his
         .ok_or("end")?;
     assert!(!direct_breadcrumb.contains("q=needle"));
     assert!(!direct_breadcrumb.contains("#row-"));
-    for request in [
-        format!("view=work&work={}&{suffix}", "0".repeat(32)),
-        format!("project={other}&view=work&work={work}{suffix}"),
+    for (request, missing_work) in [
+        (
+            format!("view=work&work={}&{suffix}", "0".repeat(32)),
+            "0".repeat(32),
+        ),
+        (
+            format!("project={other}&view=work&work={work}{suffix}"),
+            work.to_string(),
+        ),
     ] {
         let missing = read(&request.replace("&&", "&"))?;
         assert!(missing.starts_with("HTTP/1.1 404"));
         assert!(missing.contains("q=needle"));
         assert!(missing.contains("page=1"));
+        assert!(missing.contains(&format!("data-unavailable-work=\"{missing_work}\"")));
+        assert!(!missing.contains("<meta name=\"volicord-observation\""));
+        assert!(missing.contains(
+            "<meta name=\"volicord-observation-unavailable\" content=\"work-not-found\">"
+        ));
         assert!(!missing.contains("Synthetic report 016"));
         assert!(!missing
             .split_once("</head>")

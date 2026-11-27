@@ -897,10 +897,14 @@ pub(super) fn surface(
     html: &mut String,
     r: &ViewerRequest,
     p: &ProjectProjection,
-    u: &ProjectUnderstanding,
+    overview_read: Option<&ProjectUnderstanding>,
 ) -> Result<(), ViewerError> {
     match &r.view {
-        ViewerView::Overview => overview(html, r, p, u, false),
+        ViewerView::Overview => {
+            let understanding =
+                overview_read.ok_or_else(|| ViewerError::new("Overview read unavailable"))?;
+            overview(html, r, p, understanding, false);
+        }
         ViewerView::Work { work: Some(_) } | ViewerView::WorkContext { .. } => {
             if let Some(w) = &p.selected_work {
                 work_detail(html, r, p, w, ReadingDelivery::Live);

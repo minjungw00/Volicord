@@ -271,11 +271,11 @@ impl ViewerServer {
         match page {
             Ok(page) => Ok(HttpResponse::html(page.html)),
             Err(error) if error.not_found && selected.guarded_request.is_none() => {
-                let page = self
+                let html = self
                     .adapter
                     .render_not_found(selected, delivery)
                     .map_err(domain_failure)?;
-                let mut response = HttpResponse::html(page.html);
+                let mut response = HttpResponse::html(html);
                 response.status = 404;
                 response.reason = "Not Found";
                 Ok(response)

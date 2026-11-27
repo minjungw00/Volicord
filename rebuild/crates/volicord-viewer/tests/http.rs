@@ -211,6 +211,9 @@ fn missing_document_work_and_forbidden_origin_fail_before_streaming() {
         initial_document("/?view=work&work=00000000000000000000000000000000"),
     );
     assert!(missing.starts_with("HTTP/1.1 404"));
+    assert!(missing.contains("data-unavailable-work=\"00000000000000000000000000000000\""));
+    assert!(missing.contains("content=\"work-not-found\""));
+    assert!(!missing.contains("<meta name=\"volicord-observation\""));
     assert!(!missing.contains("Transfer-Encoding:"));
     let forbidden = initial_document("/").replace(
         "Sec-Fetch-Site: none",

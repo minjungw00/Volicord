@@ -1712,8 +1712,10 @@ withheld. No canonical record, provider request or host trust follows from this 
 Unavailable observation binding preserves normal reading with a fixed unavailable
 marker and cannot establish captured evidence. The bounded subject list includes
 materialized Overview inputs, not a claim that
-all those subjects are visibly displayed. Snapshot export keeps its existing
-self-contained deterministic contract and has no live process/render context.
+all those subjects are visibly displayed. A missing Work response carries the unavailable Work identity and a fixed
+unavailable marker. Its navigation to the Work list carries no list observation.
+Snapshot export keeps its existing self-contained deterministic contract and has
+no live process/render context.
 
 The maintained [browser display capture](../../validation/dogfood/viewer-observation.md)
 combines this renderer basis with actual stable DOM, URL, geometry and screenshot

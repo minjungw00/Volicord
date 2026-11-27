@@ -2,12 +2,15 @@
 use super::{ViewerError, ViewerPage, ViewerRequest};
 use crate::projected_readings;
 use crate::ViewerView;
-use std::time::{Duration, Instant};
-use volicord_context::Project;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+use volicord_context::{Project, ProjectId};
 use volicord_operations::{LocalOperations, ProjectProjectionProfile};
 use volicord_projections::{
     build_project_understanding, ProjectProjection, ProjectUnderstanding,
-    ProjectionReadRequirements, UnderstandingBound,
+    ProjectionReadRequirements, UnderstandingBound, UnderstandingWorkState, WorkCatalogueQuery,
 };
 
 pub(super) enum Observation {
@@ -18,7 +21,7 @@ pub(super) enum Observation {
 
 pub(super) struct PreparedRead {
     pub(super) projection: ProjectProjection,
-    pub(super) understanding: ProjectUnderstanding,
+    pub(super) understanding: Option<ProjectUnderstanding>,
     pub(super) choices: Vec<Project>,
     pub(super) observation: Observation,
     pub(super) projection_profile: ProjectProjectionProfile,
@@ -35,29 +38,44 @@ pub(super) fn read_requirements(view: &ViewerView) -> ProjectionReadRequirements
     }
 }
 
+enum ReadPlan {
+    Overview(WorkCatalogueQuery),
+    Catalogue(WorkCatalogueQuery),
+    Subject,
+    Snapshot,
+}
+
+impl ReadPlan {
+    fn for_view(view: &ViewerView, snapshot: bool) -> Self {
+        if snapshot {
+            return Self::Snapshot;
+        }
+        match view.catalogue_query() {
+            Some(query) if matches!(view, ViewerView::Overview) => Self::Overview(query),
+            Some(query) => Self::Catalogue(query),
+            None => Self::Subject,
+        }
+    }
+}
+
 pub(super) fn prepare(
     operations: &LocalOperations,
     request: &ViewerRequest,
     snapshot: bool,
 ) -> Result<PreparedRead, ViewerError> {
-    let catalogue_query = if snapshot {
-        None
-    } else {
-        request.view.catalogue_query()
-    };
-    let projection_result = match catalogue_query {
-        Some(query) if matches!(request.view, ViewerView::Overview) => operations
-            .project_overview_projection_profiled(
-                request.project_id,
-                &query,
-                &request.requested_language,
-            ),
-        Some(query) => operations.project_catalogue_projection_profiled(
+    let plan = ReadPlan::for_view(&request.view, snapshot);
+    let projection_result = match &plan {
+        ReadPlan::Overview(query) => operations.project_overview_projection_profiled(
             request.project_id,
-            &query,
+            query,
             &request.requested_language,
         ),
-        None => {
+        ReadPlan::Catalogue(query) => operations.project_catalogue_projection_profiled(
+            request.project_id,
+            query,
+            &request.requested_language,
+        ),
+        ReadPlan::Subject | ReadPlan::Snapshot => {
             let mut requirements = read_requirements(&request.view);
             requirements.inspection |= snapshot;
             operations.project_projection_read_profiled(
@@ -73,14 +91,19 @@ pub(super) fn prepare(
         result.not_found = error.work_selection_cause().is_some();
         result
     })?;
-    let understanding_started = Instant::now();
-    let understanding = build_project_understanding(
-        &projection,
-        UnderstandingBound {
-            max_items_per_section: 32,
-        },
-    );
-    let understanding_duration = understanding_started.elapsed();
+    let (understanding, understanding_duration) =
+        if matches!(plan, ReadPlan::Overview(_) | ReadPlan::Snapshot) {
+            let started = Instant::now();
+            let understanding = build_project_understanding(
+                &projection,
+                UnderstandingBound {
+                    max_items_per_section: 32,
+                },
+            );
+            (Some(understanding), started.elapsed())
+        } else {
+            (None, Duration::ZERO)
+        };
     let presentation_started = Instant::now();
     let observation = if snapshot {
         Observation::Snapshot
@@ -104,6 +127,37 @@ pub(super) fn prepare(
         understanding_duration,
         presentation_started,
     })
+}
+
+/// Navigation on a rejected read comes from canonical records without
+/// preparing a catalogue, article or display observation.
+pub(super) struct NavigationRead {
+    project: Project,
+    state_counts: BTreeMap<UnderstandingWorkState, usize>,
+    pub(super) choices: Vec<Project>,
+}
+
+impl NavigationRead {
+    pub(super) fn read(operations: &LocalOperations, id: ProjectId) -> Result<Self, ViewerError> {
+        let canonical = operations
+            .canonical_basis(id)
+            .map_err(|error| ViewerError::new(error.to_string()))?;
+        let state_counts = volicord_projections::project_work_state_counts(&canonical);
+        Ok(Self {
+            project: canonical.project,
+            state_counts,
+            choices: project_choices(operations)?,
+        })
+    }
+
+    pub(super) fn chrome(&self) -> super::shell::ProjectNavigation<'_> {
+        super::shell::ProjectNavigation {
+            name: &self.project.display_name,
+            revision: self.project.revision,
+            work_count: self.state_counts.values().sum(),
+            state_counts: &self.state_counts,
+        }
+    }
 }
 
 pub(super) fn project_choices(operations: &LocalOperations) -> Result<Vec<Project>, ViewerError> {
