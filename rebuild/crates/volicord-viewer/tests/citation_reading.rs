@@ -1340,6 +1340,9 @@ fn quiet_heading_provenance_preserves_exact_claims_and_duplicate_bindings(
     let live = f.get("/?view=repository")?;
     for html in [&live, &snapshot.html] {
         let article = html
+            .split_once("</head>")
+            .ok_or("reader body")?
+            .1
             .split("<article class=\"doc\"")
             .nth(1)
             .ok_or("article")?
