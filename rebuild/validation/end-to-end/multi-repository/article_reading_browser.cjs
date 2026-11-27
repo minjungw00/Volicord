@@ -14,11 +14,11 @@ const result = {candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf
   navigation_support_sha256:digest(fs.readFileSync(require.resolve('./navigation_test_support.cjs'))),
   semantic_approval:'not_established',human_acceptance:'pending',checks:[],processes:[]};
 function command(label, binary, args) {
-  const p = spawnSync(binary,args,{encoding:'utf8',timeout:60000});
+  const p = spawnSync(binary,args,{encoding:'utf8',timeout:60000,maxBuffer:16 * 1024 * 1024});
   fs.writeFileSync(path.join(config.output,label+'.stdout'),p.stdout||'');
   fs.writeFileSync(path.join(config.output,label+'.stderr'),p.stderr||'');
   result.processes.push({label,binary,args,exit_code:p.status,signal:p.signal,error:p.error?.message});
-  assert.equal(p.status,0,label+': '+p.stderr); return p.stdout;
+  assert.equal(p.status,0,label+': '+(p.error?.message || p.stderr)); return p.stdout;
 }
 function state(c,label) {
   return command(label,'python3',runtimeDumpArgs(c.runtime));
