@@ -273,8 +273,6 @@ body[data-reader-enhanced=true] .unit>.evidence-actions>.other-claim-ranges {dis
 [data-work-state=in_progress] .work-status::before {background:#0097d3}
 [data-work-state=paused] .work-status::before {background:#b67a12}
 [data-work-state=abandoned] .work-status::before {background:#9f8993}
-.doc [id$="-reading"] {display:grid;gap:32px}
-.doc [id$="-reading"]>.article-section {margin:0}
 .verification-reading,.limits-section {padding-top:0}
 .limits-section>.guard {border:0;background:none;padding:0}
 .evidence-width-reset {font-size:14px;min-height:32px;min-width:32px;padding:4px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--muted)}
@@ -378,7 +376,7 @@ body[data-reader-enhanced=true] .appendix .evidence-original:not([hidden]),body:
 body:has(.diagram-expanded) .doc,body:has(.native-figure-toggle:checked) .doc{container-type:normal}
 .diagram-claim{padding:16px;margin:16px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--body)}
 .diagram-claim-header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin:0 0 12px}
-.diagram-claim-header h3{margin:0;font-size:12px;font-weight:600;line-height:1.8;color:var(--ink)}
+.diagram-claim-header :is(h3,h5){margin:0;font-size:12px;font-weight:600;line-height:1.8;color:var(--ink)}
 .diagram-claim .diagram-return{flex:none;padding:4px 0;border:0;border-radius:0;background:none;font-size:11px;line-height:1.8;color:var(--muted);text-decoration:none}
 .diagram-claim .diagram-selected-label{font-size:12px;font-weight:600;line-height:1.9;margin:0 0 12px;color:var(--body)}
 .diagram-claim .diagram-claim-context{margin:0;padding:0;border:0;background:none}

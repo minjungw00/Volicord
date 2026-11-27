@@ -578,17 +578,21 @@ fn reader_unit_with_heading(
     } else {
         "p"
     };
-    let section_number = answers
-        .sections
-        .iter()
-        .take(volicord_projections::article_supporting_start(
-            &answers.sections,
-        ))
-        .filter(|section| !work_supporting_section(answers, section))
-        .filter(|section| section.heading_index.is_some())
-        .position(|section| section.heading_index == Some(index))
-        .map(|number| format!(" data-section-number=\"{:02}\"", number + 1))
-        .unwrap_or_default();
+    let section_number = if answer.question == "SectionHeading" {
+        answers
+            .sections
+            .iter()
+            .take(volicord_projections::article_supporting_start(
+                &answers.sections,
+            ))
+            .filter(|section| !work_supporting_section(answers, section))
+            .filter(|section| section.heading_index.is_some())
+            .position(|section| section.heading_index == Some(index))
+            .map(|number| format!(" data-section-number=\"{:02}\"", number + 1))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let content = formatted.unwrap_or_else(|| {
         if let Some(label) = heading.as_ref().and_then(|heading| heading.label) {
             return escape(label);
@@ -1241,21 +1245,24 @@ fn render_article_sections<'a>(
                 flow_open = true;
             }
             let is_caption = answers.diagrams.iter().any(|d| d.caption_unit == index);
-            if !is_caption {
+            if is_caption {
+                let flow_step = answer.question == "FlowStep";
+                if flow_step {
+                    html.push_str("<li>");
+                }
+                render_diagrams(
+                    html,
+                    r,
+                    answers,
+                    index,
+                    snapshot,
+                    matches!(headings, ArticleHeadings::RelatedDecision),
+                );
+                if flow_step {
+                    html.push_str("</li>");
+                }
+            } else {
                 reader_unit(html, r, answers, index);
-            } else if answer.question == "FlowStep" {
-                html.push_str("<li>");
-            }
-            render_diagrams(
-                html,
-                r,
-                answers,
-                index,
-                snapshot,
-                matches!(headings, ArticleHeadings::RelatedDecision),
-            );
-            if is_caption && answer.question == "FlowStep" {
-                html.push_str("</li>");
             }
         }
         if flow_open {

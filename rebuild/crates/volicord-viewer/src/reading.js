@@ -218,7 +218,11 @@
       const original=point.querySelector(':scope > .evidence-original');
       if(original){original.hidden=!wording||wording.replace(/\s+/g,' ').trim()===point.querySelector('.claim-quote')?.textContent.replace(/\s+/g,' ').trim();original.querySelector('summary').textContent=ko?'연결된 본문':'Connected explanation';}
 
-      if(context){context.textContent=wording?origin.querySelector('h3').textContent:'';context.hidden=!wording;}
+      if(context){
+        const heading = wording && origin.querySelector('.diagram-claim-header > :is(h3,h5)');
+        context.textContent = heading?.textContent ?? '';
+        context.hidden = !heading;
+      }
       if (changed) {evidence.show(point,diagramOrigin);citations.read(point);}
       if (changed && !narrow.matches && !state().sourceReturn) origin?.scrollIntoView({block:'center'});
       if (!point.contains(document.activeElement)) (point.querySelector('a.return')||point).focus({preventScroll:true});
@@ -330,7 +334,10 @@
     const repeated=location.hash===hash;navigate(hash,next);
     // Width reflow must not let scroll anchoring move the reading page behind
     // its evidence window. Restore the captured page position after layout.
-    lifetime.frame(()=>{if(state().sourceReturn===token&&fragment().target?.matches('.source-point'))window.scrollTo(0,sourceReturns.get(token).y);});
+    lifetime.frame(()=>{
+      const prior=sourceReturns.get(token);
+      if(prior&&state().sourceReturn===token&&fragment().target?.matches('.source-point'))window.scrollTo(0,prior.y);
+    });
     if(repeated&&selected)citations.read(selected);
   }
   lifetime.on(document,'click', event => {

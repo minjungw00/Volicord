@@ -120,6 +120,8 @@
 }
 .doc[data-reading-layout="grouped"] .related-decisions :is(.related-decision,.related-learning) > summary h3{margin:0;font:inherit;font-size:14px;font-weight:650;color:inherit;overflow-wrap:anywhere}
 .doc[data-reading-layout="grouped"] .related-decisions :is(.related-decision,.related-learning)[open]{padding-bottom:14px}
+.doc[data-reading-layout="grouped"] .related-decision-body{display:grid;gap:32px}
+.doc[data-reading-layout="grouped"] .related-decision-body > .article-section{margin:0}
 .doc[data-reading-layout="grouped"] .related-decision-body > .article-section .unit-text,.doc[data-reading-layout="grouped"] .related-decision-body > .unit > .unit-text{font-size:14px;line-height:1.9;color:var(--body)}
 .decision-opening-question,.related-opening-question,.related-opening-response blockquote{margin:0 0 14px;padding-left:12px;border-left:2px solid var(--line);color:var(--body);font-size:14px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
 .doc[data-reading-layout="grouped"] .related-opening-response > :is(p,ul){margin:0 0 8px;font-size:14px;overflow-wrap:anywhere}

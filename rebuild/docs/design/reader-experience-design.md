@@ -1206,7 +1206,7 @@ The selected implementation is scoped native modules. `reading.js` owns fragment
 selection, history and exact return memories. `reader_citations.js` owns code DOM,
 bounded buffers, request cancellation, binding checks and original-body expiry.
 `reader_figures.js` owns responsive figure geometry and expansion;
-`reader_outline.js` owns contents, cues and available-width policy; `shell.js`
+`reader_outline.js` owns the contents disclosure and section cues; `shell.js`
 owns the project drawer. The latter requests contents closure through its owner.
 `reader_runtime.js` owns the common lifetime and modal coordinator: controllers
 request modal ownership rather than independently resetting inert state, trapping

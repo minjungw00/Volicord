@@ -1,4 +1,4 @@
-// Sole owner of contents disclosure, available-width policy and passive cue.
+// Owns the contents disclosure and the current section cue.
 function createReaderOutline({lifetime,navigate,closeDrawer}) {
   const ko=document.documentElement.lang==='ko',outlineScroll=new WeakMap();
   function updateCue() {
@@ -46,25 +46,10 @@ function createReaderOutline({lifetime,navigate,closeDrawer}) {
   lifetime.on(window,'scroll', () => {
     if (!scheduled) { scheduled = true; lifetime.frame(() => { scheduled = false; updateCue(); }); }
   }, {passive:true});
- // Desktop shows a single row only when every full title fits. Many/long
- // headings use the same complete dropdown instead of clipping or omission.
- for(const toc of document.querySelectorAll('.document-nav')){
-  const article=toc.closest('.doc'),links=[...toc.querySelectorAll('.toc-primary a')];
-  let observedWidth=null;
-  function fit(force=false){
-   if(article.dataset.readingLayout==='grouped'){toc.dataset.overflow='true';return;}
-   const width=article.getBoundingClientRect().width;
-   if(width===observedWidth&&force!==true)return;observedWidth=width;
-   if(width<730){toc.dataset.compact='true';return;}
-   toc.removeAttribute('data-compact');delete toc.dataset.overflow;
-   const items=[...toc.querySelectorAll('li')];
-   if(items.length>1&&items.some(n=>n.offsetTop!==items[0].offsetTop))toc.dataset.overflow='true';
+  for(const toc of document.querySelectorAll('.document-nav')){
+    lifetime.on(toc,'toggle',()=>{if(toc.open)closeDrawer();});
   }
-  lifetime.observe(article,fit);document.fonts.ready.then(()=>{if(!lifetime.disposed)fit(true);});
-  lifetime.on(toc,'toggle',()=>{if(toc.open)closeDrawer();});
-
- }
- lifetime.on(document,'toggle',()=>lifetime.frame(updateCue),{capture:true});
- lifetime.on(window,'resize',()=>lifetime.frame(updateCue));
+  lifetime.on(document,'toggle',()=>lifetime.frame(updateCue),{capture:true});
+  lifetime.on(window,'resize',()=>lifetime.frame(updateCue));
   return {updateCue,close(){document.querySelectorAll('.document-nav[open]').forEach(n=>n.open=false);}};
 }
