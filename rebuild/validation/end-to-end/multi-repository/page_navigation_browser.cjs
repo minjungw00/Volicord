@@ -164,7 +164,9 @@ async function main(){
   assert.equal(await page.evaluate(()=>window.navigationTestIdentity),undefined);assert.equal(await page.evaluate(()=>window.untrustedFetchedScript),undefined);check('changed-bundle-native-fallback-without-evaluation');
   // Modified clicks keep native separate-document behavior.
   const popupPromise=context.waitForEvent('page');await page.locator('.project-navigation a[data-destination=overview]').click({modifiers:['Control']});
-  const popup=await popupPromise;await popup.waitForLoadState();assert.equal(new URL(popup.url()).searchParams.get('view'),'overview');await popup.close();check('modified-click-native-tab');
+  const popup=await popupPromise;
+  await popup.waitForURL(url=>url.origin===new URL(base).origin&&url.searchParams.get('view')==='overview');
+  await popup.close();check('modified-click-native-tab');
   assert.deepEqual(errors,[]);
   // A headful Chrome can exit when its last review window closes. Open the
   // script-free review window before releasing our enhanced context.

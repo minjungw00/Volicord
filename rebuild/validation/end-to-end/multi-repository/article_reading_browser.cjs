@@ -36,33 +36,44 @@ async function inspect(page,c,qa,url,width,mode,language) {
   const response=await page.goto(url);if(mode==='live')assert.equal(response.status(),200);
   const doc=page.locator(`[id="work-${c.work}"] .doc`).first();await doc.waitFor();
   const nav=doc.locator('.document-nav');assert.equal(await nav.count(),1);
-  const primary=qa.sections.slice(0,qa.sections.map(s=>s.layer).lastIndexOf('article')+1);
+  const primary=qa.sections.filter(section=>section.layer==='article');
   for(const s of primary.filter(s=>s.heading_index!==null)) {
-    const text=qa.prose[s.heading_index].text;
+    const text=qa.prose[s.heading_index].text.trim().replace(/`([^`\n]+)`/g,'$1');
     const link=nav.locator('a').filter({hasText:text});assert.equal(await link.count(),1);
     if(!await nav.evaluate(n=>n.open))await nav.locator(':scope > summary').click();
     const fragment=await link.getAttribute('href');
     await link.focus();await page.keyboard.press('Enter');await page.waitForURL(u=>u.hash===fragment);
     const target=page.locator(`[id="${fragment.slice(1)}"]`);
-    assert.equal(await target.evaluate(n=>n.tagName),'H2','native contents target is the authored heading');
+    assert.equal(await target.evaluate(n=>n.tagName),'H3','contents targets the authored heading below its reading group');
     assert.equal(await target.textContent(),text);
     assert.equal(await target.evaluate(n=>document.activeElement===n),true,'authored section has native fragment focus');
     const geometry=await target.evaluate(n=>({top:n.getBoundingClientRect().top,bottom:document.querySelector('.doc .document-nav').getBoundingClientRect().bottom}));
     assert.ok(geometry.top>=geometry.bottom-2,'sticky controls do not cover heading');
     await page.reload();assert.equal(await target.textContent(),text,'direct fragment survives reload');
   }
-  // Original admitted vector order is the expectation. In particular, an early
-  // verification or material caveat must not migrate past a following figure.
-  const authored=qa.prose.filter(u=>!['Heading','Synopsis'].includes(u.question));
-  const articleUnits=await doc.locator('.unit-text').evaluateAll((nodes,publication)=>
-    nodes.filter(n=>n.closest('[data-reader-publication]')?.dataset.readerPublication===publication)
-      .map(n=>n.textContent),qa.provenance.publication_id);
-  assert.deepEqual(articleUnits,authored.map(u=>u.text),
-    'complete logical paragraphs, captions and result qualifications retain authored order');
-  for(const role of ['Verification','Limits']) {
-    const nodes=doc.locator(`[data-question="${role}"]`);
-    assert.deepEqual(await nodes.allTextContents(),qa.prose.filter(u=>u.question===role).map(u=>u.text));
-    if(await nodes.count())assert.equal(await nodes.first().evaluate((n,role)=>!!n.closest(role==='Limits'?'.limits-section':'.verification-reading'),role),true);
+  // Check the original positions through the admitted unit anchors. The
+  // display groups have their own order, and code spans and links format text.
+  for(const [group,sections] of [['work',primary],['checks',qa.sections.filter(s=>s.layer!=='article')]]) {
+    const indices=sections.flatMap(section=>[
+      ...(section.heading_index===null?[]:[section.heading_index]),...section.unit_indices
+    ]);
+    const units=await doc.locator(`[data-reading-group="${group}"] .article-section .unit > .unit-text`)
+      .evaluateAll((nodes,publication)=>nodes
+        .filter(n=>n.closest('[data-reader-publication]')?.dataset.readerPublication===publication)
+        .map(node=>({number:Number(node.parentElement.id.split('-p').at(-1)),question:node.dataset.question,text:node.textContent})),
+      qa.provenance.publication_id);
+    assert.deepEqual(units.map(unit=>[unit.number,unit.question]),indices.map(index=>[index+1,qa.prose[index].question]),
+      'each reading group retains exact admitted units and their relative order');
+    for(const [position,index] of indices.entries()){
+      const {question,text}=qa.prose[index];
+      const hasFormatting=['`','[','|'].some(mark=>text.includes(mark));
+      if(question!=='SectionHeading'&&!hasFormatting)assert.equal(units[position].text,text);
+    }
+  }
+  for(const [role,selector] of [['Verification','.verification-reading'],['Limits','.limits-section']]) {
+    const nodes=doc.locator(`[data-reading-group="checks"] .article-section [data-question="${role}"]`);
+    assert.equal(await nodes.count(),qa.prose.filter(u=>u.question===role).length);
+    assert(await nodes.evaluateAll((units,boundary)=>units.every(unit=>unit.closest(boundary)),selector));
   }
   assert.equal(await doc.locator('.doc-head p.lead').count(),1,'one article lead');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no ordinary overflow');
@@ -75,7 +86,10 @@ async function inspect(page,c,qa,url,width,mode,language) {
   await page.goto(url);await page.screenshot({path:path.join(config.output,`${c.key}-${language}-${width}-${mode}.png`)});
   const tasks=sourceTasks(c,'work',qa,language);
   for(const task of tasks) {
-    const evidence=await criticalLink(doc,task);
+    const section=qa.sections.find(candidate=>candidate.unit_indices.includes(task.unit_index));
+    assert.ok(section,'critical Source belongs to an admitted article section');
+    const group=section.layer==='article'?'work':'checks';
+    const evidence=await criticalLink(doc.locator(`:scope > [data-reading-group="${group}"]`),task);
     const origin=await evidence.getAttribute('data-origin'),fragment=await evidence.getAttribute('href');
     const pending=mode==='live'?citationResponse(page,task,0):null;
     await evidence.focus();await page.keyboard.press('Enter');
@@ -96,8 +110,8 @@ async function inspect(page,c,qa,url,width,mode,language) {
       : document.activeElement?.id===origin,{origin,fragment,live:mode==='live'});
     if(mode==='live')assert.equal(await evidence.evaluate(n=>document.activeElement===n),true,'exact Source trigger return');
     else assert.equal(await page.evaluate(()=>document.activeElement.id),origin,'exact offline claim return');
-    await page.goBack();assert.equal(new URL(page.url()).hash,fragment);
-    await page.goForward();assert.equal(new URL(page.url()).hash,'#'+origin);
+    await page.goBack();await page.waitForURL(url=>url.hash===fragment);
+    await page.goForward();await page.waitForURL(url=>url.hash==='#'+origin);
   }
   if(mode==='offline')assert.equal(await page.locator('script,form').count(),0);
   const ids=await page.locator('[id]').evaluateAll(ns=>ns.map(n=>n.id));assert.equal(ids.length,new Set(ids).size);

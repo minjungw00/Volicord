@@ -210,7 +210,9 @@ authoritative aggregate or human/assistive acceptance.
 offline readers at five widths in en/ko. Configuration names local viewer/CLI,
 Playwright/Chromium, a fresh ignored output directory and `cases` with
 `key`, `runtime`, `project`, `work`, plus the explicit `source_tasks.work` mapping
-described below. It invokes no generation or record
+described below. It compares admitted unit identities and order within each
+reading group and checks critical Sources against their exact article section
+and citation binding. It invokes no generation or record
 operation. Keep setup, authoring, source-first semantic review and actual user
 acceptance separate from its navigation/byte/immutability results. Run through
 `rebuild/scripts/validate focused` and inspect complete logs and numeric outcomes.
