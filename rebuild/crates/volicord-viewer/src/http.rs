@@ -420,8 +420,8 @@ impl ViewerServer {
         selected: &ViewerRequest,
         writer: &mut impl Write,
     ) -> Result<(), ViewerError> {
-        let prefix = match self.adapter.initial_shell(selected) {
-            Ok(prefix) => prefix,
+        let (prefix, project) = match self.adapter.initial_shell(selected) {
+            Ok(frame) => frame,
             Err(error) => {
                 // Preserve ordinary validation/error statuses before streaming.
                 let response = if error.not_found {
@@ -458,11 +458,7 @@ impl ViewerServer {
         let body = if response.content_type.starts_with("text/html") {
             html.into_owned()
         } else {
-            let message = match selected.locale {
-                ViewerLocale::Korean => "페이지를 불러오지 못했습니다. 새로고침해 다시 시도하세요.",
-                ViewerLocale::English => "Could not load this page. Reload to try again.",
-            };
-            format!("<main class=\"shell viewer-shell\" id=\"viewer-content\" tabindex=\"-1\"><section class=\"page-navigation-error\" role=\"alert\"><h1>{message}</h1><details><summary>Details</summary><pre>{}</pre></details></section></main>", crate::render::escape(&html))
+            crate::render::render_initial_error(selected, &project, &html)
         };
         let tail = format!("{body}</div><span data-initial-ready data-initial-status=\"{status}\" hidden></span></body></html>");
         write_chunk(writer, tail.as_bytes())

@@ -235,7 +235,12 @@ fn storage_failure_after_initial_frame_finishes_with_explicit_error() {
         held,
         moved: false,
     };
-    let served = server.serve_connection(&mut Cursor::new(initial_document("/")), &mut output);
+    let served = server.serve_connection(
+        &mut Cursor::new(initial_document(
+            "/?view=work&q=a%26b&sort=name&locale=ko&language=ko",
+        )),
+        &mut output,
+    );
     if output.moved {
         std::fs::rename(&output.held, &output.store).expect("restore fixture");
     }
@@ -243,6 +248,28 @@ fn storage_failure_after_initial_frame_finishes_with_explicit_error() {
     let body = decode_chunks(&output.bytes);
     assert!(body.contains("data-initial-status=\"422\""));
     assert!(body.contains("class=\"page-navigation-error\" role=\"alert\""));
+    let recovery = body
+        .split_once("<div data-initial-content>")
+        .expect("completed recovery frame")
+        .1;
+    assert!(recovery.contains("class=\"project-navigation\""));
+    assert!(recovery.contains("id=\"viewer-content\""));
+    assert!(recovery.contains("<summary>오류 상세</summary>"));
+    assert!(recovery.contains("data-retry-page=\"true\" hidden"));
+    let reload = recovery
+        .split_once("data-native-navigation=\"true\"")
+        .expect("native reload")
+        .1;
+    for field in [
+        "view=work",
+        "q=a%26b",
+        "sort=name",
+        "locale=ko",
+        "language=ko",
+    ] {
+        assert!(reload.split('>').next().unwrap_or_default().contains(field));
+    }
+    assert!(!recovery.contains("class=\"nav-count\""));
     assert!(!body.contains("<section id=\"overview\""));
     assert_eq!(
         String::from_utf8_lossy(&output.bytes)

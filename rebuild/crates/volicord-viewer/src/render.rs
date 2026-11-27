@@ -1,5 +1,7 @@
 #[path = "catalogue.rs"]
 mod catalogue;
+#[path = "navigation_error.rs"]
+mod navigation_error;
 #[path = "presentation.rs"]
 mod presentation;
 #[path = "reading.rs"]
@@ -15,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use volicord_context::{
-    ContextItemId, DecisionChoice, DecisionWorkScope, ProjectId, TimestampMicros,
+    ContextItemId, DecisionChoice, DecisionWorkScope, Project, ProjectId, TimestampMicros,
     UserAcceptanceState, UserReviewState, VerificationState, WorkState,
 };
 use volicord_operations::{
@@ -172,7 +174,10 @@ impl ViewerAdapter {
     }
 
     /// Fast identity-only frame: no analysis, explanations or Source bodies.
-    pub(crate) fn initial_shell(&self, request: &ViewerRequest) -> Result<String, ViewerError> {
+    pub(crate) fn initial_shell(
+        &self,
+        request: &ViewerRequest,
+    ) -> Result<(String, Project), ViewerError> {
         let project = self
             .operations
             .project_identity(request.project_id)
@@ -191,8 +196,8 @@ impl ViewerAdapter {
         let mut html = String::new();
         reader_opening(&mut html, request, "", false, true);
         html.push_str("<div data-initial-indicator>");
-        shell::start_pending(&mut html, request, &project);
-        Ok(html)
+        shell::start_identity(&mut html, request, &project, shell::IdentityShell::Loading);
+        Ok((html, project))
     }
 
     pub fn render(
@@ -573,9 +578,33 @@ fn reader_opening(
         ""
     };
     html.push_str(&format!(
-        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{observation}{STYLE}</head><body data-view=\"{}\" data-viewer-mode=\"{mode}\" data-project-id=\"{}\" data-requested-language=\"{}\"{initial}>",
-        locale_key(request.locale), request.view.key(), request.project_id, escape(&request.requested_language)
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{observation}{STYLE}",
+        locale_key(request.locale)
     ));
+    if !snapshot {
+        navigation_error::templates(html);
+    }
+    html.push_str(&format!(
+        "</head><body data-view=\"{}\" data-viewer-mode=\"{mode}\" data-project-id=\"{}\" data-requested-language=\"{}\"{initial}>",
+        request.view.key(), request.project_id, escape(&request.requested_language)
+    ));
+}
+
+pub(crate) fn render_initial_error(
+    request: &ViewerRequest,
+    project: &Project,
+    diagnostic: &str,
+) -> String {
+    let mut html = String::new();
+    shell::start_identity(&mut html, request, project, shell::IdentityShell::Recovery);
+    navigation_error::initial(
+        &mut html,
+        request.locale,
+        &reader_url(request, &request.view),
+        diagnostic,
+    );
+    html.push_str("</main>");
+    html
 }
 
 fn render_missing_work(html: &mut String, request: &ViewerRequest) {

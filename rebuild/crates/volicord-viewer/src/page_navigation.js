@@ -160,15 +160,19 @@ function createPageNavigation({startReader}) {
     appendLoading(content,ko);main.append(section);window.scrollTo(0,0);main.focus({preventScroll:true});
     document.title=name+' · Volicord';announce(name+' · '+(ko?'불러오는 중':'Loading'));
   }
+  function enableRecovery(section,url){
+    section.querySelector('[data-retry-page]').hidden=false;
+    section.querySelector('[data-native-navigation]').href=url.pathname+url.search;
+  }
   function showError(url,surface=null){
     const main=surface||mainSurface(),{ko}=labels(url);if(!main)return;
     main.replaceChildren();main.setAttribute('aria-busy','false');delete document.body.dataset.pageLoading;
-    const section=document.createElement('section');section.className='page-navigation-error';section.lang=ko?'ko':'en';
-    const title=document.createElement(surface?'h2':'h1');title.textContent=surface?(ko?'결과를 불러오지 못했습니다':'Could not load these results'):(ko?'페이지를 불러오지 못했습니다':'Could not load this page');
-    const message=document.createElement('p');message.textContent=ko?'다시 시도하거나 다른 페이지를 선택하세요.':'Try again or choose another page.';
-    const retry=document.createElement('button');retry.type='button';retry.className='button';retry.dataset.retryPage='true';retry.textContent=ko?'다시 시도':'Try again';
-    const native=document.createElement('a');native.className='button';native.href=url.href;native.dataset.nativeNavigation='true';native.textContent=ko?'페이지 새로고침':'Reload page';
-    section.append(title,message,retry,native);main.append(section);announce(title.textContent);if(!surface)main.focus({preventScroll:true});
+    const kind=surface?'results':'page',language=ko?'ko':'en';
+    const template=document.head.querySelector(`template[data-navigation-error-template="${kind}"][lang="${language}"]`);
+    const section=template.content.firstElementChild.cloneNode(true);
+    enableRecovery(section,url);
+    document.getElementById('page-navigation-status')?.remove();
+    main.append(section);if(!surface)main.focus({preventScroll:true});
   }
   function paintLoadingFrame(){
     // Let the pending frame paint before expensive DOM parsing/mounting. Motion
@@ -238,6 +242,8 @@ function createPageNavigation({startReader}) {
         const head=payload.querySelector('template[data-initial-head]');
         if(head){document.head.querySelectorAll('meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]').forEach(n=>n.remove());document.head.append(...head.content.childNodes);head.remove();}
         document.body.replaceChildren(...payload.childNodes,bundleNode);
+        const recovery=document.getElementById('viewer-content')?.querySelector('[data-navigation-error]');
+        if(recovery)enableRecovery(recovery,url);
       }else{
         payload?.remove();const pending=mainSurface();if(pending)pending.id='viewer-content';
         document.body.append(bundleNode);

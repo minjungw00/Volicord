@@ -60,7 +60,7 @@ button,input,select {font:inherit}
 .v-mark {display:grid;place-items:center;width:29px;height:29px;background:#dff2fe;border:1px solid #b7e1f9;color:#087bb8;border-radius:8px;font-size:20px;line-height:29px;letter-spacing:0}
 .rail-heading {font-size:10px;color:#778fa0;margin:0 0 10px;line-height:1.8}
 .project-picker {margin:0;border:1px solid #d7e6f0;border-radius:9px;background:white}
-.project-picker>summary {display:flex;align-items:center;gap:10px;padding:11px 10px;color:var(--ink);font-size:12px;font-weight:650;line-height:1.5;list-style:none}
+.project-picker>:is(summary,.identity-project) {display:flex;align-items:center;gap:10px;padding:11px 10px;color:var(--ink);font-size:12px;font-weight:650;line-height:1.5;list-style:none}
 .project-picker>summary::-webkit-details-marker {display:none}
 .project-picker>summary>span:nth-child(2) {flex:1}
 .project-picker small {display:block;font-size:10px;font-weight:400;color:var(--muted);line-height:1.5;margin-top:2px}

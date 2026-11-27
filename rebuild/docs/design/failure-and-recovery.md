@@ -848,8 +848,11 @@ binding, which the renderer supplies directly to the transport. Authority, query
 and missing-identity failures keep their ordinary HTTP status before any frame
 is sent. A later read failure cannot revise already-sent
 HTTP headers: it completes with an explicit error body and a completion marker
-carrying the read status, never a successful article. An interrupted body offers
-scripted retry and native reload. API/fetch reads and guarded actions retain complete
+carrying the read status, never a successful article. The completed error retains
+the Project navigation from the identity read and a native reload link for the
+requested view. The localized recovery controls are shared with enhanced navigation,
+which also offers a scripted retry after a read failure or an interrupted body.
+API/fetch reads and guarded actions retain complete
 response status behavior. Disconnects stop writing; reads do not create records,
 Source captures, retention renewal or background retries.
 
