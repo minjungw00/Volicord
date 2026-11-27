@@ -86,11 +86,19 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
       (focused.isConnected?focused:fallbackFocus())?.focus({preventScroll:true});
     }
   }
-  function refreshProjectChoices(parsed){
-    const current=document.querySelector('[data-project-choices]');
-    const fresh=parsed.querySelector('[data-project-choices]');
-    if(!current||!fresh)return;
-    const picker=current.closest('.project-picker');
+  function matchedRegions(parsed,selector){
+    const current=document.querySelector(selector),fresh=parsed.querySelector(selector);
+    return current&&fresh?{current,fresh}:null;
+  }
+  function requireLinkLabels(regions,linkSelector,labelSelector){
+    if(!regions)return;
+    for(const region of [regions.current,regions.fresh]){
+      for(const link of region.querySelectorAll(':scope > '+linkSelector)){
+        if(!link.querySelector(labelSelector))throw Error('incomplete reader navigation');
+      }
+    }
+  }
+  function refreshProjectChoices({current,fresh},picker){
     const summary=()=>picker.querySelector('summary');
     reconcileLinks(current,fresh,'[data-project-choice]',link=>link.dataset.projectChoice,(link,next)=>{
       const label=link.querySelector('[data-project-choice-name]');
@@ -107,56 +115,73 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
       if(focused)summary()?.focus({preventScroll:true});
     }
   }
-  function findResponse(parsed){
-    const list=parsed.querySelector('#works[data-catalogue-route]');
-    const results=list?.querySelector(':scope > [data-catalogue-results]');
-    return results?{list,results}:null;
-  }
-  function mount(catalogue,parsed,{list:next,results},pagingFocus){
-    const restorePagingFocus=pagingFocus&&document.activeElement===pagingFocus;
-    checkCatalogueSearch(catalogue.querySelector('.catalog-controls'));
-    catalogue.querySelector('[data-catalogue-results]').replaceWith(document.adoptNode(results));
-    refreshFailureReviews(catalogue);
-    catalogue.dataset.catalogueRoute=next.dataset.catalogueRoute;
-    if(next.hasAttribute('data-catalogue-basis'))catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
-    else delete catalogue.dataset.catalogueBasis;
-    refreshProjectChoices(parsed);
-    // Context labels and the result page come from the same response. Keep
-    // the already mounted controls so edits and focus survive.
-    for(const field of ['name','mark','revision']){
-      const selector=`[data-project-${field}]`;
-      const value=parsed.querySelector(selector)?.textContent;
-      if(value===undefined)continue;
-      for(const label of document.querySelectorAll(selector)){
-        if(label.textContent!==value)label.textContent=value;
-      }
+  function prepareMount(catalogue,page,pagingFocus){
+    if(!page.catalogue)throw Error('unavailable catalogue response');
+    const {parsed}=page,{list:next,results}=page.catalogue;
+    const retainedResults=catalogue.querySelector(':scope > [data-catalogue-results]');
+    const form=catalogue.querySelector('.catalog-controls');
+    const total=catalogue.querySelector('.heading-count > span');
+    const nextTotal=next.querySelector('.heading-count > span');
+    const filters=[...catalogue.querySelectorAll('a.filter-tab[href]')];
+    const nextFilters=[...next.querySelectorAll('a.filter-tab[href]')];
+    if(!retainedResults||!form||!total||!nextTotal||!filters.length||filters.length!==nextFilters.length){
+      throw Error('incomplete catalogue response');
     }
-    // Refresh response-owned counts/links without replacing the editable form.
-    const total=next.querySelector('.heading-count > span');
-    if(total)catalogue.querySelector('.heading-count > span').textContent=total.textContent;
-    const freshFilters=[...next.querySelectorAll('.filter-tab')];
-    catalogue.querySelectorAll('.filter-tab').forEach((link,i)=>{
-      const fresh=freshFilters[i];link.href=fresh.href;
-      link.querySelector('span').textContent=fresh.querySelector('span').textContent;
+    const counts=filters.map((link,i)=>{
+      const count=link.querySelector('span'),value=nextFilters[i].querySelector('span');
+      if(!count||!value)throw Error('incomplete catalogue filter');
+      return {link,count,value,href:nextFilters[i].href};
     });
-    for(const selector of ['.project-navigation .nav-count','.rail-states','select[data-language-picker]']){
-      const current=document.querySelector(selector),fresh=parsed.querySelector(selector);
-      if(!current||!fresh)continue;
-      if(selector==='.rail-states'){
+    const choices=matchedRegions(parsed,'[data-project-choices]');
+    const picker=choices?.current.closest('.project-picker');
+    if(choices&&!picker)throw Error('incomplete Project picker');
+    requireLinkLabels(choices,'[data-project-choice]','[data-project-choice-name]');
+    const states=matchedRegions(parsed,'.rail-states');
+    requireLinkLabels(states,'[data-state]','.nav-count');
+    const navCount=matchedRegions(parsed,'.project-navigation .nav-count');
+    const language=matchedRegions(parsed,'select[data-language-picker]');
+    // Update warnings within the detached results so a malformed badge cannot
+    // interrupt attachment. The retained controls still own edits and focus.
+    refreshFailureReviews(results);
+    return ()=>{
+      const restorePagingFocus=pagingFocus&&document.activeElement===pagingFocus;
+      checkCatalogueSearch(form);
+      retainedResults.replaceWith(document.adoptNode(results));
+      catalogue.dataset.catalogueRoute=next.dataset.catalogueRoute;
+      if(next.hasAttribute('data-catalogue-basis'))catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
+      else delete catalogue.dataset.catalogueBasis;
+      if(choices)refreshProjectChoices(choices,picker);
+      for(const field of ['name','mark','revision']){
+        const selector=`[data-project-${field}]`;
+        const value=parsed.querySelector(selector)?.textContent;
+        if(value===undefined)continue;
+        for(const label of document.querySelectorAll(selector)){
+          if(label.textContent!==value)label.textContent=value;
+        }
+      }
+      total.textContent=nextTotal.textContent;
+      for(const {link,count,value,href} of counts){
+        link.href=href;
+        count.textContent=value.textContent;
+      }
+      if(navCount)navCount.current.textContent=navCount.fresh.textContent;
+      if(states){
+        const {current,fresh}=states;
         reconcileLinks(current,fresh,'[data-state]',link=>link.dataset.state,(link,next)=>{
           const count=link.querySelector('.nav-count'),value=next.querySelector('.nav-count').textContent;
           if(count.textContent!==value)count.textContent=value;
         },()=>current.querySelector('a[aria-current]')||current.querySelector('a'));
       }
-      else if(selector.startsWith('select')){
+      if(language){
+        const {current,fresh}=language;
         [...current.options].forEach((option,i)=>{if(fresh.options[i])option.value=fresh.options[i].value;});
-      }else current.textContent=fresh.textContent;
-    }
-    if(restorePagingFocus){
-      const currentPage=results.querySelector('.pagination a[aria-current="page"]');
-      if(!currentPage)results.tabIndex=-1;
-      (currentPage||results).focus({preventScroll:true});
-    }
+      }
+      if(restorePagingFocus){
+        const currentPage=results.querySelector('.pagination a[aria-current="page"]');
+        if(!currentPage)results.tabIndex=-1;
+        (currentPage||results).focus({preventScroll:true});
+      }
+    };
   }
   function prepareFilter(link,url){
     if(!link.matches('.filter-tab'))return true;
@@ -184,5 +209,5 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
     return target.href;
   }
 
-  return {forDestination,begin,findResponse,mount,prepareFilter,languageDestination};
+  return {forDestination,begin,prepareMount,prepareFilter,languageDestination};
 }

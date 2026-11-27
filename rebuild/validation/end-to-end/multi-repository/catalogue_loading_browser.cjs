@@ -114,6 +114,27 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   assert.equal(await projectChoice(addedProject.id).count(),0);
   await retainedChoice.dispose();
   check('partial-catalogue-reconciles-project-choices');
+  const observation=page.locator('meta[name=volicord-observation]');
+  const projectHeading=page.locator('.catalogue-page .page-header [data-project-name]');
+  const priorObservation=await observation.getAttribute('content'),priorProject=await projectHeading.textContent();
+  assert(priorObservation&&priorProject);
+  const incompleteCatalogue=html=>page.evaluate(html=>{
+   const fresh=new DOMParser().parseFromString(html,'text/html');
+   fresh.querySelector('.filter-tab > span').remove();
+   fresh.querySelector('meta[name=volicord-observation]').content='incomplete response';
+   fresh.querySelectorAll('[data-project-name]').forEach(label=>label.textContent='Incomplete Project');
+   return '<!doctype html>'+fresh.documentElement.outerHTML;
+  },html);
+  await search.fill('other');
+  release=await hold(()=>search.press('Enter'),incompleteCatalogue);await pending();release();
+  await results.locator('.page-navigation-error').waitFor();await stable();
+  assert.equal(await observation.getAttribute('content'),priorObservation);
+  assert.equal(await projectHeading.textContent(),priorProject);
+  assert.equal(await page.locator('.work-row,[data-result-count]').count(),0);
+  assert.equal(await search.inputValue(),'other');
+  await page.locator('[data-retry-page]').click();await ready();
+  assert.deepEqual(await ids(),expected(true).slice(0,8));
+  check('incomplete-catalogue-leaves-last-attached-context-unmodified');
   await search.fill('other');
   const inProgress=page.locator('.filter-tab').filter({hasText:locale==='ko'?'진행 중':'In progress'});release=await hold(()=>inProgress.click());await pending();assert.equal(new URL(page.url()).searchParams.get('q'),'other');assert.equal(new URL(page.url()).searchParams.get('sort'),'oldest');assert.equal(await page.locator('.catalog-controls input[name=state]').inputValue(),'in_progress');release();await ready();assert.deepEqual(await ids(),Object.entries(config.ids).filter(([k])=>Number(k.slice(8))%2===1&&Number(k.slice(8))%3===0).sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v));check('filter-includes-edited-query-and-sort');
   await context.route(matcher,r=>r.abort(),{times:1});await search.fill('needle');await search.press('Enter');await results.locator('.page-navigation-error').waitFor();await stable();assert.equal(await results.getAttribute('aria-busy'),'false');

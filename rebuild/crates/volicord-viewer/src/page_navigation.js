@@ -133,31 +133,12 @@ function createPageNavigation({startReader}) {
       if(token!==sequence||controller.signal.aborted)return;
       await paintLoadingFrame();
       if(token!==sequence||controller.signal.aborted)return;
-      const parsed=new DOMParser().parseFromString(html,'text/html');
-      const script=parsed.querySelector('script[data-viewer-reading]');
-      if(script&&script.textContent!==bundle){location.replace(url.href);return;}
-      const returnedCatalogue=catalogueResults.findResponse(parsed);
-      const rejectedSearch=response.status===400&&returnedCatalogue?.list.querySelector('[data-catalogue-search-error]:not([hidden])');
-      if(!parsed.querySelector('main#viewer-content')||parsed.body.dataset.viewerMode!=='live'||!script||
-          !/^[0-9a-f]{32}$/.test(parsed.body.dataset.projectId||'')||
-          (url.searchParams.has('project')&&parsed.body.dataset.projectId!==url.searchParams.get('project').toLowerCase())||
-          (!response.ok&&response.status!==404&&!rejectedSearch))throw Error('unavailable reader response');
-      if(catalogue&&!returnedCatalogue)throw Error('unavailable catalogue response');
-      // Reuse only the already CSP-pinned factories. Fetched scripts are never
-      // executed, and a different running build uses native document navigation.
-      parsed.querySelectorAll('script').forEach(node=>node.remove());
+      const page=readPageDocument(html,response,url,bundle);
+      if(!page){location.replace(url.href);return;}
       await paintLoadingFrame();
       if(token!==sequence||controller.signal.aborted)return;
-      document.documentElement.lang=parsed.documentElement.lang;
-      document.title=parsed.title;
-      const selector='style,meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]';
-      document.head.querySelectorAll(selector).forEach(node=>node.remove());
-      parsed.head.querySelectorAll(selector).forEach(node=>document.head.append(document.importNode(node,true)));
-      if(catalogue){catalogueResults.mount(catalogue,parsed,returnedCatalogue,pagingFocus);delete document.body.dataset.pageLoading;}
-      else document.body.replaceWith(document.adoptNode(parsed.body));
-      // Moving the already executed script preserves the current bundle witness;
-      // no script from the response is inserted or evaluated.
-      document.body.append(bundleNode);
+      const applyCatalogue=catalogue?catalogueResults.prepareMount(catalogue,page,pagingFocus):null;
+      attachPageDocument(page.parsed,bundleNode,applyCatalogue);
       loading=false;pending=null;
       if(!url.hash&&!catalogue)window.scrollTo(0,0);
       if(!catalogue)disposeReader=startReader(go);
@@ -177,20 +158,16 @@ function createPageNavigation({startReader}) {
     showLoading(url,loadingContext(url,null));
     document.body.dataset.initialEnhanced='true';
     const finish=()=>{
-      const payload=document.querySelector('body > [data-initial-content]');
-      const ready=document.querySelector('body > [data-initial-ready]');
-      if(payload&&ready){
-        const head=payload.querySelector('template[data-initial-head]');
-        if(head){document.head.querySelectorAll('meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]').forEach(n=>n.remove());document.head.append(...head.content.childNodes);head.remove();}
-        document.body.replaceChildren(...payload.childNodes,bundleNode);
+      const delivered=attachInitialDocument(bundleNode);
+      if(delivered){
         const recovery=document.getElementById('viewer-content')?.querySelector('[data-navigation-error]');
         if(recovery)enableRecovery(recovery,url);
       }else{
-        payload?.remove();const pending=mainSurface();if(pending)pending.id='viewer-content';
+        const pending=mainSurface();if(pending)pending.id='viewer-content';
         document.body.append(bundleNode);
       }
       delete document.body.dataset.initialRead;delete document.body.dataset.initialEnhanced;delete document.body.dataset.pageLoading;
-      if(!payload||!ready)showError(url);
+      if(!delivered)showError(url);
       document.getElementById('viewer-content')?.removeAttribute('aria-busy');document.title=title;lifetime.dispose();
       createPageNavigation({startReader});
     };

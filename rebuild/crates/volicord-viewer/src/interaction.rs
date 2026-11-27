@@ -28,6 +28,8 @@ pub(crate) const SCRIPT: &str = concat!(
     "\n",
     include_str!("catalogue_navigation.js"),
     "\nmountFailureReviews(readerLifetime);\nreturn () => readerLifetime.dispose();\n}\n",
+    include_str!("page_document.js"),
+    "\n",
     include_str!("page_navigation.js"),
     "\ncreatePageNavigation({startReader});\n})();"
 );
