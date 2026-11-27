@@ -556,6 +556,17 @@ the body of each opened Decision. Include the resulting `screenshots.json` in th
 reading requirements on first and final exports. `json_examples` lists required key sets
 for fenced JSON example objects. `measurements` lists expected numeric spellings from observed
 results. These checks establish selected content while semantic review uses the full explanation.
+
+For supplemental local verification at delivery, `dogfood/delivery_checks.py`
+can run one explicitly authorized command in a copied delivery Runtime Home.
+Supply the recorded Analysis Snapshot for the paths under review. The candidate
+rechecks those bytes without making a new Analysis Snapshot current. It retains
+the command observation and records a scoped check only when the complete
+captured stream includes one exact assertion line and the process exits
+successfully. Attach the resulting Source and Checkpoint receipt beside the
+delivery. Preserve the captured campaign
+and first publications as the basis of the machine evaluation. Treat differences
+in environment, declared scope and publication time as evidence for review.
 For a declared JSON line extraction, a literal `sed` to `jq` pipeline can continue
 on the next line after a pipe. The same command, filename and projected-field
 checks apply to both layouts. The reader check reads the example as text.
