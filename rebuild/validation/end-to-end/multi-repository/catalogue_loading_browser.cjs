@@ -65,6 +65,21 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
    await native.locator('[data-result-count]').waitFor();
   }finally{await native.close();}
   check('native-search-error-retains-editable-term');
+  const rejected=new URL(page.url());
+  rejected.searchParams.set('q',oversized);
+  const rejectedRead=page.waitForResponse(response=>response.url()===rejected.href);
+  // An incoming URL can contain a query the editor itself would not submit.
+  await page.evaluate(href=>{
+   const link=document.createElement('a');link.href=href;
+   document.getElementById('viewer-content').prepend(link);
+   link.click();
+  },rejected.href);
+  assert.equal((await rejectedRead).status(),400);
+  await ready();
+  assert.equal(await search.inputValue(),oversized);
+  assert(await searchError.isVisible());
+  assert.equal(await page.locator('#page-navigation-status[aria-live=polite]').textContent(),await searchError.textContent());
+  check('enhanced-search-rejection-announces-delivered-error');
   await search.fill('needle');await search.evaluate(n=>n.setSelectionRange(3,3));const rect=await search.boundingBox();
   release=await hold(()=>search.press('Enter'));await pending();await page.screenshot({path:path.join(config.output,'pending-'+locale+'-'+width+'.png')});assert(await search.evaluate(n=>n===document.activeElement&&n.selectionStart===3));assert.deepEqual(await search.boundingBox(),rect);await search.fill('needle draft');release();await ready();assert.equal(await search.inputValue(),'needle draft','typing during the request survives the completed response');assert.equal(await page.locator('[data-result-count]').getAttribute('data-result-count'),'17');check('search-focus-and-unsubmitted-draft');
   // Supply fresh Project metadata in a controlled copy of the real response.
