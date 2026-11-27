@@ -174,7 +174,10 @@ pub(super) fn render_diagrams(
             &|id, _| format!("{ns}-{id}-claim"),
             r.locale.fixed(),
         ) {
-            Ok(svg) => {
+            Ok(crate::diagram::DiagramSvg {
+                markup: svg,
+                layout,
+            }) => {
                 has_graph = true;
                 if let Some(node) = d.nodes().first() {
                     let label =
@@ -187,7 +190,7 @@ pub(super) fn render_diagrams(
                             escape(label)
                         ));
                 }
-                if svg.contains("class=\"connected-overview spatial-world\"") {
+                if layout == crate::diagram::DiagramLayout::Spatial {
                     visual.push_str(&format!(
                         "<fieldset class=\"native-diagram-controls\"><legend>{}</legend>",
                         text(r.locale, "Figure view", "도식 보기")

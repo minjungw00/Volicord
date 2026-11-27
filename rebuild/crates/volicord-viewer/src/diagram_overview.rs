@@ -1,6 +1,6 @@
 //! Responsive connected maps. Meaning and origins are shared across both layouts.
 //! All coordinates are computed from admitted topology and exact label lengths.
-use super::{elements, esc, open, RENDERER_ID};
+use super::{elements, esc, open, DiagramLayout, DiagramSvg, RENDERER_ID};
 use std::collections::BTreeMap;
 #[path = "diagram_engine.rs"]
 mod engine;
@@ -324,17 +324,7 @@ pub(super) fn svg(
     ns: &str,
     target: &dyn Fn(&str, &DiagramLabel) -> String,
     locale: FixedLocale,
-) -> Result<String, String> {
-    render(d, texts, ns, target, locale)
-}
-
-fn render(
-    d: &GroundedDiagram,
-    texts: &[&str],
-    ns: &str,
-    target: &dyn Fn(&str, &DiagramLabel) -> String,
-    locale: FixedLocale,
-) -> Result<String, String> {
+) -> Result<DiagramSvg, String> {
     let marker = format!("{ns}:arrow");
     let spatial = match &d.meaning {
         DiagramMeaning::Sequence {
@@ -389,9 +379,6 @@ fn render(
             "{RENDERER_ID}:{layout_engine}:{locale:?}:{meaning}"
         ))
     );
-    // No viewBox: each variant keeps native 16px text. CSS selects geometry,
-    // never scales an overview to a miniature. The semantic anchors exist once.
-    let mut out=format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" style=\"--map-wide-width:{}px;--map-wide-height:{}px;--map-medium-width:{}px;--map-medium-height:{}px;--map-narrow-width:{}px;--map-narrow-height:{}px\" class=\"connected-overview\" role=\"group\" aria-label=\"{}\" data-renderer=\"{RENDERER_ID}\"><defs><marker id=\"{marker}\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10Z\"/></marker></defs><g class=\"diagram-content\"><g class=\"map-wide\">{}</g><g class=\"map-medium\">{}</g><g class=\"map-narrow\">{}</g>",wide.width,wide.height,wide.width,wide.height,medium.width,medium.height,narrow.width,narrow.height,esc(title),wide.background,if spatial { "" } else { &medium.background },if spatial { "" } else { &narrow.background });
     let labels = elements(d).into_iter().collect::<BTreeMap<_, _>>();
     if wide.order.len() != labels.len() || wide.order != narrow.order || wide.order != medium.order
     {
@@ -402,30 +389,21 @@ fn render(
     } else {
         "graph"
     };
-    out = out.replacen("class=\"connected-overview\"", &format!("class=\"connected-overview\" data-sequence-layout=\"{mode}\" data-origin-namespace=\"{}\"", esc(ns)), 1);
-    if spatial {
-        out = out.replacen(
-            "class=\"connected-overview\"",
-            "class=\"connected-overview spatial-world\"",
-            1,
-        );
-        out = out.replacen(
-            "<svg ",
-            &format!(
-                "<svg data-world-width=\"{}\" data-world-height=\"{}\" ",
+    let (layout, spatial_class, world_attributes) = if spatial {
+        (
+            DiagramLayout::Spatial,
+            " spatial-world",
+            format!(
+                "data-world-width=\"{}\" data-world-height=\"{}\" ",
                 wide.width, wide.height
             ),
-            1,
-        );
-    }
-    out = out.replacen(
-        "<svg ",
-        &format!(
-            "<svg data-layout-engine=\"{}\" data-layout-key=\"{layout_key}\" ",
-            esc(layout_engine)
-        ),
-        1,
-    );
+        )
+    } else {
+        (DiagramLayout::Inline, "", String::new())
+    };
+    // No viewBox: each variant keeps native 16px text. CSS selects geometry.
+    // The semantic anchors exist once.
+    let mut out=format!("<svg data-layout-engine=\"{}\" data-layout-key=\"{layout_key}\" {world_attributes}xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" style=\"--map-wide-width:{}px;--map-wide-height:{}px;--map-medium-width:{}px;--map-medium-height:{}px;--map-narrow-width:{}px;--map-narrow-height:{}px\" class=\"connected-overview{spatial_class}\" data-sequence-layout=\"{mode}\" data-origin-namespace=\"{}\" role=\"group\" aria-label=\"{}\" data-renderer=\"{RENDERER_ID}\"><defs><marker id=\"{marker}\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10Z\"/></marker></defs><g class=\"diagram-content\"><g class=\"map-wide\">{}</g><g class=\"map-medium\">{}</g><g class=\"map-narrow\">{}</g>",esc(layout_engine),wide.width,wide.height,wide.width,wide.height,medium.width,medium.height,narrow.width,narrow.height,esc(ns),esc(title),wide.background,if spatial { "" } else { &medium.background },if spatial { "" } else { &narrow.background });
     let mut relationship: Option<&str> = None;
     for id in &wide.order {
         if relationship.is_some_and(|r| id != &format!("{r}:condition")) {
@@ -460,5 +438,8 @@ fn render(
     if out.len() > 262144 {
         return Err("local SVG output budget exceeded".into());
     }
-    Ok(out)
+    Ok(DiagramSvg {
+        markup: out,
+        layout,
+    })
 }

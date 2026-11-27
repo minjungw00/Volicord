@@ -145,6 +145,17 @@ fn open(
 ) {
     out.push_str(&format!("<a id=\"{}-{}\" href=\"#{}\" class=\"diagram-element\" aria-label=\"{}\"><title>{}</title>",esc(ns),esc(id),esc(&target(id,label)),esc(name),esc(name)));
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DiagramLayout {
+    Inline,
+    Spatial,
+}
+
+pub(crate) struct DiagramSvg {
+    pub(crate) markup: String,
+    pub(crate) layout: DiagramLayout,
+}
+
 /// SVG and the alternative read the same labels/endpoints/order. IDs are scoped
 /// to the exact publication; there is no author-controlled resource reference.
 pub(crate) fn svg(
@@ -153,7 +164,7 @@ pub(crate) fn svg(
     ns: &str,
     target: &dyn Fn(&str, &DiagramLabel) -> String,
     locale: FixedLocale,
-) -> Result<String, String> {
+) -> Result<DiagramSvg, String> {
     bounded_input(d, texts, ns)?;
     overview::svg(d, texts, ns, target, locale)
 }
@@ -366,7 +377,7 @@ mod tests {
         ns: &str,
         target: &dyn Fn(&str, &DiagramLabel) -> String,
     ) -> Result<String, String> {
-        super::svg(d, texts, ns, target, FixedLocale::English)
+        super::svg(d, texts, ns, target, FixedLocale::English).map(|svg| svg.markup)
     }
     #[test]
     fn cyclic_components_route_both_directions_and_parallel_channels() -> Result<(), String> {
@@ -721,11 +732,14 @@ mod tests {
                     to: "after".into(), kind: DiagramRelationKind::ControlFlow,
                     label: label.clone(), condition: None });
             }
-            for (kind,d) in [("sequence",sequence),("state",state),("flow",flow),("world-flow",world_flow)] {
+            use super::DiagramLayout::{Inline, Spatial};
+            for (kind,d,layout) in [("sequence",sequence,Spatial),("state",state,Inline),("flow",flow,Inline),("world-flow",world_flow,Spatial)] {
                 for (ui,locale) in [("en",FixedLocale::English),("ko",FixedLocale::Korean)] {
                     let ns=format!("fixture-{kind}-{script}-{ui}");
                     let render_started=std::time::Instant::now();
-                    let svg=super::svg(&d,&[&value],&ns,&|id,_|format!("{ns}-{id}-claim"),locale)?;
+                    let rendered=super::svg(&d,&[&value],&ns,&|id,_|format!("{ns}-{id}-claim"),locale)?;
+                    assert_eq!(rendered.layout, layout);
+                    let svg=rendered.markup;
                     let renderer_elapsed_ns=render_started.elapsed().as_nanos();
                     let svg_utf8_bytes=svg.len();
                     assert!(svg.contains(&format!("aria-label=\"{value}\"")));
@@ -761,7 +775,7 @@ mod tests {
             };
             let ns = format!("independent-exports-{ui}");
             let file = format!("{ns}.svg");
-            let svg = super::svg(&d, &values, &ns, &|id,_| format!("{id}-claim"), locale)?;
+            let svg = super::svg(&d, &values, &ns, &|id,_| format!("{id}-claim"), locale)?.markup;
             if let Some(root) = &root { std::fs::write(root.join(&file), &svg).map_err(|e|e.to_string())?; }
             fixtures.push(serde_json::json!({"id":ns,"ui_locale":ui,"file":file,"diagram":d,"prose":values.iter().map(|text|serde_json::json!({"text":text})).collect::<Vec<_>>(),"classification":"independent synthetic export task; no Source or real Work claim"}));
         }
@@ -857,7 +871,8 @@ mod tests {
                 kind,
                 &|id, _| format!("{id}-claim"),
                 FixedLocale::Korean,
-            )?;
+            )?
+            .markup;
             assert!(output.len() <= 262144);
             for i in 0..count {
                 assert!(output.contains(&format!("id=\"{kind}-node-{i}\"")));
@@ -906,7 +921,8 @@ mod tests {
                 &|id, _| format!("{id}-claim"),
                 locale,
             )
-            .map_err(|e| format!("{}: {e}", d.id))?;
+            .map_err(|e| format!("{}: {e}", d.id))?
+            .markup;
             let scene_elapsed_ns = started.elapsed().as_nanos();
             if let Some(root) = std::env::var_os("VOLICORD_LAYOUT_REVIEW_ROOT") {
                 use std::io::Write;

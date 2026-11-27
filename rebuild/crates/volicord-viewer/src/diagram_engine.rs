@@ -339,7 +339,7 @@ mod tests {
             render().is_err(),
             "shared renderer cannot publish partial SVG as success"
         );
-        let recovered = render()?;
+        let recovered = render()?.markup;
         assert!(recovered.contains("claim-origin"));
         assert!(recovered.contains("request"));
         Ok(())
