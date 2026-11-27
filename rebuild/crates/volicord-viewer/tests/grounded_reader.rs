@@ -2472,9 +2472,6 @@ fn authored_topics_drive_navigation_and_keep_verification_and_limits_in_separate
             .ok_or("document end")?;
         let page = document;
         let nav = page
-            .split_once("</head>")
-            .ok_or("reader body")?
-            .1
             .split("class=\"document-nav\"")
             .nth(1)
             .ok_or("nav")?

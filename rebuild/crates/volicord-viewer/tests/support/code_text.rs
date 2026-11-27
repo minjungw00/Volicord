@@ -1,6 +1,8 @@
 /// Inspect literal code content in actual consumer HTML, independently of the
 /// lexer. Browser controls additionally check real parsed DOM/copy behavior.
 pub fn code_texts(html: &str) -> Vec<String> {
+    // Head templates can contain empty loading slots. They are inert.
+    let html = html.split_once("</head>").map_or(html, |(_, body)| body);
     html.split("<code ")
         .skip(1)
         .map(|section| {
