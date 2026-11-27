@@ -44,10 +44,11 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
       else link.removeAttribute('aria-current');
     });
   }
-  function begin(catalogue,url,retry){
+  function begin(catalogue,url,{retry,trigger}){
     if(!retry)selectQuery(catalogue,url);
     const restoreFocus=retry&&catalogue.contains(document.activeElement)&&document.activeElement.matches('[data-retry-page]');
     const results=catalogue.querySelector('[data-catalogue-results]');
+    const paging=trigger?.matches('.pagination a')&&trigger===document.activeElement&&results.contains(trigger);
     // Retain the form, filters, heading, their DOM identities and input focus.
     // Old rows/counts cannot masquerade as results of the newly selected query.
     results.style.minHeight=Math.ceil(results.getBoundingClientRect().height)+'px';
@@ -56,8 +57,13 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
     const korean=document.documentElement.lang==='ko';
     appendLoading(pending,'results',korean);results.append(pending);
     if(restoreFocus)catalogue.querySelector('#work-search').focus({preventScroll:true});
+    if(paging){
+      results.tabIndex=-1;
+      results.focus({preventScroll:true});
+    }
     document.body.dataset.pageLoading='true';
     announce(korean?'결과를 불러오는 중':'Loading results');
+    return paging?results:null;
   }
   function reconcileLinks(current,fresh,selector,key,update,fallbackFocus){
     const focused=current.contains(document.activeElement)?document.activeElement:null;
@@ -106,12 +112,14 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
     const results=list?.querySelector(':scope > [data-catalogue-results]');
     return results?{list,results}:null;
   }
-  function mount(catalogue,parsed,{list:next,results}){
+  function mount(catalogue,parsed,{list:next,results},pagingFocus){
+    const restorePagingFocus=pagingFocus&&document.activeElement===pagingFocus;
     checkCatalogueSearch(catalogue.querySelector('.catalog-controls'));
     catalogue.querySelector('[data-catalogue-results]').replaceWith(document.adoptNode(results));
     refreshFailureReviews(catalogue);
     catalogue.dataset.catalogueRoute=next.dataset.catalogueRoute;
-    catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
+    if(next.hasAttribute('data-catalogue-basis'))catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
+    else delete catalogue.dataset.catalogueBasis;
     refreshProjectChoices(parsed);
     // Context labels and the result page come from the same response. Keep
     // the already mounted controls so edits and focus survive.
@@ -144,6 +152,11 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
         [...current.options].forEach((option,i)=>{if(fresh.options[i])option.value=fresh.options[i].value;});
       }else current.textContent=fresh.textContent;
     }
+    if(restorePagingFocus){
+      const currentPage=results.querySelector('.pagination a[aria-current="page"]');
+      if(!currentPage)results.tabIndex=-1;
+      (currentPage||results).focus({preventScroll:true});
+    }
   }
   function prepareFilter(link,url){
     if(!link.matches('.filter-tab'))return true;
@@ -156,6 +169,20 @@ function createCatalogueResults({getSurface,appendLoading,announce}){
     url.searchParams.set('page','0');
     return true;
   }
+  function languageDestination(value){
+    const requested=new URL(location.href);
+    const results=forDestination(requested)?.querySelector('[data-catalogue-results]');
+    if(results?.getAttribute('aria-busy')!=='true'&&!results?.querySelector('[data-navigation-error]'))return value;
+    // The picker still carries the last completed result's links during a read.
+    const target=new URL(value,location.href);
+    for(const name of ['q','sort','state','page']){
+      const parameter=requested.searchParams.get(name);
+      if(parameter===null)target.searchParams.delete(name);
+      else target.searchParams.set(name,parameter);
+    }
+    target.searchParams.delete('basis');
+    return target.href;
+  }
 
-  return {forDestination,begin,findResponse,mount,prepareFilter};
+  return {forDestination,begin,findResponse,mount,prepareFilter,languageDestination};
 }

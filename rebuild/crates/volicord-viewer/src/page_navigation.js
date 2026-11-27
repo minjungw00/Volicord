@@ -98,7 +98,7 @@ function createPageNavigation({startReader}) {
     section.querySelector('[data-retry-page]').hidden=false;
     section.querySelector('[data-native-navigation]').href=url.pathname+url.search;
   }
-  function showError(url,surface=null){
+  function showError(url,surface=null,focusRetry=false){
     const main=surface||mainSurface(),{ko}=labels(url);if(!main)return;
     main.replaceChildren();main.setAttribute('aria-busy','false');delete document.body.dataset.pageLoading;
     const kind=surface?'results':'page',language=ko?'ko':'en';
@@ -106,7 +106,9 @@ function createPageNavigation({startReader}) {
     const section=template.content.firstElementChild.cloneNode(true);
     enableRecovery(section,url);
     document.getElementById('page-navigation-status')?.remove();
-    main.append(section);if(!surface)main.focus({preventScroll:true});
+    main.append(section);
+    if(focusRetry)section.querySelector('[data-retry-page]').focus({preventScroll:true});
+    else if(!surface)main.focus({preventScroll:true});
   }
   function paintLoadingFrame(){
     // Let the pending frame paint before expensive DOM parsing/mounting. Motion
@@ -123,8 +125,9 @@ function createPageNavigation({startReader}) {
     if(!catalogue){disposeReader?.();disposeReader=null;}
     if(!pop&&!retry)history.pushState({},'',url.href);
     currentRoute=route(url);loading=true;
+    let pagingFocus=null;
     try {
-      if(catalogue)catalogueResults.begin(catalogue,url,retry);else showLoading(url,context);
+      if(catalogue)pagingFocus=catalogueResults.begin(catalogue,url,{retry,trigger});else showLoading(url,context);
       const response=await fetch(url.href,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
       const html=await response.text();
       if(token!==sequence||controller.signal.aborted)return;
@@ -150,7 +153,7 @@ function createPageNavigation({startReader}) {
       const selector='style,meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]';
       document.head.querySelectorAll(selector).forEach(node=>node.remove());
       parsed.head.querySelectorAll(selector).forEach(node=>document.head.append(document.importNode(node,true)));
-      if(catalogue){catalogueResults.mount(catalogue,parsed,returnedCatalogue);delete document.body.dataset.pageLoading;}
+      if(catalogue){catalogueResults.mount(catalogue,parsed,returnedCatalogue,pagingFocus);delete document.body.dataset.pageLoading;}
       else document.body.replaceWith(document.adoptNode(parsed.body));
       // Moving the already executed script preserves the current bundle witness;
       // no script from the response is inserted or evaluated.
@@ -165,7 +168,8 @@ function createPageNavigation({startReader}) {
       document.dispatchEvent(new CustomEvent('viewer:navigated',{detail:{url:url.href}}));
     } catch(error){
       if(token!==sequence||controller.signal.aborted)return;
-      loading=false;pending=null;showError(url,catalogue?.querySelector('[data-catalogue-results]'));
+      loading=false;pending=null;
+      showError(url,catalogue?.querySelector('[data-catalogue-results]'),pagingFocus&&document.activeElement===pagingFocus);
     }
   }
   if(document.body.dataset.initialRead==='pending'){
@@ -213,7 +217,10 @@ function createPageNavigation({startReader}) {
     if(!checkCatalogueSearch(form,true))return;
     url.search=new URLSearchParams(values).toString();go(url.href);
   });
-  lifetime.on(document,'change',event=>{const select=event.target.closest('select[data-language-picker]');if(select?.value)go(select.value);});
+  lifetime.on(document,'change',event=>{
+    const select=event.target.closest('select[data-language-picker]');
+    if(select?.value)go(catalogueResults.languageDestination(select.value));
+  });
   lifetime.on(window,'popstate',()=>{if(route(location)!==currentRoute)go(location.href,{pop:true});});
   let scrollFrame=null;
   lifetime.on(window,'scroll',()=>{if(scrollFrame===null)scrollFrame=lifetime.frame(()=>{scrollFrame=null;saveScroll();});},{passive:true});

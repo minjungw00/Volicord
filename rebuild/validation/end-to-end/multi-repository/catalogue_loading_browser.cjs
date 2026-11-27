@@ -132,7 +132,25 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   check('local-error-keyboard-retry-keeps-draft-and-focus');
   const all=page.locator('.filter-tab').first();await search.fill('not-a-match');release=await hold(()=>all.click());await pending();release();await ready();assert.equal(await page.locator('.work-row').count(),0);assert(await page.locator('.catalogue-empty').isVisible());check('empty-results-keep-controls');
   await page.locator('.result-summary a').click();await ready();assert.equal(await search.inputValue(),'');assert.equal(await sort.inputValue(),'recent');assert.equal(await page.locator('.catalog-controls input[name=state]').count(),0);check('reset-applies-to-retained-controls');
-  await search.fill('needle');await sort.selectOption('oldest');await ready();release=await hold(()=>page.locator('.pagination a').filter({hasText:/^2$/}).click());await pending();release();await ready();assert.deepEqual(await ids(),expected().slice(8,16));check('pagination-replaces-results-only');
+  await search.fill('needle');await sort.selectOption('oldest');await ready();
+  const pageNumber=n=>page.locator('.pagination a').filter({hasText:new RegExp('^'+n+'$')});
+  await pageNumber(2).focus();
+  release=await hold(()=>page.keyboard.press('Enter'));await pending();
+  assert(await results.evaluate(node=>node===document.activeElement));
+  release();await ready();assert.deepEqual(await ids(),expected().slice(8,16));
+  assert(await pageNumber(2).evaluate(node=>node===document.activeElement&&node.getAttribute('aria-current')==='page'));
+  await page.keyboard.press('Tab');
+  assert(await pageNumber(3).evaluate(node=>node===document.activeElement));
+  check('keyboard-pagination-restores-the-selected-page');
+  release=await hold(()=>page.keyboard.press('Enter'));await pending();
+  await search.focus();release();await ready();assert.deepEqual(await ids(),expected().slice(16));
+  assert(await search.evaluate(node=>node===document.activeElement));
+  await pageNumber(2).focus();
+  await context.route(matcher,route=>route.abort(),{times:1});
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>document.activeElement?.matches('[data-retry-page]'));
+  await page.keyboard.press('Enter');await ready();assert.deepEqual(await ids(),expected().slice(8,16));
+  check('pagination-respects-user-focus-and-offers-keyboard-recovery');
   await search.fill('needle');const old=await hold(()=>search.press('Enter'));await pending();await search.fill('other');const latest=await hold(()=>search.press('Enter'));await pending();latest();await ready();old();await page.waitForTimeout(70);assert.equal(await search.inputValue(),'other');assert.deepEqual(await ids(),expected(true).slice(0,8));check('last-query-wins');
   release=await hold(()=>page.goBack());await pending();assert.equal(await search.inputValue(),'needle');release();await ready();assert.deepEqual(await ids(),expected().slice(0,8));release=await hold(()=>page.goForward());await pending();release();await ready();assert.equal(await search.inputValue(),'other');assert.deepEqual(await ids(),expected(true).slice(0,8));check('history-restores-query-without-replacing-controls');
   const side=page.locator('.status-side-link[data-state=paused]');if(width<=980)await page.locator('.project-shell > summary').click();release=await hold(()=>side.click());await pending();release();await ready();assert.equal(await search.inputValue(),'');assert.equal(await page.locator('.catalog-controls input[name=state]').inputValue(),'paused');assert.equal(await side.getAttribute('aria-current'),'true');check('sidebar-state-controls-stay-connected');
@@ -170,6 +188,34 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   if(width<=980)await page.locator('.rail-close').click();
   check('sidebar-keeps-authoritative-order-and-focus');
   await search.fill('needle');const obsolete=await hold(()=>search.press('Enter'));await pending();if(width<=980)await page.locator('.project-shell > summary').click();await page.locator('.project-navigation a[data-destination=overview]').click();await page.waitForFunction(()=>document.body.dataset.view==='overview'&&!document.querySelector('.page-loading'));obsolete();await page.waitForTimeout(70);assert.equal(await page.locator('#works').count(),0);check('leaving-list-aborts-local-update');
+  const beforeLanguage=new URL(url);
+  beforeLanguage.searchParams.set('language',locale);
+  beforeLanguage.searchParams.set('q','other');
+  beforeLanguage.searchParams.set('sort','oldest');
+  beforeLanguage.searchParams.set('state','in_progress');
+  await page.goto(beforeLanguage.href);
+  await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
+  await search.fill('needle');
+  const pendingLanguage=await hold(()=>search.press('Enter'));
+  await results.locator('.page-loading').waitFor();
+  await search.fill('other draft');
+  if(width<=980){
+   await page.locator('.project-shell > summary').click();
+   await page.locator('body[data-nav-open=true]').waitFor();
+  }
+  const nextLocale=locale==='ko'?'en':'ko';
+  try{
+   await page.locator('[data-language-picker]').selectOption({label:nextLocale==='ko'?'한국어':'English'});
+   await page.waitForFunction(language=>document.documentElement.lang===language&&document.body.dataset.readerEnhanced==='true'&&document.querySelector('[data-catalogue-results][aria-busy=false]'),nextLocale);
+   const target=new URL(page.url()).searchParams;
+   assert.equal(target.get('q'),'needle');
+   assert.equal(target.get('sort'),'oldest');
+   assert.equal(target.get('state'),'in_progress');
+   assert.equal(target.get('language'),nextLocale);
+   assert(!target.has('basis'));
+   assert.equal(await search.inputValue(),'needle');
+  }finally{pendingLanguage();}
+  check('language-change-retains-the-requested-query');
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';

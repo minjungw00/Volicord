@@ -754,7 +754,9 @@ State changes include the currently edited search and ordering. Applied query
 identity, result links/counts, list basis, the Project picker, Project name and
 revision, and language destinations refresh from the same authoritative response.
 State links follow the server's order while retaining focus on a link that
-remains available. The search editor uses the catalogue's UTF-8 byte limit.
+remains available. Keyboard paging keeps focus in the result region while
+waiting and restores it to the selected page, or to the retry control on
+failure, when the user has kept focus there. The search editor uses the catalogue's UTF-8 byte limit.
 An oversized term stays editable with a localized field error. A native GET
 with an oversized term returns HTTP 400 with the editor and field error,
 without presenting results for the rejected query.
@@ -995,7 +997,9 @@ Static exports contain their one Project and do not imply live Project switching
 
 The sidebar footer selects the available reading/UI languages with one labeled
 native dropdown. Live selection preserves the Project, route, selected Work and
-catalogue query while dropping the previous language's catalogue basis. Without
+catalogue query while dropping the previous language's catalogue basis. While a
+catalogue query is pending or has failed, the language selection preserves that
+submitted query. Unsubmitted search edits stay in their current editor. Without
 script, explicit language links remain available; an export truthfully identifies
 its one published language. Related Decision titles retain their heading semantics
 but inherit the smaller child-disclosure typography used by original/evidence
