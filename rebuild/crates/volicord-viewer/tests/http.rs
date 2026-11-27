@@ -171,8 +171,11 @@ fn document_shell_is_flushed_before_the_complete_body_with_one_pinned_script() {
     assert!(prefix.contains("data-requested-language=\"ko\""));
     assert!(prefix.contains("내용을 불러오는 중입니다."));
     assert!(prefix.contains(&format!(
-        "<p class=\"initial-recovery\"><a class=\"button\" data-native-navigation=\"true\" href=\"/?view=overview&amp;project={project}&amp;locale=ko&amp;language=ko\">페이지 새로고침</a></p>"
+        "<p class=\"initial-recovery\"><a class=\"button\" data-native-navigation=\"true\" href=\"/?view=overview&amp;project={project}&amp;locale=ko&amp;language=ko\">페이지 새로고침</a>"
     )));
+    assert!(prefix.contains(
+        "<noscript> <span data-native-reload-note>정확한 읽기 위치를 유지하려면 브라우저의 새로고침을 사용하세요.</span></noscript>"
+    ));
     assert!(!prefix.contains("<span data-initial-ready"));
     assert!(!prefix.contains("<style>@supports not selector(body:has(*))"));
     let (_, pending_body) = prefix.split_once("</head>").expect("initial body");
