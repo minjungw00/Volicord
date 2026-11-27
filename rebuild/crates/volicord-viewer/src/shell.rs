@@ -246,6 +246,7 @@ pub(super) fn start(
         "<div class=\"rail-states\"><p class=\"rail-heading\">{}</p>",
         text(r.locale, "Work by state", "상태별 작업")
     ));
+    let selected_state = r.view.catalogue_state();
     for state in crate::work_state::ORDER {
         let count = project.state_counts.get(&state).copied().unwrap_or(0);
         if count == 0
@@ -257,7 +258,7 @@ pub(super) fn start(
             continue;
         }
         let label = super::understanding_work_state_label(state, r.locale);
-        html.push_str(&format!("<a class=\"status-side-link\" data-state=\"{}\" href=\"{}\"{}><span class=\"state-dot\" aria-hidden=\"true\"></span>{}<span class=\"nav-count\">{count}</span></a>",work_state_key(state),escape(&href(r,&ViewerView::WorkFilter {state,page:0},snapshot)),if r.view.detail().work_state==Some(state){" aria-current=\"true\""}else{""},escape(label)));
+        html.push_str(&format!("<a class=\"status-side-link\" data-state=\"{}\" href=\"{}\"{}><span class=\"state-dot\" aria-hidden=\"true\"></span>{}<span class=\"nav-count\">{count}</span></a>",work_state_key(state),escape(&href(r,&ViewerView::WorkFilter {state,page:0},snapshot)),if selected_state==Some(state){" aria-current=\"true\""}else{""},escape(label)));
     }
     html.push_str("</div></div><footer class=\"rail-bottom\">");
     html.push_str(&format!(

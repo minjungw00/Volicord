@@ -1,18 +1,18 @@
 use crate::ViewerError;
 use std::collections::BTreeMap;
 use volicord_context::ContextItemId;
-use volicord_projections::{ProjectionDetail, WorkSelector};
+use volicord_projections::{WorkCatalogueOrder, WorkCatalogueQuery, WorkSelector};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ViewerView {
     Overview,
     WorkQuery {
-        query: volicord_projections::WorkCatalogueQuery,
+        query: WorkCatalogueQuery,
     },
     RepositoryExplanation,
     WorkContext {
         work: ContextItemId,
-        query: volicord_projections::WorkCatalogueQuery,
+        query: WorkCatalogueQuery,
     },
     Work {
         work: Option<ContextItemId>,
@@ -25,6 +25,26 @@ pub enum ViewerView {
         page: usize,
     },
 }
+
+/// Normalized reader input. The public view variants also describe compact URL
+/// forms, but all catalogue consumers read the same typed query.
+pub(crate) enum ReadSelection {
+    Overview,
+    Repository,
+    Work(ContextItemId),
+    Catalogue(WorkCatalogueQuery),
+}
+
+impl ReadSelection {
+    pub(crate) fn work_selector(&self) -> WorkSelector {
+        match self {
+            Self::Work(id) => WorkSelector::ExactWork(*id),
+            Self::Repository => WorkSelector::Repository,
+            Self::Overview | Self::Catalogue(_) => WorkSelector::LatestWork,
+        }
+    }
+}
+
 impl ViewerView {
     pub fn named(name: &str) -> Result<Self, ViewerError> {
         match name {
@@ -85,12 +105,12 @@ impl ViewerView {
                 })
                 .transpose()?;
             let order = match value("sort").unwrap_or("recent") {
-                "recent" => volicord_projections::WorkCatalogueOrder::Recent,
-                "oldest" => volicord_projections::WorkCatalogueOrder::Oldest,
-                "name" => volicord_projections::WorkCatalogueOrder::Name,
+                "recent" => WorkCatalogueOrder::Recent,
+                "oldest" => WorkCatalogueOrder::Oldest,
+                "name" => WorkCatalogueOrder::Name,
                 _ => return Err(ViewerError::new("unknown Work ordering")),
             };
-            let query = volicord_projections::WorkCatalogueQuery {
+            let query = WorkCatalogueQuery {
                 term: value("q").unwrap_or_default().into(),
                 state,
                 order,
@@ -133,41 +153,30 @@ impl ViewerView {
             _ => Self::Work { work: None },
         }
     }
-    pub(crate) fn catalogue_query(&self) -> Option<volicord_projections::WorkCatalogueQuery> {
-        let mut query = volicord_projections::WorkCatalogueQuery::default();
+    pub(crate) fn read_selection(&self) -> ReadSelection {
         match self {
-            Self::Overview | Self::Work { work: None } => {}
-            Self::WorkPage { page } => query.page = *page,
-            Self::WorkFilter { state, page } => {
-                query.state = Some(*state);
-                query.page = *page;
-            }
-            Self::WorkQuery { query } => return Some(query.clone()),
-            _ => return None,
-        }
-        Some(query)
-    }
-    pub(crate) fn selection(&self) -> WorkSelector {
-        match self {
+            Self::Overview => ReadSelection::Overview,
+            Self::RepositoryExplanation => ReadSelection::Repository,
             Self::Work { work: Some(id) } | Self::WorkContext { work: id, .. } => {
-                WorkSelector::ExactWork(*id)
+                ReadSelection::Work(*id)
             }
-            Self::RepositoryExplanation => WorkSelector::Repository,
-            _ => WorkSelector::LatestWork,
+            Self::Work { work: None } => ReadSelection::Catalogue(WorkCatalogueQuery::default()),
+            Self::WorkPage { page } => ReadSelection::Catalogue(WorkCatalogueQuery {
+                page: *page,
+                ..WorkCatalogueQuery::default()
+            }),
+            Self::WorkFilter { state, page } => ReadSelection::Catalogue(WorkCatalogueQuery {
+                state: Some(*state),
+                page: *page,
+                ..WorkCatalogueQuery::default()
+            }),
+            Self::WorkQuery { query } => ReadSelection::Catalogue(query.clone()),
         }
     }
-    pub(crate) fn detail(&self) -> ProjectionDetail {
-        ProjectionDetail {
-            work_page: match self {
-                Self::WorkPage { page } | Self::WorkFilter { page, .. } => *page,
-                _ => 0,
-            },
-            work_state: match self {
-                Self::WorkQuery { query } => query.state,
-                Self::WorkFilter { state, .. } => Some(*state),
-                _ => None,
-            },
-            ..Default::default()
+    pub(crate) fn catalogue_state(&self) -> Option<volicord_projections::UnderstandingWorkState> {
+        match self.read_selection() {
+            ReadSelection::Catalogue(query) => query.state,
+            _ => None,
         }
     }
     pub(crate) fn fields(&self) -> Vec<(&'static str, String)> {
@@ -188,9 +197,9 @@ impl ViewerView {
                 fields.push((
                     "sort",
                     match query.order {
-                        volicord_projections::WorkCatalogueOrder::Recent => "recent",
-                        volicord_projections::WorkCatalogueOrder::Oldest => "oldest",
-                        volicord_projections::WorkCatalogueOrder::Name => "name",
+                        WorkCatalogueOrder::Recent => "recent",
+                        WorkCatalogueOrder::Oldest => "oldest",
+                        WorkCatalogueOrder::Name => "name",
                     }
                     .into(),
                 ));

@@ -141,16 +141,13 @@ impl ViewerAdapter {
         project: ProjectId,
         view: &crate::ViewerView,
     ) -> Result<(), ViewerError> {
-        if matches!(
-            view.selection(),
-            volicord_projections::WorkSelector::ExactWork(_)
-        ) {
+        if let Some(work) = view.exact_work() {
             let (_projection, _) = self
                 .operations
                 .project_projection_read_profiled(
                     project,
-                    view.selection(),
-                    view.detail(),
+                    volicord_projections::WorkSelector::ExactWork(work),
+                    Default::default(),
                     viewer_read::read_requirements(view),
                 )
                 .map_err(|_| {
@@ -414,10 +411,10 @@ impl ViewerAdapter {
         draft: &str,
         defaults: NavigationDefaults<'_>,
     ) -> Result<String, ViewerError> {
-        let mut query = request
-            .view
-            .catalogue_query()
-            .ok_or_else(|| ViewerError::new("Work catalogue query unavailable"))?;
+        let crate::selection::ReadSelection::Catalogue(mut query) = request.view.read_selection()
+        else {
+            return Err(ViewerError::new("Work catalogue query unavailable"));
+        };
         // An invalid term has no applied page or result-set basis.
         query.page = 0;
         query.expected_basis = None;

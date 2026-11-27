@@ -1,6 +1,7 @@
 //! The projection and surrounding read context used for one Viewer response.
 use super::{ViewerError, ViewerPage, ViewerRequest};
 use crate::projected_readings;
+use crate::selection::ReadSelection;
 use crate::ViewerView;
 use std::{
     collections::BTreeMap,
@@ -38,50 +39,31 @@ pub(super) fn read_requirements(view: &ViewerView) -> ProjectionReadRequirements
     }
 }
 
-enum ReadPlan {
-    Overview(WorkCatalogueQuery),
-    Catalogue(WorkCatalogueQuery),
-    Subject,
-    Snapshot,
-}
-
-impl ReadPlan {
-    fn for_view(view: &ViewerView, snapshot: bool) -> Self {
-        if snapshot {
-            return Self::Snapshot;
-        }
-        match view.catalogue_query() {
-            Some(query) if matches!(view, ViewerView::Overview) => Self::Overview(query),
-            Some(query) => Self::Catalogue(query),
-            None => Self::Subject,
-        }
-    }
-}
-
 pub(super) fn prepare(
     operations: &LocalOperations,
     request: &ViewerRequest,
     snapshot: bool,
 ) -> Result<PreparedRead, ViewerError> {
-    let plan = ReadPlan::for_view(&request.view, snapshot);
-    let projection_result = match &plan {
-        ReadPlan::Overview(query) => operations.project_overview_projection_profiled(
+    let selection = request.view.read_selection();
+    let projection_result = match (&selection, snapshot) {
+        (ReadSelection::Overview, false) => operations.project_overview_projection_profiled(
             request.project_id,
-            query,
+            &WorkCatalogueQuery::default(),
             &request.requested_language,
         ),
-        ReadPlan::Catalogue(query) => operations.project_catalogue_projection_profiled(
-            request.project_id,
-            query,
-            &request.requested_language,
-        ),
-        ReadPlan::Subject | ReadPlan::Snapshot => {
+        (ReadSelection::Catalogue(query), false) => operations
+            .project_catalogue_projection_profiled(
+                request.project_id,
+                query,
+                &request.requested_language,
+            ),
+        _ => {
             let mut requirements = read_requirements(&request.view);
             requirements.inspection |= snapshot;
             operations.project_projection_read_profiled(
                 request.project_id,
-                request.view.selection(),
-                request.view.detail(),
+                selection.work_selector(),
+                Default::default(),
                 requirements,
             )
         }
@@ -92,7 +74,7 @@ pub(super) fn prepare(
         result
     })?;
     let (understanding, understanding_duration) =
-        if matches!(plan, ReadPlan::Overview(_) | ReadPlan::Snapshot) {
+        if snapshot || matches!(selection, ReadSelection::Overview) {
             let started = Instant::now();
             let understanding = build_project_understanding(
                 &projection,

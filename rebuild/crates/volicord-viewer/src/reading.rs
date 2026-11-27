@@ -899,26 +899,22 @@ pub(super) fn surface(
     p: &ProjectProjection,
     overview_read: Option<&ProjectUnderstanding>,
 ) -> Result<(), ViewerError> {
-    match &r.view {
-        ViewerView::Overview => {
+    use crate::selection::ReadSelection;
+    match r.view.read_selection() {
+        ReadSelection::Overview => {
             let understanding =
                 overview_read.ok_or_else(|| ViewerError::new("Overview read unavailable"))?;
             overview(html, r, p, understanding, false);
         }
-        ViewerView::Work { work: Some(_) } | ViewerView::WorkContext { .. } => {
+        ReadSelection::Work(_) => {
             if let Some(w) = &p.selected_work {
                 work_detail(html, r, p, w, ReadingDelivery::Live);
             }
         }
-        ViewerView::Work { work: None }
-        | ViewerView::WorkPage { .. }
-        | ViewerView::WorkFilter { .. }
-        | ViewerView::WorkQuery { .. } => {
+        ReadSelection::Catalogue(_) => {
             super::catalogue::index(html, r, p)?;
         }
-        ViewerView::RepositoryExplanation => {
-            repository_explanation(html, r, p, ReadingDelivery::Live)
-        }
+        ReadSelection::Repository => repository_explanation(html, r, p, ReadingDelivery::Live),
     }
     Ok(())
 }
