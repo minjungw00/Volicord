@@ -931,14 +931,7 @@ pub(super) fn snapshot(
     overview(html, r, p, u, true);
     snapshot_work_index(html, r, p);
     let mut included = BTreeSet::new();
-    let works = p
-        .work_history
-        .iter()
-        .chain(p.selected_work.iter())
-        .chain(&u.work_overview.current.items)
-        .chain(&u.work_overview.completed.items)
-        .chain(&u.work_overview.remaining.items)
-        .chain(&u.work_overview.next_steps.items)
+    let works = crate::projected_readings::works(p, &u.work_overview)
         .filter(|w| included.insert(w.work_item_id))
         .collect::<Vec<_>>();
     for w in works {

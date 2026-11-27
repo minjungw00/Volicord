@@ -174,7 +174,7 @@ pub(super) fn page_with_receipt(
     ViewerPage {
         verification_basis: volicord_projections::work_verification_publication_basis(projection),
         canonical_read_fingerprint: projection.canonical_read_fingerprint.clone(),
-        explanations: projected_readings::works(projection)
+        explanations: projected_readings::works(projection, &projection.work_overview)
             .flat_map(projected_readings::work_explanations)
             .flat_map(|(_, readings)| readings)
             .chain(&projection.repository_explanations)

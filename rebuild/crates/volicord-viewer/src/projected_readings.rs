@@ -1,17 +1,20 @@
 //! Work readings and cards that can contribute to a Viewer's read evidence.
 use volicord_projections::{
-    ExplanationReading, ProjectProjection, UnderstandingWork, WorkCatalogueEntry,
+    ExplanationReading, ProjectProjection, UnderstandingWork, WorkCatalogueEntry, WorkOverview,
 };
 
-pub(crate) fn works(projection: &ProjectProjection) -> impl Iterator<Item = &UnderstandingWork> {
+pub(crate) fn works<'a>(
+    projection: &'a ProjectProjection,
+    overview: &'a WorkOverview,
+) -> impl Iterator<Item = &'a UnderstandingWork> {
     projection
         .work_history
         .iter()
         .chain(projection.selected_work.iter())
-        .chain(&projection.work_overview.current.items)
-        .chain(&projection.work_overview.completed.items)
-        .chain(&projection.work_overview.remaining.items)
-        .chain(&projection.work_overview.next_steps.items)
+        .chain(&overview.current.items)
+        .chain(&overview.completed.items)
+        .chain(&overview.remaining.items)
+        .chain(&overview.next_steps.items)
 }
 
 pub(crate) fn work_explanations(

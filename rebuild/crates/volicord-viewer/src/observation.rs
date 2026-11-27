@@ -69,7 +69,7 @@ pub(crate) fn context(
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     let mut subjects = std::collections::BTreeMap::new();
-    for w in projected_readings::works(projection) {
+    for w in projected_readings::works(projection, &projection.work_overview) {
         for (kind, readings) in projected_readings::work_explanations(w) {
             subjects.insert(
                 format!("{kind}:{}", w.work_item_id),
