@@ -1,4 +1,5 @@
 const {execFileSync,spawn}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path');
 
 async function bounded(promise,message,timeout=30000) {
   let timer;
@@ -12,8 +13,8 @@ async function bounded(promise,message,timeout=30000) {
   }
 }
 
-async function startViewer(viewer,{runtime,project}) {
-  const child=spawn(viewer,['--runtime',runtime,'--project',project,'--bind','127.0.0.1:0']);
+async function startViewer(viewer,{runtime,project},{args=[],startupTimeout=15000}={}) {
+  const child=spawn(viewer,['--runtime',runtime,'--project',project,'--bind','127.0.0.1:0',...args]);
   let stdout='',stderr='';
   child.stdout.on('data',bytes=>stdout+=bytes);
   const closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal,stdout,stderr})));
@@ -31,12 +32,19 @@ async function startViewer(viewer,{runtime,project}) {
     });
   });
   try{
-    const address=await bounded(listening,'Viewer startup timeout',15000);
+    const address=await bounded(listening,'Viewer startup timeout',startupTimeout);
     return {address,stop};
   }catch(error){
-    await stop().catch(()=>{});
+    error.viewerExit=await stop().catch(()=>({stdout,stderr}));
     throw error;
   }
+}
+
+async function finishViewer(output,viewer,failure) {
+  const {stdout='',stderr='',...exit}=viewer?await viewer.stop():(failure?.viewerExit||{});
+  fs.writeFileSync(path.join(output,'viewer.stdout'),stdout);
+  fs.writeFileSync(path.join(output,'viewer.stderr'),stderr);
+  if('code' in exit)return exit;
 }
 
 function runtimeRows(runtime) {
@@ -63,4 +71,4 @@ for path in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
 print(json.dumps(result,sort_keys=True))`,runtime];
 }
 
-module.exports={bounded,runtimeRows,runtimeDumpArgs,startViewer};
+module.exports={bounded,runtimeRows,runtimeDumpArgs,startViewer,finishViewer};

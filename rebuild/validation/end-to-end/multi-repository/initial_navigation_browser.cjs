@@ -1,13 +1,13 @@
 // Real Viewer response chunks through a local transport gate. The shell is
 // forwarded immediately; only later bytes are held. No generated page fixture.
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict'),crypto=require('node:crypto');
-const {spawn,execFileSync}=require('node:child_process');
+const {execFileSync}=require('node:child_process');
 const {createOutput}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',conditions:[],requests:[],human_acceptance:'unobserved'};
-let child,browser,proxy,exit,active,gate=null,logs='',stdout='';
-const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
+let viewer,browser,proxy,active,gate=null,startupFailure;
+const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 function newGate(){
  let arrive;const g={released:false,buffer:[],started:performance.now(),arrival:new Promise(r=>arrive=r),arrive};
  g.arrive=arrive;g.release=()=>{g.released=true;for(const b of g.buffer)g.response.write(b);g.buffer=[];if(g.ended)g.response.end();};
@@ -24,9 +24,10 @@ async function capturePendingFrame(context,page,destination){
 }
 async function main(){
  try{
-  result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.viewer_sha256=hash(fs.readFileSync(config.viewer));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
-  const before=runtimeRows(config.runtime);child=spawn(config.viewer,['--runtime',config.runtime,'--project',config.project,'--bind','127.0.0.1:0','--view','work','--locale','ko','--language','ko']);child.stderr.on('data',b=>logs+=b);child.stdout.on('data',b=>stdout+=b);exit=new Promise(r=>child.once('close',(code,signal)=>r({code,signal})));
-  const upstream=await bounded(new Promise((resolve,reject)=>{child.once('error',reject);child.stderr.on('data',()=>{const m=logs.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m)resolve(new URL(m[0]));});}),'listener unavailable');
+  result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.navigation_support_sha256=hash(fs.readFileSync(require.resolve('./navigation_test_support.cjs')));result.viewer_sha256=hash(fs.readFileSync(config.viewer));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
+  const before=runtimeRows(config.runtime);
+  viewer=await startViewer(config.viewer,config,{args:['--view','work','--locale','ko','--language','ko'],startupTimeout:30000});
+  const upstream=new URL(viewer.address);
   proxy=http.createServer((request,response)=>{
    const initial=request.headers['sec-fetch-mode']==='navigate'&&request.headers['sec-fetch-dest']==='document';const g=initial?gate:null;
    const headers={...request.headers,host:upstream.host};if(headers.origin)headers.origin=upstream.origin;
@@ -155,8 +156,8 @@ async function main(){
   await workHistory('language-history',first,scopedWork('en',config.work));
   if(config.history_work)await workHistory('different-work-history',first,scopedWork('ko',config.history_work));
   assert.equal(runtimeRows(config.runtime),before,'initial reads, completion and retry preserve canonical, Derived, provider and retention rows');result.get_state_unchanged=true;result.outcome='passed';
- }catch(error){result.error=error.stack||String(error);await active?.screenshot({path:path.join(config.output,'failure.png'),timeout:2000}).catch(()=>{});throw error;}
- finally{await browser?.close();if(gate?.response&&!gate.response.writableEnded)gate.response.destroy();if(proxy)await new Promise(r=>proxy.close(r));if(child){child.kill('SIGTERM');result.listener=await exit;}fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),logs);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}
+ }catch(error){startupFailure=error;result.error=error.stack||String(error);await active?.screenshot({path:path.join(config.output,'failure.png'),timeout:2000}).catch(()=>{});throw error;}
+ finally{await browser?.close();if(gate?.response&&!gate.response.writableEnded)gate.response.destroy();if(proxy)await new Promise(r=>proxy.close(r));result.listener=await finishViewer(config.output,viewer,startupFailure);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}
  console.log(JSON.stringify({outcome:result.outcome,conditions:result.conditions.length}));
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

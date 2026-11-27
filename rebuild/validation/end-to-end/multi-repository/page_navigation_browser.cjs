@@ -1,14 +1,14 @@
 // Real live GET navigation with held responses, not simulated page content.
 // No authoring, mutations, provider calls or human acceptance are supplied.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {spawn,execFileSync}=require('node:child_process'),crypto=require('node:crypto');
+const {execFileSync}=require('node:child_process'),crypto=require('node:crypto');
 const {createOutput,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};
-let browser,child,exit,page,logs='',stdout='';
+let viewer,browser,page,startupFailure;
 const check=name=>{result.checks.push(name);console.log(name);};
-const bounded=(promise,name)=>Promise.race([promise,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('Timed out: '+name)),30000);timer.unref();})]);
+const {bounded,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 async function frame(page,selector='main > section'){
  return page.locator(selector).evaluate(n=>{const h=n.querySelector('h1'),r=n.getBoundingClientRect(),v=h.getBoundingClientRect(),s=getComputedStyle(h);return{x:r.x,width:r.width,text:h.textContent,heading:{x:v.x,y:v.y,font:s.font,spacing:s.letterSpacing}};});
 }
@@ -21,12 +21,10 @@ async function main(){
  try{
   result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
   result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));
-  result.driver_sha256=hash(fs.readFileSync(__filename));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
+  result.driver_sha256=hash(fs.readFileSync(__filename));result.navigation_support_sha256=hash(fs.readFileSync(require.resolve('./navigation_test_support.cjs')));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
   result.viewer_sha256=hash(fs.readFileSync(config.viewer));
-  child=spawn(config.viewer,['--runtime',config.runtime,'--project',config.project,'--bind','127.0.0.1:0']);
-  child.stderr.on('data',b=>logs+=b);child.stdout.on('data',b=>stdout+=b);
-  exit=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));
-  const base=await new Promise((ok,no)=>{const timer=setTimeout(()=>no(Error(logs||'listener timeout')),15000);child.once('error',no);child.stderr.on('data',()=>{const m=logs.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m){clearTimeout(timer);ok(m[0]);}});});
+  viewer=await startViewer(config.viewer,config);
+  const base=viewer.address;
   const chromium=require(config.playwright).chromium;
   browser=config.cdp_endpoint?await chromium.connectOverCDP(config.cdp_endpoint):await chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
   result.browser_mode=config.cdp_endpoint?'connected-headful-isolated-context':'launched-headless';
@@ -173,10 +171,10 @@ async function main(){
   const native=await browser.newContext({javaScriptEnabled:false});const nativePage=await native.newPage();page=nativePage;await nativePage.goto(url('overview'));await context.close();
   await nativePage.locator('.project-navigation a[data-destination=work]:visible').click();assert.equal(new URL(nativePage.url()).searchParams.get('view'),'work');await native.close();check('no-script-native-navigation');
   result.outcome='passed';
- }catch(error){result.error=error.stack||String(error);result.page=await page?.evaluate(()=>({url:location.href,body:document.body.dataset,main:document.getElementById('viewer-content')?.textContent.slice(0,1200)})).catch(()=>null);await page?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw error;}
+ }catch(error){startupFailure=error;result.error=error.stack||String(error);result.page=await page?.evaluate(()=>({url:location.href,body:document.body.dataset,main:document.getElementById('viewer-content')?.textContent.slice(0,1200)})).catch(()=>null);await page?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw error;}
  finally{
-  await browser?.close();if(child){child.kill('SIGTERM');result.listener=await exit;}
-  fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),logs);
+  await browser?.close();
+  result.listener=await finishViewer(config.output,viewer,startupFailure);
   fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});
  }
  console.log(JSON.stringify({outcome:result.outcome,checks:result.checks.length}));

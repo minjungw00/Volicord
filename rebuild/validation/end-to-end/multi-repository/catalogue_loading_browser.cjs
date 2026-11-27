@@ -1,14 +1,14 @@
 // Real authoritative list GETs with held delivery; no replacement catalogue data.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
-const {spawn,execFileSync}=require('node:child_process');const {createOutput}=require('../../viewer-design/product_review_controls.cjs');
+const {execFileSync}=require('node:child_process');const {createOutput}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
-const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};let child,browser,exit,active,stdout='',stderr='';const releases=[];
-const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
+const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};let viewer,browser,active,startupFailure;const releases=[];
+const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 (async()=>{try{
- result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.viewer_sha256=hash(fs.readFileSync(config.viewer));const before=runtimeRows(config.runtime);
- child=spawn(config.viewer,['--runtime',config.runtime,'--project',config.project,'--bind','127.0.0.1:0']);child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);exit=new Promise(r=>child.once('close',(code,signal)=>r({code,signal})));
- const base=await bounded(new Promise((resolve,reject)=>{child.once('error',reject);child.stderr.on('data',()=>{const m=stderr.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m)resolve(m[0]);});}),'listener unavailable');
+ result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.navigation_support_sha256=hash(fs.readFileSync(require.resolve('./navigation_test_support.cjs')));result.viewer_sha256=hash(fs.readFileSync(config.viewer));const before=runtimeRows(config.runtime);
+ viewer=await startViewer(config.viewer,config,{startupTimeout:30000});
+ const base=viewer.address;
  browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
  const expected=(odd=false)=>Object.entries(config.ids).filter(([k])=>Number(k.slice(8))%2===(odd?1:0)).sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v);
  for(const locale of ['ko','en'])for(const width of config.widths||[390,768,1440]){
@@ -173,4 +173,4 @@ const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';
-}catch(e){result.error=e.stack||String(e);await active?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw e;}finally{for(const release of releases)release();await browser?.close();if(child){child.kill('SIGTERM');result.listener=await exit;}fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),stderr);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}console.log(JSON.stringify({outcome:result.outcome,checks:result.checks.length}));})().catch(e=>{console.error(e);process.exitCode=1;});
+}catch(e){startupFailure=e;result.error=e.stack||String(e);await active?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw e;}finally{for(const release of releases)release();await browser?.close();result.listener=await finishViewer(config.output,viewer,startupFailure);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}console.log(JSON.stringify({outcome:result.outcome,checks:result.checks.length}));})().catch(e=>{console.error(e);process.exitCode=1;});
