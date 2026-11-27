@@ -114,8 +114,8 @@ function createPageNavigation({startReader}) {
     // uses compositor transforms so it does not require a JS animation loop.
     return new Promise(resolve=>{if(document.hidden)setTimeout(resolve,0);else requestAnimationFrame(()=>setTimeout(resolve,0));});
   }
-  async function go(destination,{pop=false,retry=false,trigger=null}={}){
-    const url=new URL(destination,location.href);if(!eligible(url)){location.assign(url.href);return;}
+  async function go(href,{pop=false,retry=false,trigger=null}={}){
+    const url=new URL(href,location.href);if(!eligible(url)){location.assign(url.href);return;}
     const context=loadingContext(url,trigger);
     const catalogue=catalogueResults.forDestination(url);
     const token=++sequence;pending?.abort();pending=new AbortController();const controller=pending;
