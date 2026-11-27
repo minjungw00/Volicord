@@ -852,9 +852,9 @@ carrying the read status, never a successful article. The completed error retain
 the Project navigation from the identity read and a native reload link for the
 requested view. The first frame keeps a reload link while the body is pending
 and if it ends before completion. With script, it reloads the exact URL. The
-script-free fallback directs readers to browser reload to retain a fragment.
-Enhanced navigation also offers a scripted
-retry after a read failure or an interrupted body.
+fallback directs readers to browser reload until the exact reload handler is
+installed. Enhanced navigation announces the completion marker's outcome and
+offers a scripted retry after a read failure or an interrupted body.
 API/fetch reads and guarded actions retain complete
 response status behavior. Disconnects stop writing; reads do not create records,
 Source captures, retention renewal or background retries.

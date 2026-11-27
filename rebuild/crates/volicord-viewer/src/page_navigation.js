@@ -92,7 +92,7 @@ function createPageNavigation({startReader}) {
     const template=document.head.querySelector(`template[data-navigation-loading-template="${kind}"][lang="${language}"]`);
     content.append(template.content.cloneNode(true));
   }
-  function showLoading(url,context){
+  function showLoading(url,context,focus=true){
     const {ko,name,view,template}=labels(url),main=mainSurface();
     if(!main)throw Error('missing reader surface');
     document.body.dataset.pageLoading='true';document.body.dataset.view=view;
@@ -101,12 +101,18 @@ function createPageNavigation({startReader}) {
     main.replaceChildren();main.setAttribute('aria-busy','true');main.tabIndex=-1;
     const section=template.content.firstElementChild.cloneNode(true);
     const content=fillLoadingHeader(section,url,context);
-    appendLoading(content,'page',ko);main.append(section);window.scrollTo(0,0);main.focus({preventScroll:true});
+    appendLoading(content,'page',ko);main.append(section);window.scrollTo(0,0);
+    if(focus)main.focus({preventScroll:true});
     document.title=name+' · Volicord';announce(name+' · '+(ko?'불러오는 중':'Loading'));
+  }
+  function enableNativeReload(container,url){
+    container.querySelector('[data-native-navigation]').href=url.href;
+    const note=container.querySelector('[data-native-reload-note]');
+    if(note)note.hidden=true;
   }
   function enableRecovery(section,url){
     section.querySelector('[data-retry-page]').hidden=false;
-    section.querySelector('[data-native-navigation]').href=url.href;
+    enableNativeReload(section,url);
   }
   function plainClick(event){
     return !event.defaultPrevented&&event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey;
@@ -119,7 +125,7 @@ function createPageNavigation({startReader}) {
       location.reload();
     }
   });
-  function showError(url,surface=null,focusRetry=false){
+  function showError(url,{surface=null,focusRetry=false,focusPage=true}={}){
     const main=surface||mainSurface(),{ko}=labels(url);if(!main)return;
     main.replaceChildren();main.setAttribute('aria-busy','false');delete document.body.dataset.pageLoading;
     const kind=surface?'results':'page',language=ko?'ko':'en';
@@ -129,7 +135,34 @@ function createPageNavigation({startReader}) {
     document.getElementById('page-navigation-status')?.remove();
     main.append(section);
     if(focusRetry)section.querySelector('[data-retry-page]').focus({preventScroll:true});
-    else if(!surface)main.focus({preventScroll:true});
+    else if(!surface&&focusPage)main.focus({preventScroll:true});
+  }
+  function initialFocus(){
+    const active=document.activeElement;
+    if(mainSurface()?.contains(active)){
+      if(active.matches('[data-native-navigation]'))return {kind:'reload'};
+      if(active.matches('[data-loading-return]'))return {kind:'breadcrumb'};
+      return {kind:'main'};
+    }
+    if(active?.matches('.project-shell > summary'))return {kind:'chrome',selector:'.project-shell > summary'};
+    if(active?.matches('.project-picker > summary'))return {kind:'chrome',selector:'.project-picker > summary'};
+    if(active?.matches('.project-shell a[href]'))return {kind:'chrome',href:active.href};
+    return null;
+  }
+  function restoreInitialFocus(focus){
+    if(!focus||document.activeElement!==document.body)return;
+    const main=mainSurface();
+    const visible=node=>node?.getClientRects().length;
+    if(focus.kind==='chrome'){
+      const target=focus.selector?document.querySelector(focus.selector):
+        [...document.querySelectorAll('.project-shell a[href]')].find(link=>link.href===focus.href);
+      const fallback=[...document.querySelectorAll('.project-shell > summary,.project-shell .brand')].find(visible);
+      (visible(target)?target:fallback)?.focus({preventScroll:true});
+      return;
+    }
+    const target=focus.kind==='reload'?main?.querySelector('[data-retry-page]'):
+      focus.kind==='breadcrumb'?main?.querySelector('.breadcrumb a'):null;
+    (target||main)?.focus({preventScroll:true});
   }
   function paintLoadingFrame(){
     // Let the pending frame paint before expensive DOM parsing/mounting. Motion
@@ -171,31 +204,38 @@ function createPageNavigation({startReader}) {
     } catch(error){
       if(token!==sequence||controller.signal.aborted)return;
       loading=false;pending=null;
-      showError(url,catalogue?.querySelector('[data-catalogue-results]'),pagingFocus&&document.activeElement===pagingFocus);
+      showError(url,{surface:catalogue?.querySelector('[data-catalogue-results]'),focusRetry:pagingFocus&&document.activeElement===pagingFocus});
     }
   }
   if(document.body.dataset.initialRead==='pending'){
     const url=new URL(location.href),title=document.title;
     const recovery=mainSurface()?.querySelector('.initial-recovery');
-    showLoading(url,loadingContext(url,null));
+    showLoading(url,loadingContext(url,null),initialFocus()?.kind!=='chrome');
     if(recovery){
-      recovery.querySelector('[data-native-navigation]').href=url.href;
+      enableNativeReload(recovery,url);
       mainSurface().append(recovery);
     }
     document.body.dataset.initialEnhanced='true';
     const finish=()=>{
-      const delivered=attachInitialDocument(bundleNode);
-      if(delivered){
+      const focus=initialFocus();
+      const outcome=attachInitialDocument(bundleNode,destination(url));
+      if(outcome){
         const recovery=document.getElementById('viewer-content')?.querySelector('[data-navigation-error]');
-        if(recovery)enableRecovery(recovery,url);
+        if(recovery){
+          enableRecovery(recovery,url);
+          // The existing live region announces the same error heading.
+          recovery.removeAttribute('role');
+        }
+        announceOutcome(url,outcome);
       }else{
         const pending=mainSurface();if(pending)pending.id='viewer-content';
         document.body.append(bundleNode);
       }
       delete document.body.dataset.initialRead;delete document.body.dataset.initialEnhanced;delete document.body.dataset.pageLoading;
-      if(!delivered)showError(url);
+      if(!outcome)showError(url,{focusRetry:focus?.kind==='reload',focusPage:focus?.kind!=='chrome'});
       document.getElementById('viewer-content')?.removeAttribute('aria-busy');document.title=title;lifetime.dispose();
       createPageNavigation({startReader});
+      restoreInitialFocus(focus);
     };
     if(document.readyState==='loading')lifetime.on(document,'DOMContentLoaded',finish,{once:true});
     else finish();

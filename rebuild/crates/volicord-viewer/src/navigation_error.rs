@@ -88,7 +88,7 @@ pub(super) fn reload_link(html: &mut String, locale: ViewerLocale, target: Optio
     ));
     if target.is_some() {
         html.push_str(&format!(
-            "<noscript> <span data-native-reload-note>{}</span></noscript>",
+            " <span data-native-reload-note>{}</span>",
             text(
                 locale,
                 "Use the browser’s reload command to keep the exact reading position.",

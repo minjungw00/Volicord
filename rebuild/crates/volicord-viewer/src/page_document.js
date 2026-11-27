@@ -2,6 +2,22 @@
 const observationHead='meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]';
 const readerHead='style,'+observationHead;
 
+function readPageOutcome(main,head,status,requested){
+  if(status>=200&&status<300)return {kind:'loaded'};
+  if(status===404&&requested.work){
+    const missing=main.querySelector('[data-unavailable-work]');
+    const marker=head?.querySelector('meta[name="volicord-observation-unavailable"]');
+    if(missing?.dataset.unavailableWork===requested.work&&marker?.content==='work-not-found'){
+      return {kind:'work-unavailable',message:missing.querySelector('h1')?.textContent};
+    }
+  }
+  if(status===400&&!requested.work){
+    const searchError=main.querySelector('#works[data-catalogue-route] [data-catalogue-search-error]:not([hidden])');
+    if(searchError)return {kind:'search-rejected',message:searchError.textContent};
+  }
+  return null;
+}
+
 function readPageDocument(html,response,requested,bundle){
   const parsed=new DOMParser().parseFromString(html,'text/html');
   const script=parsed.querySelector('script[data-viewer-reading]');
@@ -16,17 +32,8 @@ function readPageDocument(html,response,requested,bundle){
       !/^[0-9a-f]{32}$/.test(project||'')||(requested.project!==undefined&&project!==requested.project)){
     throw Error('unavailable reader response');
   }
-  const missing=main.querySelector('[data-unavailable-work]');
-  const missingMarker=parsed.head.querySelector('meta[name="volicord-observation-unavailable"]');
-  const searchError=catalogue?.list.querySelector('[data-catalogue-search-error]:not([hidden])');
-  let outcome;
-  if(response.ok)outcome={kind:'loaded'};
-  else if(response.status===404&&requested.work&&missing?.dataset.unavailableWork===requested.work&&
-      missingMarker?.content==='work-not-found'){
-    outcome={kind:'work-unavailable',message:missing.querySelector('h1')?.textContent};
-  }else if(response.status===400&&!requested.work&&searchError){
-    outcome={kind:'search-rejected',message:searchError.textContent};
-  }else throw Error('unavailable reader response');
+  const outcome=readPageOutcome(main,parsed.head,response.status,requested);
+  if(!outcome)throw Error('unavailable reader response');
   parsed.querySelectorAll('script').forEach(node=>node.remove());
   return {parsed,catalogue,outcome};
 }
@@ -55,17 +62,31 @@ function attachPageDocument(parsed,bundleNode,applyCatalogue){
   });
 }
 
-function attachInitialDocument(bundleNode){
-  const payload=document.querySelector('body > [data-initial-content]');
-  if(!payload||!document.querySelector('body > [data-initial-ready]')){
+function attachInitialDocument(bundleNode,requested){
+  const body=document.body;
+  const payload=body.querySelector(':scope > [data-initial-content]');
+  const marker=body.querySelector(':scope > [data-initial-ready]');
+  const status=Number(marker?.dataset.initialStatus);
+  const main=payload?.querySelector('main#viewer-content');
+  const head=payload?.querySelector('template[data-initial-head]');
+  const recovery=main?.querySelector('[data-navigation-error]');
+  const outcome=main&&(recovery&&status>=400&&status<600
+    ?{kind:'failed',message:recovery.querySelector('h1')?.textContent}
+    :readPageOutcome(main,head?.content,status,requested));
+  if(!outcome){
     payload?.remove();
-    return false;
+    return null;
   }
-  const head=payload.querySelector('template[data-initial-head]');
   if(head){
     replaceReaderHead(observationHead,head.content.childNodes);
     head.remove();
   }
-  attachReaderBody(bundleNode,()=>document.body.replaceChildren(...payload.childNodes));
-  return true;
+  // The existing live region can announce the result across the swap.
+  const live=body.querySelector(':scope > #page-navigation-status');
+  attachReaderBody(bundleNode,()=>{
+    for(const child of [...body.childNodes])if(child!==live)child.remove();
+    if(live)live.before(...payload.childNodes);
+    else body.append(...payload.childNodes);
+  });
+  return outcome;
 }

@@ -10,6 +10,7 @@ let viewer,browser,proxy,active,gate=null,startupFailure;
 const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 function newGate(){
  let arrive;const g={released:false,buffer:[],started:performance.now(),arrival:new Promise(r=>arrive=r),arrive};
+ g.completed=new Promise(resolve=>g.complete=resolve);
  g.arrive=arrive;g.release=()=>{g.released=true;for(const b of g.buffer)g.response.write(b);g.buffer=[];if(g.ended)g.response.end();};
  return g;
 }
@@ -38,12 +39,12 @@ async function main(){
     incoming.on('data',bytes=>{
      if(g?.truncated)return;
      if(!g){response.write(bytes);return;}
-     if(!sent){prefix=Buffer.concat([prefix,bytes]);const marker=Buffer.from('<div data-initial-content>'),at=prefix.indexOf(marker);if(at<0)return;
-      const end=at+marker.length;response.write(prefix.subarray(0,end));sent=true;g.response=response;g.shell_ms=performance.now()-g.started;g.arrive();
+     if(!sent){prefix=Buffer.concat([prefix,bytes]);const marker=Buffer.from(g.beforeScript?'<script data-viewer-reading>':'<div data-initial-content>'),at=prefix.indexOf(marker);if(at<0)return;
+      const end=g.beforeScript?at:at+marker.length;response.write(prefix.subarray(0,end));sent=true;g.response=response;g.shell_ms=performance.now()-g.started;g.arrive();
       if(prefix.length>end)g.buffer.push(prefix.subarray(end));prefix=null;
      }else if(g.released)response.write(bytes);else g.buffer.push(bytes);
     });
-    incoming.on('end',()=>{if(!g){response.end();return;}g.ended=true;g.upstream_complete_ms=performance.now()-g.started;if(!sent){response.end(prefix);g.arrive();}else if(g.released)response.end();});
+    incoming.on('end',()=>{if(!g){response.end();return;}g.ended=true;g.upstream_complete_ms=performance.now()-g.started;g.complete();if(!sent){response.end(prefix);g.arrive();}else if(g.released)response.end();});
     incoming.on('error',()=>{if(!response.writableEnded)response.destroy();});
    });
    forward.on('error',()=>{if(!response.headersSent)response.writeHead(502);if(!response.writableEnded)response.end();});request.pipe(forward);
@@ -51,11 +52,11 @@ async function main(){
   result.transport='local proxy forwards real shell and holds later bytes; Host/Origin rewritten to the owned upstream authority';
   browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
   const target=(view,locale,work,fragment='',query={})=>{const u=new URL(base);const q={locale,language:locale,...query};if(view)q.view=view;if(work)q.work=work;u.search=new URLSearchParams(q);u.hash=fragment;return u.href;};
-  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',query,reload=false,truncate=false,reloadWhilePending=false},reuse){
+  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',query,reload=false,truncate=false,beforeScript=false,reloadWhilePending=false,pendingFocus,deliveredFocus,lateFailure=false},reuse){
    const context=reuse?.context||await browser.newContext({javaScriptEnabled:scripted,...(reduce?{reducedMotion:'reduce'}:{})});context.setDefaultTimeout(30000);
    if(!reuse)await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());
    const page=reuse?.page||await context.newPage();active=page;await page.setViewportSize({width,height:900});
-   const errors=[];page.on('pageerror',e=>errors.push(e.message));gate=newGate();const g=gate;const url=target(view,locale,work,fragment,query);let settled=false;
+   const errors=[];page.on('pageerror',e=>errors.push(e.message));gate=newGate();const g=gate;g.beforeScript=beforeScript;const url=target(view,locale,work,fragment,query);let settled=false;
    const navigation=(reload?page.reload():page.goto(url)).then(response=>{settled=true;return response;});
    // The gated checks run before awaiting navigation. Preserve their first
    // failure and observe a rejected navigation when the gate is released.
@@ -65,9 +66,11 @@ async function main(){
    assert.equal(await page.locator('[data-reader-publication],[data-citation-url]').count(),0,'no old or premature body/source meaning');
    assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),null,'reader initialization waits for the whole response');
    const initialReload=page.locator('.initial-recovery a[data-native-navigation]');
-   if(scripted)await page.locator('body[data-initial-enhanced=true]').waitFor({state:'attached'});
+   const enhancedShell=scripted&&!beforeScript;
+   if(enhancedShell)await page.locator('body[data-initial-enhanced=true]').waitFor({state:'attached'});
    assert.equal(await initialReload.isVisible(),true,'the initially delivered frame offers recovery');
-   if(scripted){
+   assert.equal(await page.locator('[data-native-reload-note]:visible').count(),enhancedShell?0:1,'the native hint follows actual initialization');
+   if(enhancedShell){
     assert.equal(await initialReload.getAttribute('href'),url,'enhanced recovery keeps the actual address');
    }else{
     const target=new URL(await initialReload.getAttribute('href'),base);
@@ -77,6 +80,8 @@ async function main(){
    }
    const pendingReturn=page.locator('.page-loading .breadcrumb a[href]');
    const returnAddress=await pendingReturn.count()?await pendingReturn.evaluate(link=>link.href):null;
+   if(pendingFocus)await page.locator(pendingFocus).focus();
+   if(enhancedShell&&!truncate&&!reloadWhilePending)await page.evaluate(()=>window.initialLive=document.querySelector('#page-navigation-status'));
    const sample=()=>page.locator('.page-loading-spinner').evaluate(n=>({reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,animation:getComputedStyle(n).animationName,transform:getComputedStyle(n).transform,time:n.getAnimations()[0]?.currentTime}));
    const first=await sample();await page.waitForTimeout(230);const second=await sample();
    if(first.reduce)assert.equal(first.animation,'none');else assert(first.transform!==second.transform&&second.time>first.time,'first-entry CSS animation advances before body completion');
@@ -90,6 +95,17 @@ async function main(){
     await initialReload.focus();
     await page.keyboard.press('Enter');
     response=await recovery;
+   }else if(lateFailure){
+    // Hold actual shell bytes, then deliver a controlled late 422 body. The
+    // Rust HTTP test separately verifies the renderer's genuine 422 envelope.
+    await bounded(g.completed,'late failure transport');
+    const original=Buffer.concat(g.buffer).toString();
+    const rewritten=original.replace(/<template data-initial-head>.*?<\/template>/s,'')
+     .replace(/(<main\b[^>]*>).*?(<\/main>)/s,'$1<section data-navigation-error role="alert"><h1>Could not load this page</h1><button data-retry-page hidden>Try again</button><a data-native-navigation href="/">Reload</a></section>$2')
+     .replace('data-initial-status="200"','data-initial-status="422"');
+    assert.match(rewritten,/data-initial-status="422"/);
+    g.buffer=[rewritten];g.release();
+    response=await navigation;
    }else{
     if(truncate){g.truncated=true;g.response.end();g.released=true;g.buffer=[];}else g.release();
     response=await navigation;
@@ -97,10 +113,11 @@ async function main(){
    assert.equal(response.status(),200);assert.equal(response.headers()['transfer-encoding'],'chunked');
    if(truncate){
     gate=null;
-    if(scripted){
+    if(enhancedShell){
      await page.locator('.page-navigation-error').waitFor();await page.locator('[data-retry-page]').click();await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true'&&!document.querySelector('.page-navigation-error,.page-loading'));
     }else{
      assert.equal(await initialReload.isVisible(),true,'an interrupted native response keeps its reload link');
+     if(beforeScript)assert.equal(await page.locator('script[data-viewer-reading]').count(),0,'the connection ended before the bundle');
      assert.equal(await page.locator('[data-native-reload-note]:visible').count(),1,'script-free recovery explains exact browser reload');
      await capturePendingFrame(context,page,path.join(config.output,name+'-interrupted.png'));
      if(fragment)assert.equal((await page.reload()).status(),200);
@@ -117,7 +134,16 @@ async function main(){
    if(scripted){assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),'true');assert.equal(await page.locator('[data-initial-content]').count(),0);}
    else assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),null);
    const heading=page.locator('#viewer-content h1').first();assert(await heading.isVisible(),'the final native document is visible');
-   if(returnAddress){
+   if(enhancedShell&&!truncate&&!reloadWhilePending){
+    const status=await page.evaluate(()=>({
+     retained:window.initialLive===document.querySelector('#page-navigation-status'),
+     text:document.querySelector('#page-navigation-status')?.textContent
+    }));
+    assert(status.retained,'stream completion updates the existing live region');
+    assert.match(status.text,lateFailure?/^Could not load this page$/:locale==='ko'?/불러왔습니다$/:/Loaded$/);
+   }
+   if(deliveredFocus)assert(await page.locator(deliveredFocus).evaluate(node=>node===document.activeElement));
+   if(returnAddress&&!lateFailure){
     assert.equal(await page.locator('.doc .breadcrumb a').evaluate(link=>link.href),returnAddress,'initial and delivered Work/Repository breadcrumbs share the exact return');
     if(query?.from==='list'){
      const selected=new URL(returnAddress);
@@ -183,6 +209,15 @@ async function main(){
   const scopedEntry=await journey('list-context-initial-return',{view:'work',work:config.work,query:exactQuery,width:390});await scopedEntry.context.close();
   const pendingReload=await journey('enhanced-pending-reload-fragment',{view:'work',work:config.work,fragment:point,width:390,reloadWhilePending:true});await pendingReload.context.close();
   const nativeExactReload=await journey('native-incomplete-browser-reload-fragment',{view:'work',work:config.work,scripted:false,fragment:point,width:390,truncate:true});await nativeExactReload.context.close();
+  const beforeBundle=await journey('truncated-before-bundle-fragment',{view:'work',work:config.work,fragment:point,width:390,truncate:true,beforeScript:true});await beforeBundle.context.close();
+  for(const [name,pendingFocus,deliveredFocus,lateFailure] of [
+   ['reload-focus-to-content','.initial-recovery a','#viewer-content',false],
+   ['breadcrumb-focus-to-breadcrumb','.page-loading .breadcrumb a','.doc .breadcrumb a',false],
+   ['chrome-focus-to-chrome','.mobile-header','.mobile-header',false],
+   ['late-failure-focus-to-retry','.initial-recovery a','[data-retry-page]',true]
+  ]){
+   const item=await journey(name,{view:'work',work:config.work,locale:'en',width:390,pendingFocus,deliveredFocus,lateFailure});await item.context.close();
+  }
   const repository=await journey('native-repository',{view:'repository',locale:'en',scripted:false});await repository.context.close();
   const reduced=await journey('reduced-motion',{view:'overview',reduce:true});await reduced.context.close();
   const incomplete=await journey('incomplete-response-retry',{view:'work',work:config.work,truncate:true});await incomplete.context.close();

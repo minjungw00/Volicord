@@ -799,8 +799,13 @@ without JavaScript the same complete native document becomes visible. Browsers
 without relational CSS use ordinary inline delivery instead of hiding the document. Exact deep
 fragments survive delivery. The pending frame keeps a reload link before and
 after enhancement. With enhancement, it reloads the full current address.
-Without script, browser reload keeps the exact fragment and the fallback link
+The first frame shows the browser reload instruction until the exact reload
+handler is installed. This covers disabled script and interrupted script
+delivery. Browser reload keeps the exact fragment and the fallback link
 reopens the same document.
+When the stream completes, the existing live region announces the completed
+outcome. Focus follows a pending control to its delivered counterpart or to
+the reading surface. Focus placed by the selected fragment takes precedence.
 Enhanced reading offers explicit retry and reload after a truncated response.
 First paint still
 requires connection and bounded identity checks; no instantaneous-display promise
