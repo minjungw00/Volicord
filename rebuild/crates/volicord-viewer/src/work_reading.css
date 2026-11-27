@@ -164,8 +164,10 @@
 .doc-head > :is(.work-metadata,.publication-metadata)[open]{padding-bottom:14px}
 .publication-metadata .metadata-summary{min-width:0;overflow-wrap:anywhere}
 .publication-metadata > summary::after{flex:none}
-.doc[data-reading-layout="grouped"] .related-decision-body > .publication-metadata{margin-block:16px;background:var(--surface)}
-.doc[data-reading-layout="grouped"] .related-decision-body > .publication-metadata > summary{font-weight:600}
+.doc[data-reading-layout="grouped"] .related-decision-body > .decision-disclosures{display:grid;gap:12px}
+.doc[data-reading-layout="grouped"] .related-decision-body .decision-disclosures > details{margin:0;min-width:0}
+.doc[data-reading-layout="grouped"] .decision-disclosures > .publication-metadata{background:var(--surface)}
+.doc[data-reading-layout="grouped"] .decision-disclosures > .publication-metadata > summary{font-weight:600}
 .doc[data-reading-layout="grouped"] .publication-metadata[open] > :is(.reading-metadata,.explained-code-basis,.source-note,.decision-state-note){margin:12px 0 0}
 .doc[data-reading-layout="grouped"] .work-metadata[open] > .reader-metadata-groups{margin:0}
 .doc[data-reading-layout="grouped"] .reader-metadata-group{min-width:0;padding:14px;border:1px solid var(--line);border-radius:8px}

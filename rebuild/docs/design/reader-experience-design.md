@@ -1779,8 +1779,9 @@ actually admitted authored NextStep. Under **Related Decisions and Learning**,
 actual related Decisions and permitted Learning Deliberations for the exact Work
 are peer disclosure cards. Either kind can supply the section on its own. Each
 initially collapsed card shows its title, kind and recorded state. A Learning
-card shows the recorded problem, selection and response rationale when available,
-with alternatives, feedback and retained rounds available for inspection. It
+card shows the recorded problem, selection and response rationale in the
+original language when available. Alternatives, feedback and retained rounds
+remain available for inspection. The card
 keeps the Session Candidate role and its original fragment target. The Work
 outline links directly to each card's body.
 
@@ -1848,14 +1849,16 @@ is neither independent meaning acceptance nor personal Human comprehension.
 
 An expanded related Decision starts with the exact originating question when
 available, followed by the recorded choice, response attribution when relevant,
-and recorded rationale or its explicit absence. **Explanation and repository
+and recorded rationale or its explicit absence. These retained statements use
+their original language. **Explanation and repository
 status** comes next, in the same initially collapsed box used in the repository
 explanation header. Its summary shows readability and snapshot comparison.
 Opening it reveals the comparison caveat, available snapshot identities and
 recorded times in one step. Decision applicability remains distinct from the
-explanation's repository comparison. The authored synopsis is available in its
-own disclosure with its exact claim anchor and Source actions. The originals
-disclosure preserves the full recorded choice and supporting facts, including
+explanation's repository comparison. The authored synopsis sits directly below
+the status box with compact spacing and retains its exact claim anchor and
+Source actions inside its own disclosure. The originals disclosure preserves the
+full recorded choice and supporting facts, including
 the original question for deliberate inspection.
 
 Work verification places detailed rejected-comparison reasons inside one native

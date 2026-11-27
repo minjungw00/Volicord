@@ -156,17 +156,27 @@ async function inspect(page,c,url,width,mode,language){
   assert.equal(await decision.locator('.recorded-choice').count(),1,'canonical choice survives prose availability');
   const fold=decision.locator(':scope > details.related-decision'),summary=fold.locator(':scope > summary');
   await summary.press('Enter');assert.equal(await fold.evaluate(n=>n.open),true,'keyboard opens this Decision');
-  const statusBox=decision.locator('details.publication-metadata'),statusToggle=statusBox.locator(':scope > summary');
+  const disclosures=decision.locator('.decision-disclosures');
+  const statusBox=disclosures.locator('details.publication-metadata'),statusToggle=statusBox.locator(':scope > summary');
+  const assertCompactDisclosures=async()=>{
+   const synopsis=disclosures.locator('details.decision-synopsis');
+   if(await synopsis.count()){
+    const gap=await synopsis.evaluate(n=>n.getBoundingClientRect().top-n.previousElementSibling.getBoundingClientRect().bottom);
+    assert.ok(gap>0&&gap<=16,`status and synopsis use compact spacing (observed ${gap}px)`);
+   }
+  };
   const response=decision.locator('.related-opening-response');
   assert.equal(await response.isVisible(),true,'recorded response is visible before status');
-  assert.equal(await response.evaluate(n=>n.nextElementSibling?.matches('details.publication-metadata')),true);
+  assert.equal(await response.evaluate(n=>n.nextElementSibling?.firstElementChild?.matches('details.publication-metadata')),true);
   const question=decision.locator('.decision-opening-question');
   if(await question.count())assert.equal(await question.evaluate(n=>n.nextElementSibling?.matches('.related-opening-response')),true,'the recorded question precedes the response');
   assert.equal(await statusBox.evaluate(n=>n.open),false,'Decision status starts closed');
   assert.equal(await statusToggle.locator('.publication-metadata-preview').isVisible(),true);
+  await assertCompactDisclosures();
   await statusToggle.press('Enter');
   await statusAppearance(statusBox.locator('.reading-metadata'));
   assert.equal(await statusBox.locator('.comparison-detail').isVisible(),true,'one action reveals the comparison caveat');
+  await assertCompactDisclosures();
   await statusToggle.press('Space');
   assert.equal(await statusBox.evaluate(n=>n.open),false);
   if(await decision.getAttribute('data-decision-scope')==='work-item')assert.equal(await decision.locator('.related-decision-body > .scope-summary').count(),0,'Work association is not repeated as primary prose');

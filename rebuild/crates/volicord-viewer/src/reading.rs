@@ -3799,7 +3799,7 @@ fn decision_detail(
     ));
     render_response_origin(html, r, d.decision.response_origin);
     render_opening_rationale(html, r, d.reading.user_rationale.original_text.as_deref());
-    html.push_str("</div>");
+    html.push_str("</div><div class=\"decision-disclosures\">");
     render_publication_metadata(html, r, &reader, snapshot, true);
     let mut synopsis = reader
         .prose
@@ -3807,9 +3807,6 @@ fn decision_detail(
         .enumerate()
         .filter(|(_, unit)| unit.question == "Synopsis")
         .peekable();
-    if let Some((index, _)) = heading {
-        reader_inline_citations(html, r, &reader, index);
-    }
     if synopsis.peek().is_some() {
         html.push_str(&format!(
             "<details class=\"decision-synopsis\"><summary>{}</summary>",
@@ -3820,6 +3817,7 @@ fn decision_detail(
         }
         html.push_str("</details>");
     }
+    html.push_str("</div>");
     opening_context(html, r, &reader, None, Some(d));
     explanation_diagnostic(html, r, &reader);
     document_evidence_availability(html, r, &reader);
