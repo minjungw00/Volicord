@@ -12,7 +12,7 @@ fn featured_synopsis_remains_in_both_work_lists() -> TestResult<()> {
     let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
     let mut request = ViewerRequest {
         project_id: f.project,
-        locale: ViewerLocale::English,
+        locale: ViewerLocale::Korean,
         requested_language: "en".into(),
         view: ViewerView::Overview,
         guarded_request: None,
@@ -41,9 +41,58 @@ fn featured_synopsis_remains_in_both_work_lists() -> TestResult<()> {
                 .ok_or("Work row")?;
             assert_eq!(body.matches(&synopsis).count(), 1, "{synopsis}");
         }
-        featured_synopses += card.matches(&synopsis).count();
+        featured_synopses += card.matches(&format!("<p lang=\"en\">{synopsis}")).count();
     }
+    assert!(card.contains("<h2 lang=\"en\">"));
     assert_eq!(featured_synopses, 1);
+    Ok(())
+}
+
+#[test]
+fn catalogue_and_featured_card_label_fallback_text_with_the_ui_language() -> TestResult<()> {
+    let f = fixture(0)?;
+    let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+    for (locale, key, language, title, start_of_summary) in [
+        (
+            ViewerLocale::English,
+            "en",
+            "ko",
+            "Recorded Work",
+            "Work summary is unavailable.",
+        ),
+        (
+            ViewerLocale::Korean,
+            "ko",
+            "en",
+            "작업 기록",
+            "작업 요약을 사용할 수 없습니다.",
+        ),
+    ] {
+        for (view, card_class, heading) in [
+            (ViewerView::Overview, "continue-card", "h2"),
+            (ViewerView::Work { work: None }, "work-main", "h3"),
+        ] {
+            let page = viewer.render(
+                &ViewerRequest {
+                    project_id: f.project,
+                    locale,
+                    requested_language: language.into(),
+                    view,
+                    guarded_request: None,
+                },
+                "test",
+            )?;
+            let card = page
+                .html
+                .split_once(&format!("class=\"{card_class}\""))
+                .ok_or("Work card")?
+                .1;
+            let card = card.split_once("<p lang=").ok_or("summary language")?;
+            assert!(card.0.contains(&format!("<{heading} lang=\"{key}\"")));
+            assert!(card.0.contains(&format!(">{title}</{heading}>")));
+            assert!(card.1.starts_with(&format!("\"{key}\">{start_of_summary}")));
+        }
+    }
     Ok(())
 }
 
