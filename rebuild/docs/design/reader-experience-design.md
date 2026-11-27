@@ -1024,6 +1024,10 @@ its one published language. Related Decision titles retain their heading semanti
 but inherit the smaller child-disclosure typography used by original/evidence
 subsections, below the peer document-section headings.
 
+An initial document and its loading frame use the same server-built return
+address. Opening a Work from the mounted catalogue uses its applied list
+address and the exact row fragment, including while that Work is loading.
+
 At <=980px the same sidebar becomes a 280px drawer (at most viewport minus 36px),
 opened from a 56px header. Scripted modal focus, inert background, outside/Escape/
 route close and desktop resize clearing supplement native disclosure navigation.

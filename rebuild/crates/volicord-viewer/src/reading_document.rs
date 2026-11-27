@@ -82,11 +82,7 @@ fn render_document_body(
     let snapshot = answers.references.delivery.is_snapshot();
     let (reading_sections, supporting_sections) = split_document_sections(answers);
     let current = answers.provenance.is_some();
-    let (back_view, back_id) = if work.is_some() {
-        (r.view.list_return(), "works")
-    } else {
-        (ViewerView::Overview, "overview")
-    };
+    let back_id = if work.is_some() { "works" } else { "overview" };
     let back_label = document_back_label(r.locale, work.is_some());
     let mut outline = Outline::default();
     let work_attributes = work
@@ -103,11 +99,7 @@ fn render_document_body(
     ));
     let contents_offset = html.len();
     html.push_str(&format!("<p class=\"breadcrumb\"><a href=\"{}\">{back_label}</a></p><section class=\"work-reading-group\" data-reading-group=\"work\"><header class=\"doc-head\">",
-        if snapshot { format!("#{back_id}") } else {
-            let mut target=url(r,&back_view);
-            if let ViewerView::WorkContext {work,..}=&r.view { target.push_str(&format!("#row-{work}")); }
-            escape(&target)
-        }));
+        if snapshot { format!("#{back_id}") } else { escape(&document_return_url(r, work.is_some())) }));
     if let Some(name) = answers
         .work_name
         .as_ref()

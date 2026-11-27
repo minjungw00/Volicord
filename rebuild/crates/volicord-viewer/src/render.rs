@@ -186,7 +186,13 @@ impl ViewerAdapter {
         let mut html = String::new();
         let frame = ReaderFrame::InitialShell(defaults);
         frame.open(&mut html, request, "");
-        html.push_str("<div data-initial-indicator>");
+        html.push_str("<div data-initial-indicator");
+        let exact_work = request.view.exact_work().is_some();
+        if exact_work || request.view == crate::ViewerView::RepositoryExplanation {
+            let target = document_return_url(request, exact_work);
+            html.push_str(&format!(" data-initial-return=\"{}\"", escape(&target)));
+        }
+        html.push('>');
         shell::start_identity(&mut html, request, &project, shell::IdentityShell::Loading);
         html.push_str("<section class=\"page-loading\" role=\"status\">");
         navigation_loading::render(&mut html, request.locale, navigation_loading::Scope::Page);

@@ -6,10 +6,7 @@ function createPageNavigation({startReader}) {
   const bundleNode=document.querySelector('script[data-viewer-reading]');
   const bundle=bundleNode?.textContent;
   const defaults=document.head.querySelector('meta[name="volicord-navigation-defaults"]')?.dataset;
-  function destination(url){
-    const param=name=>url.searchParams.get(name)??defaults?.[name];
-    return {project:param('project')?.toLowerCase(),locale:param('locale'),language:param('language'),view:param('view'),work:url.searchParams.get('work')?.toLowerCase()};
-  }
+  const {destination,documentReturn}=createReaderRoutes(defaults);
   const route=url=>url.pathname+url.search;
   let currentRoute=route(location),sequence=0,pending=null,disposeReader=null,loading=false;
   const state=()=>history.state&&typeof history.state==='object'?history.state:{};
@@ -61,22 +58,10 @@ function createPageNavigation({startReader}) {
         title=article?.querySelector('.doc-head h1'+publishedTitle)||title;
       }
     }
-    return {project,count,title};
-  }
-  function pendingReturnUrl(url){
-    const target=destination(url), query=url.searchParams;
-    const fromList=target.work&&query.get('from')==='list';
-    const fields=[['view',target.work?'work':'overview']];
-    if(fromList){
-      fields.push(['q',query.get('q')??''],['page',String(Number(query.get('page')??0))],['sort',query.get('sort')??'recent']);
-      for(const name of ['state','basis'])if(query.has(name))fields.push([name,query.get(name)]);
-    }
-    fields.push(['project',target.project],['locale',target.locale],['language',target.language]);
-    const encode=value=>encodeURIComponent(value).replace(/[!'()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase());
-    const back=new URL('/',url);
-    back.search=fields.filter(([,value])=>value!==undefined).map(([key,value])=>key+'='+encode(value)).join('&');
-    if(fromList)back.hash='row-'+target.work;
-    return back.href;
+    const initialReturn=initialRead==='pending'
+      ?document.querySelector('[data-initial-return]')?.dataset.initialReturn:null;
+    const returnUrl=initialReturn||((work||nextView==='repository')?documentReturn(url,trigger):null);
+    return {project,count,title,returnUrl};
   }
   function fillLoadingHeader(section,url,context){
     const title=section.querySelector('[data-loading-title]');
@@ -96,7 +81,7 @@ function createPageNavigation({startReader}) {
     if(back){
       const work=url.searchParams.get('work');
       if(work)section.querySelector('[data-loading-work-id]').textContent=work;
-      back.href=pendingReturnUrl(url);
+      if(context.returnUrl)back.href=context.returnUrl;
     }
     return section.querySelector('[data-loading-content]')||section;
   }

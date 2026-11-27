@@ -50,12 +50,12 @@ async function main(){
   });await new Promise(r=>proxy.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+proxy.address().port+'/';
   result.transport='local proxy forwards real shell and holds later bytes; Host/Origin rewritten to the owned upstream authority';
   browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
-  const target=(view,locale,work,fragment='')=>{const u=new URL(base);const q={locale,language:locale};if(view)q.view=view;if(work)q.work=work;u.search=new URLSearchParams(q);u.hash=fragment;return u.href;};
-  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',reload=false,truncate=false,reloadWhilePending=false},reuse){
+  const target=(view,locale,work,fragment='',query={})=>{const u=new URL(base);const q={locale,language:locale,...query};if(view)q.view=view;if(work)q.work=work;u.search=new URLSearchParams(q);u.hash=fragment;return u.href;};
+  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',query,reload=false,truncate=false,reloadWhilePending=false},reuse){
    const context=reuse?.context||await browser.newContext({javaScriptEnabled:scripted,...(reduce?{reducedMotion:'reduce'}:{})});context.setDefaultTimeout(30000);
    if(!reuse)await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());
    const page=reuse?.page||await context.newPage();active=page;await page.setViewportSize({width,height:900});
-   const errors=[];page.on('pageerror',e=>errors.push(e.message));gate=newGate();const g=gate;const url=target(view,locale,work,fragment);let settled=false;
+   const errors=[];page.on('pageerror',e=>errors.push(e.message));gate=newGate();const g=gate;const url=target(view,locale,work,fragment,query);let settled=false;
    const navigation=(reload?page.reload():page.goto(url)).then(response=>{settled=true;return response;});
    // The gated checks run before awaiting navigation. Preserve their first
    // failure and observe a rejected navigation when the gate is released.
@@ -75,6 +75,8 @@ async function main(){
     assert.equal(target.searchParams.get('language'),locale);
     if(work)assert.equal(target.searchParams.get('work'),work);
    }
+   const pendingReturn=page.locator('.page-loading .breadcrumb a[href]');
+   const returnAddress=await pendingReturn.count()?await pendingReturn.evaluate(link=>link.href):null;
    const sample=()=>page.locator('.page-loading-spinner').evaluate(n=>({reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,animation:getComputedStyle(n).animationName,transform:getComputedStyle(n).transform,time:n.getAnimations()[0]?.currentTime}));
    const first=await sample();await page.waitForTimeout(230);const second=await sample();
    if(first.reduce)assert.equal(first.animation,'none');else assert(first.transform!==second.transform&&second.time>first.time,'first-entry CSS animation advances before body completion');
@@ -115,6 +117,18 @@ async function main(){
    if(scripted){assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),'true');assert.equal(await page.locator('[data-initial-content]').count(),0);}
    else assert.equal(await page.locator('body').getAttribute('data-reader-enhanced'),null);
    const heading=page.locator('#viewer-content h1').first();assert(await heading.isVisible(),'the final native document is visible');
+   if(returnAddress){
+    assert.equal(await page.locator('.doc .breadcrumb a').evaluate(link=>link.href),returnAddress,'initial and delivered Work/Repository breadcrumbs share the exact return');
+    if(query?.from==='list'){
+     const selected=new URL(returnAddress);
+     assert.equal(selected.hash,'#row-'+work);
+     assert.equal(selected.searchParams.get('q'),query.q);
+     assert.equal(selected.searchParams.get('page'),String(Number(query.page)));
+     assert.equal(selected.searchParams.get('sort'),query.sort);
+     assert.equal(selected.searchParams.get('state'),query.state);
+     assert.equal(selected.searchParams.get('basis'),query.basis);
+    }
+   }
    if(fragment){assert.equal(new URL(page.url()).hash,'#'+fragment);assert(await page.locator('[id="'+fragment+'"]').isVisible(),'exact deep fragment survives first entry');}
    assert.equal(await page.locator('body').getAttribute('data-requested-language'),locale,'streamed and ordinary reading retain the requested language');
    assert.deepEqual(errors,[]);result.conditions.push({name,scripted,reduce:first.reduce,locale,width,shell_ms:g.shell_ms,upstream_complete_ms:g.upstream_complete_ms});gate=null;console.log(name);
@@ -165,6 +179,8 @@ async function main(){
   const native=await journey('native-work',{view:'work',work:config.work,scripted:false});
   const point=await native.page.locator('.source-point').first().getAttribute('id');await native.context.close();
   const deep=await journey('native-deep-fragment',{view:'work',work:config.work,scripted:false,fragment:point,width:390});await deep.context.close();
+  const exactQuery={from:'list',q:"테스트 !'()* % +",page:'01',sort:'oldest',state:'open',basis:'sha256:'+'b'.repeat(64)};
+  const scopedEntry=await journey('list-context-initial-return',{view:'work',work:config.work,query:exactQuery,width:390});await scopedEntry.context.close();
   const pendingReload=await journey('enhanced-pending-reload-fragment',{view:'work',work:config.work,fragment:point,width:390,reloadWhilePending:true});await pendingReload.context.close();
   const nativeExactReload=await journey('native-incomplete-browser-reload-fragment',{view:'work',work:config.work,scripted:false,fragment:point,width:390,truncate:true});await nativeExactReload.context.close();
   const repository=await journey('native-repository',{view:'repository',locale:'en',scripted:false});await repository.context.close();

@@ -100,6 +100,17 @@ pub(super) fn document_back_label(locale: ViewerLocale, work: bool) -> &'static 
     }
 }
 
+pub(super) fn document_return_url(request: &ViewerRequest, work: bool) -> String {
+    if !work {
+        return reader_url(request, &ViewerView::Overview);
+    }
+    let mut target = reader_url(request, &request.view.list_return());
+    if let ViewerView::WorkContext { work, .. } = &request.view {
+        target.push_str(&format!("#row-{work}"));
+    }
+    target
+}
+
 pub(crate) fn reader_url(request: &ViewerRequest, view: &ViewerView) -> String {
     let mut fields = view.fields();
     fields.push(("project", request.project_id.to_string()));

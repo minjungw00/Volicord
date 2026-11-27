@@ -30,18 +30,19 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
   }
   function selectQuery(catalogue,url){
     const form=catalogue.querySelector('.catalog-controls');
+    const query=readCatalogueQuery(url.searchParams);
     for(const [name,fallback] of [['q',''],['sort','recent']]){
-      const control=form.elements.namedItem(name),value=url.searchParams.get(name)||fallback;
+      const control=form.elements.namedItem(name),value=query[name]||fallback;
       if(control.value!==value)control.value=value;
     }
     let state=form.elements.namedItem('state');
-    if(url.searchParams.has('state')){
+    if(query.state!==null){
       if(!state){state=document.createElement('input');state.type='hidden';state.name='state';form.append(state);}
-      state.value=url.searchParams.get('state');
+      state.value=query.state;
     }else state?.remove();
     checkCatalogueSearch(form);
     catalogue.querySelectorAll('.filter-tab').forEach(link=>{
-      if(new URL(link.href).searchParams.get('state')===url.searchParams.get('state'))link.setAttribute('aria-current','true');
+      if(new URL(link.href).searchParams.get('state')===query.state)link.setAttribute('aria-current','true');
       else link.removeAttribute('aria-current');
     });
   }
@@ -206,9 +207,13 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
     if(!catalogue)return true;
     const form=catalogue.querySelector('.catalog-controls');
     if(!checkCatalogueSearch(form,true))return false;
-    for(const name of ['q','sort'])url.searchParams.set(name,form.elements.namedItem(name).value);
-    url.searchParams.delete('basis');
-    url.searchParams.set('page','0');
+    writeCatalogueQuery(url.searchParams,{
+      ...readCatalogueQuery(url.searchParams),
+      q:form.elements.namedItem('q').value,
+      sort:form.elements.namedItem('sort').value,
+      page:'0',
+      basis:null
+    });
     return true;
   }
   function languageDestination(value){
@@ -217,12 +222,7 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
     if(results?.getAttribute('aria-busy')!=='true'&&!results?.querySelector('[data-navigation-error]'))return value;
     // The picker still carries the last completed result's links during a read.
     const target=new URL(value,location.href);
-    for(const name of ['q','sort','state','page']){
-      const parameter=requested.searchParams.get(name);
-      if(parameter===null)target.searchParams.delete(name);
-      else target.searchParams.set(name,parameter);
-    }
-    target.searchParams.delete('basis');
+    writeCatalogueQuery(target.searchParams,{...readCatalogueQuery(requested.searchParams),basis:null});
     return target.href;
   }
 
