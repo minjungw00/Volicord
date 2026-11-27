@@ -4,14 +4,13 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),{spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
 const {revealGraphicalDiagram}=require('./overview_entry.cjs');
-const {createOutput,citationPoint,openEmbeddedCode,returnFromEmbeddedCode}=require('../../viewer-design/product_review_controls.cjs');
+const {createOutput,citationPoint,openEmbeddedCode,returnFromEmbeddedCode,renderedProjectShell}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const write=(n,x)=>fs.writeFileSync(path.join(config.output,n),JSON.stringify(x,null,2),{flag:'wx'});
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',scope:'actual script-free file/HTTP and live-no-JS navigation; no human/assistive verdict',checks:[],external:[],viewer:hash(fs.readFileSync(config.viewer)),driver:hash(fs.readFileSync(__filename))};
 let browser,files,child,active;
 const pause=p=>p.waitForTimeout(100);
-const projectShell=page=>page.locator('body > .project-shell, body > [data-initial-content] > .project-shell');
 async function linkedDocument(page,context,address,launcher){
  // Route interception can omit Fetch Metadata from Playwright Request headers.
  // Observe final browser wire headers instead, without changing the request.
@@ -31,7 +30,7 @@ async function linkedDocument(page,context,address,launcher){
 }
 async function cue(page,kind,c,width,snapshot,projectName){
  const names=c.locale==='ko'?{overview:'개요',repository:'저장소 설명',work:'작업'}:{overview:'Overview',repository:'Repository explanation',work:'Work'};
- const shell=projectShell(page);
+ const shell=renderedProjectShell(page);
  if(width<=980){assert.equal(await shell.locator('.mobile-location').isVisible(),true,'the location cue cannot be hidden');assert.equal((await shell.locator('.mobile-location').innerText()).trim(),names[kind],'native location must match owning destination');}
  assert.equal(await shell.locator('.mobile-project').textContent(),projectName,'exact Project identity display');
  const selected=await shell.locator('.project-navigation .nav-link').evaluateAll(ns=>ns.filter(n=>getComputedStyle(n).backgroundColor==='rgb(226, 242, 253)').map(n=>n.dataset.destination));
@@ -42,7 +41,7 @@ async function cue(page,kind,c,width,snapshot,projectName){
  }
 }
 async function navigate(page,destination,width){
- const shell=projectShell(page), summary=shell.locator(':scope > summary');
+ const shell=renderedProjectShell(page), summary=shell.locator(':scope > summary');
  if(width<=980){await summary.focus();await page.keyboard.press('Enter');}
  await shell.locator(`.project-navigation a[data-destination="${destination}"]`).click();
  if(width<=980&&await shell.evaluate(n=>n.open)){await summary.focus();await page.keyboard.press('Enter');}
@@ -135,7 +134,7 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
     assert.equal(response.status(),200,'user activation from the delivered local launcher opens the actual Viewer');
    }
    await pause(page);
-   const projectName=await projectShell(page).locator('.mobile-project').textContent();
+   const projectName=await renderedProjectShell(page).locator('.mobile-project').textContent();
    await cue(page,'overview',c,width,snapshot,projectName);await page.screenshot({path:path.join(config.output,prefix+'-overview.png')});
    await navigate(page,c.work?'work':'repository',width);
    await cue(page,c.work?'work':'repository',c,width,snapshot,projectName);
@@ -159,7 +158,7 @@ async function timelineOrigins(page,c,{kind,width,snapshot,projectName,prefix,ad
    await navigate(page,'overview',width);await cue(page,'overview',c,width,snapshot,projectName);
    result.checks.push({case:c.key,transport,width,publication:c.publication,export_sha256:hash(fs.readFileSync(c.offline)),timelines});await context.close();active=null;
   }
-  const context=await browser.newContext({javaScriptEnabled:false,viewport:{width:390,height:900}}),page=await context.newPage();await page.goto(pathToFileURL(c.offline).href+'#'+(c.work?'work-'+c.work:'repository-explanation'));await pause(page);await cue(page,c.work?'work':'repository',c,390,true,await projectShell(page).locator('.mobile-project').textContent());await context.close();
+  const context=await browser.newContext({javaScriptEnabled:false,viewport:{width:390,height:900}}),page=await context.newPage();await page.goto(pathToFileURL(c.offline).href+'#'+(c.work?'work-'+c.work:'repository-explanation'));await pause(page);await cue(page,c.work?'work':'repository',c,390,true,await renderedProjectShell(page).locator('.mobile-project').textContent());await context.close();
   child.kill('SIGTERM');await done;write(c.key+'-listener.json',{stderr});child=null;
  }
  assert.deepEqual(result.external,[]);result.outcome='passed';

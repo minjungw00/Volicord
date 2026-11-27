@@ -280,3 +280,9 @@ async function repositoryFacts(article,answers){
  }
 }
 module.exports.repositoryFacts=repositoryFacts;
+
+// Native streaming keeps the hidden loading shell in the DOM after delivery.
+function renderedProjectShell(page) {
+ return page.locator('body > .project-shell, body > [data-initial-content] > .project-shell');
+}
+module.exports.renderedProjectShell=renderedProjectShell;

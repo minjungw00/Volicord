@@ -4,7 +4,7 @@ const {nativeEvidenceContext}=require('../../viewer-design/product_review_contro
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawn,execFileSync}=require('node:child_process'),{pathToFileURL}=require('node:url');
 const crypto=require('node:crypto');
-const {createOutput,openEmbeddedCode,returnFromEmbeddedCode,citationPoint,citationReady}=require('../../viewer-design/product_review_controls.cjs');
+const {createOutput,openEmbeddedCode,returnFromEmbeddedCode,citationPoint,citationReady,renderedProjectShell}=require('../../viewer-design/product_review_controls.cjs');
 const {inspectDiagram}=require('./diagram_geometry.cjs');
 const {observeFigureEntry,installEntryObserver}=require('./overview_entry.cjs');
 const {citationBytes}=require('./citation_originals.cjs');
@@ -43,7 +43,7 @@ async function run(config){
     await page.locator('.repository-reading-link').click();await settled(page);
     assert.equal(new URL(page.url()).searchParams.get('view'),'repository');
     assert.equal(new URL(page.url()).searchParams.get('project'),c.project);
-    assert.equal(await page.locator('.project-navigation a[aria-current=page]').getAttribute('data-destination'),'repository');
+    assert.equal(await renderedProjectShell(page).locator('.project-navigation a[aria-current=page]').getAttribute('data-destination'),'repository');
     write(c.key+'-overview-article.json',JSON.stringify({url:page.url(),project:c.project,actualEntry:true}));
    }
    await page.goto(live?address:pathToFileURL(c.offline).href+'#'+(c.work?'work-'+c.work:'repository-explanation'));if(page.readerNoScript)await delay(200);else await page.evaluate(()=>document.fonts.ready);await settled(page);
@@ -51,8 +51,9 @@ async function run(config){
    if(config.whole_result){const expected=JSON.parse(fs.readFileSync(config.reading_contract)).cases[c.key];assert.deepEqual(require('./reader_hierarchy.cjs').explanatoryObligations(await page.locator('.doc .unit-text').allTextContents(),expected),[],'actual document preserves source-derived explanatory mechanisms');}
    assert.deepEqual(await require('./reader_hierarchy.cjs').citationHierarchy(page),[],
     'whole declared corpus keeps compact article actions and exact accessible purpose/range');
-   if(live)assert.equal(await page.locator('.project-navigation a[aria-current=page]').getAttribute('data-destination'),c.work?'work':'repository');
-   else assert.equal(await page.locator('.project-navigation a').count(),3);
+   const projectNavigation=renderedProjectShell(page).locator('.project-navigation');
+   if(live)assert.equal(await projectNavigation.locator('a[aria-current=page]').getAttribute('data-destination'),c.work?'work':'repository');
+   else assert.equal(await projectNavigation.locator('a').count(),3);
    const figures=page.locator(`.admitted-diagram[data-reader-publication="${c.publication}"]`);assert.equal(await figures.count(),publicAnswers.diagrams.length,'whole exact declared publication figures, independently of other exported documents');
    if(c.diagram_ids)assert.ok(c.diagram_ids.length&&c.diagram_ids.every(id=>publicAnswers.diagrams.some(d=>d.id===id)),'requested real diagrams exist');
    for(const d of publicAnswers.diagrams.filter(d=>!c.diagram_ids||c.diagram_ids.includes(d.id))){
@@ -106,7 +107,7 @@ async function run(config){
      assert.equal(await point.locator('.evidence-original').getAttribute('open'),null,'original wording deliberately disclosed');
      assert.equal(await page.locator('main').evaluate(n=>n.inert),false,'Source remains operable inside main');
      if(width>=1200){assert.equal(await page.locator('.doc').first().evaluate(n=>n.inert),false);}
-     else {assert.equal(await page.locator('.project-shell').evaluate(n=>n.inert),true);}
+     else {assert.equal(await renderedProjectShell(page).evaluate(n=>n.inert),true);}
     }else{
      await claim.locator('a.evidence-link').first().click();await settled(page);
      assert.equal(await (await nativeEvidenceContext(point)).locator(':scope > .evidence-claim').textContent(),label.text,'native selected heading keeps the same admitted wording');
@@ -138,7 +139,7 @@ async function run(config){
     if(scripted){
      assert.equal(await element.evaluate(n=>n===document.activeElement),true,'exact element focus return');const after=await element.evaluate(n=>({top:n.getBoundingClientRect().top,left:n.getBoundingClientRect().left}));write(key+'-return.json',JSON.stringify({before,after}));assert.ok(Math.abs(before.top-after.top)<3,'visible return after reflow');
      assert.equal(await page.locator('.source-point[data-selected]').count(),0);
-     assert.equal(await page.locator('.project-shell').evaluate(n=>n.inert),false,'no stale modal inert state');
+     assert.equal(await renderedProjectShell(page).evaluate(n=>n.inert),false,'no stale modal inert state');
     }
     await page.screenshot({path:path.join(config.output,key+'-returned.png')});
     if(config.reading_controls&&scripted&&d===publicAnswers.diagrams[0]){
