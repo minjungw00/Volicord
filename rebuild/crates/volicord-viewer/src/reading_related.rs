@@ -1,6 +1,23 @@
 //! Related Decision and Learning reading, scoped to one exact Work.
 use super::*;
 
+fn render_related_summary(
+    html: &mut String,
+    outline: &mut Outline,
+    target: &str,
+    summary_id: Option<&str>,
+    title: String,
+    kind: &str,
+    status: &str,
+) {
+    html.push_str("<summary");
+    if let Some(id) = summary_id {
+        html.push_str(&format!(" id=\"{id}\""));
+    }
+    html.push_str(&format!("><h3 data-toc-entry data-toc-target=\"{target}\">{title}<span class=\"record-strip\"><span class=\"related-card-kind\">{kind}</span> {status}</span></h3></summary>"));
+    outline.related_card(target, title);
+}
+
 fn render_response_origin(
     html: &mut String,
     r: &ViewerRequest,
@@ -302,11 +319,18 @@ pub(super) fn decision_detail(
         publication_scope(&reader),
         escape(&title)
     );
-    html.push_str(&format!("<details class=\"record-box related-decision\"><summary id=\"{heading_id}\"><h3 data-toc-entry data-toc-target=\"{body_id}\">{title}<span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {}</span></h3>",
-        text(r.locale,"Decision","결정"),brief_decision_state_label(d.decision.state,r.locale)));
-    outline.related_card(&body_id, title);
+    html.push_str("<details class=\"record-box related-decision\">");
+    render_related_summary(
+        html,
+        outline,
+        &body_id,
+        Some(&heading_id),
+        title,
+        text(r.locale, "Decision", "결정"),
+        brief_decision_state_label(d.decision.state, r.locale),
+    );
     html.push_str(&format!(
-        "</summary><div class=\"related-decision-body\" data-related-decision=\"{}\" id=\"{body_id}\" tabindex=\"-1\">",
+        "<div class=\"related-decision-body\" data-related-decision=\"{}\" id=\"{body_id}\" tabindex=\"-1\">",
         d.decision.decision_id
     ));
     if let Some(question) = &d.decision.question_context {
@@ -462,11 +486,21 @@ pub(super) fn learning_card(
         escape(title.unwrap_or(text(r.locale, "Recorded learning", "기록된 학습")))
     );
     html.push_str(&format!(
-        "<div class=\"learning-reading\" data-candidate-id=\"{}\" data-work-id=\"{work}\" data-statement-role=\"session-candidate\"><details class=\"record-box related-learning\"><summary><h3 data-toc-entry data-toc-target=\"{body_id}\">{title}<span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {state}</span></h3></summary><div class=\"learning-candidate-inspection\" id=\"{body_id}\" tabindex=\"-1\">",
-        candidate.candidate_id,
-        text(r.locale, "Learning", "학습")
+        "<div class=\"learning-reading\" data-candidate-id=\"{}\" data-work-id=\"{work}\" data-statement-role=\"session-candidate\"><details class=\"record-box related-learning\">",
+        candidate.candidate_id
     ));
-    outline.related_card(&body_id, title);
+    render_related_summary(
+        html,
+        outline,
+        &body_id,
+        None,
+        title,
+        text(r.locale, "Learning", "학습"),
+        state,
+    );
+    html.push_str(&format!(
+        "<div class=\"learning-candidate-inspection\" id=\"{body_id}\" tabindex=\"-1\">"
+    ));
     if let Some(problem) = &basis.problem {
         html.push_str(&format!(
             "<blockquote class=\"related-opening-question\" lang=\"\">{}</blockquote>",
