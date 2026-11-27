@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use volicord_context::{
     CanonicalInvalidation, CanonicalReadBasis, Clock, IdGenerator, PrincipalKind, ProjectId,
-    SourcePayload, SystemClock, SystemIdGenerator,
+    SourcePayload, SystemClock, SystemIdGenerator, TimestampMicros,
 };
 
 pub const PRIVACY_SCHEMA_KIND: &str = "volicord-project-privacy";
