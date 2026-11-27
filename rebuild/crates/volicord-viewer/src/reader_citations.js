@@ -28,23 +28,29 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     }
     return code;
   }
-  function paintCode(code, source, highlight) {
-    // The server's bounded lexer is shared with script-free rendering. Treat
-    // ranges as untrusted presentation hints: malformed hints fall back to text.
-    const runs = highlight?.tokens;
-    const language = Object.hasOwn(syntaxNames, highlight?.language) ? highlight.language : 'plain';
+  function validatedHighlight(source, highlight) {
+    const tokens = highlight?.tokens, language = highlight?.language;
+    if (!Object.hasOwn(syntaxNames, language) || !Array.isArray(tokens) || tokens.length > 1024) return null;
     const boundary = i => i === 0 || i === source.length ||
       !(source[i-1]==='\r'&&source[i]==='\n')&&!(source.charCodeAt(i) >= 0xdc00 && source.charCodeAt(i) <= 0xdfff && source.charCodeAt(i-1) >= 0xd800 && source.charCodeAt(i-1) <= 0xdbff);
     let end = 0;
-    const valid = language !== 'plain' && Array.isArray(runs) && runs.length <= 1024 && runs.every(run => {
+    const valid = tokens.every(run => {
       if (!Array.isArray(run) || run.length !== 3) return false;
       const [start, stop, kind] = run;
       if (!Number.isInteger(start) || !Number.isInteger(stop) || start < end || stop <= start || stop > source.length ||
           !tokenKinds.has(kind) || !boundary(start) || !boundary(stop)) return false;
       end = stop; return true;
     });
-    const fragment = document.createDocumentFragment(); end = 0;
-    if (valid) for (const [start, stop, kind] of runs) {
+    return valid ? {language,tokens} : null;
+  }
+  function paintCode(code, source, highlight) {
+    // Check again after joining chunks so tokens also respect the final text's
+    // CRLF and Unicode boundaries. Decoration never owns access to Source text.
+    const decoration = validatedHighlight(source, highlight);
+    const language = decoration?.language ?? 'plain';
+    const fragment = document.createDocumentFragment();
+    let end = 0;
+    for (const [start, stop, kind] of decoration?.tokens ?? []) {
       if (start > end) fragment.append(document.createTextNode(source.slice(end,start)));
       const span = document.createElement('span'); span.className = 'syn-' + kind;
       span.textContent = source.slice(start,stop); fragment.append(span); end = stop;
@@ -83,10 +89,17 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     if(Number.isFinite(earliest))expiryTimer=setTimeout(expireBodies,Math.min(2147483647,Math.max(1,earliest-Date.now()+1)));
   }
   function updateAvailability(publication,basis){
+    const points = new Map();
+    for (const point of document.querySelectorAll('.source-point')) {
+      if (point.dataset.readerPublication !== publication) continue;
+      const control = inspection(point);
+      if (control) {
+        const key = `${control.dataset.unit}:${control.dataset.citation}`;
+        if (!points.has(key)) points.set(key, point);
+      }
+    }
     for(const availability of basis?.source_ranges||[]){
-      const point=[...document.querySelectorAll('.source-point')].find(point=>{
-        const c=inspection(point);return c?.dataset.publicationId===publication&&Number(c.dataset.unit)===availability.unit_index&&Number(c.dataset.citation)===availability.citation_index;
-      });
+      const point = points.get(`${availability.unit_index}:${availability.citation_index}`);
       if(!point)continue;
       if(!availability.available){purgeBody(point.dataset.sourceId,availability.limitation||'unavailable');continue;}
       if(point.dataset.rangeState!=='expired'){delete point.dataset.rangeState;point.querySelector('.range-unavailable')?.remove();}
@@ -115,7 +128,8 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
       const codePane=codeWindow(point,true);if(!codePane)throw Error('code window scope');
       codePane.dataset.open='true';codePane.querySelectorAll('pre.code-region,.code-caption').forEach(n=>n.hidden=true);
       const url = new URL(control.dataset.citationUrl, location.href);
-      if (url.origin !== location.origin || url.pathname !== '/citation') throw Error('scope');
+      const project = url.searchParams.get('project');
+      if (url.origin !== location.origin || url.pathname !== '/citation' || project !== document.body.dataset.projectId) throw Error('scope');
       url.searchParams.set('offset', String(offset));
       const response = await fetch(url, {credentials:'same-origin', cache:'no-store', redirect:'error', signal:controller.signal});
       const raw = await response.text();
@@ -133,7 +147,7 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
       const subjectIdentity = Array.isArray(result.subject?.identity)
         ? result.subject.identity.map(b => Number.isInteger(b) && b >= 0 && b <= 255 ? b.toString(16).padStart(2,'0') : '?').join('')
         : result.subject?.identity;
-      if (!boundCitation || result.publication_id !== control.dataset.publicationId ||
+      if (!boundCitation || result.project_id !== project || result.publication_id !== control.dataset.publicationId ||
           result.realization_fingerprint !== control.dataset.realization ||
           String(result.unit_index) !== control.dataset.unit || String(result.citation_index) !== control.dataset.citation ||
           `${result.subject?.kind}:${subjectIdentity}` !== url.searchParams.get('subject') ||
@@ -170,11 +184,19 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
       if(!caption){caption=document.createElement('p');caption.className='code-caption';caption.dataset.fetchedCode='true';region.before(caption);}
       region.hidden = false;
       let buffer=codeBuffers.get(point);
-      if(offset===0)buffer={text:'',tokens:[],startLine:chunk.displayed_start_line,language:result.highlight?.language};
+      const decoration = validatedHighlight(chunk.text, result.highlight);
+      if(offset===0)buffer={text:'',tokens:[],startLine:chunk.displayed_start_line,language:decoration?.language ?? 'plain'};
       if(!buffer || new TextEncoder().encode(buffer.text).length!==offset || offset+textBytes>16384)throw Error('contiguous range');
       const previousLength=buffer.text.length;
       buffer.text+=chunk.text;
-      for(const token of result.highlight?.tokens||[])buffer.tokens.push([token[0]+previousLength,token[1]+previousLength,token[2]]);
+      if (buffer.language !== 'plain' && result.highlight != null) {
+        if (decoration?.language === buffer.language) {
+          for (const [start, stop, kind] of decoration.tokens) buffer.tokens.push([start+previousLength,stop+previousLength,kind]);
+        } else {
+          buffer.language = 'plain';
+          buffer.tokens = [];
+        }
+      }
       codeBuffers.set(point,buffer);
       const syntaxName = paintCode(region.querySelector('code'), buffer.text, {language:buffer.language,tokens:buffer.tokens});
       caption.textContent = `${syntaxName} · ${ko ? '관측된 인용 범위 · 구문 색상은 읽기 보조 표시' : 'Observed cited range · syntax colors are a reading aid'}`;

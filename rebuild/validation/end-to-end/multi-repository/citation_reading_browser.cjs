@@ -102,13 +102,13 @@ async function main(){
  assert.equal(await (await code(partial)).count(),0);
  await page.goto(base+'?view=repository');
  // Decoration cannot turn captured bytes into markup or alter copy semantics.
- for(const tokens of [[[0,1,'</span><script>bad</script>']],[[2,4,'keyword'],[0,1,'string']],[[0,999999,'string']]]){
+ for(const tokens of [[[0,1,'</span><script>bad</script>']],[[2,4,'keyword'],[0,1,'string']],[[0,999999,'string']],[null],{}]){
   await context.route('**/citation?*',async r=>{const response=await r.fetch(),value=await response.json();value.highlight={language:'rust',tokens};await r.fulfill({response,json:value});});
   const p=await activate(page,8);await exact(p,fixture.originals[8]);assert.equal(await (await code(p)).locator('span').count(),0);await close(p);await context.unroute('**/citation?*');
  }
  const bindingKeys=Object.keys(tasks[8].citation);
- for(const key of [...bindingKeys,'next_offset','omitted_before_utf8_bytes','omitted_after_utf8_bytes']){
-  await context.route('**/citation?*',async r=>{const response=await r.fetch(),v=await response.json();if(key==='next_offset')v.chunk.next_offset=1;else if(key.startsWith('omitted_'))v.chunk[key]++;else{const value=v.chunk.citation[key];v.chunk.citation[key]=typeof value==='number'?value+1:'foreign-binding';if(key==='start_byte'){v.chunk.citation.end_byte++;v.chunk.displayed_start_byte++;v.chunk.displayed_end_byte++;}}await r.fulfill({response,json:v});});
+ for(const key of ['project_id',...bindingKeys,'next_offset','omitted_before_utf8_bytes','omitted_after_utf8_bytes']){
+  await context.route('**/citation?*',async r=>{const response=await r.fetch(),v=await response.json();if(key==='project_id')v.project_id='0'.repeat(32);else if(key==='next_offset')v.chunk.next_offset=1;else if(key.startsWith('omitted_'))v.chunk[key]++;else{const value=v.chunk.citation[key];v.chunk.citation[key]=typeof value==='number'?value+1:'foreign-binding';if(key==='start_byte'){v.chunk.citation.end_byte++;v.chunk.displayed_start_byte++;v.chunk.displayed_end_byte++;}}await r.fulfill({response,json:v});});
   const p=await activate(page,8,true,false);await status(p,/unavailable or changed/);assert.equal(await (await code(p)).count(),0,'foreign binding cannot paint: '+key);await close(p);await context.unroute('**/citation?*');result.rejected_citation_bindings.push(key);
  }
  // A validated retry clears a transient refusal, while contradictory current

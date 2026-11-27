@@ -32,8 +32,7 @@ The repository explanation and Decision cards use a collapsible **Explanation
 and repository status** box.
 
 Only explicit Work scope or applied Decision relations admit Decisions.
-Project-wide and
-unassociated Decisions remain readable through CLI `decisions`, MCP
+Project-wide and unassociated Decisions remain readable through CLI `decisions`, MCP
 `canonical_inspect` and Operations; Viewer never fabricates a Work relation.
 
 Repository explanation is independent of Work. Its authored narrative explains
@@ -104,7 +103,7 @@ Focused controls run through `rebuild/scripts/validate focused`: Viewer reading,
 navigation, grounded reader, citation, scoped checks, publication and executable
 HTTP tests; Operations inspection/memory/documents; Host guarded and explanation
 callers. Actual browser and script-free captures support technical assessment.
-Historical UI output was rejected; new samples remain unassessed by the user.
+Record direct user observations with the inspected candidate and display context.
 
 The compact native TOC stays sticky while expanded, with bounded internal scrolling
 and script-free fragment offsets. Heading/lead citations stay in the optional
@@ -114,10 +113,11 @@ repository coverage is in supporting records; concise scope and important analys
 failures remain visible. These presentation rules change neither v6 admission nor
 Source authority, and do not establish repository-wide semantic or human acceptance.
 
-Exact citation transport requires the `publication_id` from the current record/read
-receipt as well as the realization, unit and citation. Equal wording recorded again
-has a different publication ID; reload the current explanation after replacement.
-No read rebinds a saved citation to a replacement publication.
+Live citation reading checks the response's Project, subject, language,
+`publication_id`, realization, unit and citation against the selected request.
+Equal wording recorded again has a different publication ID. Reload the current
+explanation after replacement. Invalid optional syntax decoration falls back to
+plain text and preserves the authorized original bytes.
 
 Human CLI Repository/Work reading includes the admitted diagram's complete text
 meaning, distinct element IDs, conditions, order and Source coordinates. `--json`
