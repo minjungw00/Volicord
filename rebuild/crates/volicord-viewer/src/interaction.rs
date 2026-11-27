@@ -6,6 +6,8 @@ pub(crate) const SCRIPT: &str = concat!(
     "\n",
     include_str!("reader_citations.js"),
     "\n",
+    include_str!("reader_publication_state.js"),
+    "\n",
     include_str!("reader_figures.js"),
     "\n",
     include_str!("reader_evidence.js"),

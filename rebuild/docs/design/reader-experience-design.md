@@ -1243,6 +1243,8 @@ resolves the link, `reader_source_selection.js` applies the Source panel selecti
 and `reader_returns.js` restores the exact focus and figure position.
 `reader_citations.js` owns code DOM,
 bounded buffers, request cancellation, binding checks and original-body expiry.
+`reader_publication_state.js` applies exact-publication denial and repository
+comparison updates across the document, including associated return memories.
 `reader_figures.js` owns responsive figure geometry and expansion;
 `reader_outline.js` owns the contents disclosure and section cues; `shell.js`
 owns the project drawer. The latter requests contents closure through its owner.

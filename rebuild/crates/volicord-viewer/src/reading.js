@@ -30,85 +30,19 @@
   let lastAppliedHash = null;
   const ko = document.documentElement.lang === 'ko';
   const fragment=()=>resolveReaderFragment(location.hash,evidence.targets);
-  function withholdPublication(publication, reason) {
-    // A citation failure invalidates all dependent meaning, not just its file.
-    // Retain opaque return positions, but no hidden code, prose or alternatives.
-    // Return memories contain DOM references; release affected detached nodes
-    // as well as the visible regions and the original-code buffers below.
-    citations.forgetPublication(publication);
-    for(const memory of [diagramReturns,sourceReturns]){
-      for(const [token,prior] of memory){
-        if(prior.camera?.publication===publication||[prior.trigger,prior.figure,prior.viewport].some(node=>node?.closest?.('[data-reader-publication]')?.dataset.readerPublication===publication))memory.delete(token);
-      }
-    }
-    figures.forgetPublication(publication);
-    for(const pane of document.querySelectorAll('.appendix'))if([...pane.querySelectorAll(':scope > [data-reader-publication]')].some(region=>region.dataset.readerPublication===publication))pane.setAttribute('aria-label',ko?'근거를 사용할 수 없습니다':'Evidence unavailable');
-    for (const region of document.querySelectorAll('[data-reader-publication]')) {
-      if (region.dataset.readerPublication !== publication || !region.isConnected) continue;
-      region.classList.remove('diagram-expanded');
-      region.removeAttribute('data-citation-binding');
-      const ids=[...region.querySelectorAll('[id]')].map(n=>n.id);
-      const back=region.matches('.source-point') ? region.querySelector('a.return')?.cloneNode(true) : null;
-      const notice=document.createElement('p'); notice.setAttribute('role','status');
-      notice.className='publication-unavailable';
-      notice.textContent=reason+' '+(ko?'현재 문서를 다시 여세요.':'Reopen the current document.');
-      const placeholders=ids.map(id=>{const n=document.createElement('span');n.id=id;n.tabIndex=-1;return n;});
-      region.replaceChildren(...(back?[back]:[]),notice,...placeholders);
-      for(const attribute of ['aria-label','aria-labelledby','title'])region.removeAttribute(attribute);
-      if(region.matches('.source-point'))region.setAttribute('aria-label',ko?'출판물을 이용할 수 없습니다':'Publication unavailable');
-      region.dataset.unavailable='true';
-    }
-    for (const preview of document.querySelectorAll('[data-metadata-preview-publication]')) {
-      if (preview.dataset.metadataPreviewPublication === publication) {
-        preview.replaceChildren();
-        preview.hidden = true;
-      }
-    }
-    outline.updateCue();
-  }
-  const comparisonTemplate = document.querySelector('template[data-live-comparison-copy]');
-  const comparisonCopy = new Map(Array.from(comparisonTemplate?.content.children ?? [], node => [
-    node.dataset.comparisonState, {status:node.dataset.status, detail:node.dataset.detail}
-  ]));
-  function updateComparison(publication, basis) {
-    const state = basis?.repository_comparison;
-    const copy = comparisonCopy.get(state);
-    if (!copy) return;
-    for(const point of document.querySelectorAll('.source-point')){
-      if(point.dataset.readerPublication!==publication)continue;
-      const note=point.querySelector('[data-evidence-comparison]');if(note)note.textContent=copy.detail;
-    }
-    for (const region of document.querySelectorAll('.applicability')) {
-      if (region.dataset.readerPublication !== publication) continue;
-      region.dataset.comparisonState = state;
-      region.querySelector('[data-comparison-label]').textContent = copy.status;
-      const preview = region.closest('.publication-metadata')?.querySelector('[data-preview-comparison]');
-      if (preview) preview.textContent = copy.status;
-      const metadata = region.closest('.reading-metadata');
-      metadata.querySelector('.comparison-detail').textContent = copy.detail;
-      const time = metadata.querySelector('[data-comparison-time]');
-      if (time) {
-        const raw=basis.checked_at_unix_micros;
-        const exact=Number.isSafeInteger(raw),date=exact?new Date(Math.floor(raw/1000)):null;
-        const valid=date&&Number.isFinite(date.getTime())&&date.getUTCFullYear()>=1&&date.getUTCFullYear()<=9999;
-        time.replaceChildren();
-        if(valid){
-          const value=document.createElement('time');
-          value.dateTime=date.toISOString().slice(0,19)+'Z';
-          value.dataset.recordedAt=String(raw);
-          value.textContent=date.toISOString().slice(0,16).replaceAll('-','.').replace('T',' ')+' UTC';
-          time.append(value);
-        } else time.textContent=ko?'날짜 확인 불가':'Date unavailable';
-      }
-    }
-  }
   let shell=null;
   const outline=createReaderOutline({lifetime,navigate,closeDrawer:()=>shell?.closeForContents()});
   shell=createReaderShell({lifetime,modal,contents:outline,navigatePage});
   const figures=createReaderFigures({lifetime,modal});
   const sourceSelection=createReaderSourceSelection({narrow,outline,modal,figures,ko,state,sourceReturns});
+  const publicationState=createReaderPublicationState({
+    ko,returnMemories:[diagramReturns,sourceReturns],
+    forgetCitations:publication=>citations.forgetPublication(publication),
+    forgetFigures:figures.forgetPublication,
+    updateOutline:outline.updateCue
+  });
   const citations=createCitationReader({lifetime,isSelected:point=>sourceSelection.current()===point,
-    selectedSource:()=>sourceSelection.current()?.dataset.sourceId,withholdPublication,updateComparison});
+    selectedSource:()=>sourceSelection.current()?.dataset.sourceId,...publicationState});
   const evidence=createReaderEvidence({lifetime,navigate,state});
   const returns=createReaderReturns({lifetime,figures,sourceIsSelected:()=>!!sourceSelection.current(),state,diagramReturns});
   const fragmentNotice = document.createElement('p');
