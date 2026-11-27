@@ -1,3 +1,7 @@
+#[path = "viewer_delivery.rs"]
+mod delivery;
+use delivery::ReaderFrame;
+pub(crate) use delivery::{finish_initial_document, NavigationDefaults, ViewerDelivery};
 #[path = "catalogue.rs"]
 mod catalogue;
 #[path = "navigation_error.rs"]
@@ -87,20 +91,6 @@ pub struct ViewerRenderProfile {
     pub guarded_read: Duration,
     pub html_render: Duration,
     pub total: Duration,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ViewerDelivery<'a> {
-    Document(Option<NavigationDefaults<'a>>),
-    InitialContent,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct NavigationDefaults<'a> {
-    pub(crate) project: ProjectId,
-    pub(crate) locale: ViewerLocale,
-    pub(crate) view: &'static str,
-    pub(crate) language: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -194,7 +184,8 @@ impl ViewerAdapter {
             }
         }
         let mut html = String::new();
-        reader_opening(&mut html, request, "", false, true, Some(defaults));
+        let frame = ReaderFrame::InitialShell(defaults);
+        frame.open(&mut html, request, "");
         html.push_str("<div data-initial-indicator>");
         shell::start_identity(&mut html, request, &project, shell::IdentityShell::Loading);
         html.push_str("<section class=\"page-loading\" role=\"status\">");
@@ -205,7 +196,8 @@ impl ViewerAdapter {
             request.locale,
             Some(&reader_url(request, &request.view)),
         );
-        html.push_str("</p></main></div>");
+        html.push_str("</p>");
+        frame.finish(&mut html, request.locale);
         Ok((html, project))
     }
 
@@ -395,16 +387,8 @@ impl ViewerAdapter {
         let mut html = String::new();
         let observation =
             "<meta name=\"volicord-observation-unavailable\" content=\"work-not-found\">";
-        match delivery {
-            ViewerDelivery::Document(defaults) => {
-                reader_opening(&mut html, request, observation, false, false, defaults)
-            }
-            ViewerDelivery::InitialContent => {
-                html.push_str("<template data-initial-head>");
-                html.push_str(observation);
-                html.push_str("</template>");
-            }
-        }
+        let frame = ReaderFrame::from(delivery);
+        frame.open(&mut html, request, observation);
         shell::start(
             &mut html,
             &parent,
@@ -414,12 +398,7 @@ impl ViewerAdapter {
             None,
         );
         render_missing_work(&mut html, &parent, work);
-        finish_project_html(
-            &mut html,
-            request.locale,
-            false,
-            matches!(delivery, ViewerDelivery::InitialContent),
-        );
+        frame.finish(&mut html, request.locale);
         Ok(html)
     }
 
@@ -439,7 +418,8 @@ impl ViewerAdapter {
         let navigation = viewer_read::NavigationRead::read(&self.operations, request.project_id)?;
         let project = navigation.chrome();
         let mut html = String::new();
-        reader_opening(&mut html, request, "", false, false, Some(defaults));
+        let frame = ReaderFrame::LiveDocument(Some(defaults));
+        frame.open(&mut html, request, "");
         shell::start(
             &mut html,
             request,
@@ -449,7 +429,7 @@ impl ViewerAdapter {
             None,
         );
         catalogue::rejected_search(&mut html, request, &project, &query, draft);
-        finish_project_html(&mut html, request.locale, false, false);
+        frame.finish(&mut html, request.locale);
         Ok(html)
     }
 
@@ -482,8 +462,10 @@ fn render_project_html(
     read: &viewer_read::PreparedRead,
 ) -> Result<String, ViewerError> {
     use viewer_read::Observation;
-    let snapshot = matches!(mode, ViewerRenderMode::Snapshot { .. });
-    let initial_content = matches!(mode, ViewerRenderMode::Live(ViewerDelivery::InitialContent));
+    let frame = match mode {
+        ViewerRenderMode::Live(delivery) => ReaderFrame::from(delivery),
+        ViewerRenderMode::Snapshot { .. } => ReaderFrame::Snapshot,
+    };
     let observation = match &read.observation {
         Observation::Snapshot => String::new(),
         Observation::Bound(observation) => format!(
@@ -493,17 +475,7 @@ fn render_project_html(
         Observation::Unavailable => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
     };
     let mut html = String::new();
-    if initial_content {
-        html.push_str(&format!(
-            "<template data-initial-head>{observation}</template>"
-        ));
-    } else {
-        let defaults = match mode {
-            ViewerRenderMode::Live(ViewerDelivery::Document(defaults)) => defaults,
-            _ => None,
-        };
-        reader_opening(&mut html, request, &observation, snapshot, false, defaults);
-    }
+    frame.open(&mut html, request, &observation);
     let projection = &read.projection;
     let understanding = read.understanding.as_ref();
     shell::start(
@@ -511,7 +483,7 @@ fn render_project_html(
         request,
         &shell::ProjectNavigation::from(projection),
         &read.choices,
-        snapshot,
+        frame.is_snapshot(),
         projection
             .work_catalogue
             .as_ref()
@@ -530,65 +502,8 @@ fn render_project_html(
             reading::surface(&mut html, request, projection, understanding)?;
         }
     }
-    finish_project_html(&mut html, request.locale, snapshot, initial_content);
+    frame.finish(&mut html, request.locale);
     Ok(html)
-}
-
-fn finish_project_html(
-    html: &mut String,
-    locale: ViewerLocale,
-    snapshot: bool,
-    initial_content: bool,
-) {
-    html.push_str("</main>");
-    if !snapshot {
-        reading::publication::render_live_comparison_copy(html, locale);
-    }
-    if !initial_content {
-        if !snapshot {
-            html.push_str("<script data-viewer-reading>");
-            html.push_str(crate::interaction::SCRIPT);
-            html.push_str("</script>");
-        }
-        html.push_str("</body></html>");
-    }
-}
-
-fn reader_opening(
-    html: &mut String,
-    request: &ViewerRequest,
-    observation: &str,
-    snapshot: bool,
-    pending: bool,
-    defaults: Option<NavigationDefaults<'_>>,
-) {
-    let mode = if snapshot { "snapshot" } else { "live" };
-    let initial = if pending {
-        " data-initial-read=\"pending\""
-    } else {
-        ""
-    };
-    html.push_str(&format!(
-        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{observation}{STYLE}",
-        locale_key(request.locale)
-    ));
-    if let Some(defaults) = defaults {
-        html.push_str(&format!(
-            "<meta name=\"volicord-navigation-defaults\" data-project=\"{}\" data-locale=\"{}\" data-view=\"{}\" data-language=\"{}\">",
-            defaults.project,
-            locale_key(defaults.locale),
-            defaults.view,
-            escape(defaults.language)
-        ));
-    }
-    if !snapshot {
-        navigation_error::templates(html);
-        navigation_loading::templates(html);
-    }
-    html.push_str(&format!(
-        "</head><body data-view=\"{}\" data-viewer-mode=\"{mode}\" data-project-id=\"{}\" data-requested-language=\"{}\"{initial}>",
-        request.view.key(), request.project_id, escape(&request.requested_language)
-    ));
 }
 
 pub(crate) fn render_initial_error(
@@ -605,20 +520,6 @@ pub(crate) fn render_initial_error(
         diagnostic,
     );
     html.push_str("</main>");
-    html
-}
-
-pub(crate) fn finish_initial_document(mut html: String, status: u16) -> String {
-    html.push_str(&format!(
-        "</div><span data-initial-ready data-initial-status=\"{status}\" hidden></span>"
-    ));
-    // The inline fallback can show the delivered document as it arrives.
-    // Keep the first-frame reload control until these completion bytes arrive.
-    html.push_str(concat!(
-        "<style>@supports not selector(body:has(*)){",
-        "body:not([data-initial-enhanced]) > [data-initial-indicator]{display:none}",
-        "}</style></body></html>"
-    ));
     html
 }
 

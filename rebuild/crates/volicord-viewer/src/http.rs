@@ -289,7 +289,7 @@ impl ViewerServer {
         selected: &ViewerRequest,
         writer: &mut impl Write,
     ) -> Result<(), ViewerError> {
-        let (prefix, project) = match self
+        let (pending, project) = match self
             .adapter
             .initial_shell(selected, self.navigation_defaults())
         {
@@ -310,10 +310,6 @@ impl ViewerServer {
                     .map_err(|error| ViewerError::new(error.to_string()));
             }
         };
-        let pending = format!(
-            "{prefix}<script data-viewer-reading>{}</script><div data-initial-content>",
-            crate::interaction::SCRIPT
-        );
         HttpResponse::html(String::new())
             .write_headers(writer, None)
             .and_then(|()| write_chunk(writer, pending.as_bytes()))
