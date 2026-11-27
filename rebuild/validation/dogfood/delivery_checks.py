@@ -19,7 +19,11 @@ def stdout_assertion(detail, expected_line):
         return None
     stream = detail.get('stdout', {})
     body = stream.get('body')
-    if not isinstance(body, str) or stream.get('capture_completeness') != 'complete':
+    if (
+        not isinstance(body, str)
+        or stream.get('capture_completeness') != 'complete'
+        or stream.get('representation') != 'whole_stream'
+    ):
         return None
     lines = body.splitlines(keepends=True)
     matches = [index for index, line in enumerate(lines) if line.rstrip('\r\n') == expected_line]
