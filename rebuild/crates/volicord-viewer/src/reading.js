@@ -86,6 +86,12 @@
       if(region.matches('.source-point'))region.setAttribute('aria-label',ko?'출판물을 이용할 수 없습니다':'Publication unavailable');
       region.dataset.unavailable='true';
     }
+    for (const preview of document.querySelectorAll('[data-metadata-preview-publication]')) {
+      if (preview.dataset.metadataPreviewPublication === publication) {
+        preview.replaceChildren();
+        preview.hidden = true;
+      }
+    }
     outline.updateCue();
   }
   function updateComparison(publication, basis) {
@@ -108,10 +114,14 @@
     }
     for (const region of document.querySelectorAll('.applicability')) {
       if (region.dataset.readerPublication !== publication) continue;
+      const status = statuses[basis.repository_comparison];
       region.dataset.comparisonState = basis.repository_comparison;
-      region.querySelector('[data-comparison-label]').textContent = statuses[basis.repository_comparison];
-      region.querySelector('.comparison-detail').textContent = labels[basis.repository_comparison];
-      const time = region.closest('.reading-metadata').querySelector('[data-comparison-time]');
+      region.querySelector('[data-comparison-label]').textContent = status;
+      const preview = region.closest('.publication-metadata')?.querySelector('[data-preview-comparison]');
+      if (preview) preview.textContent = status;
+      const metadata = region.closest('.reading-metadata');
+      metadata.querySelector('.comparison-detail').textContent = labels[basis.repository_comparison];
+      const time = metadata.querySelector('[data-comparison-time]');
       if (time) {
         const raw=basis.checked_at_unix_micros;
         const exact=Number.isSafeInteger(raw),date=exact?new Date(Math.floor(raw/1000)):null;

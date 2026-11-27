@@ -1911,8 +1911,13 @@ fn decision_context_is_exact_scoped_and_shared_with_documents_and_recall(
         .split_once("class=\"record-box decision-originals\"")
         .ok_or("Decision reading and originals")?;
     assert!(reading.contains("Which boundary should support the recorded work?"));
-    assert!(!reading.contains("decision-opening-question"));
-    assert!(originals.contains("Original question"));
+    let (opening, remainder) = reading
+        .split_once("<details class=\"record-box publication-metadata\">")
+        .ok_or("repository status disclosure")?;
+    assert!(opening.contains("decision-opening-question"));
+    assert!(opening.contains("No rationale was recorded."));
+    assert!(remainder.contains("<details class=\"decision-synopsis\">"));
+    assert!(originals.contains("Which boundary should support the recorded work?"));
     assert_eq!(
         selected.decision.recommended_alternative_key.as_deref(),
         Some("remote")

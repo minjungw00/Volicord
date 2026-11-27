@@ -37,7 +37,14 @@ fn publication_metadata_keeps_comparison_states_and_calendar_dates_distinct() {
                     "article",
                 );
                 let mut html = String::new();
-                render_applicability(&mut html, &r, &reader, snapshot);
+                render_publication_metadata(&mut html, &r, &reader, snapshot, false);
+                let (summary, details) = html.split_once("</summary>").unwrap();
+                assert!(summary.starts_with("<details class=\"record-box publication-metadata\">"));
+                assert!(summary.contains(publication_state_label(locale, reader.explanation_state)));
+                assert!(summary.contains(repository_comparison_label(locale, state)));
+                assert!(!summary.contains("<time"));
+                assert!(details.contains("class=\"comparison-detail\""));
+                assert!(!details.contains("<details"));
                 assert!(html.contains("1970.01.01 00:00 UTC"));
                 assert!(html.contains("1970.01.01 00:01 UTC"));
                 assert!(html
@@ -53,11 +60,6 @@ fn publication_metadata_keeps_comparison_states_and_calendar_dates_distinct() {
                         "디렉터리 범위와 Git 정보"
                     )));
                 }
-                assert!(
-                    html.find("class=\"comparison-detail\"")
-                        .is_some_and(|at| at > html.find("</summary>").unwrap_or(usize::MAX)),
-                    "full caveat belongs inside the deliberately opened comparison control"
-                );
             }
         }
     }
@@ -75,7 +77,9 @@ mod learning_tests {
     fn work_learning_inspection_distinguishes_learning_decisions_and_protected_content(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let f = reading_fixture::fixture_scenario(reading_fixture::rich_scenario()?)?;
-        for (learning_present, decision_present) in [(true, false), (false, true), (true, true)] {
+        for (learning_present, decision_present) in
+            [(true, false), (false, true), (true, true), (false, false)]
+        {
             let work_id = f.goals[if decision_present { "older" } else { "relay" }];
             let mut p = f
                 .operations
@@ -232,24 +236,54 @@ mod learning_tests {
                         guarded_request: None,
                     };
                     let w = p.selected_work.as_ref().ok_or("Work")?;
-                    let mut html = String::new();
-                    work_detail(&mut html, &r, &p, w, false);
-                    assert_eq!(
-                        html.contains("data-candidate-id="),
-                        learning_present && mode == 0
-                    );
-                    assert_eq!(
-                        html.contains("tagged provenance costs an allocation"),
-                        learning_present && mode == 0
-                    );
-                    assert_eq!(html.contains("data-decision-id="), decision_present);
-                    if learning_present && mode == 0 {
-                        assert!(html.contains("&lt;tagged&gt;"));
-                        assert!(html.contains("side-table alternative"));
-                        assert!(html.contains("I can follow the invariant"));
-                        assert!(html.contains("Explicit provenance helps inspect"));
-                        assert!(html.contains("session-candidate"));
-                        assert!(html.contains(&format!("id=\"learning-{candidate_id}\"")));
+                    for snapshot in [false, true] {
+                        let mut html = String::new();
+                        work_detail(&mut html, &r, &p, w, snapshot);
+                        let learning_visible = learning_present && mode == 0;
+                        assert_eq!(html.contains("data-candidate-id="), learning_visible);
+                        assert_eq!(
+                            html.contains("tagged provenance costs an allocation"),
+                            learning_visible
+                        );
+                        assert_eq!(html.contains("data-decision-id="), decision_present);
+                        let related = html.split_once("data-reading-group=\"decisions\"");
+                        assert_eq!(related.is_some(), learning_visible || decision_present);
+                        if let Some((_, related)) = related {
+                            assert!(related.contains(related_decisions_and_learning_label(locale)));
+                        }
+                        if learning_visible {
+                            let card = html
+                                .split_once(
+                                    "<details class=\"record-box related-learning\"><summary>",
+                                )
+                                .ok_or("closed learning card")?
+                                .1;
+                            let (summary, body) =
+                                card.split_once("</summary>").ok_or("learning summary")?;
+                            assert!(summary.contains("Internal representation choice"));
+                            assert!(summary.contains(text(
+                                locale,
+                                "Selection complete",
+                                "선택 완료"
+                            )));
+                            assert!(body.starts_with(&format!("<div class=\"learning-candidate-inspection\" id=\"learning-{candidate_id}\" tabindex=\"-1\">")));
+                            assert!(html.contains(&format!("href=\"#learning-{candidate_id}\"")));
+                            assert_eq!(
+                                html.matches(&format!("id=\"learning-{candidate_id}\""))
+                                    .count(),
+                                1
+                            );
+                            let (opening, originals) = body
+                                .split_once("class=\"record-box learning-originals\"")
+                                .ok_or("supporting learning records")?;
+                            assert!(opening.contains("&lt;tagged&gt;"));
+                            assert!(opening.contains("Recorded tagged alternative"));
+                            assert!(opening.contains("I can follow the invariant"));
+                            assert!(!opening.contains("tagged provenance costs an allocation"));
+                            assert!(originals.contains("side-table alternative"));
+                            assert!(originals.contains("Explicit provenance helps inspect"));
+                            assert!(html.contains("data-statement-role=\"session-candidate\""));
+                        }
                     }
                     let mut summary = String::new();
                     work_summary(&mut summary, &r, w, true);
@@ -897,29 +931,35 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                         .split_once("class=\"record-box decision-originals\"")
                         .ok_or("Decision reading and originals")?;
                     let question = primary.find("<blockquote class=\"decision-opening-question\"");
+                    let (opening, metadata) = primary
+                        .split_once("<details class=\"record-box publication-metadata\">")
+                        .ok_or("Decision's initially collapsed metadata")?;
+                    assert!(opening.contains("class=\"related-opening-response\""));
+                    assert!(opening
+                        .contains(&escape(&decision_choice_attribution(&d.decision, locale))));
+                    if let Some(reason) = &d.reading.user_rationale.original_text {
+                        assert!(opening.contains(&escape(reason)));
+                    }
+                    assert!(metadata.contains("class=\"decision-state-note\""));
                     if d.decision.decision_id == decision {
                         let localized = synopsis(locale_key(locale));
-                        assert!(question.is_none());
                         assert_eq!(primary.matches(localized).count(), 1);
-                        assert!(
-                            primary.find(localized) < primary.find("class=\"decision-state-note\"")
-                        );
-                        let context = d
-                            .decision
-                            .question_context
-                            .as_ref()
-                            .ok_or("exact question basis")?;
+                        let synopsis = metadata
+                            .split_once("<details class=\"decision-synopsis\">")
+                            .ok_or("closed synopsis")?
+                            .1;
+                        assert!(synopsis.contains(localized));
+                    }
+                    if let Some(context) = &d.decision.question_context {
+                        assert!(opening[question.ok_or("visible opening question")?..].starts_with(&format!(
+                            "<blockquote class=\"decision-opening-question\" lang=\"\">{}</blockquote>",
+                            escape(&context.prompt)
+                        )));
+                        assert!(question < opening.find("class=\"related-opening-response\""));
                         assert!(originals.contains(&format!(
                             "<blockquote lang=\"\">{}</blockquote>",
                             escape(&context.prompt)
                         )));
-                    } else if let Some(context) = &d.decision.question_context {
-                        let opening = &primary[question.ok_or("visible opening question")?..];
-                        assert!(opening.starts_with(&format!(
-                            "<blockquote class=\"decision-opening-question\" lang=\"\">{}</blockquote>",
-                            escape(&context.prompt)
-                        )));
-                        assert!(question < primary.find("class=\"decision-state-note\""));
                     } else {
                         assert!(question.is_none());
                     }

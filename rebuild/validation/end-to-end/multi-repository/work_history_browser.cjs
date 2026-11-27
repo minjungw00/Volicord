@@ -76,8 +76,12 @@ async function inspect(page,c,url,width,mode,language){
  assert.equal(await record.locator('.record-status-label').evaluate(n=>n.classList.contains('sr-only')),true,'recorded-state category remains accessible without a visible extra label');
  assert.equal(await record.locator('.work-state-badge').evaluate(n=>getComputedStyle(n).minHeight),await metadataPeers.nth(1).locator('.publication-state-badge').evaluate(n=>getComputedStyle(n).minHeight),'Work and explanation badges share their size');
  if(c.decisions!==undefined)assert.equal(await doc.locator('.decision-reading').count(),c.decisions);
+ const learningFolds=doc.locator('.learning-reading > details.related-learning');
+ if(c.learning!==undefined)assert.equal(await learningFolds.count(),c.learning);
  const groups=await doc.locator(':scope > .work-reading-group').evaluateAll(ns=>ns.map(n=>n.dataset.readingGroup));
- assert.deepEqual(groups,await doc.locator('.decision-reading').count()?['work','decisions','checks','records']:['work','checks','records'],'Work explanation, related Decisions, checks and originals are sibling groups');
+ const hasRelated=await doc.locator('.decision-reading,.learning-reading').count()>0;
+ assert.deepEqual(groups,hasRelated?['work','decisions','checks','records']:['work','checks','records'],'Work explanation, related records, checks and originals are sibling groups');
+ if(hasRelated)assert.equal(await doc.locator('.related-decisions > h2').innerText(),language==='ko'?'관련 결정 및 학습':'Related Decisions and Learning');
  for(const group of ['checks','records']){
   const section=doc.locator(`:scope > .work-reading-group[data-reading-group="${group}"]`);
   assert.equal(await section.locator(':scope > h2.reading-group-heading').count(),1,'explicit Work-level section heading');
@@ -152,7 +156,19 @@ async function inspect(page,c,url,width,mode,language){
   assert.equal(await decision.locator('.recorded-choice').count(),1,'canonical choice survives prose availability');
   const fold=decision.locator(':scope > details.related-decision'),summary=fold.locator(':scope > summary');
   await summary.press('Enter');assert.equal(await fold.evaluate(n=>n.open),true,'keyboard opens this Decision');
-  await statusAppearance(decision.locator('.reading-metadata'));
+  const statusBox=decision.locator('details.publication-metadata'),statusToggle=statusBox.locator(':scope > summary');
+  const response=decision.locator('.related-opening-response');
+  assert.equal(await response.isVisible(),true,'recorded response is visible before status');
+  assert.equal(await response.evaluate(n=>n.nextElementSibling?.matches('details.publication-metadata')),true);
+  const question=decision.locator('.decision-opening-question');
+  if(await question.count())assert.equal(await question.evaluate(n=>n.nextElementSibling?.matches('.related-opening-response')),true,'the recorded question precedes the response');
+  assert.equal(await statusBox.evaluate(n=>n.open),false,'Decision status starts closed');
+  assert.equal(await statusToggle.locator('.publication-metadata-preview').isVisible(),true);
+  await statusToggle.press('Enter');
+  await statusAppearance(statusBox.locator('.reading-metadata'));
+  assert.equal(await statusBox.locator('.comparison-detail').isVisible(),true,'one action reveals the comparison caveat');
+  await statusToggle.press('Space');
+  assert.equal(await statusBox.evaluate(n=>n.open),false);
   if(await decision.getAttribute('data-decision-scope')==='work-item')assert.equal(await decision.locator('.related-decision-body > .scope-summary').count(),0,'Work association is not repeated as primary prose');
   await decision.screenshot({path:path.join(C.output,`${c.key}-${language}-${mode}-${width}-decision-explanation.png`)});
   const originals=decision.locator('details.decision-originals');
@@ -162,7 +178,8 @@ async function inspect(page,c,url,width,mode,language){
   assert.equal(await decision.locator('.recorded-choice').isVisible(),true,'complete canonical choice is deliberately inspectable');
   await originals.locator(':scope > summary').press('Enter');
   await summary.press('Enter');assert.equal(await fold.evaluate(n=>n.open),false,'keyboard folds this Decision');
-  const toc=doc.locator('.document-nav'),link=toc.locator('a').filter({hasText:await decision.locator('.decision-title').textContent()}).first();
+  const toc=doc.locator('.document-nav'),targetId=await summary.locator('h3').getAttribute('data-toc-target');
+  const link=toc.locator(`a[href="#${targetId}"]`);
   assert.equal(await link.count(),1,'related Decision participates in the Work outline');
   const parent=toc.locator('[data-toc-group="decisions"] > .toc-caption > a');
   assert.ok(await link.evaluate(n=>parseFloat(getComputedStyle(n).paddingLeft))>await parent.evaluate(n=>parseFloat(getComputedStyle(n).paddingLeft)),'Decision is visibly a child in the one Work outline');
@@ -174,6 +191,26 @@ async function inspect(page,c,url,width,mode,language){
   assert.equal(await fold.evaluate(n=>n.open),true,'outline opens the exact folded Decision, including native/offline');
   assert.equal(await decisionFolds.evaluateAll(ns=>ns.slice(1).every(n=>!n.open)),true,'other Decisions stay independently folded');
   if(mode==='live')assert.equal(await page.evaluate(()=>document.activeElement.id),target.slice(1),'Decision navigation focus');
+ }
+ for(const fold of await learningFolds.all()){
+  assert.equal(await fold.evaluate(n=>n.open),false,'Learning starts closed');
+  assert.equal(await fold.evaluate(n=>getComputedStyle(n).borderTopStyle),'solid','Learning uses the same bordered disclosure');
+  const summary=fold.locator(':scope > summary'),body=fold.locator('.learning-candidate-inspection');
+  assert.equal(await summary.locator('.related-card-kind').innerText(),language==='ko'?'학습':'Learning');
+  await summary.press('Enter');
+  assert.equal(await body.locator('.related-opening-response').isVisible(),true);
+  const originals=body.locator('.learning-originals');
+  assert.equal(await originals.evaluate(n=>n.open),false);
+  await originals.locator(':scope > summary').press('Enter');
+  assert.equal(await originals.locator('dl').first().isVisible(),true,'supporting learning records are inspectable');
+  await summary.press('Space');
+  const toc=doc.locator('.document-nav'),id=await body.getAttribute('id'),link=toc.locator(`a[href="#${id}"]`);
+  assert.equal(await link.count(),1,'the Work outline retains the exact Learning link');
+  if(!await toc.evaluate(n=>n.open))await toc.locator(':scope > summary').press('Enter');
+  await link.press('Enter');if(mode==='live')await frames(page);
+  assert.equal(await body.isVisible(),true,'outline opens the exact Learning card even without script');
+  if(mode==='live')assert.equal(await page.evaluate(()=>document.activeElement.id),id,'Learning navigation focus');
+  await summary.press('Enter');
  }
  const evidence=doc.locator('.unit > .evidence-actions > a.paragraph-evidence-action').first();
  if(await evidence.count()){

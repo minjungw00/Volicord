@@ -1775,10 +1775,14 @@ A concise deterministic Work situation explains the latest typed state and any
 earlier typed completion record, with unresolved report-count meaning and actual
 acceptance-record absence. It does not parse report prose into implementation
 completion, diagnoses or retest resolution. Its next-action link targets only an
-actually admitted authored NextStep. Decision applicability and code comparison
-remain separate states with a nearby explanation. A collapsed related Decision
-shows its title and state. The admitted synopsis keeps its original claim anchor
-in the opened reading.
+actually admitted authored NextStep. Under **Related Decisions and Learning**,
+actual related Decisions and permitted Learning Deliberations for the exact Work
+are peer disclosure cards. Either kind can supply the section on its own. Each
+initially collapsed card shows its title, kind and recorded state. A Learning
+card shows the recorded problem, selection and response rationale when available,
+with alternatives, feedback and retained rounds available for inspection. It
+keeps the Session Candidate role and its original fragment target. The Work
+outline links directly to each card's body.
 
 Overview shows the current same-language repository article's admitted Synopsis
 as the repository introduction. When it is absent, the article's explicitly
@@ -1799,8 +1803,8 @@ Repository articles identify their actually retained local
 Git basis when available. A match does not establish public-release availability:
 authors must ground and distinguish relevant local changes, baseline behavior and
 unestablished comparisons without inferring Work links from paths or chronology.
-At narrow widths, related Decision disclosures put the title and state above
-the synopsis, using the available width of the card for both.
+At narrow widths, related cards wrap the title and state above the reading,
+using the available width of the card for both.
 Narrow live and offline reading presents the admitted diagram's text before the
 pan-and-zoom figure. The text preserves connections, labels, and order without
 requiring horizontal movement. The exact figure and its Source navigation remain
@@ -1842,11 +1846,17 @@ incomplete review cannot establish content completion. Readable deliberate
 publications remain readable without invented review. The host's positive review
 is neither independent meaning acceptance nor personal Human comprehension.
 
-An expanded related Decision opens with the exact originating question when
-available, as a quotation ahead of generated interpretation. Its synopsis
-appears in the same body after the question.
-The originals disclosure preserves the full recorded choice and supporting
-facts, including the original question for deliberate inspection.
+An expanded related Decision starts with the exact originating question when
+available, followed by the recorded choice, response attribution when relevant,
+and recorded rationale or its explicit absence. **Explanation and repository
+status** comes next, in the same initially collapsed box used in the repository
+explanation header. Its summary shows readability and snapshot comparison.
+Opening it reveals the comparison caveat, available snapshot identities and
+recorded times in one step. Decision applicability remains distinct from the
+explanation's repository comparison. The authored synopsis is available in its
+own disclosure with its exact claim anchor and Source actions. The originals
+disclosure preserves the full recorded choice and supporting facts, including
+the original question for deliberate inspection.
 
 Work verification places detailed rejected-comparison reasons inside one native
 report disclosure. A current failure uses its opening disclosure. Work with

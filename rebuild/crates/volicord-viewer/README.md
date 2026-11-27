@@ -23,9 +23,16 @@ Checkpoint association. Cards retain independent generated names/summaries and
 original creation/latest-work-record times. Missing, stale, expired, deleted,
 withheld and unsupported explanation states never become invented prose.
 
-Work detail connects its actual related Decisions, alternatives, recommendation
-and recorded reason, user choice and separately retained user rationale. Only
-explicit Work scope or applied Decision relations admit them. Project-wide and
+Work detail shows actual related Decisions and permitted Learning records for
+that exact Work in **Related Decisions and Learning**. Both use native cards
+that open from the Work outline or their exact links. Decision cards lead with
+the recorded question, choice and response rationale. Learning cards keep the
+recorded selection, alternatives, feedback and evidence with their Candidate.
+The repository explanation and Decision cards use a collapsible **Explanation
+and repository status** box.
+
+Only explicit Work scope or applied Decision relations admit Decisions.
+Project-wide and
 unassociated Decisions remain readable through CLI `decisions`, MCP
 `canonical_inspect` and Operations; Viewer never fabricates a Work relation.
 

@@ -4244,12 +4244,14 @@ Stale, withheld, expired or unavailable publications supply only their actual
 availability message, with no older-publication fallback. Existing field, claim,
 publication and output-byte bounds and durable formats are unchanged.
 
-Related Decisions use the reader's shared native record disclosure controls, one
-initially closed disclosure per actual Decision. The compact summary retains its
-title and state. Each complete canonical choice/reason, independent explanation,
-applicability and original record remains inside that Decision; separate Decisions
-do not share an open state. The single Work outline targets the selected hidden
-body so live and script-free native fragment navigation opens that exact Decision.
+Related Decisions and permitted exact-Work Learning Deliberations use the
+reader's shared native record disclosure controls, one initially closed card per
+record. Summaries show title, kind and state. Each card keeps its independent
+open state. The single Work outline targets the selected hidden body so live
+and script-free native fragment navigation opens that exact Decision or
+Learning record. A Learning card exposes only the permitted Candidate
+Inspection projection. Its recorded responses retain their Session Candidate
+status and its original fragment identity.
 Claim/Source navigation and focus retain their exact publication-scoped origins.
 Notice inspection actions share the evidence controls' visual rules while keeping
 their existing report-navigation behavior.
@@ -4262,12 +4264,14 @@ route to complete original verification; the selector does not change failure tr
 coverage, report identity or the retained bound. Non-scripted reading retains the
 same deliberate selection and exact fragment targets.
 
-Within each bordered related-Decision disclosure, current authored explanation is
-ordinary reading content. Complete original Question, alternatives, selected choice,
-separate user/agent reasons, scope and report facts remain in a second closed
-originals/evidence disclosure. Missing prose remains explicit and does not erase or
-replace those inspectable canonical records. Decision outline entries keep their
-visual child level under Related Decisions. The related section shares article
+Within each bordered related-Decision disclosure, the recorded question,
+choice and response rationale precede the status disclosure and authored
+explanation. Its synopsis retains the exact admitted unit and claim anchor in
+its own disclosure. Complete original Question, alternatives, selected choice,
+separate user/agent reasons, scope and report facts remain in a closed
+originals/evidence disclosure. Missing prose remains explicit and canonical
+records are still inspectable. Related card outline entries keep their visual
+child level under Related Decisions and Learning. The related section shares article
 spacing; its card border replaces a redundant adjacent group separator.
 
 When a check name is absent, the deliberate failure-report selector additionally
@@ -4277,11 +4281,10 @@ character count is stated and the exact report target retains the whole original
 The quote is neither a synthesized check name nor an authored semantic summary.
 This distinguishes actual same-time unnamed reports without global list ordinals.
 
-Work reading has four peer scopes when actual related Decisions exist: Work
-explanation, related Decisions, verification and limits, and originals/evidence.
-The one page outline projects those same groups. Related Decisions are not nested
-under the Work-explanation outline group, and following Work-wide checks/originals
-are not children of a Decision. Checks and originals have visible Work-level
+When related records exist, Work reading has four peer scopes for Work
+explanation, related Decisions and Learning, verification and limits, and
+originals/evidence. The one page outline projects those same groups. Checks and
+originals have visible Work-level
 headings. Missing separate verification/limits prose retains an explicit, truthful
 availability message and never implies checks passed or limitations are absent.
 Group headings keep consistent vertical rhythm; original records remain deliberate
@@ -4290,9 +4293,12 @@ as the selected outcome; its canonical Question remains separately inspectable.
 
 Repository, Work and related Decision articles share compact publication metadata:
 an icon with an explicit repository-comparison state and calendar-formatted
-publication/check times. Full comparison caveats and snapshot identities remain
-inspectable behind the comparison control; matching never claims remote freshness.
-Live citation reads update the state, icon and calendar time together. Exact raw
+publication/check times. Repository and Decision publications use an initially
+collapsed status box that previews explanation availability and repository
+comparison, revealing the full caveats, snapshot identities and times on
+opening. Work retains its comparison control within Work and publication
+details. A match describes the recorded local basis. Live citation reads
+update the state, collapsed preview, icon and calendar time together. Exact raw
 timestamps remain machine attributes/provenance, not a competing visible date format.
 Related Work-scoped Decisions omit redundant scope prose from their primary body;
 project-wide or unresolved scope remains explicit, and every original applicability

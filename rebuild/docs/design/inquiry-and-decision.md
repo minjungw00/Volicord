@@ -1169,9 +1169,9 @@ rendering과 legacy workflow도 정의하지 않는다. General failure/recovery
 
 
 Work reading은 permitted Learning Deliberation의 exact Goal association에서 기존
-Candidate Inspection으로 연결할 수 있다. Problem/alternatives/response/feedback와
-terminal selection은 Session Candidate 의미로 표시하며 같은 Work의 user-owned
-Decision/Question context와 분리한다. Inspection availability나 generated prose가
+Candidate Inspection을 관련 학습 카드로 표시할 수 있다. Problem/alternatives/response/feedback와
+terminal selection은 같은 Work의 user-owned Decision/Question과 구분되는 Session
+Candidate 의미와 출처를 유지한다. Inspection availability나 generated prose가
 selection을 canonical Decision으로 바꾸거나 없는 user rationale를 복원하지 않는다.
 
 Explicit Work file/command observation does not classify task instructions as

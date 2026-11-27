@@ -161,11 +161,11 @@ real Cargo builds and the actual comparison CLI; use it through `validate focuse
 ## Commands
 
 `node rebuild/validation/end-to-end/multi-repository/work_history_browser.cjs
-<private-config.json>` checks installed Work history and related-Decision reading in
+<private-config.json>` checks installed Work history and related Decision and Learning cards in
 live, script-disabled HTTP and script-free offline consumers at 390/768/1440px,
 in en/ko. Supply existing `viewer`, `cli`, `chromium`, `playwright`, `fontconfig`,
 a fresh `output`, and `cases` with exact `key`, `runtime`, `project`, `work` and
-optional independently declared `decisions` counts. Optional
+optional independently declared `decisions` and `learning` counts. Optional
 `adverse_layout_control` appends complete unbroken control text only in the
 browser; use it solely for labelled synthetic cases. It checks single outline
 ownership, exact native fragments, per-report disclosure, adverse routes,

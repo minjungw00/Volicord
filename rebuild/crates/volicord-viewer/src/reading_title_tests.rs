@@ -133,7 +133,7 @@ fn independent_record_basis_keeps_missing_comparison_time_explicit(
         let answers = ReaderAnswers::new(&questions, r.project_id, "work", "en", "article");
         for snapshot in [false, true] {
             let mut html = String::new();
-            render_applicability(&mut html, &r, &answers, snapshot);
+            render_applicability(&mut html, &r, &answers, snapshot, true);
             assert!(html.contains(if locale == ViewerLocale::English {
                 "<span data-comparison-time>Date unavailable</span>"
             } else {
