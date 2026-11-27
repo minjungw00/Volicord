@@ -1152,10 +1152,12 @@ sentences do not displace these controls.
 
 Catalogue → Work → claim/code → return preserves the Project, content/UI
 languages, query, state, ordering, page, selected row, focus and its visible
-position. Typed native URLs carry logical return intent; optional local script
-keeps only UI coordinates. Direct-entry detail offers the Project list without
-inventing browser history. Data refresh/deletion has an explicit useful return
-and cannot select a similarly named or foreign Work.
+position. Typed native URLs carry logical return intent. Stored UI coordinates
+apply to the exact rendered list basis. Without matching coordinates, the
+explicit row fragment still scrolls and focuses the exact row in the fresh
+results. When the row is absent, focus goes to the available results status.
+Direct-entry detail without list context offers the Project list. Data
+refresh/deletion cannot select a similarly named or foreign Work.
 
 Work detail uses the existing shared document shell, authored contents and
 evidence interactions. A real recorded timeline remains useful without an

@@ -335,6 +335,41 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   completeUnnamed();
   await page.locator(`.doc[data-work-id="${unnamedId}"]`).waitFor();
   check('neutral-list-title-keeps-the-pending-placeholder');
+  if(width===390){
+   const ordered=new URL(url);ordered.searchParams.set('sort','oldest');
+   await page.goto(ordered.href);
+   const selected=page.locator('#works a.work-row').last();
+   const workUrl=await selected.evaluate(link=>link.href),rowId=await selected.getAttribute('id');
+   for(const scenario of ['matching-basis','changed-basis','absent-row']){
+    const entry=await browser.newContext({viewport:{width,height:900}});
+    try{
+     const detail=await entry.newPage();
+     const copied=new URL(workUrl);
+     if(scenario==='changed-basis')copied.searchParams.set('basis','sha256:'+'0'.repeat(64));
+     if(scenario==='absent-row'){
+      copied.searchParams.delete('basis');
+      copied.searchParams.set('q','no such work in this fixture');
+     }
+     await detail.goto(copied.href);
+     await detail.locator('body[data-reader-enhanced=true]').waitFor({state:'attached'});
+     assert.equal(await detail.evaluate(()=>sessionStorage.getItem('volicord:work-list-positions')),null);
+     await detail.locator('.doc .breadcrumb a').press('Enter');
+     await detail.locator('#works [data-catalogue-results][aria-busy=false]').waitFor();
+     assert.equal(new URL(detail.url()).hash,'#'+rowId);
+     if(scenario==='absent-row'){
+      await detail.waitForFunction(()=>document.activeElement?.matches('[data-catalogue-results] [role=status]'));
+      assert.equal(await detail.locator('#'+rowId).count(),0);
+     }else{
+      await detail.waitForFunction(id=>document.activeElement?.id===id,rowId);
+      assert(await detail.locator('#'+rowId).evaluate(link=>{
+       const {top,bottom}=link.getBoundingClientRect();
+       return top>=0&&bottom<=innerHeight;
+      }));
+     }
+     check('copied-work-list-return-'+scenario);
+    }finally{await entry.close();}
+   }
+  }
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';
