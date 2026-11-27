@@ -138,7 +138,7 @@
   lifetime.on(window,'popstate',()=>{
     if (!location.hash) {
       const prior=diagramReturns.get(state().diagramBack);
-      if(prior?.trigger?.isConnected) {prior.trigger.focus({preventScroll:true});window.scrollTo(0,prior.y);}
+      if(prior?.trigger?.isConnected) {prior.trigger.focus({preventScroll:true});returns.restorePage(prior);}
     }
   });
   lifetime.on(document,'focusin',event=>{
@@ -147,9 +147,9 @@
   });
   function openEvidence(link, trigger=link, activation=null) {
     outline.close();
-    const figure=trigger.closest('.admitted-diagram'),viewport=trigger.closest('.diagram-viewport')||figure?.querySelector('.diagram-viewport');
-    const token=remember(sourceReturns,{camera:activation?.camera??figures.capture(figure,trigger.matches('.diagram-element')?trigger.id:null),claim:link.dataset.origin,trigger,y:activation?.y??scrollY,triggerTop:activation?.triggerTop??trigger.getBoundingClientRect().top,figure,figureLeft:activation?.figureLeft??figure?.scrollLeft,figureTop:activation?.figureTop??figure?.scrollTop,viewport,left:activation?.left??viewport?.scrollLeft,top:activation?.top??viewport?.scrollTop});
-    figures.suspend(figure);
+    const position=returns.capture(trigger,{element:trigger.matches('.diagram-element')?trigger.id:null,prior:activation});
+    const token=remember(sourceReturns,{...position,claim:link.dataset.origin});
+    figures.suspend(position.figure);
     const next={...state(),sourceReturn:token};
     history.replaceState({...state(),sourceBack:token},'');
     const hash=link.getAttribute('href')+(link.closest('.diagram-claim')?'!'+link.dataset.origin:'');
@@ -158,7 +158,7 @@
     // its evidence window. Restore the captured page position after layout.
     lifetime.frame(()=>{
       const prior=sourceReturns.get(token);
-      if(prior&&state().sourceReturn===token&&fragment().target?.matches('.source-point'))window.scrollTo(0,prior.y);
+      if(prior&&state().sourceReturn===token&&fragment().target?.matches('.source-point'))returns.restorePage(prior);
     });
     const selected=sourceSelection.current();
     if(repeated&&selected)citations.read(selected);
@@ -173,11 +173,10 @@
       const element=document.getElementById(id);const viewport=element?.closest('.diagram-viewport');
       if (viewport && plainLink) {
         event.preventDefault();
-        const figure=viewport.closest('.admitted-diagram');
-        const claim=[...figure.querySelectorAll('.diagram-claim')].find(n=>n.getClientRects().length);
-        const token=remember(diagramReturns,{camera:figures.capture(figure,id),element:id,trigger:element,x:scrollX,y:scrollY,left:viewport.scrollLeft,top:viewport.scrollTop,
-          claim:claim?.id || null,figureLeft:figure.scrollLeft,figureTop:figure.scrollTop,
-          triggerTop:element.getBoundingClientRect().top,keepFigure:diagramLink.matches('.diagram-element')||!!diagramLink.dataset.descriptionStep,descriptionStep:diagramLink.dataset.descriptionStep||null});
+        const position=returns.capture(element,{element:id});
+        const claim=[...position.figure.querySelectorAll('.diagram-claim')].find(n=>n.getClientRects().length);
+        const token=remember(diagramReturns,{...position,element:id,claim:claim?.id||null,
+          keepFigure:diagramLink.matches('.diagram-element')||!!diagramLink.dataset.descriptionStep,descriptionStep:diagramLink.dataset.descriptionStep||null});
         const next={...state(),diagramReturn:token};
         // Both the native Back destination and the new selected claim retain
         // this activation, even if a later activation uses the same element.

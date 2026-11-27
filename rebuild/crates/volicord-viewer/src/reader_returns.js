@@ -1,5 +1,37 @@
 // Replay exact per-document return positions after native fragment navigation.
 function createReaderReturns({lifetime,figures,sourceIsSelected,state,diagramReturns}){
+  function capture(trigger,{element=null,prior=null}={}){
+    const figure=trigger.closest('.admitted-diagram');
+    const viewport=trigger.closest('.diagram-viewport')||figure?.querySelector('.diagram-viewport');
+    return {
+      trigger,figure,viewport,camera:prior?.camera??figures.capture(figure,element),
+      x:prior?.x??scrollX,y:prior?.y??scrollY,triggerTop:prior?.triggerTop??trigger.getBoundingClientRect().top,
+      left:prior?.left??viewport?.scrollLeft,top:prior?.top??viewport?.scrollTop,
+      figureLeft:prior?.figureLeft??figure?.scrollLeft,figureTop:prior?.figureTop??figure?.scrollTop
+    };
+  }
+
+  function restoreFigure(position,{figure=position?.figure,viewport=position?.viewport,keepViewport=false}={}){
+    if(viewport?.isConnected){
+      const restored=figures.restore(figure,position.camera);
+      if(keepViewport||!restored){
+        viewport.scrollLeft=position.left;
+        viewport.scrollTop=position.top;
+      }
+    }
+    // Expansion changes the outer scroll container. Restore it after sizing
+    // the scene, so anchoring cannot retain the selected claim.
+    if(figure?.isConnected){
+      figure.scrollLeft=position.figureLeft;
+      figure.scrollTop=position.figureTop;
+    }
+  }
+
+  function restorePage(position,anchor=null,x=0){
+    window.scrollTo(x,position.y);
+    if(anchor&&position.triggerTop!==undefined)window.scrollBy(0,anchor.getBoundingClientRect().top-position.triggerTop);
+  }
+
   function restoreSourceFocus(target,sourceReturn){
     const trigger = sourceReturn?.claim === target.id ? sourceReturn.trigger : null;
     const element=target.matches('.diagram-claim')?document.getElementById(target.dataset.element):null;
@@ -13,16 +45,13 @@ function createReaderReturns({lifetime,figures,sourceIsSelected,state,diagramRet
       // event. Restore the activating Source button once more after that
       // navigation, without taking focus from another user-selected control.
       if (active !== target && active !== destination && active !== document.body) return;
-      if(sourceReturn?.viewport?.isConnected){if(!figures.restore(sourceReturn.figure,sourceReturn.camera)){sourceReturn.viewport.scrollLeft=sourceReturn.left;sourceReturn.viewport.scrollTop=sourceReturn.top;}}
-      // Expansion changes the outer scroll container. Restore it after
-      // the scene dimensions, so anchoring cannot retain the selected claim.
-      if(sourceReturn?.figure?.isConnected){sourceReturn.figure.scrollLeft=sourceReturn.figureLeft;sourceReturn.figure.scrollTop=sourceReturn.figureTop;}
+      restoreFigure(sourceReturn);
       destination.focus({preventScroll:true});
-      if (offset !== undefined) {window.scrollTo(0, offset);if(sourceReturn.triggerTop!==undefined)window.scrollBy(0,destination.getBoundingClientRect().top-sourceReturn.triggerTop);}
+      if(offset!==undefined)restorePage(sourceReturn,destination);
       else destination.scrollIntoView({block:'center'});
     };
     destination.focus({preventScroll:true});
-    if (offset !== undefined) window.scrollTo(0, offset);
+    if (offset !== undefined) restorePage(sourceReturn);
     else destination.scrollIntoView({block:'center'});
     lifetime.frame(()=>lifetime.frame(restore));
   }
@@ -47,17 +76,10 @@ function createReaderReturns({lifetime,figures,sourceIsSelected,state,diagramRet
         // Native fragment targeting can focus the section after activation.
         // Continue keyboard stepping at the corresponding new control too.
         if(step)destination.focus({preventScroll:true});
-        const figure=activation.trigger.closest('.admitted-diagram');
-        const viewport=activation.trigger.closest('.diagram-viewport');
-        if(viewport?.isConnected) {
-          figures.restore(figure,activation.camera);
-          // Revealing a claim can change the available viewport slightly;
-          // selection must not turn that layout adjustment into recentering.
-          viewport.scrollLeft=activation.left;viewport.scrollTop=activation.top;
-        }
-        if(figure?.isConnected){figure.scrollLeft=activation.figureLeft;figure.scrollTop=activation.figureTop;}
-        window.scrollTo(activation.x||0,activation.y);
-        if(!step)window.scrollBy(0,activation.trigger.getBoundingClientRect().top-activation.triggerTop);
+        // Revealing a claim can change the available viewport slightly;
+        // selection must not turn that layout adjustment into recentering.
+        restoreFigure(activation,{keepViewport:true});
+        restorePage(activation,step?null:activation.trigger,activation.x||0);
       };
       restore();lifetime.frame(()=>lifetime.frame(restore));
     } else target.scrollIntoView({block:'nearest'});
@@ -73,13 +95,10 @@ function createReaderReturns({lifetime,figures,sourceIsSelected,state,diagramRet
       const figure=target.closest('.admitted-diagram');
       const claim=document.getElementById(prior.claim);
       if (claim?.matches('.diagram-claim') && claim.closest('.admitted-diagram')===figure) claim.dataset.active='true';
-      if(!figures.restore(figure,prior.camera)){viewport.scrollLeft=prior.left;viewport.scrollTop=prior.top;}
-      figure.scrollLeft=prior.figureLeft;figure.scrollTop=prior.figureTop;
-      window.scrollTo(0,prior.y);
-      const trigger=prior.trigger?.isConnected?prior.trigger:target;
-      window.scrollBy(0,trigger.getBoundingClientRect().top-prior.triggerTop);
+      restoreFigure(prior,{figure,viewport});
+      restorePage(prior,prior.trigger?.isConnected?prior.trigger:target);
     } else target.scrollIntoView({block:'center',inline:'center'});
   }
 
-  return {restoreSourceFocus,restoreDiagramClaim,restoreDiagramElement};
+  return {capture,restorePage,restoreSourceFocus,restoreDiagramClaim,restoreDiagramElement};
 }
