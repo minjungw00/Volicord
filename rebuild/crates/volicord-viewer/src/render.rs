@@ -4,12 +4,10 @@ mod catalogue;
 mod presentation;
 #[path = "reading.rs"]
 mod reading;
-pub(crate) use reading::url as reader_url;
 #[path = "shell.rs"]
 mod shell;
 use presentation::*;
-pub(crate) use presentation::{escape, locale_key};
-pub(crate) use shell::work_state_key;
+pub(crate) use presentation::{escape, locale_key, percent_encode, reader_url, work_state_key};
 use std::{
     error::Error as StdError,
     fmt,
@@ -502,7 +500,7 @@ impl ViewerAdapter {
                 end,
                 &format!(
                     "<p><a class=\"catalogue-return\" href=\"{}\">{}</a></p>",
-                    escape(&reading::url(&parent, &parent.view)),
+                    escape(&reader_url(&parent, &parent.view)),
                     text(request.locale, "← Work list", "← 작업 목록")
                 ),
             );
@@ -768,17 +766,6 @@ const fn understanding_work_state_label(
     locale: ViewerLocale,
 ) -> &'static str {
     volicord_projections::work_state_label_from_understanding(state, locale.fixed())
-}
-
-const fn understanding_work_state_key(state: UnderstandingWorkState) -> &'static str {
-    match state {
-        UnderstandingWorkState::Open => "open",
-        UnderstandingWorkState::InProgress => "in-progress",
-        UnderstandingWorkState::Paused => "paused",
-        UnderstandingWorkState::Completed => "completed",
-        UnderstandingWorkState::Abandoned => "abandoned",
-        UnderstandingWorkState::Superseded => "superseded",
-    }
 }
 
 const fn verification_state_label(state: VerificationState, locale: ViewerLocale) -> &'static str {

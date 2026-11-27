@@ -1,5 +1,7 @@
 //! Shared escaped HTML primitives and bundled, dependency-free presentation.
-use super::ViewerLocale;
+use super::{ViewerLocale, ViewerRequest};
+use crate::ViewerView;
+use volicord_projections::UnderstandingWorkState;
 
 pub(super) fn definition(html: &mut String, term: &str, description: &str) {
     html.push_str(&format!(
@@ -90,7 +92,32 @@ pub(super) fn hidden(html: &mut String, name: &str, value: &str) {
     ));
 }
 
-pub(super) fn percent_encode(value: &str) -> String {
+pub(crate) fn reader_url(request: &ViewerRequest, view: &ViewerView) -> String {
+    let mut fields = view.fields();
+    fields.push(("project", request.project_id.to_string()));
+    fields.push(("locale", locale_key(request.locale).into()));
+    fields.push(("language", request.requested_language.clone()));
+    format!(
+        "/?{}",
+        fields
+            .into_iter()
+            .map(|(k, v)| format!("{k}={}", percent_encode(&v)))
+            .collect::<Vec<_>>()
+            .join("&")
+    )
+}
+pub(crate) const fn work_state_key(state: UnderstandingWorkState) -> &'static str {
+    match state {
+        UnderstandingWorkState::Open => "open",
+        UnderstandingWorkState::InProgress => "in-progress",
+        UnderstandingWorkState::Paused => "paused",
+        UnderstandingWorkState::Completed => "completed",
+        UnderstandingWorkState::Abandoned => "abandoned",
+        UnderstandingWorkState::Superseded => "superseded",
+    }
+}
+
+pub(crate) fn percent_encode(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {

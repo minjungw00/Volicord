@@ -4,16 +4,6 @@ use crate::ViewerView;
 use volicord_context::Project;
 use volicord_projections::{ProjectProjection, UnderstandingWorkState};
 
-pub(crate) fn work_state_key(state: UnderstandingWorkState) -> &'static str {
-    match state {
-        UnderstandingWorkState::Open => "open",
-        UnderstandingWorkState::InProgress => "in_progress",
-        UnderstandingWorkState::Paused => "paused",
-        UnderstandingWorkState::Completed => "completed",
-        UnderstandingWorkState::Abandoned => "abandoned",
-        UnderstandingWorkState::Superseded => "superseded",
-    }
-}
 fn href(r: &ViewerRequest, view: &ViewerView, snapshot: bool) -> String {
     if snapshot {
         return match view {
@@ -23,20 +13,7 @@ fn href(r: &ViewerRequest, view: &ViewerView, snapshot: bool) -> String {
         }
         .into();
     }
-    let mut pairs = view.fields();
-    pairs.extend([
-        ("project", r.project_id.to_string()),
-        ("locale", locale_key(r.locale).into()),
-        ("language", r.requested_language.clone()),
-    ]);
-    format!(
-        "/?{}",
-        pairs
-            .into_iter()
-            .map(|(k, v)| format!("{k}={}", percent_encode(&v)))
-            .collect::<Vec<_>>()
-            .join("&")
-    )
+    reader_url(r, view)
 }
 fn page_label(r: &ViewerRequest) -> &'static str {
     match r.view {

@@ -10,20 +10,8 @@ use outline::insert_contents;
 mod related;
 use related::{decision_detail, learning_card, related_learning};
 
-pub(crate) fn url(request: &ViewerRequest, view: &ViewerView) -> String {
-    let mut fields = view.fields();
-    fields.push(("project", request.project_id.to_string()));
-    fields.push(("locale", locale_key(request.locale).into()));
-    fields.push(("language", request.requested_language.clone()));
-    format!(
-        "/?{}",
-        fields
-            .into_iter()
-            .map(|(k, v)| format!("{k}={}", percent_encode(&v)))
-            .collect::<Vec<_>>()
-            .join("&")
-    )
-}
+use super::presentation::reader_url as url;
+
 fn link(
     html: &mut String,
     request: &ViewerRequest,
@@ -236,7 +224,7 @@ fn work_summary(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork, sna
             },
         )
     };
-    html.push_str(&format!("<article class=\"work-card\" data-work-id=\"{}\" data-work-state=\"{}\"{}><div class=\"work-card-heading\"><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{}</div>",w.work_item_id,understanding_work_state_key(w.state),publication_attributes,escape(&language),basis,escape(&title),work_state_badge(w.state,r.locale)));
+    html.push_str(&format!("<article class=\"work-card\" data-work-id=\"{}\" data-work-state=\"{}\"{}><div class=\"work-card-heading\"><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{}</div>",w.work_item_id,work_state_key(w.state),publication_attributes,escape(&language),basis,escape(&title),work_state_badge(w.state,r.locale)));
     if let Some(synopsis) = answers.card_summary() {
         html.push_str(&format!("<p class=\"work-summary\" data-question=\"Synopsis\" lang=\"{}\" data-content-language=\"{}\">{}</p>",escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),crate::authored_text::code_only(&synopsis.text)));
         if answers.card_name().is_none() {
@@ -274,7 +262,7 @@ fn work_summary(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork, sna
 }
 
 pub(super) fn work_state_badge(state: UnderstandingWorkState, locale: ViewerLocale) -> String {
-    format!("<span class=\"work-badge work-state-badge\" data-state=\"{}\"><span class=\"state-dot\" aria-hidden=\"true\"></span>{}</span>",understanding_work_state_key(state),understanding_work_state_label(state,locale))
+    format!("<span class=\"work-badge work-state-badge\" data-state=\"{}\"><span class=\"state-dot\" aria-hidden=\"true\"></span>{}</span>",work_state_key(state),understanding_work_state_label(state,locale))
 }
 
 fn work_event_times(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork) {
@@ -1414,7 +1402,7 @@ fn render_document_body(
             format!(
                 " data-work-layout=\"grouped\" data-work-id=\"{}\" data-work-state=\"{}\"",
                 w.work_item_id,
-                understanding_work_state_key(w.state)
+                work_state_key(w.state)
             )
         })
         .unwrap_or_default();
@@ -1801,7 +1789,7 @@ fn render_work_metadata(
     html.push_str(&format!(
         "<p class=\"record-strip\"><span class=\"record-status-label sr-only\">{}</span><span class=\"work-badge work-state-badge\" data-state=\"{}\"><svg class=\"work-record-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M9 4H5v17h14V4h-4M9 3h6v4H9zM8 12h8m-8 4h6\"/></svg>{}</span>",
         text(r.locale, "Recorded state", "기록된 상태"),
-        understanding_work_state_key(w.state),
+        work_state_key(w.state),
         understanding_work_state_label(w.state, r.locale)
     ));
     html.push_str(&failed_report_badge(

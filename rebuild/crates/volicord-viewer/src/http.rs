@@ -1,3 +1,4 @@
+use crate::render::percent_encode;
 use crate::{ViewerAdapter, ViewerError, ViewerLocale, ViewerRequest, ViewerView};
 use std::{
     collections::BTreeMap,
@@ -106,71 +107,22 @@ impl ViewerServer {
             return Err(HttpFailure::not_found());
         }
         if request.method == "POST" {
-            self.validate_mutation_request(&request)?;
+            let (form, guarded_return) = self.authorized_form(&request)?;
+            return match request.path.as_str() {
+                "/guarded/confirm" => self
+                    .confirm_guarded(&form, guarded_return)
+                    .map(RoutedResponse::Complete),
+                path if path.starts_with("/guarded/") => {
+                    Err(HttpFailure::method_not_allowed("GET"))
+                }
+                _ => Err(HttpFailure::not_found()),
+            };
         }
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/") => self
                 .select_page(request.query, None)
                 .map(RoutedResponse::Page),
             ("GET", "/citation") => self.read_citation(request).map(RoutedResponse::Complete),
-            ("POST", "/guarded/confirm") => {
-                let form = request.form()?;
-                form.require_only(&[
-                    "confirmation_request_id",
-                    "request_revision",
-                    "effect_fingerprint",
-                    "confirmation_decision",
-                    "user_turn",
-                    "page",
-                    "view",
-                    "work",
-                    "scope",
-                    "entity",
-                    "decision",
-                    "tool",
-                    "locale",
-                    "language",
-                    "guarded",
-                    "request_authenticity",
-                ])?;
-                let decision = match form.required("confirmation_decision")? {
-                    "confirm" => ConfirmationDecision::Confirmed,
-                    "deny" => ConfirmationDecision::Denied,
-                    _ => return Err(HttpFailure::bad_request("decision must be confirm or deny")),
-                };
-                let target = self
-                    .adapter
-                    .operations()
-                    .guarded_request(ConfirmationRequestId::from_bytes(identity(
-                        form.required("confirmation_request_id")?,
-                    )?))
-                    .map_err(|_| HttpFailure::not_found())?;
-                if target.project_id != self.project_id {
-                    return Err(HttpFailure::not_found());
-                }
-                if let Some(id) = form.optional("guarded") {
-                    if identity(id)? != *target.confirmation_request_identity.as_bytes() {
-                        return Err(HttpFailure::bad_request(
-                            "Guarded return identity does not match target",
-                        ));
-                    }
-                }
-                self.adapter
-                    .confirm_guarded(
-                        ConfirmationRequestId::from_bytes(identity(
-                            form.required("confirmation_request_id")?,
-                        )?),
-                        form.u64("request_revision")?,
-                        form.required("effect_fingerprint")?,
-                        decision,
-                        self.session.clone(),
-                        form.required("user_turn")?.to_owned(),
-                    )
-                    .map_err(domain_failure)?;
-                Ok(RoutedResponse::Complete(HttpResponse::redirect(
-                    form.return_location(),
-                )))
-            }
             (_, path) if path.starts_with("/guarded/") => {
                 if request.method != "GET" {
                     return Err(HttpFailure::method_not_allowed("GET"));
@@ -185,9 +137,65 @@ impl ViewerServer {
                 )
                 .map(RoutedResponse::Page)
             }
-            ("GET", _) | ("POST", _) => Err(HttpFailure::not_found()),
+            ("GET", _) => Err(HttpFailure::not_found()),
             _ => Err(HttpFailure::method_not_allowed("GET, POST")),
         }
+    }
+
+    fn confirm_guarded(
+        &self,
+        form: &FormData,
+        guarded_return: Option<ConfirmationRequestId>,
+    ) -> Result<HttpResponse, HttpFailure> {
+        form.require_only(&[
+            "confirmation_request_id",
+            "request_revision",
+            "effect_fingerprint",
+            "confirmation_decision",
+            "user_turn",
+            "page",
+            "view",
+            "work",
+            "scope",
+            "entity",
+            "decision",
+            "tool",
+            "locale",
+            "language",
+            "guarded",
+            "request_authenticity",
+        ])?;
+        let decision = match form.required("confirmation_decision")? {
+            "confirm" => ConfirmationDecision::Confirmed,
+            "deny" => ConfirmationDecision::Denied,
+            _ => return Err(HttpFailure::bad_request("decision must be confirm or deny")),
+        };
+        let request_id =
+            ConfirmationRequestId::from_bytes(identity(form.required("confirmation_request_id")?)?);
+        let target = self
+            .adapter
+            .operations()
+            .guarded_request(request_id)
+            .map_err(|_| HttpFailure::not_found())?;
+        if target.project_id != self.project_id {
+            return Err(HttpFailure::not_found());
+        }
+        if guarded_return.is_some_and(|id| id != request_id) {
+            return Err(HttpFailure::bad_request(
+                "Guarded return identity does not match target",
+            ));
+        }
+        self.adapter
+            .confirm_guarded(
+                request_id,
+                form.u64("request_revision")?,
+                form.required("effect_fingerprint")?,
+                decision,
+                self.session.clone(),
+                form.required("user_turn")?.to_owned(),
+            )
+            .map_err(domain_failure)?;
+        Ok(HttpResponse::redirect(form.return_location()))
     }
 
     fn read_citation(&self, request: HttpRequest) -> Result<HttpResponse, HttpFailure> {
@@ -303,7 +311,10 @@ impl ViewerServer {
         Ok(())
     }
 
-    fn validate_mutation_request(&self, request: &HttpRequest) -> Result<(), HttpFailure> {
+    fn authorized_form(
+        &self,
+        request: &HttpRequest,
+    ) -> Result<(FormData, Option<ConfirmationRequestId>), HttpFailure> {
         if request.origin.as_deref() != Some(self.origin.as_str()) {
             return Err(HttpFailure::forbidden());
         }
@@ -315,21 +326,22 @@ impl ViewerServer {
             return Err(HttpFailure::forbidden());
         }
         let form = request.form()?;
-        self.view_parameters(&form.values)?;
-        if let Some(id) = form.optional("guarded") {
-            identity(id)?;
-        }
+        let view = self.view_parameters(&form.values)?;
+        let guarded_return = form
+            .optional("guarded")
+            .map(identity)
+            .transpose()?
+            .map(ConfirmationRequestId::from_bytes);
         let supplied = form
             .optional("request_authenticity")
             .ok_or_else(HttpFailure::forbidden)?;
         if !constant_time_equal(supplied.as_bytes(), self.request_authenticity.as_bytes()) {
             return Err(HttpFailure::forbidden());
         }
-        let view = self.view_parameters(&form.values)?;
         self.adapter
             .validate_view(self.project_id, &view.view)
             .map_err(domain_failure)?;
-        Ok(())
+        Ok((form, guarded_return))
     }
 
     fn select_page(
@@ -926,18 +938,6 @@ fn percent_decode(value: &str) -> Result<String, HttpFailure> {
         }
     }
     String::from_utf8(decoded).map_err(|_| HttpFailure::bad_request("decoded value is not UTF-8"))
-}
-
-fn percent_encode(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
 }
 
 fn set_unique_header(

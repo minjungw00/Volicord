@@ -7,7 +7,7 @@ use volicord_projections::{
 };
 
 fn href(r: &ViewerRequest, query: WorkCatalogueQuery) -> String {
-    reading::url(r, &ViewerView::WorkQuery { query })
+    reader_url(r, &ViewerView::WorkQuery { query })
 }
 fn name<'a>(e: &'a WorkCatalogueEntry, r: &ViewerRequest) -> &'a str {
     e.name
@@ -34,7 +34,7 @@ fn row(
     e: &WorkCatalogueEntry,
     origin: Option<&WorkCatalogueQuery>,
 ) {
-    let target = reading::url(
+    let target = reader_url(
         r,
         &origin.map_or(ViewerView::Work { work: Some(e.id) }, |query| {
             ViewerView::WorkContext {
@@ -280,7 +280,7 @@ pub(super) fn overview(
         html.push_str(&format!(
             "<a class=\"button primary\" data-work-link=\"{}\" href=\"{}\">{} →</a></div>",
             work.id,
-            escape(&reading::url(
+            escape(&reader_url(
                 r,
                 &ViewerView::Work {
                     work: Some(work.id)
