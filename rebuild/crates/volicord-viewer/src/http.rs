@@ -1,4 +1,4 @@
-use crate::render::percent_encode;
+use crate::render::{percent_encode, ViewerDelivery};
 use crate::{ViewerAdapter, ViewerError, ViewerLocale, ViewerRequest, ViewerView};
 use std::{
     collections::BTreeMap,
@@ -74,7 +74,7 @@ impl ViewerServer {
                 return self.stream_initial(&selected, writer);
             }
             Ok((RoutedResponse::Page(selected), _)) => self
-                .render_selected(&selected)
+                .render_selected(&selected, ViewerDelivery::Document)
                 .unwrap_or_else(HttpResponse::error),
             Ok((RoutedResponse::Complete(response), _)) => response,
             Err(error) => HttpResponse::error(error),
@@ -388,13 +388,23 @@ impl ViewerServer {
         Ok(selected)
     }
 
-    fn render_selected(&self, selected: &ViewerRequest) -> Result<HttpResponse, HttpFailure> {
-        match self.adapter.render(selected, &self.request_authenticity) {
+    fn render_selected(
+        &self,
+        selected: &ViewerRequest,
+        delivery: ViewerDelivery,
+    ) -> Result<HttpResponse, HttpFailure> {
+        let page = match delivery {
+            ViewerDelivery::Document => self.adapter.render(selected, &self.request_authenticity),
+            ViewerDelivery::InitialContent => self
+                .adapter
+                .render_initial_content(selected, &self.request_authenticity),
+        };
+        match page {
             Ok(page) => Ok(HttpResponse::html(page.html)),
             Err(error) if error.not_found && selected.guarded_request.is_none() => {
                 let page = self
                     .adapter
-                    .render_not_found(selected, &self.request_authenticity)
+                    .render_not_found(selected, &self.request_authenticity, delivery)
                     .map_err(domain_failure)?;
                 let mut response = HttpResponse::html(page.html);
                 response.status = 404;
@@ -415,7 +425,7 @@ impl ViewerServer {
             Err(error) => {
                 // Preserve ordinary validation/error statuses before streaming.
                 let response = if error.not_found {
-                    self.render_selected(selected)
+                    self.render_selected(selected, ViewerDelivery::Document)
                         .unwrap_or_else(HttpResponse::error)
                 } else {
                     HttpResponse::error(domain_failure(error))
@@ -441,12 +451,12 @@ impl ViewerServer {
         // Expensive history, analysis, publications and diagrams start only after
         // the identity-only frame is on the wire. No duplicate projection read.
         let response = self
-            .render_selected(selected)
+            .render_selected(selected, ViewerDelivery::InitialContent)
             .unwrap_or_else(HttpResponse::error);
         let status = response.status;
         let html = String::from_utf8_lossy(&response.body);
         let body = if response.content_type.starts_with("text/html") {
-            streamed_body(&html)?
+            html.into_owned()
         } else {
             let message = match selected.locale {
                 ViewerLocale::Korean => "페이지를 불러오지 못했습니다. 새로고침해 다시 시도하세요.",
@@ -500,38 +510,6 @@ impl ViewerServer {
 enum RoutedResponse {
     Complete(HttpResponse),
     Page(ViewerRequest),
-}
-
-fn streamed_body(html: &str) -> Result<String, ViewerError> {
-    let start = html
-        .find("<body ")
-        .and_then(|start| html[start..].find('>').map(|offset| start + offset + 1))
-        .ok_or_else(|| ViewerError::new("missing Viewer body start"))?;
-    let end = html
-        .rfind("</body>")
-        .ok_or_else(|| ViewerError::new("missing Viewer body end"))?;
-    let script = format!(
-        "<script data-viewer-reading>{}</script>",
-        crate::interaction::SCRIPT
-    );
-    let body = html
-        .get(start..end)
-        .and_then(|body| body.strip_suffix(&script))
-        .ok_or_else(|| ViewerError::new("invalid Viewer body/script boundary"))?;
-    let metadata = ["volicord-observation", "volicord-observation-unavailable"]
-        .into_iter()
-        .find_map(|name| {
-            let marker = format!("<meta name=\"{name}\"");
-            html.find(&marker).and_then(|start| {
-                html[start..]
-                    .find('>')
-                    .map(|end| &html[start..start + end + 1])
-            })
-        })
-        .unwrap_or("");
-    Ok(format!(
-        "<template data-initial-head>{metadata}</template>{body}"
-    ))
 }
 
 fn write_chunk(writer: &mut impl Write, bytes: &[u8]) -> io::Result<()> {

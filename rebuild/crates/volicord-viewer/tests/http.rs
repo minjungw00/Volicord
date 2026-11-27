@@ -125,6 +125,7 @@ fn document_shell_is_flushed_before_the_complete_body_with_one_pinned_script() {
     assert!(prefix.contains("Transfer-Encoding: chunked\r\n"));
     assert!(!prefix.contains("Content-Length:"));
     assert!(prefix.contains("data-initial-read=\"pending\""));
+    assert!(prefix.contains("data-requested-language=\"ko\""));
     assert!(prefix.contains("내용을 불러오는 중입니다."));
     assert!(!prefix.contains("<span data-initial-ready"));
     assert!(!prefix.contains("<article class=\"doc\""));

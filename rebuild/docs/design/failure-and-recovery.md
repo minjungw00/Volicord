@@ -842,8 +842,11 @@ mutation lock; no background retry, automatic capture or lifetime renewal exists
 ### Initial Viewer delivery
 
 A top-level live document can send its identity-only loading frame before the full
-read completes. Authority/query/missing-identity failures keep their ordinary HTTP
-status before any frame is sent. A later read failure cannot revise already-sent
+read completes. The opening tags and requested-language metadata are shared with
+the complete document. Both deliveries use the same reader content and observation
+binding, which the renderer supplies directly to the transport. Authority, query
+and missing-identity failures keep their ordinary HTTP status before any frame
+is sent. A later read failure cannot revise already-sent
 HTTP headers: it completes with an explicit error body and a completion marker
 carrying the read status, never a successful article. An interrupted body offers
 scripted retry and native reload. API/fetch reads and guarded actions retain complete

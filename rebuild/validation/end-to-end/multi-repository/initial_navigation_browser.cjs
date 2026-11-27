@@ -89,6 +89,7 @@ async function main(){
     const heading=page.locator('#viewer-content h1').first();assert(await heading.isVisible(),'the final native document is visible');
     if(fragment){assert.equal(new URL(page.url()).hash,'#'+fragment);assert(await page.locator('[id="'+fragment+'"]').isVisible(),'exact deep fragment survives first entry');}
    }
+   assert.equal(await page.locator('body').getAttribute('data-requested-language'),locale,'streamed and ordinary reading retain the requested language');
    assert.deepEqual(errors,[]);result.conditions.push({name,scripted,reduce:first.reduce,locale,width,shell_ms:g.shell_ms,upstream_complete_ms:g.upstream_complete_ms});gate=null;console.log(name);
    return{context,page};
   }

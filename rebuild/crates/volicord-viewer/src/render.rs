@@ -85,9 +85,20 @@ pub struct ViewerRenderProfile {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ViewerDelivery {
+    Document,
+    InitialContent,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ViewerRenderMode<'a> {
-    Live { request_authenticity: &'a str },
-    Snapshot { generated_at: TimestampMicros },
+    Live {
+        request_authenticity: &'a str,
+        delivery: ViewerDelivery,
+    },
+    Snapshot {
+        generated_at: TimestampMicros,
+    },
 }
 
 fn read_requirements(view: &crate::ViewerView) -> volicord_projections::ProjectionReadRequirements {
@@ -177,7 +188,9 @@ impl ViewerAdapter {
                 return Err(error);
             }
         }
-        let mut html = format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{STYLE}</head><body data-view=\"{}\" data-viewer-mode=\"live\" data-project-id=\"{}\" data-initial-read=\"pending\"><div data-initial-indicator>", locale_key(request.locale), request.view.key(), request.project_id);
+        let mut html = String::new();
+        reader_opening(&mut html, request, "", false, true);
+        html.push_str("<div data-initial-indicator>");
         shell::start_pending(&mut html, request, &project);
         Ok(html)
     }
@@ -200,8 +213,26 @@ impl ViewerAdapter {
             request,
             ViewerRenderMode::Live {
                 request_authenticity,
+                delivery: ViewerDelivery::Document,
             },
+            false,
         )
+    }
+
+    pub(crate) fn render_initial_content(
+        &self,
+        request: &ViewerRequest,
+        request_authenticity: &str,
+    ) -> Result<ViewerPage, ViewerError> {
+        self.render_with_mode_profiled(
+            request,
+            ViewerRenderMode::Live {
+                request_authenticity,
+                delivery: ViewerDelivery::InitialContent,
+            },
+            false,
+        )
+        .map(|(page, _)| page)
     }
 
     /// Renders the same Project projection as the live Viewer without any
@@ -227,7 +258,7 @@ impl ViewerAdapter {
         }
         let mut request = request.clone();
         request.view = crate::ViewerView::Overview;
-        self.render_with_mode_profiled(&request, ViewerRenderMode::Snapshot { generated_at })
+        self.render_with_mode_profiled(&request, ViewerRenderMode::Snapshot { generated_at }, false)
     }
 
     pub fn export_snapshot(
@@ -261,12 +292,14 @@ impl ViewerAdapter {
         &self,
         request: &ViewerRequest,
         mode: ViewerRenderMode<'_>,
+        missing_work: bool,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
         let total_started = Instant::now();
         if let (
             Some(identity),
             ViewerRenderMode::Live {
                 request_authenticity,
+                ..
             },
         ) = (request.guarded_request, mode)
         {
@@ -353,30 +386,31 @@ impl ViewerAdapter {
         let understanding_duration = understanding_started.elapsed();
         let render_started = Instant::now();
         let mut html = String::new();
-        html.push_str("<!doctype html><html lang=\"");
-        html.push_str(locale_key(request.locale));
-        html.push_str("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>");
-        if !snapshot {
+        let observation = if snapshot {
+            String::new()
+        } else {
             match crate::observation::context(self.operations.layout().root(), request, &projection) {
-                Ok(observation) => html.push_str(&format!(
+                Ok(observation) => format!(
                     "<meta name=\"volicord-observation\" content=\"{}\">",
                     escape(&observation.to_string())
-                )),
-                Err(_) => html.push_str("<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">"),
+                ),
+                Err(_) => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
             }
+        };
+        let initial_content = matches!(
+            mode,
+            ViewerRenderMode::Live {
+                delivery: ViewerDelivery::InitialContent,
+                ..
+            }
+        );
+        if initial_content {
+            html.push_str(&format!(
+                "<template data-initial-head>{observation}</template>"
+            ));
+        } else {
+            reader_opening(&mut html, request, &observation, snapshot, false);
         }
-        html.push_str(STYLE);
-        html.push_str(&format!(
-            "</head><body data-view=\"{}\" data-viewer-mode=\"{}\" data-project-id=\"{}\" data-requested-language=\"{}\">",
-            request.view.key(),
-            if matches!(mode, ViewerRenderMode::Live { .. }) {
-                "live"
-            } else {
-                "snapshot"
-            },
-            request.project_id,
-            escape(&request.requested_language)
-        ));
         let choices = if snapshot {
             Vec::new()
         } else {
@@ -392,18 +426,20 @@ impl ViewerAdapter {
                 render_snapshot_basis(&mut html, request, &projection, generated_at);
                 html.push_str("</section>");
             }
+        } else if missing_work {
+            render_missing_work(&mut html, request);
         } else {
-            if request.guarded_request.is_none() {
-                reading::surface(&mut html, request, &projection, &understanding);
-            }
+            reading::surface(&mut html, request, &projection, &understanding);
         }
         html.push_str("</main>");
-        if !snapshot {
-            html.push_str("<script data-viewer-reading>");
-            html.push_str(crate::interaction::SCRIPT);
-            html.push_str("</script>");
+        if !initial_content {
+            if !snapshot {
+                html.push_str("<script data-viewer-reading>");
+                html.push_str(crate::interaction::SCRIPT);
+                html.push_str("</script>");
+            }
+            html.push_str("</body></html>");
         }
-        html.push_str("</body></html>");
         let html = crate::authored_text::resolve_work_links(&html, request, snapshot);
         let html_render = render_started.elapsed();
         Ok((
@@ -480,31 +516,19 @@ impl ViewerAdapter {
         &self,
         request: &ViewerRequest,
         authenticity: &str,
+        delivery: ViewerDelivery,
     ) -> Result<ViewerPage, ViewerError> {
         let mut parent = request.clone();
         parent.view = request.view.list_return();
         parent.guarded_request = None;
-        let mut page = self.render(&parent, authenticity)?;
-        let start = page
-            .html
-            .find("<main ")
-            .and_then(|n| page.html[n..].find('>').map(|i| n + i + 1))
-            .ok_or_else(|| ViewerError::new("missing reader main"))?;
-        let end = page.html[start..]
-            .find("</main>")
-            .map(|n| start + n)
-            .ok_or_else(|| ViewerError::new("missing reader end"))?;
-        page.html.replace_range(start..end,&format!("<section class=\"page-not-found\"><h1>{}</h1><p>{}</p></section>",text(request.locale,"Work unavailable","작업을 이용할 수 없습니다"),text(request.locale,"This identity is absent from this Project. Choose another Work from the project menu.","이 프로젝트에 해당 작업이 없습니다. 프로젝트 메뉴에서 다른 작업을 선택하세요.")));
-        if let Some(end) = page.html.find("</section></main>") {
-            page.html.insert_str(
-                end,
-                &format!(
-                    "<p><a class=\"catalogue-return\" href=\"{}\">{}</a></p>",
-                    escape(&reader_url(&parent, &parent.view)),
-                    text(request.locale, "← Work list", "← 작업 목록")
-                ),
-            );
-        }
+        let (mut page, _) = self.render_with_mode_profiled(
+            &parent,
+            ViewerRenderMode::Live {
+                request_authenticity: authenticity,
+                delivery,
+            },
+            true,
+        )?;
         page.explanations.clear();
         page.verification_basis.clear();
         Ok(page)
@@ -531,6 +555,34 @@ impl ViewerAdapter {
             )
             .map_err(|error| ViewerError::new(error.to_string()))
     }
+}
+
+fn reader_opening(
+    html: &mut String,
+    request: &ViewerRequest,
+    observation: &str,
+    snapshot: bool,
+    pending: bool,
+) {
+    let mode = if snapshot { "snapshot" } else { "live" };
+    let initial = if pending {
+        " data-initial-read=\"pending\""
+    } else {
+        ""
+    };
+    html.push_str(&format!(
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{observation}{STYLE}</head><body data-view=\"{}\" data-viewer-mode=\"{mode}\" data-project-id=\"{}\" data-requested-language=\"{}\"{initial}>",
+        locale_key(request.locale), request.view.key(), request.project_id, escape(&request.requested_language)
+    ));
+}
+
+fn render_missing_work(html: &mut String, request: &ViewerRequest) {
+    html.push_str(&format!("<section class=\"page-not-found\"><h1>{}</h1><p>{}</p><p><a class=\"catalogue-return\" href=\"{}\">{}</a></p></section>",
+        text(request.locale,"Work unavailable","작업을 이용할 수 없습니다"),
+        text(request.locale,"This identity is absent from this Project. Choose another Work from the project menu.","이 프로젝트에 해당 작업이 없습니다. 프로젝트 메뉴에서 다른 작업을 선택하세요."),
+        escape(&reader_url(request, &request.view)),
+        text(request.locale, "← Work list", "← 작업 목록")
+    ));
 }
 
 fn render_snapshot_basis(
