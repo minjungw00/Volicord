@@ -1,6 +1,8 @@
 //! Purpose-oriented sections shared by live and whole-snapshot rendering.
 use super::*;
+use crate::authored_text::{code_only, ReferenceTargets};
 use crate::ViewerView;
+use std::collections::{BTreeMap, BTreeSet};
 use volicord_projections::{ArticleLayer, ArticleSection};
 
 #[path = "reading_diagrams.rs"]
@@ -362,6 +364,7 @@ struct ReaderAnswers<'a> {
     subject: String,
     project: ProjectId,
     language: String,
+    references: ReferenceTargets<'a>,
 }
 impl std::ops::Deref for ReaderAnswers<'_> {
     type Target = volicord_projections::QuestionAnswers;
@@ -399,14 +402,20 @@ impl<'a> ReaderAnswers<'a> {
             subject: subject.into(),
             project,
             language: language.into(),
+            references: ReferenceTargets::default(),
         }
     }
+    fn with_references(mut self, references: ReferenceTargets<'a>) -> Self {
+        self.references = references;
+        self
+    }
     fn publication<'b>(
-        &self,
+        &'b self,
         answers: &'b volicord_projections::QuestionAnswers,
         scope: &str,
     ) -> ReaderAnswers<'b> {
         ReaderAnswers::new(answers, self.project, &self.subject, &self.language, scope)
+            .with_references(self.references)
     }
 }
 fn reader_claim_anchor(answers: &ReaderAnswers<'_>, index: usize) -> String {
@@ -447,6 +456,7 @@ fn reader_unit_with_heading(
     heading: Option<SectionHeading<'_>>,
 ) {
     let answer = &answers.prose[index];
+    let references = answers.references.for_request(r);
     let language = if matches!(&answer.role, volicord_projections::AnswerRole::Unavailable) {
         locale_key(r.locale)
     } else {
@@ -472,7 +482,7 @@ fn reader_unit_with_heading(
             let detail=crate::authored_text::evidence_label(claim,&c.locator,c.start_line,c.end_line);
             (c.claim_start_byte,c.claim_end_byte,format!("<a class=\"evidence-link paragraph-evidence-action\" data-origin=\"{}\" data-citation-targets=\"{}\" href=\"{}\">{} · {}</a>",reader_claim_anchor(answers,index),escape(&serde_json::to_string(&vec![&target]).unwrap_or_default()),target,text(r.locale,"Evidence","근거 보기"),escape(&detail)))
         }).collect::<Vec<_>>();
-        crate::authored_text::with_actions(&answer.text, r.locale == ViewerLocale::Korean, &actions)
+        crate::authored_text::with_actions(&answer.text, references, &actions)
     } else {
         None
     };
@@ -524,7 +534,7 @@ fn reader_unit_with_heading(
             answer.role,
             volicord_projections::AnswerRole::GeneratedInterpretation
         ) {
-            crate::authored_text::inline(&answer.text)
+            crate::authored_text::inline(&answer.text, references)
         } else {
             escape(&answer.text)
         }
@@ -551,12 +561,22 @@ fn reader_unit_with_heading(
         if let Some(SectionHeading {
             level,
             outline: Some((outline, group)),
-            ..
+            label,
         }) = heading
         {
             outline_entry = " data-toc-entry";
             if level <= 3 {
-                let target = outline.heading(answers, group, level, content.clone());
+                let outline_label = if let Some(label) = label {
+                    escape(label)
+                } else if matches!(
+                    answer.role,
+                    volicord_projections::AnswerRole::GeneratedInterpretation
+                ) {
+                    code_only(&answer.text)
+                } else {
+                    content.clone()
+                };
+                let target = outline.heading(answers, group, level, outline_label);
                 outline_target = format!(" id=\"{target}\" tabindex=\"-1\"");
             }
         }
@@ -723,6 +743,7 @@ fn render_card_publication(
     explanation_diagnostic(html, r, answers);
     html.push_str("</section>");
 }
+#[cfg(test)]
 pub(super) fn render_answers(
     html: &mut String,
     r: &ViewerRequest,
@@ -730,13 +751,19 @@ pub(super) fn render_answers(
     work: Option<&UnderstandingWork>,
     snapshot: bool,
 ) {
+    let included = BTreeSet::new();
     render_document(
         html,
         r,
         answers,
         work,
-        DocumentAttachments::default(),
-        snapshot,
+        DocumentAttachments {
+            references: ReferenceTargets {
+                snapshot_works: snapshot.then_some(&included),
+                decisions: None,
+            },
+            ..DocumentAttachments::default()
+        },
     );
 }
 #[derive(Default)]
@@ -744,6 +771,7 @@ struct DocumentAttachments<'a> {
     records: &'a str,
     related: &'a str,
     related_outline: Outline,
+    references: ReferenceTargets<'a>,
     work_has_delegated_response: bool,
 }
 
@@ -753,7 +781,6 @@ fn render_document(
     answers: &volicord_projections::QuestionAnswers,
     work: Option<&UnderstandingWork>,
     attachments: DocumentAttachments<'_>,
-    snapshot: bool,
 ) {
     let subject = work.map_or_else(
         || "repository".into(),
@@ -765,8 +792,9 @@ fn render_document(
         &subject,
         &r.requested_language,
         "article",
-    );
-    render_document_body(html, r, &answers, work, attachments, snapshot);
+    )
+    .with_references(attachments.references);
+    render_document_body(html, r, &answers, work, attachments);
 }
 
 fn work_supporting_section(answers: &ReaderAnswers<'_>, section: &ArticleSection) -> bool {
@@ -783,8 +811,8 @@ fn render_document_body(
     answers: &ReaderAnswers<'_>,
     work: Option<&UnderstandingWork>,
     attachments: DocumentAttachments<'_>,
-    snapshot: bool,
 ) {
+    let snapshot = answers.references.snapshot_works.is_some();
     let (reading_sections, supporting_sections) = split_document_sections(answers);
     let current = answers.provenance.is_some();
     let (back_view, back_id, back_label) = if work.is_some() {
@@ -800,7 +828,6 @@ fn render_document_body(
             text(r.locale, "← Overview", "← 개요"),
         )
     };
-    let article_start = html.len();
     let mut outline = Outline::default();
     let work_attributes = work
         .map(|w| {
@@ -868,7 +895,7 @@ fn render_document_body(
         .enumerate()
         .filter(|(_, a)| a.question == "Synopsis")
     {
-        html.push_str(&format!("<div id=\"{}\" tabindex=\"-1\"{}><p class=\"lead\" data-question=\"Synopsis\" lang=\"{}\" data-content-language=\"{}\">{}</p></div>",reader_claim_anchor(answers,index),publication_scope(answers),escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),crate::authored_text::inline(&lead.text)));
+        html.push_str(&format!("<div id=\"{}\" tabindex=\"-1\"{}><p class=\"lead\" data-question=\"Synopsis\" lang=\"{}\" data-content-language=\"{}\">{}</p></div>",reader_claim_anchor(answers,index),publication_scope(answers),escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),crate::authored_text::inline(&lead.text, answers.references.for_request(r))));
     }
     // The independent summary remains useful when detail is unavailable. In a
     // current article it is inspection material, not a second competing lead.
@@ -966,14 +993,6 @@ fn render_document_body(
     render_document_records(html, r, answers, work, attachments.records, snapshot);
     html.push_str("</section></article>");
     html.insert_str(contents_offset, &outline.render(r, answers, work.is_some()));
-    if work.is_some()
-        && html[article_start..].contains(crate::authored_text::DECISION_REFERENCE_MARKER)
-    {
-        let article = html.split_off(article_start);
-        html.push_str(&crate::authored_text::resolve_decision_links(
-            &article, r.locale, true,
-        ));
-    }
     // Every Source pane is a sibling of the reading article. On narrow
     // screens the article becomes inert while its selected pane is open.
     // This includes independently admitted summaries in the header or audit.
@@ -2194,8 +2213,9 @@ fn work_detail(
     r: &ViewerRequest,
     p: &ProjectProjection,
     w: &UnderstandingWork,
-    snapshot: bool,
+    snapshot_works: Option<&BTreeSet<ContextItemId>>,
 ) {
+    let snapshot = snapshot_works.is_some();
     html.push_str(&format!(
         "<section class=\"snapshot-page\" id=\"work-{}\">",
         w.work_item_id
@@ -2224,9 +2244,38 @@ fn work_detail(
         || learning
             .iter()
             .any(|(c, _)| c.latest_learning_response_origin == delegated);
+    let decision_answers = decisions
+        .iter()
+        .map(|d| related::decision_answers(r, &d.decision))
+        .collect::<Vec<_>>();
+    let decisions = decisions
+        .into_iter()
+        .zip(&decision_answers)
+        .map(|(d, answer)| (d, related::decision_reader(r, w.work_item_id, d, answer)))
+        .collect::<Vec<_>>();
+    let decision_targets = decisions
+        .iter()
+        .map(|(d, reader)| {
+            (
+                d.decision.decision_id,
+                related::decision_body_anchor(reader),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let references = ReferenceTargets {
+        snapshot_works,
+        decisions: Some(&decision_targets),
+    };
     let mut related = RelatedReading::default();
-    for d in decisions {
-        decision_detail(&mut related, r, d, p, w.work_item_id, snapshot);
+    for (d, reader) in decisions {
+        decision_detail(
+            &mut related,
+            r,
+            d,
+            p,
+            w.work_item_id,
+            reader.with_references(references),
+        );
     }
     for (candidate, basis) in learning {
         learning_card(&mut related, r, w.work_item_id, candidate, basis);
@@ -2248,9 +2297,9 @@ fn work_detail(
             records: &records,
             related: &related.body,
             related_outline: related.outline,
+            references,
             work_has_delegated_response,
         },
-        snapshot,
     );
     html.push_str(&related.sources);
     html.push_str("</section>");
@@ -2260,7 +2309,7 @@ fn repository_explanation(
     html: &mut String,
     r: &ViewerRequest,
     p: &ProjectProjection,
-    snapshot: bool,
+    snapshot_works: Option<&BTreeSet<ContextItemId>>,
 ) {
     html.push_str("<section class=\"snapshot-page\" id=\"repository-explanation\" aria-label=\"Repository explanation\">");
     let answers = volicord_projections::explanation_answers(
@@ -2268,7 +2317,19 @@ fn repository_explanation(
         &r.requested_language,
         r.locale.fixed(),
     );
-    render_answers(html, r, &answers, None, snapshot);
+    render_document(
+        html,
+        r,
+        &answers,
+        None,
+        DocumentAttachments {
+            references: ReferenceTargets {
+                snapshot_works,
+                decisions: None,
+            },
+            ..DocumentAttachments::default()
+        },
+    );
     html.push_str("</section>");
 }
 
@@ -2282,7 +2343,7 @@ pub(super) fn surface(
         ViewerView::Overview => overview(html, r, p, u, false),
         ViewerView::Work { work: Some(_) } | ViewerView::WorkContext { .. } => {
             if let Some(w) = &p.selected_work {
-                work_detail(html, r, p, w, false);
+                work_detail(html, r, p, w, None);
             }
         }
         ViewerView::Work { work: None }
@@ -2295,7 +2356,7 @@ pub(super) fn surface(
                 .ok_or_else(|| ViewerError::new("Work catalogue projection unavailable"))?;
             super::catalogue::index(html, r, p, catalogue);
         }
-        ViewerView::RepositoryExplanation => repository_explanation(html, r, p, false),
+        ViewerView::RepositoryExplanation => repository_explanation(html, r, p, None),
     }
     Ok(())
 }
@@ -2307,8 +2368,8 @@ pub(super) fn snapshot(
 ) {
     overview(html, r, p, u, true);
     snapshot_work_index(html, r, p);
-    let mut seen = std::collections::BTreeSet::new();
-    for w in p
+    let mut included = BTreeSet::new();
+    let works = p
         .work_history
         .iter()
         .chain(p.selected_work.iter())
@@ -2316,12 +2377,12 @@ pub(super) fn snapshot(
         .chain(&u.work_overview.completed.items)
         .chain(&u.work_overview.remaining.items)
         .chain(&u.work_overview.next_steps.items)
-    {
-        if seen.insert(w.work_item_id) {
-            work_detail(html, r, p, w, true);
-        }
+        .filter(|w| included.insert(w.work_item_id))
+        .collect::<Vec<_>>();
+    for w in works {
+        work_detail(html, r, p, w, Some(&included));
     }
-    repository_explanation(html, r, &p.for_repository_reading(), true);
+    repository_explanation(html, r, &p.for_repository_reading(), Some(&included));
 }
 fn snapshot_work_index(html: &mut String, r: &ViewerRequest, p: &ProjectProjection) {
     html.push_str(

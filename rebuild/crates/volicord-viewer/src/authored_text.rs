@@ -1,7 +1,93 @@
 //! Presentation of explicit authored examples and comparison tables. Original
 //! unit text, claim offsets, citations and seals remain unchanged. This is not a
 //! Markdown/HTML interpreter for Sources, canonical reports or arbitrary links.
-use crate::render::escape;
+use crate::render::{escape, reader_url};
+use crate::{ViewerLocale, ViewerRequest, ViewerView};
+use std::collections::{BTreeMap, BTreeSet};
+use volicord_context::{ContextItemId, DecisionId};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReferenceTargets<'a> {
+    // None uses the live exact-Work route. A snapshot supplies its actual pages.
+    pub(crate) snapshot_works: Option<&'a BTreeSet<ContextItemId>>,
+    // Decision links are local to the containing Work article and its cards.
+    pub(crate) decisions: Option<&'a BTreeMap<DecisionId, String>>,
+}
+
+impl<'a> ReferenceTargets<'a> {
+    pub(crate) fn for_request(self, request: &'a ViewerRequest) -> References<'a> {
+        References {
+            request,
+            targets: self,
+        }
+    }
+
+    pub(crate) fn without_decisions(self) -> Self {
+        Self {
+            decisions: None,
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct References<'a> {
+    request: &'a ViewerRequest,
+    targets: ReferenceTargets<'a>,
+}
+
+enum Reference {
+    Work(ContextItemId),
+    Decision(DecisionId),
+}
+
+impl References<'_> {
+    fn write(self, out: &mut String, reference: Reference, label: &str) {
+        let korean = self.request.locale == ViewerLocale::Korean;
+        match reference {
+            Reference::Work(work) => {
+                let target = if let Some(included) = self.targets.snapshot_works {
+                    if !included.contains(&work) {
+                        let note = if korean {
+                            "이 스냅샷에 작업 미포함"
+                        } else {
+                            "Work not included in this snapshot"
+                        };
+                        out.push_str(&format!(
+                            "<span class=\"unavailable-work-reference\">{label} · {note}</span>"
+                        ));
+                        return;
+                    }
+                    format!("#work-{work}")
+                } else {
+                    reader_url(self.request, &ViewerView::Work { work: Some(work) })
+                };
+                out.push_str(&format!("<a class=\"authored-work-link\" data-work-reference=\"{work}\" href=\"{}\">{label}</a>", escape(&target)));
+            }
+            Reference::Decision(decision) => {
+                if let Some(fragment) = self
+                    .targets
+                    .decisions
+                    .and_then(|targets| targets.get(&decision))
+                {
+                    out.push_str(&format!(
+                        "<a class=\"authored-decision-link\" href=\"#{}\">{label}</a>",
+                        escape(fragment)
+                    ));
+                } else {
+                    let note = if korean {
+                        "이 화면에서 관련 결정 확인 불가"
+                    } else {
+                        "Related Decision unavailable here"
+                    };
+                    out.push_str(&format!(
+                        "<span class=\"unavailable-decision-reference\" title=\"{note}\">{label}</span>"
+                    ));
+                }
+            }
+        }
+    }
+}
 
 /// A deliberately selected cell phrase is already authored meaning. A complete
 /// row or mixed notation supplies no purpose label: show its exact location.
@@ -21,27 +107,36 @@ pub(crate) fn evidence_label(claim: &str, locator: &str, start: usize, end: usiz
 
 /// Complete examples and tables may be separated from adjoining prose by blank
 /// lines. Rendering never splits the underlying unit or changes claim offsets.
-pub(crate) fn block(text: &str, korean: bool) -> Option<String> {
-    formatted(text, None, korean, &[])
+#[cfg(test)]
+fn block(text: &str, korean: bool) -> Option<String> {
+    formatted(text, None, korean, &[], None)
 }
 
 pub(crate) fn with_actions(
     text: &str,
-    korean: bool,
+    references: References<'_>,
     actions: &[(usize, usize, String)],
 ) -> Option<String> {
-    if actions.is_empty() {
-        block(text, korean)
-    } else {
-        formatted(text, None, korean, actions)
-    }
+    formatted(
+        text,
+        None,
+        references.request.locale == ViewerLocale::Korean,
+        actions,
+        Some(references),
+    )
 }
 
 /// The full admitted unit supplies context while its exact cited claim selects
 /// table rows. Never reconstruct a table from a partial Markdown substring.
-pub(crate) fn selected(text: &str, start: usize, end: usize, korean: bool) -> String {
-    formatted(text, Some((start, end)), korean, &[])
-        .unwrap_or_else(|| inline(text.get(start..end).unwrap_or("")))
+pub(crate) fn selected(text: &str, start: usize, end: usize, references: References<'_>) -> String {
+    formatted(
+        text,
+        Some((start, end)),
+        references.request.locale == ViewerLocale::Korean,
+        &[],
+        Some(references),
+    )
+    .unwrap_or_else(|| inline(text.get(start..end).unwrap_or(""), references))
 }
 
 fn formatted(
@@ -49,6 +144,7 @@ fn formatted(
     selection: Option<(usize, usize)>,
     korean: bool,
     actions: &[(usize, usize, String)],
+    references: Option<References<'_>>,
 ) -> Option<String> {
     let mut remaining = text;
     let mut output = String::new();
@@ -99,7 +195,7 @@ fn formatted(
             .next()
             .is_none_or(|line| line.trim().is_empty());
         if let Some(rendered) = boundary
-            .then(|| block_selection(part, local_selection, korean, &local_actions))
+            .then(|| block_selection(part, local_selection, korean, &local_actions, references))
             .flatten()
         {
             has_block = true;
@@ -111,7 +207,7 @@ fn formatted(
                 let content = if part.contains("```") {
                     escape(visible.trim())
                 } else {
-                    inline(visible.trim())
+                    render_inline(visible.trim(), references)
                 };
                 output.push_str(&format!("<p>{content}</p>"));
             }
@@ -125,6 +221,7 @@ fn block_selection(
     selection: Option<(usize, usize)>,
     korean: bool,
     actions: &[(usize, usize, &str)],
+    references: Option<References<'_>>,
 ) -> Option<String> {
     let lines: Vec<_> = text.trim().lines().collect();
     if let Some(language) = lines.first()?.strip_prefix("```") {
@@ -179,7 +276,10 @@ fn block_selection(
     };
     let mut html = format!("<div class=\"authored-table-scroll\" role=\"region\" aria-label=\"{label}\" tabindex=\"0\"><table class=\"authored-table\"{fit}><thead><tr>");
     for cell in &rows[0] {
-        html.push_str(&format!("<th scope=\"col\">{}</th>", inline(cell)));
+        html.push_str(&format!(
+            "<th scope=\"col\">{}</th>",
+            render_inline(cell, references)
+        ));
     }
     if !actions.is_empty() {
         html.push_str(if korean {
@@ -206,7 +306,7 @@ fn block_selection(
             "<tr>"
         });
         for cell in row {
-            html.push_str(&format!("<td>{}</td>", inline(cell)));
+            html.push_str(&format!("<td>{}</td>", render_inline(cell, references)));
         }
         if !actions.is_empty() {
             html.push_str("<td class=\"table-evidence-actions\">");
@@ -291,17 +391,17 @@ fn json_newline(output: &mut String, depth: usize) {
 
 /// Only explicit local Work and related Decision references are navigation. Everything else,
 /// including HTTP/HTML/JavaScript and malformed references, stays literal text.
-/// Resolution is a final presentation pass, never a canonical relation/write.
-pub(crate) fn inline(text: &str) -> String {
-    render_inline(text, true)
+/// The caller supplies the exact destinations present in the reading surface.
+pub(crate) fn inline(text: &str, references: References<'_>) -> String {
+    render_inline(text, Some(references))
 }
 
 /// Compact cards render identifiers and reference labels without nested links.
 pub(crate) fn code_only(text: &str) -> String {
-    render_inline(text, false)
+    render_inline(text, None)
 }
 
-fn render_inline(text: &str, references: bool) -> String {
+fn render_inline(text: &str, references: Option<References<'_>>) -> String {
     if text
         .lines()
         .any(|line| line.trim_start().starts_with("```"))
@@ -337,25 +437,12 @@ fn render_inline(text: &str, references: bool) -> String {
         }
         if let Some((label, reference)) = rest[1..].split_once("](") {
             if !label.is_empty() && !label.contains(['[', ']', '\n', '\r']) {
-                let reference = reference
-                    .strip_prefix("work:")
-                    .map(|tail| ("work", tail))
-                    .or_else(|| {
-                        reference
-                            .strip_prefix("decision:")
-                            .map(|tail| ("decision", tail))
-                    });
-                if let Some((kind, id, remainder)) = reference.and_then(|(kind, tail)| {
-                    let (id, remainder) = tail.split_once(')')?;
-                    is_reference_id(id).then_some((kind, id, remainder))
-                }) {
-                    if references {
-                        out.push_str(&format!(
-                            "<span data-authored-{kind}=\"{id}\">{}</span>",
-                            escape(label)
-                        ));
+                if let Some((reference, remainder)) = parse_reference(reference) {
+                    let label = escape(label);
+                    if let Some(references) = references {
+                        references.write(&mut out, reference, &label);
                     } else {
-                        out.push_str(&escape(label));
+                        out.push_str(&label);
                     }
                     rest = remainder;
                     continue;
@@ -369,143 +456,26 @@ fn render_inline(text: &str, references: bool) -> String {
     out
 }
 
-fn is_reference_id(value: &str) -> bool {
-    value.len() == 32
-        && value
+fn parse_reference(text: &str) -> Option<(Reference, &str)> {
+    let (kind, tail) = text.split_once(':')?;
+    let (id, remainder) = tail.split_once(')')?;
+    if id.len() != 32
+        || !id
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-pub(crate) const DECISION_REFERENCE_MARKER: &str = "<span data-authored-decision=\"";
-
-// Both passes consume markers emitted by render_inline. The labels are already escaped.
-fn rewrite_references(
-    html: &str,
-    marker: &str,
-    mut write_reference: impl FnMut(&mut String, &str, &str),
-) -> (String, bool) {
-    let mut output = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find(marker) {
-        output.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let parsed = rest[marker.len()..]
-            .split_once("\">")
-            .and_then(|(id, tail)| {
-                tail.split_once("</span>")
-                    .map(|(label, tail)| (id, label, tail))
-            });
-        let Some((id, label, tail)) = parsed else {
-            output.push_str(rest);
-            return (output, false);
-        };
-        write_reference(&mut output, id, label);
-        rest = tail;
-    }
-    output.push_str(rest);
-    (output, true)
-}
-
-/// Resolve against Decision bodies rendered in this Work article only. The
-/// generated labels are already escaped and carry no authority or lookup.
-pub(crate) fn resolve_decision_links(
-    html: &str,
-    locale: crate::ViewerLocale,
-    within_work: bool,
-) -> String {
-    let mut targets = std::collections::BTreeMap::new();
-    if within_work {
-        for (start, marker) in html.match_indices(" data-related-decision=\"") {
-            let Some((id, tail)) = html[start + marker.len()..].split_once("\" id=\"") else {
-                continue;
-            };
-            let Some((fragment, _)) = tail.split_once('"') else {
-                continue;
-            };
-            if is_reference_id(id)
-                && fragment.starts_with("reader-")
-                && fragment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            {
-                targets
-                    .entry(id)
-                    .and_modify(|target| *target = None)
-                    .or_insert(Some(fragment));
-            }
-        }
-    }
-    rewrite_references(html, DECISION_REFERENCE_MARKER, |output, id, label| {
-        if let Some(Some(fragment)) = targets.get(id) {
-            output.push_str(&format!(
-                "<a class=\"authored-decision-link\" href=\"#{fragment}\">{label}</a>"
-            ));
-        } else {
-            let note = if locale == crate::ViewerLocale::Korean {
-                "이 화면에서 관련 결정 확인 불가"
-            } else {
-                "Related Decision unavailable here"
-            };
-            output.push_str(&format!(
-                "<span class=\"unavailable-decision-reference\" title=\"{note}\">{label}</span>"
-            ));
-        }
-    })
-    .0
-}
-
-pub(crate) fn resolve_work_links(
-    html: &str,
-    request: &crate::ViewerRequest,
-    snapshot: bool,
-) -> String {
-    const MARKER: &str = "<span data-authored-work=\"";
-    let targets = html
-        .match_indices("id=\"work-")
-        .filter_map(|(start, _)| {
-            let tail = &html[start + 9..];
-            tail.get(..32)
-                .filter(|_| tail.as_bytes().get(32) == Some(&b'"'))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let (out, complete) = rewrite_references(html, MARKER, |out, id, label| {
-        let known = targets.contains(id);
-        if snapshot && !known {
-            let note = if request.locale == crate::ViewerLocale::Korean {
-                "이 스냅샷에 작업 미포함"
-            } else {
-                "Work not included in this snapshot"
-            };
-            out.push_str(&format!(
-                "<span class=\"unavailable-work-reference\">{label} · {note}</span>"
-            ));
-        } else if let Some(work) = work_id(id) {
-            let target = if snapshot {
-                format!("#work-{id}")
-            } else {
-                crate::render::reader_url(request, &crate::ViewerView::Work { work: Some(work) })
-            };
-            out.push_str(&format!("<a class=\"authored-work-link\" data-work-reference=\"{id}\" href=\"{}\">{label}</a>",escape(&target)));
-        } else {
-            out.push_str(label);
-        }
-    });
-    if complete && out.contains(DECISION_REFERENCE_MARKER) {
-        resolve_decision_links(&out, request.locale, false)
-    } else {
-        out
-    }
-}
-
-fn work_id(id: &str) -> Option<volicord_context::ContextItemId> {
-    if id.len() != 32 {
+    {
         return None;
     }
     let mut bytes = [0; 16];
     for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(id.get(index * 2..index * 2 + 2)?, 16).ok()?;
+        *byte = u8::from_str_radix(&id[index * 2..index * 2 + 2], 16).ok()?;
     }
-    Some(volicord_context::ContextItemId::from_bytes(bytes))
+    let reference = match kind {
+        "work" => Reference::Work(ContextItemId::from_bytes(bytes)),
+        "decision" => Reference::Decision(DecisionId::from_bytes(bytes)),
+        _ => return None,
+    };
+    Some((reference, remainder))
 }
 
 fn cells(line: &str) -> Option<Vec<String>> {
@@ -561,68 +531,90 @@ mod tests {
     fn row_selection_uses_exact_utf8_coordinates_including_crlf() {
         let text = "| 이름 | 값 |\r\n| --- | --- |\r\n| 첫째 | A |\r\n| 둘째 | B |\r\n";
         let start = text.find("| 둘째").expect("row");
-        let rendered = selected(text, start, text.len(), true);
+        let request = request(ViewerLocale::Korean);
+        let rendered = selected(
+            text,
+            start,
+            text.len(),
+            ReferenceTargets::default().for_request(&request),
+        );
         assert_eq!(rendered.matches("class=\"claim-selected\"").count(), 1);
         assert!(rendered.contains("aria-current=\"true\"><td>둘째</td>"));
         assert!(rendered.contains("<td>첫째</td>"));
     }
+    fn request(locale: ViewerLocale) -> ViewerRequest {
+        ViewerRequest {
+            project_id: volicord_context::ProjectId::from_bytes([1; 16]),
+            locale,
+            requested_language: "fr".into(),
+            view: ViewerView::Overview,
+            guarded_request: None,
+        }
+    }
+
     #[test]
     fn only_explicit_internal_work_links_are_resolved_without_dead_native_fragments() {
-        let id = "00000000000000000000000000000001";
-        let request = crate::ViewerRequest {
-            project_id: volicord_context::ProjectId::from_bytes([1; 16]),
-            locale: crate::ViewerLocale::English,
-            requested_language: "fr".into(),
-            view: crate::ViewerView::Overview,
-            guarded_request: None,
-        };
-        let prose=inline(&format!("Read [Current <title>](work:{id}); [unsafe](javascript:alert(1)); [external](https://example.com)."));
-        let live = resolve_work_links(&prose, &request, false);
+        let work = ContextItemId::from_bytes([1; 16]);
+        let request = request(ViewerLocale::English);
+        let prose = format!("Read [Current <title>](work:{work}); [unsafe](javascript:alert(1)); [external](https://example.com).");
+        let live = inline(&prose, ReferenceTargets::default().for_request(&request));
         assert!(live.contains("Current &lt;title&gt;</a>"));
-        assert!(live.contains(&format!("work={id}&amp;project={}", request.project_id)));
+        assert!(live.contains(&format!("work={work}&amp;project={}", request.project_id)));
         assert!(!live.contains("href=\"javascript:"));
         assert!(!live.contains("href=\"https:"));
-        let missing = resolve_work_links(&prose, &request, true);
-        assert!(!missing.contains("href=\"#work-"));
-        assert!(missing.contains("Work not included in this snapshot"));
-        let native = resolve_work_links(
-            &format!("<section id=\"work-{id}\"></section>{prose}"),
-            &request,
-            true,
-        );
-        assert!(native.contains(&format!("href=\"#work-{id}\"")));
-        let fenced = block(&format!("```sh\n[Literal](work:{id})\n```"), false).expect("fence");
-        assert!(!fenced.contains("data-authored-work"));
+        let empty = BTreeSet::new();
+        let missing = ReferenceTargets {
+            snapshot_works: Some(&empty),
+            decisions: None,
+        }
+        .for_request(&request);
+        let output = inline(&prose, missing);
+        assert!(!output.contains("href=\"#work-"));
+        assert!(output.contains("Work not included in this snapshot"));
+        let included = BTreeSet::from([work]);
+        let native = ReferenceTargets {
+            snapshot_works: Some(&included),
+            decisions: None,
+        }
+        .for_request(&request);
+        assert!(inline(&prose, native).contains(&format!("href=\"#work-{work}\"")));
+        let fenced = with_actions(&format!("```sh\n[Literal](work:{work})\n```"), native, &[])
+            .expect("fence");
+        assert!(!fenced.contains("authored-work-link"));
         for text in [
             "[bad](work:x)",
             "[bad](work:0000000000000000000000000000000g)",
             "[bad](work:00000000000000000000000000000001?project=foreign)",
+            "[bad](work:0000000000000000000000000000000A)",
         ] {
-            assert!(!inline(text).contains("data-authored-work"));
+            assert_eq!(inline(text, native), text);
         }
     }
+
     #[test]
-    fn related_decision_references_resolve_only_to_unique_bodies_in_this_work() {
-        let id = "00000000000000000000000000000001";
-        let other = "00000000000000000000000000000002";
-        let prose = inline(&format!(
-            "Read [선택 <이유>](decision:{id}) or [elsewhere](decision:{other})."
-        ));
-        let body = format!(
-            "<div data-related-decision=\"{id}\" id=\"reader-exact-decision\" tabindex=\"-1\"></div>"
-        );
-        let page = format!("{prose}{body}");
-        let local = resolve_decision_links(&page, crate::ViewerLocale::Korean, true);
-        assert!(local.contains("href=\"#reader-exact-decision\">선택 &lt;이유&gt;</a>"));
-        assert!(local.contains("unavailable-decision-reference"));
-        assert!(!local.contains("](decision:"));
-        let outside = resolve_decision_links(&page, crate::ViewerLocale::English, false);
-        assert!(!outside.contains("href=\"#reader-exact-decision\""));
-        let ambiguous =
-            resolve_decision_links(&format!("{page}{body}"), crate::ViewerLocale::English, true);
-        assert!(!ambiguous.contains("authored-decision-link"));
-        assert!(!inline(&format!("[bad](decision:{id}?scope=other)"))
-            .contains(DECISION_REFERENCE_MARKER));
+    fn decision_references_use_the_current_work_targets_in_prose_and_tables() {
+        let id = DecisionId::from_bytes([1; 16]);
+        let other = DecisionId::from_bytes([2; 16]);
+        let request = request(ViewerLocale::Korean);
+        let prose = format!("Read [선택 <이유>](decision:{id}) or [elsewhere](decision:{other}).");
+        let decisions = BTreeMap::from([(id, "reader-exact-decision".into())]);
+        let targets = ReferenceTargets {
+            decisions: Some(&decisions),
+            ..ReferenceTargets::default()
+        };
+        let local = targets.for_request(&request);
+        let output = inline(&prose, local);
+        assert!(output.contains("href=\"#reader-exact-decision\">선택 &lt;이유&gt;</a>"));
+        assert!(output.contains("unavailable-decision-reference"));
+        let table = format!("| 선택 | 근거 |\n| --- | --- |\n| [이유](decision:{id}) | 본문 |");
+        let output = with_actions(&table, local, &[]).expect("table");
+        assert!(output.contains("href=\"#reader-exact-decision\">이유</a>"));
+        let outside = targets.without_decisions().for_request(&request);
+        let claim = selected(&table, 0, table.len(), outside);
+        assert!(claim.contains("unavailable-decision-reference"));
+        assert!(!claim.contains("href=\"#reader-exact-decision\""));
+        let malformed = format!("[bad](decision:{id}?scope=other)");
+        assert_eq!(inline(&malformed, local), malformed);
         assert_eq!(code_only(&format!("[summary](decision:{id})")), "summary");
     }
     #[test]

@@ -332,7 +332,7 @@ pub(super) fn render_source_excerpts(
                     &answer.text,
                     c.claim_start_byte,
                     c.claim_end_byte,
-                    r.locale == ViewerLocale::Korean,
+                    answers.references.without_decisions().for_request(r),
                 )
             } else {
                 escape(claim)

@@ -443,7 +443,6 @@ impl ViewerAdapter {
             }
             html.push_str("</body></html>");
         }
-        let html = crate::authored_text::resolve_work_links(&html, request, snapshot);
         let html_render = render_started.elapsed();
         Ok((
             ViewerPage {

@@ -131,7 +131,7 @@ fn render_recorded_choice(
             "보존된 진술과 예상 결과이며 검증된 구현 효과가 아닙니다. Source 가용성은 별도로 확인합니다.")));
 }
 
-fn decision_answers(
+pub(super) fn decision_answers(
     r: &ViewerRequest,
     decision: &BriefDecision,
 ) -> volicord_projections::QuestionAnswers {
@@ -153,6 +153,26 @@ fn decision_answers(
     }
     answers
 }
+
+pub(super) fn decision_reader<'a>(
+    r: &ViewerRequest,
+    work: ContextItemId,
+    d: &volicord_projections::UnderstandingDecision,
+    answers: &'a volicord_projections::QuestionAnswers,
+) -> ReaderAnswers<'a> {
+    ReaderAnswers::new(
+        answers,
+        r.project_id,
+        &format!("work:{work}/decision:{}", d.decision.decision_id),
+        &r.requested_language,
+        "article",
+    )
+}
+
+pub(super) fn decision_body_anchor(reader: &ReaderAnswers<'_>) -> String {
+    document_anchor(reader, "reading")
+}
+
 #[derive(Default)]
 pub(super) struct RelatedReading {
     pub(super) body: String,
@@ -166,15 +186,15 @@ pub(super) fn decision_detail(
     d: &volicord_projections::UnderstandingDecision,
     p: &ProjectProjection,
     work: ContextItemId,
-    snapshot: bool,
+    reader: ReaderAnswers<'_>,
 ) {
+    let snapshot = reader.references.snapshot_works.is_some();
     let RelatedReading {
         body: html,
         sources,
         outline,
     } = related;
     html.push_str(&format!("<section id=\"work-{work}-decision-{}\" class=\"decision-reading\" tabindex=\"-1\" data-decision-id=\"{}\" data-decision-scope=\"{}\">", d.decision.decision_id, d.decision.decision_id, decision_scope_key(d.decision.work_scope)));
-    let answers = decision_answers(r, &d.decision);
     let mut records = String::new();
     contextual_limits(&mut records, r, p, snapshot);
     heading(
@@ -257,13 +277,6 @@ pub(super) fn decision_detail(
     }
     // Related Decisions share their Work's outline but keep independent
     // publication/lifetime authority and exact claim/range origins.
-    let reader = ReaderAnswers::new(
-        &answers,
-        r.project_id,
-        &format!("work:{work}/decision:{}", d.decision.decision_id),
-        &r.requested_language,
-        "article",
-    );
     let heading = reader
         .prose
         .iter()
@@ -276,7 +289,7 @@ pub(super) fn decision_detail(
         || document_anchor(&reader, "summary"),
         |(index, _)| reader_claim_anchor(&reader, index),
     );
-    let body_id = document_anchor(&reader, "reading");
+    let body_id = decision_body_anchor(&reader);
     // The outline targets the hidden body, so native fragment navigation also
     // opens this exact Decision. Its summary retains the compact title/state.
     let title = format!(

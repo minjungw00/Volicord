@@ -238,7 +238,13 @@ mod learning_tests {
                     let w = p.selected_work.as_ref().ok_or("Work")?;
                     for snapshot in [false, true] {
                         let mut html = String::new();
-                        work_detail(&mut html, &r, &p, w, snapshot);
+                        work_detail(
+                            &mut html,
+                            &r,
+                            &p,
+                            w,
+                            snapshot.then_some(&BTreeSet::from([w.work_item_id])),
+                        );
                         let learning_visible = learning_present && mode == 0;
                         assert_eq!(html.contains("data-candidate-id="), learning_visible);
                         assert_eq!(
@@ -559,7 +565,13 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         };
         for snapshot in [false, true] {
             let mut html = String::new();
-            work_detail(&mut html, &r, &p, &w, snapshot);
+            work_detail(
+                &mut html,
+                &r,
+                &p,
+                &w,
+                snapshot.then_some(&BTreeSet::from([w.work_item_id])),
+            );
             let warning = html
                 .split("data-warning=\"failure\"")
                 .nth(1)
@@ -643,7 +655,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
             guarded_request: None,
         };
         let mut html = String::new();
-        work_detail(&mut html, &request, &p, &later_pass, false);
+        work_detail(&mut html, &request, &p, &later_pass, None);
         assert!(html.contains(text(
             locale,
             "Retest comparison not established",
@@ -696,7 +708,13 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
             guarded_request: None,
         };
         let mut html = String::new();
-        work_detail(&mut html, &request, &p, &later_pass, snapshot);
+        work_detail(
+            &mut html,
+            &request,
+            &p,
+            &later_pass,
+            snapshot.then_some(&BTreeSet::from([later_pass.work_item_id])),
+        );
         assert!(html.contains(text(locale, "Work complete.", "작업 완료.")));
         assert!(html.contains("data-warning=\"failure\" data-severity=\"caution\""));
         let opening = html
@@ -729,7 +747,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         guarded_request: None,
     };
     let mut historical_html = String::new();
-    work_detail(&mut historical_html, &request, &p, &historical, false);
+    work_detail(&mut historical_html, &request, &p, &historical, None);
     assert!(!historical_html.contains("class=\"verification-status-badge\""));
     assert!(!historical_html.contains("data-warning=\"history\""));
     assert!(!historical_html.contains("data-warning=\"historical\""));
@@ -782,7 +800,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         guarded_request: None,
     };
     let mut quoted = String::new();
-    work_detail(&mut quoted, &r, &p, &w, false);
+    work_detail(&mut quoted, &r, &p, &w, None);
     let warning = quoted
         .split("data-warning=\"failure\"")
         .nth(1)
@@ -877,7 +895,13 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
             };
             for snapshot in [false, true] {
                 let mut html = String::new();
-                work_detail(&mut html, &r, &p, w, snapshot);
+                work_detail(
+                    &mut html,
+                    &r,
+                    &p,
+                    w,
+                    snapshot.then_some(&BTreeSet::from([w.work_item_id])),
+                );
                 assert_eq!(
                     html.matches("class=\"document-nav\"").count(),
                     1,

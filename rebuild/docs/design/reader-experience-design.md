@@ -1783,7 +1783,8 @@ card shows the recorded problem, selection and response rationale in the
 original language when available. Alternatives, feedback and retained rounds
 remain available for inspection. The card
 keeps the Session Candidate role and its original fragment target. The Work
-outline links directly to each card's body.
+outline links directly to each card's body. Outline labels can show an authored
+reference's text, with the outline entry itself pointing to the document heading.
 
 Overview shows the current same-language repository article's admitted Synopsis
 as the repository introduction. When it is absent, the article's explicitly
