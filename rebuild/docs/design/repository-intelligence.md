@@ -867,7 +867,12 @@ content cannot change its own bytes or claim different coordinates. Whole-file
 Sources retain their existing full-file hash basis. Excerpts remain incomplete
 observations: missing surrounding code is not retained or inferred. Explicit
 before/after pairs require the same representation and byte interval as well as
-the existing Work/path/time compatibility. Comparison uses full-file identity;
+the existing Work and path compatibility. When the wall-clock sample equals or
+precedes the already retained before-state, the new observation uses the earliest
+representable time after that state and retains the raw capture sample.
+The retention deadline stays based on the raw sample. A clock change that puts
+the ordered time at or past that deadline rejects the new observation.
+Comparison uses full-file identity;
 changed file identity does not claim every retained line changed.
 
 ### Repository explanation evidence boundary

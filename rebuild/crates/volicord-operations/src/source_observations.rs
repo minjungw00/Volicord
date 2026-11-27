@@ -416,8 +416,9 @@ impl LocalOperations {
             .as_str()
             .ok_or_else(|| Error::new("file hash unavailable"))?
             .to_owned();
-        let now = now_micros()?;
-        let until = retention_until(now, request.retain_seconds)?;
+        let captured_at = now_micros()?;
+        let until = retention_until(captured_at, request.retain_seconds)?;
+        let mut observed_at = captured_at;
         if let Some(before) = request.before_source_id {
             let earlier = self
                 .retained_source_observation(&basis, request.work_item_id, before)?
@@ -425,11 +426,15 @@ impl LocalOperations {
             if earlier.detail["kind"] != "file"
                 || earlier.detail["path"] != request.path
                 || !compatible_file_regions(&earlier.detail, &detail)
-                || earlier.observed_at_unix_micros >= now.as_unix_micros()
             {
                 return Err(Error::new(
-                    "before-state path or observation chronology is incompatible",
+                    "before-state path or byte interval is incompatible",
                 ));
+            }
+            observed_at =
+                paired_observation_time(captured_at, earlier.observed_at_unix_micros, until)?;
+            if observed_at != captured_at {
+                detail["wall_clock_at_capture_unix_micros"] = json!(captured_at.as_unix_micros());
             }
             detail["comparison"] = json!(if earlier.detail["sha256"] == hash {
                 "no_change"
@@ -454,12 +459,12 @@ impl LocalOperations {
                         analysis.identity,
                         analysis.repository_snapshot.to_string(),
                         analysis.repository_source.identity(),
-                        now.as_unix_micros()
+                        observed_at.as_unix_micros()
                     ]),
                 )?,
             },
             PrincipalKind::Repository,
-            now,
+            observed_at,
             until,
             detail,
         )
@@ -864,6 +869,25 @@ fn command_window_start(start: i64, end: i64, duration: u64) -> Result<i64, Erro
         .ok_or_else(|| Error::new("clock moved backwards; command interval cannot be represented"))
 }
 
+fn paired_observation_time(
+    captured_at: TimestampMicros,
+    before_micros: i64,
+    deadline: TimestampMicros,
+) -> Result<TimestampMicros, Error> {
+    // The earlier Source already exists under the same mutation lock.
+    let minimum = before_micros
+        .checked_add(1)
+        .map(TimestampMicros::from_unix_micros)
+        .ok_or_else(|| Error::new("before-state time exceeds the observation range"))?;
+    let observed_at = captured_at.max(minimum);
+    if observed_at >= deadline {
+        return Err(Error::new(
+            "clock moved backwards; before-state ordering exceeds the requested Source lifetime",
+        ));
+    }
+    Ok(observed_at)
+}
+
 pub(crate) fn retention_until(
     now: TimestampMicros,
     seconds: u64,
@@ -1122,6 +1146,27 @@ pub(crate) fn compatible_file_regions(before: &Value, after: &Value) -> bool {
 #[cfg(test)]
 mod clock_tests {
     use super::*;
+
+    #[test]
+    fn exact_before_state_orders_the_pair_within_the_sampled_retention_window() -> Result<(), Error>
+    {
+        let at = TimestampMicros::from_unix_micros;
+        assert_eq!(
+            paired_observation_time(at(1_900_000), 2_000_000, at(2_900_000))?,
+            at(2_000_001)
+        );
+        assert_eq!(
+            paired_observation_time(at(2_000_000), 2_000_000, at(3_000_000))?,
+            at(2_000_001)
+        );
+        assert_eq!(
+            paired_observation_time(at(2_100_000), 2_000_000, at(3_100_000))?,
+            at(2_100_000)
+        );
+        assert!(paired_observation_time(at(1_000_001), 2_000_000, at(2_000_001)).is_err());
+        assert!(paired_observation_time(at(1_000_001), i64::MAX, at(2_000_001)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn canonical_source_recording_respects_observation_order() -> Result<(), volicord_context::Error>
