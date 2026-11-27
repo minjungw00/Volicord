@@ -190,20 +190,21 @@ pub(super) fn start(
         ));
     } else {
         html.push_str(&format!(
-            "<nav aria-label=\"{}\">",
+            "<nav aria-label=\"{}\" data-project-choices>",
             text(r.locale, "Choose Project", "프로젝트 선택")
         ));
         for project in choices {
             let mut selected = r.clone();
             selected.project_id = project.id;
             html.push_str(&format!(
-                "<a href=\"{}\"{}><span data-project-choice-name{}>{}</span><small>{}</small></a>",
+                "<a href=\"{}\"{} data-project-choice=\"{}\"><span data-project-choice-name{}>{}</span><small>{}</small></a>",
                 escape(&href(&selected, &ViewerView::Overview, false)),
                 if project.id == r.project_id {
                     " aria-current=\"true\""
                 } else {
                     ""
                 },
+                project.id,
                 if project.id == r.project_id {
                     " data-project-name"
                 } else {
@@ -216,7 +217,7 @@ pub(super) fn start(
         html.push_str("</nav>");
         // A bounded list must not imply that other local identities do not exist.
         if choices.len() == 32 {
-            html.push_str(&format!("<form method=\"get\" action=\"/\"><label>{}<input name=\"project\" pattern=\"[0-9a-fA-F]{{32}}\" required></label><input type=\"hidden\" name=\"view\" value=\"overview\"><input type=\"hidden\" name=\"locale\" value=\"{}\"><input type=\"hidden\" name=\"language\" value=\"{}\"><button>{}</button></form>",text(r.locale,"First 32 local Projects · open another by ID","로컬 프로젝트 첫 32개 · 다른 ID로 열기"),locale_key(r.locale),escape(&r.requested_language),text(r.locale,"Open Project","프로젝트 열기")));
+            html.push_str(&format!("<form method=\"get\" action=\"/\" data-project-lookup><label>{}<input name=\"project\" pattern=\"[0-9a-fA-F]{{32}}\" required></label><input type=\"hidden\" name=\"view\" value=\"overview\"><input type=\"hidden\" name=\"locale\" value=\"{}\"><input type=\"hidden\" name=\"language\" value=\"{}\"><button>{}</button></form>",text(r.locale,"First 32 local Projects · open another by ID","로컬 프로젝트 첫 32개 · 다른 ID로 열기"),locale_key(r.locale),escape(&r.requested_language),text(r.locale,"Open Project","프로젝트 열기")));
         }
     }
     html.push_str("</details>");

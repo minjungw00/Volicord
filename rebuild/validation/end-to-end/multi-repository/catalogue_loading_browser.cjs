@@ -38,15 +38,31 @@ const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
   // The fixture's database stays read-only during browser navigation.
   const renamed=locale==='ko'?'가나다 <프로젝트>':'Renamed <Project>';
   const identity={name:renamed,mark:[...renamed][0],revision:'42'};
-  const replaceIdentity=html=>page.evaluate(({html,identity})=>{
+  const addedProject={id:'fedcba9876543210fedcba9876543210',name:'New local Project'};
+  const projectChoice=id=>page.locator(`[data-project-choice="${id}"]`);
+  const retainedChoice=await projectChoice(config.project).elementHandle();
+  assert.equal(await projectChoice(addedProject.id).count(),0);
+  const replaceIdentity=html=>page.evaluate(({html,identity,addedProject})=>{
    const fresh=new DOMParser().parseFromString(html,'text/html');
    for(const [field,value] of Object.entries(identity)){
     const targets=fresh.querySelectorAll(`[data-project-${field}]`);
     if(!targets.length)throw Error('missing Project field '+field);
     for(const target of targets)target.textContent=value;
    }
+   const choices=fresh.querySelector('[data-project-choices]');
+   const link=choices.querySelector('[aria-current=true]').cloneNode(true);
+   link.dataset.projectChoice=addedProject.id;
+   link.removeAttribute('aria-current');
+   const name=link.querySelector('[data-project-choice-name]');
+   name.removeAttribute('data-project-name');
+   name.textContent=addedProject.name;
+   link.querySelector('small').textContent=addedProject.id;
+   const url=new URL(link.href,location.origin);
+   url.searchParams.set('project',addedProject.id);
+   link.setAttribute('href',url.pathname+url.search);
+   choices.prepend(link);
    return '<!doctype html>'+fresh.documentElement.outerHTML;
-  },{html,identity});
+  },{html,identity,addedProject});
   await search.fill('needle');release=await hold(()=>search.press('Enter'),replaceIdentity);await pending();
   await search.fill('needle draft');release();await ready();
   assert.equal(await search.inputValue(),'needle draft');
@@ -57,7 +73,14 @@ const {bounded,runtimeRows}=require('./navigation_test_support.cjs');
   assert.equal(await page.locator('.project-picker .project-mark').textContent(),identity.mark);
   assert.equal(await page.locator('.rail-bottom [data-project-revision]').textContent(),identity.revision);
   check('project-metadata-refresh-keeps-editor');
+  assert.equal(await page.locator('[data-project-choices] > :first-child').getAttribute('data-project-choice'),addedProject.id);
+  assert.equal(await projectChoice(addedProject.id).locator('[data-project-choice-name]').textContent(),addedProject.name);
+  assert.equal(new URL(await projectChoice(addedProject.id).getAttribute('href'),page.url()).searchParams.get('project'),addedProject.id);
+  assert(await retainedChoice.evaluate((link,id)=>link===document.querySelector(`[data-project-choice="${id}"]`),config.project));
   await search.fill('needle');await sort.focus();release=await hold(()=>sort.selectOption('oldest'));await pending();assert(await sort.evaluate(n=>n===document.activeElement));release();await ready();assert.deepEqual(await ids(),expected().slice(0,8));check('sort-keeps-focus-and-current-search');
+  assert.equal(await projectChoice(addedProject.id).count(),0);
+  await retainedChoice.dispose();
+  check('partial-catalogue-reconciles-project-choices');
   await search.fill('other');
   const inProgress=page.locator('.filter-tab').filter({hasText:locale==='ko'?'진행 중':'In progress'});release=await hold(()=>inProgress.click());await pending();assert.equal(new URL(page.url()).searchParams.get('q'),'other');assert.equal(new URL(page.url()).searchParams.get('sort'),'oldest');assert.equal(await page.locator('.catalog-controls input[name=state]').inputValue(),'in_progress');release();await ready();assert.deepEqual(await ids(),Object.entries(config.ids).filter(([k])=>Number(k.slice(8))%2===1&&Number(k.slice(8))%3===0).sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v));check('filter-includes-edited-query-and-sort');
   await context.route(matcher,r=>r.abort(),{times:1});await search.fill('needle');await search.press('Enter');await results.locator('.page-navigation-error').waitFor();await stable();assert.equal(await results.getAttribute('aria-busy'),'false');

@@ -120,6 +120,39 @@ function createPageNavigation({startReader}) {
     appendLoading(pending,labels(url).ko,true);results.append(pending);
     document.body.dataset.pageLoading='true';announce(labels(url).ko?'결과를 불러오는 중':'Loading results');
   }
+  function refreshProjectChoices(parsed){
+    const current=document.querySelector('[data-project-choices]');
+    const fresh=parsed.querySelector('[data-project-choices]');
+    if(!current||!fresh)return;
+    const picker=current.closest('.project-picker');
+    const focused=picker.contains(document.activeElement)?document.activeElement:null;
+    const remaining=new Map([...current.children].map(link=>[link.dataset.projectChoice,link]));
+    let cursor=current.firstElementChild;
+    for(const choice of fresh.querySelectorAll(':scope > [data-project-choice]')){
+      const id=choice.dataset.projectChoice,existing=remaining.get(id);
+      const link=existing||document.importNode(choice,true);
+      if(existing){
+        remaining.delete(id);
+        link.setAttribute('href',choice.getAttribute('href'));
+        if(choice.hasAttribute('aria-current'))link.setAttribute('aria-current',choice.getAttribute('aria-current'));
+        else link.removeAttribute('aria-current');
+        const label=link.querySelector('[data-project-choice-name]');
+        const next=choice.querySelector('[data-project-choice-name]');
+        label.toggleAttribute('data-project-name',next.hasAttribute('data-project-name'));
+        if(label.textContent!==next.textContent)label.textContent=next.textContent;
+      }
+      if(link!==cursor)current.insertBefore(link,cursor);
+      cursor=link.nextElementSibling;
+    }
+    for(const link of remaining.values())link.remove();
+    const lookup=picker.querySelector('[data-project-lookup]');
+    const nextLookup=fresh.parentElement.querySelector('[data-project-lookup]');
+    if(!lookup&&nextLookup)picker.append(document.importNode(nextLookup,true));
+    else if(lookup&&!nextLookup)lookup.remove();
+    if(focused&&document.activeElement!==focused){
+      (focused.isConnected?focused:picker.querySelector('summary')).focus({preventScroll:true});
+    }
+  }
   function mountCatalogue(catalogue,parsed){
     const next=parsed.querySelector('#works[data-catalogue-route]');
     const results=next?.querySelector('[data-catalogue-results]');
@@ -128,6 +161,7 @@ function createPageNavigation({startReader}) {
     refreshFailureReviews(catalogue);
     catalogue.dataset.catalogueRoute=next.dataset.catalogueRoute;
     catalogue.dataset.catalogueBasis=next.dataset.catalogueBasis;
+    refreshProjectChoices(parsed);
     // Context labels and the result page come from the same response. Keep
     // the already mounted controls so edits and focus survive.
     for(const field of ['name','mark','revision']){
