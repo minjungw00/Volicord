@@ -10,6 +10,8 @@ mod presentation;
 mod reading;
 #[path = "shell.rs"]
 mod shell;
+#[path = "viewer_read.rs"]
+mod viewer_read;
 use presentation::*;
 pub(crate) use presentation::{escape, locale_key, percent_encode, reader_url, work_state_key};
 use std::{
@@ -27,9 +29,8 @@ use volicord_operations::{
     LocalOperations, ProjectProjectionProfile, PublicationOutcome,
 };
 use volicord_projections::{
-    build_project_understanding, BriefDecision, BriefDecisionState, FixedLocale, ProjectProjection,
-    ProjectUnderstanding, ProjectionIssueKind, UnderstandingBound, UnderstandingWork,
-    UnderstandingWorkState,
+    BriefDecision, BriefDecisionState, FixedLocale, ProjectProjection, ProjectionIssueKind,
+    UnderstandingWork, UnderstandingWorkState,
 };
 use volicord_repository_intelligence::{Capability, CapabilityState, FreshnessState};
 
@@ -95,21 +96,20 @@ pub(crate) enum ViewerDelivery {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ViewerRenderMode<'a> {
+enum LiveReaderSurface {
+    Project,
+    MissingWork,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ViewerRenderMode {
     Live {
-        request_authenticity: &'a str,
         delivery: ViewerDelivery,
+        surface: LiveReaderSurface,
     },
     Snapshot {
         generated_at: TimestampMicros,
     },
-}
-
-fn read_requirements(view: &crate::ViewerView) -> volicord_projections::ProjectionReadRequirements {
-    volicord_projections::ProjectionReadRequirements {
-        code: false,
-        inspection: view.exact_work().is_some(),
-    }
 }
 
 #[derive(Debug)]
@@ -164,7 +164,7 @@ impl ViewerAdapter {
                     project,
                     view.selection(),
                     view.detail(),
-                    read_requirements(view),
+                    viewer_read::read_requirements(view),
                 )
                 .map_err(|_| {
                     let mut e = ViewerError::new("selected identity is absent from this Project");
@@ -225,14 +225,7 @@ impl ViewerAdapter {
         request: &ViewerRequest,
         request_authenticity: &str,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
-        self.render_with_mode_profiled(
-            request,
-            ViewerRenderMode::Live {
-                request_authenticity,
-                delivery: ViewerDelivery::Document,
-            },
-            false,
-        )
+        self.render_live_profiled(request, request_authenticity, ViewerDelivery::Document)
     }
 
     pub(crate) fn render_initial_content(
@@ -240,13 +233,10 @@ impl ViewerAdapter {
         request: &ViewerRequest,
         request_authenticity: &str,
     ) -> Result<ViewerPage, ViewerError> {
-        self.render_with_mode_profiled(
+        self.render_live_profiled(
             request,
-            ViewerRenderMode::Live {
-                request_authenticity,
-                delivery: ViewerDelivery::InitialContent,
-            },
-            false,
+            request_authenticity,
+            ViewerDelivery::InitialContent,
         )
         .map(|(page, _)| page)
     }
@@ -274,7 +264,7 @@ impl ViewerAdapter {
         }
         let mut request = request.clone();
         request.view = crate::ViewerView::Overview;
-        self.render_with_mode_profiled(&request, ViewerRenderMode::Snapshot { generated_at }, false)
+        self.render_project_profiled(&request, ViewerRenderMode::Snapshot { generated_at })
     }
 
     pub fn export_snapshot(
@@ -304,228 +294,94 @@ impl ViewerAdapter {
             .map_err(|error| ViewerError::new(error.to_string()))
     }
 
-    fn render_with_mode_profiled(
+    fn render_live_profiled(
         &self,
         request: &ViewerRequest,
-        mode: ViewerRenderMode<'_>,
-        missing_work: bool,
+        request_authenticity: &str,
+        delivery: ViewerDelivery,
+    ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
+        if let Some(identity) = request.guarded_request {
+            return self.render_guarded_profiled(request, identity, request_authenticity);
+        }
+        self.render_project_profiled(
+            request,
+            ViewerRenderMode::Live {
+                delivery,
+                surface: LiveReaderSurface::Project,
+            },
+        )
+    }
+
+    fn render_guarded_profiled(
+        &self,
+        request: &ViewerRequest,
+        identity: ConfirmationRequestId,
+        request_authenticity: &str,
     ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
         let total_started = Instant::now();
-        if let (
-            Some(identity),
-            ViewerRenderMode::Live {
-                request_authenticity,
-                ..
-            },
-        ) = (request.guarded_request, mode)
-        {
-            let candidate = self.operations.guarded_request(identity).map_err(|_| {
-                let mut error = ViewerError::new("Guarded request unavailable");
-                error.not_found = true;
-                error
-            })?;
-            if candidate.project_id != request.project_id {
-                let mut error = ViewerError::new("Guarded request unavailable");
-                error.not_found = true;
-                return Err(error);
-            }
-            let guarded_read = total_started.elapsed();
-            let render_started = Instant::now();
-            let mut html=format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord confirmation</title>{STYLE}</head><body><header class=\"masthead\"><div class=\"shell\"><span class=\"brand\">Volicord</span></div></header><main class=\"shell\">", locale_key(request.locale));
-            render_guarded(&mut html, request, &candidate, request_authenticity);
-            html.push_str("</main></body></html>");
-            return Ok((
-                ViewerPage {
-                    // Confirmation is not a canonical/document publication. Snapshot
-                    // entry points reject guarded requests before rendering.
-                    canonical_read_fingerprint: String::new(),
-                    explanations: Vec::new(),
-                    verification_basis: Vec::new(),
-                    project_id: request.project_id,
-                    html,
-                },
-                ViewerRenderProfile {
-                    guarded_read,
-                    html_render: render_started.elapsed(),
-                    total: total_started.elapsed(),
-                    ..Default::default()
-                },
-            ));
-        }
-        let snapshot = matches!(mode, ViewerRenderMode::Snapshot { .. });
-        let projection_result = if !snapshot {
-            if let Some(query) = request.view.catalogue_query() {
-                if matches!(request.view, crate::ViewerView::Overview) {
-                    self.operations.project_overview_projection_profiled(
-                        request.project_id,
-                        &query,
-                        &request.requested_language,
-                    )
-                } else {
-                    self.operations.project_catalogue_projection_profiled(
-                        request.project_id,
-                        &query,
-                        &request.requested_language,
-                    )
-                }
-            } else {
-                self.operations.project_projection_read_profiled(
-                    request.project_id,
-                    request.view.selection(),
-                    request.view.detail(),
-                    read_requirements(&request.view),
-                )
-            }
-        } else {
-            self.operations.project_projection_read_profiled(
-                request.project_id,
-                request.view.selection(),
-                request.view.detail(),
-                volicord_projections::ProjectionReadRequirements {
-                    inspection: true,
-                    ..read_requirements(&request.view)
-                },
-            )
+        let unavailable = || {
+            let mut error = ViewerError::new("Guarded request unavailable");
+            error.not_found = true;
+            error
         };
-        let (projection, projection_profile) = projection_result.map_err(|error| {
-            let mut result = ViewerError::new(format!("cannot build Project view: {error}"));
-            result.not_found = error.work_selection_cause().is_some();
-            result
-        })?;
-        let understanding_started = Instant::now();
-        let understanding = build_project_understanding(
-            &projection,
-            UnderstandingBound {
-                max_items_per_section: 32,
-            },
-        );
-        let understanding_duration = understanding_started.elapsed();
+        let candidate = self
+            .operations
+            .guarded_request(identity)
+            .map_err(|_| unavailable())?;
+        if candidate.project_id != request.project_id {
+            return Err(unavailable());
+        }
+        let guarded_read = total_started.elapsed();
         let render_started = Instant::now();
-        let mut html = String::new();
-        let observation = if snapshot {
-            String::new()
-        } else {
-            match crate::observation::context(self.operations.layout().root(), request, &projection) {
-                Ok(observation) => format!(
-                    "<meta name=\"volicord-observation\" content=\"{}\">",
-                    escape(&observation.to_string())
-                ),
-                Err(_) => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
-            }
-        };
-        let initial_content = matches!(
-            mode,
-            ViewerRenderMode::Live {
-                delivery: ViewerDelivery::InitialContent,
-                ..
-            }
+        let mut html = format!(
+            concat!(
+                "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\">",
+                "<meta name=\"viewport\" content=\"width=device-width\"><title>Volicord confirmation</title>{style}</head>",
+                "<body><header class=\"masthead\"><div class=\"shell\"><span class=\"brand\">Volicord</span></div></header><main class=\"shell\">"
+            ),
+            locale_key(request.locale),
+            style = STYLE
         );
-        if initial_content {
-            html.push_str(&format!(
-                "<template data-initial-head>{observation}</template>"
-            ));
-        } else {
-            reader_opening(&mut html, request, &observation, snapshot, false);
-        }
-        let choices = if snapshot {
-            Vec::new()
-        } else {
-            self.operations
-                .project_choices(0)
-                .map_err(|e| ViewerError::new(e.to_string()))?
-        };
-        shell::start(&mut html, request, &projection, &choices, snapshot);
-        if snapshot {
-            reading::snapshot(&mut html, request, &projection, &understanding);
-            if let ViewerRenderMode::Snapshot { generated_at } = mode {
-                html.push_str("<section class=\"snapshot-page\" id=\"snapshot-support\">");
-                render_snapshot_basis(&mut html, request, &projection, generated_at);
-                html.push_str("</section>");
-            }
-        } else if missing_work {
-            render_missing_work(&mut html, request);
-        } else {
-            reading::surface(&mut html, request, &projection, &understanding)?;
-        }
-        html.push_str("</main>");
-        if !snapshot {
-            reading::publication::render_live_comparison_copy(&mut html, request.locale);
-        }
-        if !initial_content {
-            if !snapshot {
-                html.push_str("<script data-viewer-reading>");
-                html.push_str(crate::interaction::SCRIPT);
-                html.push_str("</script>");
-            }
-            html.push_str("</body></html>");
-        }
-        let html_render = render_started.elapsed();
+        render_guarded(&mut html, request, &candidate, request_authenticity);
+        html.push_str("</main></body></html>");
         Ok((
             ViewerPage {
-                verification_basis: volicord_projections::work_verification_publication_basis(
-                    &projection,
-                ),
-                canonical_read_fingerprint: projection.canonical_read_fingerprint.clone(),
-                explanations: projection
-                    .work_history
-                    .iter()
-                    .chain(projection.selected_work.iter())
-                    .chain(&projection.work_overview.current.items)
-                    .chain(&projection.work_overview.completed.items)
-                    .chain(&projection.work_overview.remaining.items)
-                    .chain(&projection.work_overview.next_steps.items)
-                    .flat_map(|w| {
-                        w.reading
-                            .explanations
-                            .iter()
-                            .chain(&w.reading.name_explanations)
-                            .chain(&w.reading.summary_explanations)
-                    })
-                    .chain(&projection.repository_explanations)
-                    .chain(
-                        projection
-                            .decision_catalog
-                            .iter()
-                            .chain(projection.selected_work_decisions.iter())
-                            .filter(|d| {
-                                projection
-                                    .work_history
-                                    .iter()
-                                    .chain(projection.selected_work.iter())
-                                    .any(|w| w.decision_ids.contains(&d.decision.decision_id))
-                            })
-                            .flat_map(|d| &d.decision.explanations),
-                    )
-                    .filter(|e| {
-                        e.language == request.requested_language
-                            && e.state == volicord_projections::ExplanationState::Current
-                    })
-                    .filter_map(volicord_projections::ExplanationReading::provenance)
-                    .chain(
-                        projection
-                            .work_catalogue
-                            .iter()
-                            .flat_map(|c| c.entries.iter().chain(c.current.iter()))
-                            .flat_map(|e| e.publications.iter().cloned()),
-                    )
-                    .collect(),
+                // The confirmation form carries no Project read receipt.
+                canonical_read_fingerprint: String::new(),
+                explanations: Vec::new(),
+                verification_basis: Vec::new(),
                 project_id: request.project_id,
                 html,
             },
             ViewerRenderProfile {
-                inspection_query: Duration::ZERO,
-                projection: projection_profile,
+                guarded_read,
+                html_render: render_started.elapsed(),
+                total: total_started.elapsed(),
+                ..Default::default()
+            },
+        ))
+    }
+
+    fn render_project_profiled(
+        &self,
+        request: &ViewerRequest,
+        mode: ViewerRenderMode,
+    ) -> Result<(ViewerPage, ViewerRenderProfile), ViewerError> {
+        let total_started = Instant::now();
+        let snapshot = matches!(mode, ViewerRenderMode::Snapshot { .. });
+        let read = viewer_read::prepare(&self.operations, request, snapshot)?;
+        let html = render_project_html(request, mode, &read)?;
+        let html_render = read.presentation_started.elapsed();
+        let page = viewer_read::page_with_receipt(request, &read.projection, html);
+        Ok((
+            page,
+            ViewerRenderProfile {
+                projection: read.projection_profile,
                 project_projection_passes: 1,
-                understanding: understanding_duration,
-                health_read: Duration::ZERO,
-                health_analysis_snapshot_decodes: 0,
-                privacy_read: Duration::ZERO,
-                document_preview: Duration::ZERO,
-                document_generations: 0,
-                graph_diagnostics_requested: false,
-                guarded_read: Duration::ZERO,
+                understanding: read.understanding_duration,
                 html_render,
                 total: total_started.elapsed(),
+                ..Default::default()
             },
         ))
     }
@@ -533,19 +389,17 @@ impl ViewerAdapter {
     pub(crate) fn render_not_found(
         &self,
         request: &ViewerRequest,
-        authenticity: &str,
         delivery: ViewerDelivery,
     ) -> Result<ViewerPage, ViewerError> {
         let mut parent = request.clone();
         parent.view = request.view.list_return();
         parent.guarded_request = None;
-        let (mut page, _) = self.render_with_mode_profiled(
+        let (mut page, _) = self.render_project_profiled(
             &parent,
             ViewerRenderMode::Live {
-                request_authenticity: authenticity,
                 delivery,
+                surface: LiveReaderSurface::MissingWork,
             },
-            true,
         )?;
         page.explanations.clear();
         page.verification_basis.clear();
@@ -573,6 +427,74 @@ impl ViewerAdapter {
             )
             .map_err(|error| ViewerError::new(error.to_string()))
     }
+}
+
+fn render_project_html(
+    request: &ViewerRequest,
+    mode: ViewerRenderMode,
+    read: &viewer_read::PreparedRead,
+) -> Result<String, ViewerError> {
+    use viewer_read::Observation;
+    let snapshot = matches!(mode, ViewerRenderMode::Snapshot { .. });
+    let initial_content = matches!(
+        mode,
+        ViewerRenderMode::Live {
+            delivery: ViewerDelivery::InitialContent,
+            ..
+        }
+    );
+    let observation = match &read.observation {
+        Observation::Snapshot => String::new(),
+        Observation::Bound(observation) => format!(
+            "<meta name=\"volicord-observation\" content=\"{}\">",
+            escape(&observation.to_string())
+        ),
+        Observation::Unavailable => "<meta name=\"volicord-observation-unavailable\" content=\"display-binding-unavailable\">".into(),
+    };
+    let mut html = String::new();
+    if initial_content {
+        html.push_str(&format!(
+            "<template data-initial-head>{observation}</template>"
+        ));
+    } else {
+        reader_opening(&mut html, request, &observation, snapshot, false);
+    }
+    let projection = &read.projection;
+    let understanding = &read.understanding;
+    shell::start(&mut html, request, projection, &read.choices, snapshot);
+    match mode {
+        ViewerRenderMode::Snapshot { generated_at } => {
+            reading::snapshot(&mut html, request, projection, understanding);
+            html.push_str("<section class=\"snapshot-page\" id=\"snapshot-support\">");
+            render_snapshot_basis(&mut html, request, projection, generated_at);
+            html.push_str("</section>");
+        }
+        ViewerRenderMode::Live {
+            surface: LiveReaderSurface::MissingWork,
+            ..
+        } => {
+            render_missing_work(&mut html, request);
+        }
+        ViewerRenderMode::Live {
+            surface: LiveReaderSurface::Project,
+            ..
+        } => {
+            reading::surface(&mut html, request, projection, understanding)?;
+        }
+    }
+    html.push_str("</main>");
+    if !snapshot {
+        reading::publication::render_live_comparison_copy(&mut html, request.locale);
+    }
+    if !initial_content {
+        if !snapshot {
+            html.push_str("<script data-viewer-reading>");
+            html.push_str(crate::interaction::SCRIPT);
+            html.push_str("</script>");
+        }
+        html.push_str("</body></html>");
+    }
+    Ok(html)
 }
 
 fn reader_opening(

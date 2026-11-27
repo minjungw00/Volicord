@@ -2,8 +2,8 @@
 use super::*;
 use crate::ViewerView;
 use volicord_projections::{
-    CatalogueArticle, WorkCatalogueEntry, WorkCatalogueOrder, WorkCataloguePage,
-    WorkCatalogueQuery, WORK_CATALOGUE_PAGE_SIZE,
+    CatalogueArticle, ProjectUnderstanding, WorkCatalogueEntry, WorkCatalogueOrder,
+    WorkCataloguePage, WorkCatalogueQuery, WORK_CATALOGUE_PAGE_SIZE,
 };
 
 fn href(r: &ViewerRequest, query: WorkCatalogueQuery) -> String {

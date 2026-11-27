@@ -3,7 +3,7 @@ use super::*;
 use crate::authored_text::{code_only, ReferenceTargets};
 use crate::ViewerView;
 use std::collections::{BTreeMap, BTreeSet};
-use volicord_projections::{ArticleLayer, ArticleSection};
+use volicord_projections::{ArticleLayer, ArticleSection, ProjectUnderstanding};
 
 #[path = "reading_diagrams.rs"]
 mod diagrams;

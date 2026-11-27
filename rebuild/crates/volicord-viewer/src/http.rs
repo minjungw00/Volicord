@@ -404,7 +404,7 @@ impl ViewerServer {
             Err(error) if error.not_found && selected.guarded_request.is_none() => {
                 let page = self
                     .adapter
-                    .render_not_found(selected, &self.request_authenticity, delivery)
+                    .render_not_found(selected, delivery)
                     .map_err(domain_failure)?;
                 let mut response = HttpResponse::html(page.html);
                 response.status = 404;
