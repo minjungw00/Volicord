@@ -1592,9 +1592,12 @@ technical navigation evidence, not semantic/human approval.
 absolute browser/runtime configuration plus an exact `work` ID and a fresh output
 folder. It gates actual response bytes through a local proxy: the real initial frame
 is forwarded immediately and later body bytes are held. Host/Origin are rewritten
-to that owned upstream authority; no replacement HTML is supplied. Fifteen journeys
+to that owned upstream authority. The driver supplies no replacement HTML. The journeys
 cover en/ko Overview/catalogue/Work/repository entry, default route, reload, native
 no-JS content and exact Source fragments, reduced motion and incomplete-body retry.
+It holds history reads in both directions to check title reuse for the same Work
+and placeholders across languages. An optional `history_work` exercises a second
+Work from the same Project.
 They check animated transforms before document completion, deferred reader controls,
 final native/scripted content, script identity and unchanged database rows. The
 pending-frame screenshot captures the visible Chromium viewport while later

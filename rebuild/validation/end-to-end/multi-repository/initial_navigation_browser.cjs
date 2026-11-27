@@ -93,6 +93,40 @@ async function main(){
    assert.deepEqual(errors,[]);result.conditions.push({name,scripted,reduce:first.reduce,locale,width,shell_ms:g.shell_ms,upstream_complete_ms:g.upstream_complete_ms});gate=null;console.log(name);
    return{context,page};
   }
+  async function workHistory(name,first,second,{reuseTitle=false}={}){
+   const context=await browser.newContext({viewport:{width:390,height:900}});
+   context.setDefaultTimeout(30000);
+   const page=await context.newPage();active=page;
+   const mounted=()=>page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true'&&!document.querySelector('.page-loading,.page-navigation-error'));
+   const heading=()=>page.locator('#viewer-content .doc-head h1').innerText();
+   await page.goto(first);await mounted();const firstTitle=await heading();
+   // Honour both links through the installed reader without relying on a
+   // particular publication having authored a link to the other destination.
+   await page.evaluate(href=>{
+    const link=document.createElement('a');link.href=href;link.textContent='Open the test destination';
+    document.getElementById('viewer-content').prepend(link);
+   },second);
+   await page.getByText('Open the test destination',{exact:true}).click();
+   await mounted();const secondTitle=await heading();
+   for(const [direction,destination,title] of [['back',first,firstTitle],['forward',second,secondTitle]]){
+    let arrive,release;
+    const arrived=new Promise(resolve=>arrive=resolve),held=new Promise(resolve=>release=resolve);
+    await context.route(destination,async route=>{arrive(route.request());await held;await route.continue();},{times:1});
+    try{
+     await (direction==='back'?page.goBack():page.goForward());
+     const request=await bounded(arrived,'history document request unavailable');
+     assert.equal(request.isNavigationRequest(),false,'history uses the enhanced reader');
+     const loading=page.locator('.page-loading');await loading.waitFor();
+     assert.equal(await loading.locator('.work-identifier code').textContent(),new URL(destination).searchParams.get('work'));
+     if(reuseTitle)assert.equal(await loading.locator('h1').textContent(),title,'matching Work keeps its known title');
+     else assert.equal(await loading.locator('h1 .loading-title-placeholder').count(),1,'a different Work or language needs a placeholder');
+     await capturePendingFrame(context,page,path.join(config.output,name+'-'+direction+'-loading.png'));
+    }finally{release();}
+    await mounted();assert.equal(await heading(),title,'the response supplies the selected document title');
+    result.conditions.push({name:name+'-'+direction,scripted:true,width:390});
+   }
+   await context.close();
+  }
   for(const locale of ['ko','en'])for(const view of ['overview','work','detail','repository']){
    const item=await journey(view+'-'+locale,{view:view==='detail'?'work':view,locale,work:view==='detail'?config.work:undefined,width:locale==='ko'?390:1440});await item.context.close();
   }
@@ -103,6 +137,14 @@ async function main(){
   const repository=await journey('native-repository',{view:'repository',locale:'en',scripted:false});await repository.context.close();
   const reduced=await journey('reduced-motion',{view:'overview',reduce:true});await reduced.context.close();
   const incomplete=await journey('incomplete-response-retry',{view:'work',work:config.work,truncate:true});await incomplete.context.close();
+  const scopedWork=(locale,work)=>{
+   const url=new URL(target('work',locale,work));url.searchParams.set('project',config.project);return url.href;
+  };
+  const first=scopedWork('ko',config.work),inList=new URL(first);
+  inList.searchParams.set('from','list');
+  await workHistory('same-work-history',first,inList.href,{reuseTitle:true});
+  await workHistory('language-history',first,scopedWork('en',config.work));
+  if(config.history_work)await workHistory('different-work-history',first,scopedWork('ko',config.history_work));
   assert.equal(state(),before,'initial reads, completion and retry preserve canonical, Derived, provider and retention rows');result.get_state_unchanged=true;result.outcome='passed';
  }catch(error){result.error=error.stack||String(error);await active?.screenshot({path:path.join(config.output,'failure.png'),timeout:2000}).catch(()=>{});throw error;}
  finally{await browser?.close();if(gate?.response&&!gate.response.writableEnded)gate.response.destroy();if(proxy)await new Promise(r=>proxy.close(r));if(child){child.kill('SIGTERM');result.listener=await exit;}fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout);fs.writeFileSync(path.join(config.output,'viewer.stderr'),logs);fs.writeFileSync(path.join(config.output,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});}

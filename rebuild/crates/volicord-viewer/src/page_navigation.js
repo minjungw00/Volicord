@@ -24,18 +24,26 @@ function createPageNavigation({startReader}) {
     if(!loading&&route(location)===currentRoute)history.replaceState({...state(),viewerPageScroll:{x:scrollX,y:scrollY}},'');
   }
   function loadingContext(url,trigger){
-    const sameProject=!url.searchParams.has('project')||url.searchParams.get('project').toLowerCase()===document.body.dataset.projectId;
-    const sameLanguage=(url.searchParams.get('language')||'en')===(new URL(location.href).searchParams.get('language')||'en');
+    // During popstate the URL already names the destination, while the DOM
+    // still belongs to the last delivered document.
+    const {projectId,requestedLanguage,view,initialRead}=document.body.dataset;
+    const sameProject=url.searchParams.get('project')?.toLowerCase()===projectId;
+    const sameLanguage=url.searchParams.get('language')===requestedLanguage&&
+      url.searchParams.get('locale')===document.documentElement.lang;
     const picker=document.querySelector('.project-picker > :is(summary,.identity-project) [data-project-name]');
     const projectLink=trigger?.closest('.project-picker nav a');
-    const project=(projectLink?.querySelector('[data-project-choice-name]')||(sameProject?picker:null))?.textContent.trim()||null;
+    const project=(projectLink?.querySelector('[data-project-choice-name]')||
+      (sameProject||initialRead==='pending'?picker:null))?.textContent.trim()||null;
     const count=sameProject?document.querySelector('.project-navigation [data-destination=work] .nav-count')?.textContent:null;
-    const work=url.searchParams.get('work');
+    const destination=url.searchParams.get('view');
+    const work=url.searchParams.get('work')?.toLowerCase();
     let title=null;
     if(!loading&&sameProject&&sameLanguage){
-      if(work&&trigger?.dataset.workLink===work)title=trigger.querySelector('h3')?.textContent||trigger.closest('.continue-card')?.querySelector('h2')?.textContent;
-      const current=new URL(location.href);
-      if(current.searchParams.get('view')===url.searchParams.get('view')&&current.searchParams.get('work')===work)title=document.querySelector('.doc-head h1')?.textContent||title;
+      if(destination==='work'&&work&&trigger?.dataset.workLink===work)title=trigger.querySelector('h3')?.textContent||trigger.closest('.continue-card')?.querySelector('h2')?.textContent;
+      const article=document.querySelector('#viewer-content .doc');
+      if(destination===view&&((work&&article?.dataset.workId===work)||(view==='repository'&&!work))){
+        title=article?.querySelector('.doc-head h1')?.textContent||title;
+      }
     }
     return {project,count,title};
   }
