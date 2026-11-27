@@ -12,22 +12,6 @@ use related::{decision_detail, learning_card, related_learning};
 
 use super::presentation::reader_url as url;
 
-fn link(
-    html: &mut String,
-    request: &ViewerRequest,
-    view: ViewerView,
-    label: &str,
-    fragment: Option<&str>,
-) {
-    let href = fragment
-        .map(|id| format!("#{id}"))
-        .unwrap_or_else(|| url(request, &view));
-    html.push_str(&format!(
-        "<a href=\"{}\">{}</a>",
-        escape(&href),
-        escape(label)
-    ));
-}
 pub(super) fn contextual_limits(
     html: &mut String,
     r: &ViewerRequest,
@@ -3342,7 +3326,7 @@ pub(super) fn surface(
     r: &ViewerRequest,
     p: &ProjectProjection,
     u: &ProjectUnderstanding,
-) {
+) -> Result<(), ViewerError> {
     match &r.view {
         ViewerView::Overview => overview(html, r, p, u, false),
         ViewerView::Work { work: Some(_) } | ViewerView::WorkContext { .. } => {
@@ -3354,10 +3338,15 @@ pub(super) fn surface(
         | ViewerView::WorkPage { .. }
         | ViewerView::WorkFilter { .. }
         | ViewerView::WorkQuery { .. } => {
-            work_index(html, r, p, false);
+            let catalogue = p
+                .work_catalogue
+                .as_ref()
+                .ok_or_else(|| ViewerError::new("Work catalogue projection unavailable"))?;
+            super::catalogue::index(html, r, p, catalogue);
         }
         ViewerView::RepositoryExplanation => repository_explanation(html, r, p, false),
     }
+    Ok(())
 }
 pub(super) fn snapshot(
     html: &mut String,
@@ -3366,7 +3355,7 @@ pub(super) fn snapshot(
     u: &ProjectUnderstanding,
 ) {
     overview(html, r, p, u, true);
-    work_index(html, r, p, true);
+    snapshot_work_index(html, r, p);
     let mut seen = std::collections::BTreeSet::new();
     for w in p
         .work_history
@@ -3383,17 +3372,13 @@ pub(super) fn snapshot(
     }
     repository_explanation(html, r, &p.for_repository_reading(), true);
 }
-fn work_index(html: &mut String, r: &ViewerRequest, p: &ProjectProjection, snapshot: bool) {
-    if let Some(catalogue) = &p.work_catalogue {
-        super::catalogue::index(html, r, p, catalogue);
-        return;
-    }
+fn snapshot_work_index(html: &mut String, r: &ViewerRequest, p: &ProjectProjection) {
     html.push_str(
         "<section class=\"snapshot-page\" id=\"works\"><p class=\"eyebrow\">VOLICORD / WORK</p>",
     );
     html.push_str(&format!("<h1 class=\"index-title\">{}</h1><p class=\"intro index-intro\">{}</p><div class=\"work-list\">",text(r.locale,"Work","작업"),text(r.locale,"Read the work and its recorded progress.","작업의 내용과 진행 현황을 확인합니다.")));
     for w in &p.work_history {
-        work_summary(html, r, w, snapshot);
+        work_summary(html, r, w, true);
     }
     if p.work_count == 0 {
         empty_state(
@@ -3405,44 +3390,7 @@ fn work_index(html: &mut String, r: &ViewerRequest, p: &ProjectProjection, snaps
             ),
         );
     }
-    html.push_str("</div>");
-    if !snapshot {
-        pagination(
-            html,
-            r,
-            r.view.detail().work_state.map_or(p.work_count, |s| {
-                p.work_state_counts.get(&s).copied().unwrap_or(0)
-            }),
-            r.view.detail().work_page,
-        );
-    }
-    html.push_str("</section>");
-}
-
-fn pagination(html: &mut String, r: &ViewerRequest, count: usize, page: usize) {
-    html.push_str("<nav aria-label=\"List pages\">");
-    for next in [
-        page.checked_sub(1),
-        page.checked_add(1)
-            .filter(|next| next.saturating_mul(64) < count),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        link(
-            html,
-            r,
-            r.view
-                .detail()
-                .work_state
-                .map_or(ViewerView::WorkPage { page: next }, |state| {
-                    ViewerView::WorkFilter { state, page: next }
-                }),
-            &format!("{} {}", text(r.locale, "Page", "페이지"), next + 1),
-            None,
-        );
-    }
-    html.push_str("</nav>");
+    html.push_str("</div></section>");
 }
 
 #[cfg(test)]

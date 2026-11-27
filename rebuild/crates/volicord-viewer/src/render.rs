@@ -429,7 +429,7 @@ impl ViewerAdapter {
         } else if missing_work {
             render_missing_work(&mut html, request);
         } else {
-            reading::surface(&mut html, request, &projection, &understanding);
+            reading::surface(&mut html, request, &projection, &understanding)?;
         }
         html.push_str("</main>");
         if !snapshot {
