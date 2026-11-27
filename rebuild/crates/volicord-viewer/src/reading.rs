@@ -3,6 +3,13 @@ use super::*;
 use crate::ViewerView;
 use volicord_projections::{ArticleLayer, ArticleSection};
 
+#[path = "reading_outline.rs"]
+mod outline;
+use outline::insert_contents;
+#[path = "reading_related.rs"]
+mod related;
+use related::{decision_detail, learning_card, related_learning};
+
 pub(crate) fn url(request: &ViewerRequest, view: &ViewerView) -> String {
     let mut fields = view.fields();
     fields.push(("project", request.project_id.to_string()));
@@ -512,16 +519,21 @@ fn publication_scope(answers: &ReaderAnswers<'_>) -> String {
         .unwrap_or_default()
 }
 fn reader_unit(html: &mut String, r: &ViewerRequest, answers: &ReaderAnswers<'_>, index: usize) {
-    reader_unit_at_level(html, r, answers, index, None, None);
+    reader_unit_with_heading(html, r, answers, index, None);
 }
 
-fn reader_unit_at_level(
+struct SectionHeading<'a> {
+    level: u8,
+    in_outline: bool,
+    label: Option<&'a str>,
+}
+
+fn reader_unit_with_heading(
     html: &mut String,
     r: &ViewerRequest,
     answers: &ReaderAnswers<'_>,
     index: usize,
-    heading_level: Option<u8>,
-    heading_label: Option<&str>,
+    heading: Option<SectionHeading<'_>>,
 ) {
     let answer = &answers.prose[index];
     let language = if matches!(&answer.role, volicord_projections::AnswerRole::Unavailable) {
@@ -554,10 +566,11 @@ fn reader_unit_at_level(
         None
     };
     let tag = if answer.question == "SectionHeading" {
-        if let Some(level) = heading_level {
-            match level {
+        if let Some(heading) = &heading {
+            match heading.level {
                 3 => "h3",
                 4 => "h4",
+                5 => "h5",
                 _ => "h2",
             }
         } else if answers
@@ -589,7 +602,7 @@ fn reader_unit_at_level(
         .map(|number| format!(" data-section-number=\"{:02}\"", number + 1))
         .unwrap_or_default();
     let content = formatted.unwrap_or_else(|| {
-        if let Some(label) = heading_label {
+        if let Some(label) = heading.as_ref().and_then(|heading| heading.label) {
             return escape(label);
         }
         if matches!(
@@ -617,7 +630,8 @@ fn reader_unit_at_level(
             )
         ));
     }
-    html.push_str(&format!("<{tag} class=\"unit-text\"{} data-question=\"{}\" lang=\"{}\" data-content-language=\"{}\">{}</{tag}>",if heading_level.is_some() && answer.question == "SectionHeading" {" data-toc-entry"} else {""},escape(&answer.question),escape(&content_language_tag(language)),escape(language),content));
+    let outline = answer.question == "SectionHeading" && heading.is_some_and(|h| h.in_outline);
+    html.push_str(&format!("<{tag} class=\"unit-text\"{} data-question=\"{}\" lang=\"{}\" data-content-language=\"{}\">{}</{tag}>",if outline {" data-toc-entry"} else {""},escape(&answer.question),escape(&content_language_tag(language)),escape(language),content));
     reader_inline_citations(html, r, answers, index);
     html.push_str(&format!("</{outer}>"));
 }
@@ -743,7 +757,10 @@ fn render_diagrams(
     answers: &ReaderAnswers<'_>,
     index: usize,
     snapshot: bool,
+    related: bool,
 ) {
+    let claim_heading = if related { "h5" } else { "h3" };
+    let evidence_heading = if related { "h4" } else { "h2" };
     let texts = answers
         .prose
         .iter()
@@ -916,7 +933,7 @@ fn render_diagrams(
                 let selected = volicord_projections::diagram_label(label, &texts).unwrap_or("");
                 let unit = &answers.prose[label.unit];
                 let position = connections.iter().position(|edge| *edge == id);
-                html.push_str(&format!("<section class=\"diagram-claim\" id=\"{claim}\" tabindex=\"-1\" data-element=\"{origin}\" data-unit=\"{}\"><header class=\"diagram-claim-header\"><h3>{}</h3><a class=\"diagram-return\" href=\"#{origin}\">{}</a></header><p class=\"diagram-selected-label\">{}</p>",label.unit,escape(&crate::diagram::element_caption(d,&id,&texts,r.locale.fixed())),text(r.locale,"Return to figure","도식으로 돌아가기"),escape(selected)));
+                html.push_str(&format!("<section class=\"diagram-claim\" id=\"{claim}\" tabindex=\"-1\" data-element=\"{origin}\" data-unit=\"{}\"><header class=\"diagram-claim-header\"><{claim_heading}>{}</{claim_heading}><a class=\"diagram-return\" href=\"#{origin}\">{}</a></header><p class=\"diagram-selected-label\">{}</p>",label.unit,escape(&crate::diagram::element_caption(d,&id,&texts,r.locale.fixed())),text(r.locale,"Return to figure","도식으로 돌아가기"),escape(selected)));
                 if let Some(position) = position {
                     html.push_str(&format!("<nav class=\"connection-navigation\" aria-label=\"{}\"><span>{} {} / {}</span>",text(r.locale,"Figure connections","도식의 연결"),text(r.locale,"Connection","연결"),position+1,connections.len()));
                     for (other, title) in [
@@ -1136,7 +1153,7 @@ fn diagram_source_contexts(
                 let context = format!("{claim}-evidence-context");
                 let wording = volicord_projections::diagram_label(label, &texts).unwrap_or("");
                 let caption = crate::diagram::element_caption(d, &id, &texts, r.locale.fixed());
-                html.push_str(&format!("<section class=\"source-origin-context\" id=\"{context}\"{}><div class=\"point-bar reading-panel-header\"><strong>{}</strong><a class=\"return panel-close\" href=\"#{element}\" aria-label=\"{}\">×</a></div><p class=\"point-title\">{}</p><h2 class=\"evidence-claim\" lang=\"{language}\">{}</h2><p class=\"evidence-selection-context\">{}</p>",publication_scope(answers),text(r.locale,"Evidence","근거"),text(r.locale,"Return to explanation","설명으로 돌아가기"),evidence_question(r,answers),escape(wording),escape(&caption)));
+                html.push_str(&format!("<section class=\"source-origin-context\" id=\"{context}\"{}><div class=\"point-bar reading-panel-header\"><strong>{}</strong><a class=\"return panel-close\" href=\"#{element}\" aria-label=\"{}\">×</a></div><p class=\"point-title\">{}</p><{evidence_heading} class=\"evidence-claim\" lang=\"{language}\">{}</{evidence_heading}><p class=\"evidence-selection-context\">{}</p>",publication_scope(answers),text(r.locale,"Evidence","근거"),text(r.locale,"Return to explanation","설명으로 돌아가기"),evidence_question(r,answers),escape(wording),escape(&caption)));
                 if covering.len() > 1 {
                     html.push_str(&format!("<details class=\"native-range-selector\"><summary>{} · {}</summary><nav class=\"native-range-links\">",text(r.locale,"Choose evidence range","근거 범위 선택"),covering.len()));
                     for (n, other) in &covering {
@@ -1159,6 +1176,12 @@ fn diagram_source_contexts(
     }
 }
 
+#[derive(Clone, Copy)]
+enum ArticleHeadings {
+    Outline(u8),
+    RelatedDecision,
+}
+
 fn render_article_sections<'a>(
     html: &mut String,
     r: &ViewerRequest,
@@ -1166,7 +1189,7 @@ fn render_article_sections<'a>(
     sections: impl IntoIterator<Item = &'a ArticleSection>,
     work: bool,
     snapshot: bool,
-    heading_level: Option<u8>,
+    headings: ArticleHeadings,
 ) {
     for section in sections {
         let role = match section.layer {
@@ -1178,8 +1201,8 @@ fn render_article_sections<'a>(
         if let Some(index) = section.heading_index {
             let authored = answers.prose[index].text.trim();
             let parent = text(r.locale, "Verification and limits", "검증과 한계");
-            let heading_label = if heading_level.is_some() && authored.eq_ignore_ascii_case(parent)
-            {
+            let in_outline = matches!(headings, ArticleHeadings::Outline(_));
+            let heading_label = if in_outline && authored.eq_ignore_ascii_case(parent) {
                 match section.layer {
                     ArticleLayer::Verification => {
                         Some(text(r.locale, "Verification report", "검증 보고"))
@@ -1190,7 +1213,34 @@ fn render_article_sections<'a>(
             } else {
                 None
             };
-            reader_unit_at_level(html, r, answers, index, heading_level, heading_label);
+            let level = match headings {
+                ArticleHeadings::Outline(level) => level,
+                ArticleHeadings::RelatedDecision => {
+                    let supporting = answers
+                        .sections
+                        .iter()
+                        .skip(volicord_projections::article_supporting_start(
+                            &answers.sections,
+                        ))
+                        .any(|section| section.heading_index == Some(index));
+                    if supporting {
+                        5
+                    } else {
+                        4
+                    }
+                }
+            };
+            reader_unit_with_heading(
+                html,
+                r,
+                answers,
+                index,
+                Some(SectionHeading {
+                    level,
+                    in_outline,
+                    label: heading_label,
+                }),
+            );
         }
         let mut flow_open = false;
         for &index in &section.unit_indices {
@@ -1209,7 +1259,14 @@ fn render_article_sections<'a>(
             } else if answer.question == "FlowStep" {
                 html.push_str("<li>");
             }
-            render_diagrams(html, r, answers, index, snapshot);
+            render_diagrams(
+                html,
+                r,
+                answers,
+                index,
+                snapshot,
+                matches!(headings, ArticleHeadings::RelatedDecision),
+            );
             if is_caption && answer.question == "FlowStep" {
                 html.push_str("</li>");
             }
@@ -1288,7 +1345,6 @@ pub(super) fn render_answers(
         r,
         answers,
         work,
-        None,
         DocumentAttachments::default(),
         snapshot,
     );
@@ -1305,14 +1361,13 @@ fn render_document(
     r: &ViewerRequest,
     answers: &volicord_projections::QuestionAnswers,
     work: Option<&UnderstandingWork>,
-    decision: Option<&volicord_projections::UnderstandingDecision>,
     attachments: DocumentAttachments<'_>,
     snapshot: bool,
 ) {
-    let subject = work
-        .map(|w| format!("work:{}", w.work_item_id))
-        .or_else(|| decision.map(|d| format!("decision:{}", d.decision.decision_id)))
-        .unwrap_or_else(|| "repository".into());
+    let subject = work.map_or_else(
+        || "repository".into(),
+        |w| format!("work:{}", w.work_item_id),
+    );
     let answers = ReaderAnswers::new(
         answers,
         r.project_id,
@@ -1320,7 +1375,7 @@ fn render_document(
         &r.requested_language,
         "article",
     );
-    render_document_body(html, r, &answers, work, decision, attachments, snapshot);
+    render_document_body(html, r, &answers, work, attachments, snapshot);
 }
 
 fn work_supporting_section(answers: &ReaderAnswers<'_>, section: &ArticleSection) -> bool {
@@ -1336,57 +1391,40 @@ fn render_document_body(
     r: &ViewerRequest,
     answers: &ReaderAnswers<'_>,
     work: Option<&UnderstandingWork>,
-    decision: Option<&volicord_projections::UnderstandingDecision>,
     attachments: DocumentAttachments<'_>,
     snapshot: bool,
 ) {
-    let grouped = decision.is_none();
     let (reading_sections, supporting_sections) = split_document_sections(answers);
     let current = answers.provenance.is_some();
-    let (back_view, back_id, back_label, kind) = if work.is_some() {
+    let (back_view, back_id, back_label) = if work.is_some() {
         (
             r.view.list_return(),
             "works",
             text(r.locale, "← Work list", "← 작업 목록"),
-            text(r.locale, "WORK DOCUMENT", "작업 문서"),
-        )
-    } else if decision.is_some() {
-        (
-            r.view.clone(),
-            "works",
-            text(r.locale, "← Work", "← 작업"),
-            text(r.locale, "DECISION DOCUMENT", "판단 문서"),
         )
     } else {
         (
             ViewerView::Overview,
             "overview",
             text(r.locale, "← Overview", "← 개요"),
-            text(r.locale, "REPOSITORY DOCUMENT", "저장소 문서"),
         )
     };
     let article_start = html.len();
-    let article_attributes = format!(
-        "{}{}",
-        if grouped {
-            " data-reading-layout=\"grouped\""
-        } else {
-            ""
-        },
-        work.map(|w| format!(
-            " data-work-layout=\"grouped\" data-work-id=\"{}\" data-work-state=\"{}\"",
-            w.work_item_id,
-            understanding_work_state_key(w.state)
-        ))
-        .unwrap_or_default()
-    );
-    html.push_str(&format!("<article class=\"doc\"{}><p class=\"breadcrumb\"><a href=\"{}\">{}</a></p>{}<header class=\"doc-head\">{}",
-        article_attributes,
+    let work_attributes = work
+        .map(|w| {
+            format!(
+                " data-work-layout=\"grouped\" data-work-id=\"{}\" data-work-state=\"{}\"",
+                w.work_item_id,
+                understanding_work_state_key(w.state)
+            )
+        })
+        .unwrap_or_default();
+    html.push_str(&format!("<article class=\"doc\" data-reading-layout=\"grouped\"{work_attributes}><p class=\"breadcrumb\"><a href=\"{}\">{back_label}</a></p><section class=\"work-reading-group\" data-reading-group=\"work\"><header class=\"doc-head\">",
         if snapshot { format!("#{back_id}") } else {
             let mut target=url(r,&back_view);
             if let ViewerView::WorkContext {work,..}=&r.view { if !target.contains("work=") { target.push_str(&format!("#row-{work}")); } }
             escape(&target)
-        }, back_label, if grouped {"<section class=\"work-reading-group\" data-reading-group=\"work\">"} else {""}, if decision.is_some() {format!("<p class=\"eyebrow\">{kind} · {}</p>",text(r.locale,"interpretation and observations","해석과 관측"))} else {String::new()}));
+        }));
     if let Some(name) = answers
         .work_name
         .as_ref()
@@ -1401,15 +1439,12 @@ fn render_document_body(
         .find(|(_, a)| a.question == "Heading")
     {
         html.push_str(&format!("<div id=\"{}\" tabindex=\"-1\"{}><h1 data-title-basis=\"generated-interpretation\" data-question=\"Heading\" lang=\"{}\" data-content-language=\"{}\">{}</h1></div>",reader_claim_anchor(answers,index),publication_scope(answers),escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),escape(&title.text)));
-        reader_inline_citations(html, r, answers, index);
     } else {
         html.push_str(&format!(
             "<h1 data-title-basis=\"neutral-label\" lang=\"{}\">{}</h1>",
             locale_key(r.locale),
             if work.is_some() {
                 text(r.locale, "Recorded Work", "작업 기록")
-            } else if decision.is_some() {
-                text(r.locale, "Recorded Decision", "결정 기록")
             } else {
                 text(r.locale, "Repository explanation", "저장소 설명")
             }
@@ -1438,7 +1473,6 @@ fn render_document_body(
         .filter(|(_, a)| a.question == "Synopsis")
     {
         html.push_str(&format!("<div id=\"{}\" tabindex=\"-1\"{}><p class=\"lead\" data-question=\"Synopsis\" lang=\"{}\" data-content-language=\"{}\">{}</p></div>",reader_claim_anchor(answers,index),publication_scope(answers),escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),crate::authored_text::inline(&lead.text)));
-        reader_inline_citations(html, r, answers, index);
     }
     // The independent summary remains useful when detail is unavailable. In a
     // current article it is inspection material, not a second competing lead.
@@ -1452,14 +1486,8 @@ fn render_document_body(
             verification::render_followup(html, r, answers, check);
         }
         render_work_metadata(html, r, answers, w, snapshot);
-    } else if decision.is_none() {
-        render_publication_metadata(html, r, answers, snapshot, false);
     } else {
-        render_applicability(html, r, answers, snapshot, true);
-    }
-    if let Some(d) = decision {
-        render_response_origin(html, r, d.decision.response_origin);
-        html.push_str(&format!("<p class=\"lead\" data-statement-role=\"verified-canonical\">{}</p><p class=\"record-strip\">{}</p>", escape(&decision_choice_attribution(&d.decision, r.locale)), brief_decision_state_label(d.decision.state, r.locale)));
+        render_publication_metadata(html, r, answers, snapshot, false);
     }
     html.push_str("</header>");
     if let Some(w) = work {
@@ -1472,15 +1500,13 @@ fn render_document_body(
         }
         render_work_situation(html, r, answers, w);
     }
-    opening_context(html, r, answers, work, decision);
+    opening_context(html, r, answers, work, None);
     explanation_diagnostic(html, r, answers);
     document_evidence_availability(html, r, answers);
-    if grouped {
-        html.push_str(&format!("<h2 class=\"reading-group-heading\" data-toc-group-heading id=\"{}\" tabindex=\"-1\">{}</h2>",document_anchor(answers,"reading"),if work.is_some() {text(r.locale,"Work explanation","작업 설명")} else {text(r.locale,"Repository explanation","저장소 설명")}));
-    }
+    html.push_str(&format!("<h2 class=\"reading-group-heading\" data-toc-group-heading id=\"{}\" tabindex=\"-1\">{}</h2>",document_anchor(answers,"reading"),if work.is_some() {text(r.locale,"Work explanation","작업 설명")} else {text(r.locale,"Repository explanation","저장소 설명")}));
     html.push_str(&format!(
         "<div id=\"{}\" class=\"work-section-stack\" tabindex=\"-1\">",
-        document_anchor(answers, if grouped { "reading-body" } else { "reading" })
+        document_anchor(answers, "reading-body")
     ));
     if !current {
         for (index, _) in answers
@@ -1506,18 +1532,12 @@ fn render_document_body(
         reading_sections,
         work.is_some(),
         snapshot,
-        grouped.then_some(3),
+        ArticleHeadings::Outline(3),
     );
     html.push_str("</div>");
     if !attachments.related.is_empty() {
-        let label = if decision.is_some() {
-            text(r.locale, "Related Work", "관련 작업")
-        } else {
-            related_decisions_and_learning_label(r.locale)
-        };
-        if grouped {
-            html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"decisions\" id=\"{}\" tabindex=\"-1\" aria-label=\"{label}\">",document_anchor(answers,"decisions")));
-        }
+        let label = related_decisions_and_learning_label(r.locale);
+        html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"decisions\" id=\"{}\" tabindex=\"-1\" aria-label=\"{label}\">",document_anchor(answers,"decisions")));
         html.push_str("<section class=\"reading-section related-decisions\">");
         html.push_str(&format!(
             "<h2 class=\"reading-group-heading\" data-toc-group-heading>{label}</h2>"
@@ -1525,38 +1545,22 @@ fn render_document_body(
         html.push_str(attachments.related);
         html.push_str("</section>");
     }
-    if grouped {
-        html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"checks\" id=\"{}\" tabindex=\"-1\" aria-label=\"{}\"><h2 class=\"reading-group-heading\" data-toc-group-heading>{}</h2>",document_anchor(answers,"checks"),text(r.locale,"Verification and limits","검증과 한계"),text(r.locale,"Verification and limits","검증과 한계")));
-    }
-    render_document_checks(
+    start_reading_group(
         html,
-        r,
         answers,
-        work,
-        decision,
-        &supporting_sections,
-        snapshot,
+        "checks",
+        text(r.locale, "Verification and limits", "검증과 한계"),
     );
-    if grouped {
-        html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"records\" id=\"{}\" tabindex=\"-1\" aria-label=\"{}\"><h2 class=\"reading-group-heading\" data-toc-group-heading>{}</h2>",document_anchor(answers,"records"),text(r.locale,"Original records and evidence","원문과 근거"),text(r.locale,"Original records and evidence","원문과 근거")));
-    } else {
-        html.push_str("<div class=\"audit\">");
-    }
-    render_document_records(
+    render_document_checks(html, r, answers, work, &supporting_sections, snapshot);
+    start_reading_group(
         html,
-        r,
         answers,
-        work,
-        attachments.records,
-        grouped,
-        snapshot,
+        "records",
+        text(r.locale, "Original records and evidence", "원문과 근거"),
     );
-    html.push_str(if grouped {
-        "</section></article>"
-    } else {
-        "</div></article>"
-    });
-    insert_contents(html, article_start, r, answers, grouped, work.is_some());
+    render_document_records(html, r, answers, work, attachments.records, snapshot);
+    html.push_str("</section></article>");
+    insert_contents(html, article_start, r, answers, work.is_some());
     if work.is_some()
         && html[article_start..].contains(crate::authored_text::DECISION_REFERENCE_MARKER)
     {
@@ -1572,6 +1576,10 @@ fn render_document_body(
         render_source_excerpts(html, r, &answers.publication(summary, "summary"), snapshot);
     }
     render_source_excerpts(html, r, answers, snapshot);
+}
+
+fn start_reading_group(html: &mut String, answers: &ReaderAnswers<'_>, group: &str, label: &str) {
+    html.push_str(&format!("</section><section class=\"work-reading-group\" data-reading-group=\"{group}\" id=\"{}\" tabindex=\"-1\" aria-label=\"{label}\"><h2 class=\"reading-group-heading\" data-toc-group-heading>{label}</h2>",document_anchor(answers, group)));
 }
 
 fn split_document_sections<'a>(
@@ -1659,11 +1667,9 @@ fn render_document_checks(
     r: &ViewerRequest,
     answers: &ReaderAnswers<'_>,
     work: Option<&UnderstandingWork>,
-    decision: Option<&volicord_projections::UnderstandingDecision>,
     supporting_sections: &[&ArticleSection],
     snapshot: bool,
 ) {
-    let grouped = decision.is_none();
     let has_verification = work.is_some()
         || answers
             .sections
@@ -1678,9 +1684,6 @@ fn render_document_checks(
             &work.reading.verification_report,
             has_current_failure_notice(answers, Some(work)),
         );
-    }
-    if let Some(d) = decision {
-        render_recorded_choice(html, r, answers, d);
     }
     let mut offset = 0;
     let mut verification_groups = 0;
@@ -1718,7 +1721,7 @@ fn render_document_checks(
                     supporting_sections[offset..end].iter().copied(),
                     work.is_some(),
                     snapshot,
-                    grouped.then_some(3),
+                    ArticleHeadings::Outline(3),
                 );
                 offset = end;
                 continue;
@@ -1729,7 +1732,6 @@ fn render_document_checks(
         } else {
             format!("{anchor}-{count}")
         };
-        let level = if grouped { 3 } else { 2 };
         let authored_heading = supporting_sections[offset].heading_index.is_some();
         html.push_str(&format!(
             "<section class=\"reading-section {class}\" id=\"{}\" tabindex=\"-1\">",
@@ -1737,8 +1739,7 @@ fn render_document_checks(
         ));
         if !authored_heading {
             html.push_str(&format!(
-                "<h{level} class=\"reading-layer-heading\"{}>{title}</h{level}>",
-                if grouped { " data-toc-entry" } else { "" }
+                "<h3 class=\"reading-layer-heading\" data-toc-entry>{title}</h3>"
             ));
         }
         render_article_sections(
@@ -1748,24 +1749,23 @@ fn render_document_checks(
             supporting_sections[offset..end].iter().copied(),
             work.is_some(),
             snapshot,
-            grouped.then_some(if authored_heading { 3 } else { 4 }),
+            ArticleHeadings::Outline(if authored_heading { 3 } else { 4 }),
         );
         html.push_str("</section>");
         offset = end;
     }
     if has_verification && !authored_verification {
-        let level = if grouped { 3 } else { 2 };
-        html.push_str(&format!("<section class=\"reading-section verification-reading\" id=\"{}\" tabindex=\"-1\"><h{level} class=\"reading-layer-heading\"{}>{}</h{level}>", document_anchor(answers,"verification"),if grouped{" data-toc-entry"}else{""},text(r.locale,"Verification report","검증 보고")));
+        html.push_str(&format!("<section class=\"reading-section verification-reading\" id=\"{}\" tabindex=\"-1\"><h3 class=\"reading-layer-heading\" data-toc-entry>{}</h3>", document_anchor(answers,"verification"),text(r.locale,"Verification report","검증 보고")));
         if let Some(w) = work {
             verification::render_digest(html, r, answers, &w.reading.verification_report);
             html.push_str(&format!("<p class=\"verification-records-return\"><a class=\"evidence-link paragraph-evidence-action\" href=\"#{}\">{}</a></p>",document_anchor(answers,"verification-originals"),text(r.locale,"Inspect original verification records","검증 원문에서 개별 기록 확인")));
         }
         html.push_str("</section>");
     }
-    if grouped && !has_verification && !authored_verification {
+    if !has_verification && !authored_verification {
         html.push_str(&format!("<p class=\"reading-group-empty\">{}</p>",text(r.locale,"No separate verification explanation or report is recorded in this section. This does not establish that checks ran or passed.","이 영역에 별도의 검증 설명이나 보고가 기록되지 않았습니다. 검사를 실행했거나 통과했다는 뜻은 아닙니다.")));
     }
-    if grouped && limit_groups == 0 {
+    if limit_groups == 0 {
         html.push_str(&format!(
             "<p class=\"reading-group-empty\">{} <a href=\"#{}\">{}</a></p>",
             text(
@@ -1859,7 +1859,6 @@ fn render_document_records(
     answers: &ReaderAnswers<'_>,
     work: Option<&UnderstandingWork>,
     records: &str,
-    grouped: bool,
     snapshot: bool,
 ) {
     let current = answers.provenance.is_some();
@@ -1871,7 +1870,7 @@ fn render_document_records(
         text(r.locale, "Full evidence", "전체 근거"),
         document_anchor(answers, "audit")
     ));
-    if current && grouped {
+    if current {
         html.push_str(&format!("<details class=\"record-category\" id=\"{}\"{}><summary>{}</summary><p class=\"record-intro\">{}</p>",document_anchor(answers,"editorial-basis"),publication_scope(answers),text(r.locale,"Editorial basis","편집 근거"),text(r.locale,"Host-authored interpretation of the retained original records and cited Source ranges. Its bindings do not independently establish semantic accuracy.","보존된 원래 기록과 인용 Source 범위를 호스트가 해석한 설명입니다. 근거 연결만으로 의미 정확성이 독립적으로 확립되지는 않습니다.")));
         if let Some(w) = work {
             html.push_str(&format!("<details class=\"editorial-original\"><summary>{}</summary><blockquote lang=\"\">{}</blockquote></details>",text(r.locale,"Original instructions","원래 지시"),escape(w.reading.goal.original_text.as_deref().unwrap_or(&w.title))));
@@ -2031,203 +2030,6 @@ fn render_document_records(
 
         html.push_str("</div></details>");
     }
-}
-
-/// Reads the actual rendered heading sequence, retaining existing publication anchors.
-/// Escaped text is already safe HTML. No heading is omitted for length or count.
-fn insert_contents(
-    html: &mut String,
-    start: usize,
-    r: &ViewerRequest,
-    answers: &ReaderAnswers<'_>,
-    grouped: bool,
-    work: bool,
-) {
-    let mut article = html[start..].to_owned();
-    let mut entries = Vec::new();
-    let mut cursor = 0;
-    while let Some(relative) = article[cursor..].find("<h") {
-        let at = cursor + relative;
-        let level = article.as_bytes().get(at + 2).copied().unwrap_or(b'0');
-        if !matches!(level, b'2' | b'3') {
-            cursor = at + 2;
-            continue;
-        }
-        let Some(open_end) = article[at..].find('>').map(|n| at + n) else {
-            break;
-        };
-        if article[at..open_end].contains("data-toc-group-heading") {
-            cursor = open_end + 1;
-            continue;
-        }
-        if grouped && level != b'2' && !article[at..open_end].contains("data-toc-entry") {
-            cursor = open_end + 1;
-            continue;
-        }
-        let close = format!("</h{}>", char::from(level));
-        let Some(end) = article[open_end + 1..]
-            .find(&close)
-            .map(|n| open_end + 1 + n)
-        else {
-            break;
-        };
-        // Do not turn headings inside supporting disclosures or selected figure
-        // detail into a second index. Their visible summary is the navigation.
-        let prefix = &article[..at];
-        let in_details = prefix.matches("<details").count() > prefix.matches("</details>").count();
-        let selected = prefix
-            .rfind("<section class=\"diagram-claim\"")
-            .is_some_and(|n| n > prefix.rfind("</section>").unwrap_or(0));
-        let heading_attributes = &article[at..open_end];
-        let explicit_target = heading_attributes
-            .split("data-toc-target=\"")
-            .nth(1)
-            .and_then(|value| value.split('"').next())
-            .map(str::to_owned);
-        if (in_details && explicit_target.is_none()) || selected {
-            cursor = end + close.len();
-            continue;
-        }
-        let heading_body = &article[open_end + 1..end];
-        // Related cards start with their title span. Reuse
-        // that complete span so denial also clears its copy in the Work outline;
-        // the separately recorded state is not part of the generated label.
-        let title = if explicit_target.is_some() {
-            heading_body.find("</span>").map_or_else(
-                || heading_body.to_owned(),
-                |end| heading_body[..end + "</span>".len()].to_owned(),
-            )
-        } else {
-            heading_body.to_owned()
-        };
-        let id = explicit_target.clone().unwrap_or_else(|| {
-            format!(
-                "{}-heading-{}",
-                document_anchor(answers, "contents"),
-                entries.len() + 1
-            )
-        });
-        let group = if grouped {
-            prefix
-                .rsplit_once("data-reading-group=\"")
-                .and_then(|(_, value)| value.split('"').next())
-                .unwrap_or("work")
-                .to_owned()
-        } else {
-            "work".into()
-        };
-        let attributes = if explicit_target.is_some() {
-            String::new()
-        } else {
-            format!(" id=\"{id}\" tabindex=\"-1\"")
-        };
-        article.insert_str(at + 3, &attributes);
-        cursor = end + close.len() + attributes.len();
-        entries.push((id, title, level, group));
-    }
-    if entries.is_empty() && (!grouped || !work) {
-        return;
-    }
-    let entry_cue = if grouped {
-        if work {
-            text(r.locale, "Work explanation", "작업 설명")
-        } else {
-            text(r.locale, "Repository explanation", "저장소 설명")
-        }
-    } else {
-        text(r.locale, "On this page", "이 문서의 내용")
-    };
-    let mut contents = format!("<details class=\"document-nav\"{}{}><summary><span class=\"toc-label\">{}</span><span class=\"toc-cue\">{entry_cue}</span><span class=\"toc-position\"></span><span aria-hidden=\"true\">⌄</span></summary><nav aria-label=\"{}\">",publication_scope(answers),if grouped {" data-overflow=\"true\""} else {""},text(r.locale,"Contents","목차"),text(r.locale,"Current document contents","현재 문서 목차"));
-    let groups = if grouped {
-        let mut groups = vec![(
-            "work",
-            if work {
-                text(r.locale, "Work explanation", "작업 설명")
-            } else {
-                text(r.locale, "Repository explanation", "저장소 설명")
-            },
-        )];
-        if article.contains("data-reading-group=\"decisions\"") {
-            groups.push(("decisions", related_decisions_and_learning_label(r.locale)));
-        }
-        if article.contains("data-reading-group=\"checks\"") {
-            groups.push((
-                "checks",
-                text(r.locale, "Verification and limits", "검증과 한계"),
-            ));
-        }
-        groups
-    } else {
-        vec![("work", text(r.locale, "This document", "이 문서"))]
-    };
-    for (group, label) in groups {
-        let target = document_anchor(answers, if group == "work" { "reading" } else { group });
-        let caption = if grouped && article.contains(&format!("id=\"{target}\"")) {
-            format!("<a href=\"#{target}\">{label}</a>")
-        } else {
-            label.to_owned()
-        };
-        contents.push_str(&format!(
-            "{}<span class=\"toc-caption\">{caption}</span><ol class=\"toc-primary\">",
-            if grouped {
-                format!("<div class=\"work-toc-group\" data-toc-group=\"{group}\">")
-            } else {
-                String::new()
-            }
-        ));
-        for (number, (id, title, level, _)) in entries.iter().filter(|e| e.3 == group).enumerate() {
-            let number = if !grouped || group == "work" {
-                format!("<span class=\"toc-number\">{:02}</span>", number + 1)
-            } else {
-                String::new()
-            };
-            contents.push_str(&format!(
-                "<li data-level=\"{}\"><a href=\"#{id}\">{number}<span>{title}</span></a></li>",
-                char::from(*level)
-            ));
-        }
-        contents.push_str(if grouped { "</ol></div>" } else { "</ol>" });
-    }
-    if grouped {
-        let label = text(r.locale, "Original records and evidence", "원문과 근거");
-        let target = document_anchor(answers, "records");
-        let caption = if article.contains(&format!("id=\"{target}\"")) {
-            format!("<a href=\"#{target}\">{label}</a>")
-        } else {
-            label.into()
-        };
-        contents.push_str(&format!("<div class=\"work-toc-group\" data-toc-group=\"records\"><span class=\"toc-caption\">{caption}</span><ol class=\"toc-records\">"));
-        for (section, label) in [
-            (
-                "original",
-                text(r.locale, "Original instructions", "원래 지시"),
-            ),
-            ("audit", text(r.locale, "Full evidence", "전체 근거")),
-            (
-                "timeline",
-                text(r.locale, "Recorded history", "기록의 흐름"),
-            ),
-            (
-                "verification-originals",
-                text(r.locale, "Verification originals", "검증 원문"),
-            ),
-        ] {
-            if !work && section != "audit" {
-                continue;
-            }
-            contents.push_str(&format!(
-                "<li><a href=\"#{}\"><span>{label}</span></a></li>",
-                document_anchor(answers, section)
-            ));
-        }
-        contents.push_str("</ol></div>");
-    }
-    contents.push_str("</nav></details>");
-    if let Some(body) = article.find('>') {
-        article.insert_str(body + 1, &contents);
-    }
-    html.truncate(start);
-    html.push_str(&article);
 }
 
 fn render_evidence_index(html: &mut String, r: &ViewerRequest, answers: &ReaderAnswers<'_>) {
@@ -3424,42 +3226,6 @@ fn render_source_excerpts(
     html.push_str(&metadata_blocks);
     html.push_str(&format!("<style>{selected_styles}</style></aside>"));
 }
-fn render_response_origin(
-    html: &mut String,
-    r: &ViewerRequest,
-    origin: volicord_context::CurrentHostResponseOrigin,
-) {
-    if origin == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator {
-        html.push_str(&format!(
-            "<p class=\"source-note\" data-response-origin=\"{}\">{}</p>",
-            origin.as_str(),
-            volicord_projections::delegated_test_response_label(r.locale.fixed())
-        ));
-    }
-}
-
-fn render_opening_rationale(html: &mut String, r: &ViewerRequest, rationale: Option<&str>) {
-    html.push_str(&format!(
-        "<p class=\"related-rationale-label\"><strong>{}</strong></p>",
-        text(r.locale, "Recorded response rationale", "기록된 응답 근거")
-    ));
-    if let Some(rationale) = rationale {
-        html.push_str(&format!(
-            "<blockquote lang=\"\">{}</blockquote>",
-            escape(rationale)
-        ));
-    } else {
-        html.push_str(&format!(
-            "<p class=\"source-note\">{}</p>",
-            text(
-                r.locale,
-                "No rationale was recorded.",
-                "기록된 근거가 없습니다."
-            )
-        ));
-    }
-}
-
 fn related_decisions_and_learning_label(locale: ViewerLocale) -> &'static str {
     text(
         locale,
@@ -3532,7 +3298,6 @@ fn work_detail(
         r,
         &answers,
         Some(w),
-        None,
         DocumentAttachments {
             records: &records,
             related: &related,
@@ -3542,344 +3307,6 @@ fn work_detail(
     );
     html.push_str(&decision_sources);
     html.push_str("</section>");
-}
-
-fn render_recorded_choice(
-    html: &mut String,
-    r: &ViewerRequest,
-    answers: &ReaderAnswers<'_>,
-    d: &volicord_projections::UnderstandingDecision,
-) {
-    html.push_str(&format!("<section class=\"reading-section recorded-choice\" id=\"{}\" tabindex=\"-1\" data-statement-role=\"verified-canonical\">", document_anchor(answers,"choice")));
-    heading(
-        html,
-        2,
-        text(
-            r.locale,
-            "Recorded choice and reasons",
-            "기록된 선택과 이유",
-        ),
-    );
-    if let Some(question) = &d.decision.question_context {
-        heading(html, 3, text(r.locale, "The question", "질문"));
-        html.push_str(&format!(
-            "<blockquote lang=\"\">{}</blockquote>",
-            escape(&question.prompt)
-        ));
-    }
-    heading(
-        html,
-        3,
-        text(
-            r.locale,
-            "Alternatives · expected consequences",
-            "대안 · 예상 결과",
-        ),
-    );
-    html.push_str("<dl class=\"choice-alternatives\">");
-    for alternative in &d.decision.displayed_alternatives {
-        definition(html, &alternative.label, &alternative.consequence);
-    }
-    html.push_str("</dl>");
-    heading(
-        html,
-        3,
-        text(
-            r.locale,
-            "Recorded agent recommendation",
-            "기록된 에이전트 권고",
-        ),
-    );
-    if let Some(fact) =
-        volicord_projections::decision_answers(&d.decision, &r.requested_language, r.locale.fixed())
-            .facts
-            .iter()
-            .find(|f| f.question == "RecommendedChoice")
-    {
-        html.push_str(&format!("<p>{}</p>", escape(&fact.text)));
-    }
-    if let Some(reason) = &d.reading.recommendation_rationale.original_text {
-        html.push_str(&format!(
-            "<blockquote lang=\"\">{}</blockquote>",
-            escape(reason)
-        ));
-    }
-    heading(html, 3, text(r.locale, "Recorded choice", "기록된 선택"));
-    html.push_str(&format!(
-        "<p>{}</p>",
-        escape(&decision_choice_attribution(&d.decision, r.locale))
-    ));
-    if let Some(reason) = &d.reading.user_rationale.original_text {
-        heading(
-            html,
-            3,
-            text(
-                r.locale,
-                "Recorded response rationale · quotation",
-                "기록된 응답 근거 · 인용",
-            ),
-        );
-        html.push_str(&format!(
-            "<blockquote lang=\"\">{}</blockquote>",
-            escape(reason)
-        ));
-    } else {
-        html.push_str(&format!(
-            "<p class=\"source-note\">{}</p>",
-            text(
-                r.locale,
-                "User rationale is not recorded; agent recommendation does not supply it.",
-                "사용자 근거가 기록되지 않았습니다. 에이전트 권고는 이를 대신하지 않습니다."
-            )
-        ));
-    }
-    html.push_str(&format!("<p class=\"scope-summary\">{}</p><p class=\"source-note\">{}</p></section>",
-        escape(decision_scope_label(d.decision.work_scope, r.locale)),
-        text(r.locale, "These are retained statements and expected consequences, not verified implementation effects. Source availability is assessed separately.",
-            "보존된 진술과 예상 결과이며 검증된 구현 효과가 아닙니다. Source 가용성은 별도로 확인합니다.")));
-}
-
-pub(super) fn decision_answers(
-    r: &ViewerRequest,
-    decision: &BriefDecision,
-) -> volicord_projections::QuestionAnswers {
-    let mut answers =
-        volicord_projections::decision_answers(decision, &r.requested_language, r.locale.fixed());
-    if matches!(decision.work_scope, DecisionWorkScope::WorkItem(_)) {
-        if let Some(scope) = answers
-            .facts
-            .iter_mut()
-            .find(|a| a.question == "DeclaredScope")
-        {
-            scope.text = text(
-                r.locale,
-                "Declared Work scope: the linked Work; inspect evidence for its identity.",
-                "선언된 작업 범위: 연결된 작업. 식별자는 근거에서 확인하세요.",
-            )
-            .into();
-        }
-    }
-    answers
-}
-fn decision_detail(
-    html: &mut String,
-    sources: &mut String,
-    r: &ViewerRequest,
-    d: &volicord_projections::UnderstandingDecision,
-    p: &ProjectProjection,
-    work: ContextItemId,
-    snapshot: bool,
-) {
-    html.push_str(&format!("<section id=\"work-{work}-decision-{}\" class=\"decision-reading\" tabindex=\"-1\" data-decision-id=\"{}\" data-decision-scope=\"{}\">", d.decision.decision_id, d.decision.decision_id, decision_scope_key(d.decision.work_scope)));
-    let answers = decision_answers(r, &d.decision);
-    let mut records = String::new();
-    contextual_limits(&mut records, r, p, snapshot);
-    heading(
-        &mut records,
-        3,
-        text(
-            r.locale,
-            "Alternatives and expected trade-offs",
-            "대안과 예상 절충",
-        ),
-    );
-    records.push_str("<ul class=\"alternatives\">");
-    for alternative in &d.decision.displayed_alternatives {
-        list_item(
-            &mut records,
-            &format!("{}: {}", alternative.label, alternative.consequence),
-        );
-    }
-    records.push_str("</ul>");
-    heading(
-        &mut records,
-        3,
-        text(r.locale, "Declared applicability", "선언된 적용 범위"),
-    );
-    records.push_str("<dl>");
-    definition(
-        &mut records,
-        text(r.locale, "Typed scope", "명시적 범위"),
-        decision_scope_label(d.decision.work_scope, r.locale),
-    );
-    definition(
-        &mut records,
-        text(r.locale, "Declared paths", "선언된 경로"),
-        &d.declared_paths.join(", "),
-    );
-    definition(
-        &mut records,
-        text(r.locale, "Original response rationale", "원래 응답 근거"),
-        d.reading
-            .user_rationale
-            .original_text
-            .as_deref()
-            .unwrap_or(""),
-    );
-    definition(
-        &mut records,
-        text(
-            r.locale,
-            "Original recommendation rationale",
-            "원래 권고 이유",
-        ),
-        d.reading
-            .recommendation_rationale
-            .original_text
-            .as_deref()
-            .unwrap_or(""),
-    );
-    for (label, original) in [
-        (
-            text(r.locale, "Reading basis", "읽기 근거"),
-            format!("{:?}", d.reading),
-        ),
-        (
-            text(
-                r.locale,
-                "Decision and exact Question basis",
-                "결정 및 정확한 질문 근거",
-            ),
-            format!("{:?}", d.decision),
-        ),
-    ] {
-        records.push_str(&format!(
-            "<div><dt>{}</dt><dd><details class=\"raw-disclosure\"><summary>{}</summary><pre>{}</pre></details></dd></div>",
-            escape(label), text(r.locale, "Original record data", "원문 데이터"), escape(&original)
-        ));
-    }
-    records.push_str("</dl>");
-    for gap in d.known_link_gaps.iter().chain(&d.decision.known_limits) {
-        empty_state(&mut records, gap);
-    }
-    // Related Decisions share their Work's outline but keep independent
-    // publication/lifetime authority and exact claim/range origins.
-    let reader = ReaderAnswers::new(
-        &answers,
-        r.project_id,
-        &format!("work:{work}/decision:{}", d.decision.decision_id),
-        &r.requested_language,
-        "article",
-    );
-    let heading = reader
-        .prose
-        .iter()
-        .enumerate()
-        .find(|(_, a)| a.question == "Heading");
-    let title = heading
-        .map(|(_, unit)| unit.text.clone())
-        .unwrap_or_else(|| decision_choice_attribution(&d.decision, r.locale));
-    let heading_id = heading.map_or_else(
-        || document_anchor(&reader, "summary"),
-        |(index, _)| reader_claim_anchor(&reader, index),
-    );
-    let body_id = document_anchor(&reader, "reading");
-    // The outline targets the hidden body, so native fragment navigation also
-    // opens this exact Decision. Its summary retains the compact title/state.
-    html.push_str(&format!("<details class=\"record-box related-decision\"><summary id=\"{heading_id}\"><h3 data-toc-entry data-toc-target=\"{body_id}\"><span class=\"related-card-title\" lang=\"{}\"{}>{}</span><span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {}</span></h3>",
-        if heading.is_some() { escape(&content_language_tag(&r.requested_language)) } else { String::new() },
-        publication_scope(&reader),escape(&title),text(r.locale,"Decision","결정"),brief_decision_state_label(d.decision.state,r.locale)));
-    html.push_str(&format!(
-        "</summary><div class=\"related-decision-body\" data-related-decision=\"{}\" id=\"{body_id}\" tabindex=\"-1\">",
-        d.decision.decision_id
-    ));
-    if let Some(question) = &d.decision.question_context {
-        html.push_str(&format!(
-            "<blockquote class=\"decision-opening-question\" lang=\"\">{}</blockquote>",
-            escape(&question.prompt)
-        ));
-    }
-    html.push_str(
-        "<div class=\"related-opening-response\" data-statement-role=\"verified-canonical\">",
-    );
-    html.push_str(&format!(
-        "<p><strong>{}</strong> <span lang=\"\">{}</span></p>",
-        text(r.locale, "Recorded choice", "기록된 선택"),
-        escape(&decision_choice_attribution(&d.decision, r.locale))
-    ));
-    render_response_origin(html, r, d.decision.response_origin);
-    render_opening_rationale(html, r, d.reading.user_rationale.original_text.as_deref());
-    html.push_str("</div><div class=\"decision-disclosures\">");
-    render_publication_metadata(html, r, &reader, snapshot, true);
-    let mut synopsis = reader
-        .prose
-        .iter()
-        .enumerate()
-        .filter(|(_, unit)| unit.question == "Synopsis")
-        .peekable();
-    if synopsis.peek().is_some() {
-        html.push_str(&format!(
-            "<details class=\"decision-synopsis\"><summary>{}</summary>",
-            text(r.locale, "Explanation synopsis", "설명 요약")
-        ));
-        for (index, _) in synopsis {
-            reader_unit(html, r, &reader, index);
-        }
-        html.push_str("</details>");
-    }
-    html.push_str("</div>");
-    opening_context(html, r, &reader, None, Some(d));
-    explanation_diagnostic(html, r, &reader);
-    document_evidence_availability(html, r, &reader);
-    let mut content = String::new();
-    for (index, _) in reader
-        .prose
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.question == "ExplanationAvailability")
-    {
-        reader_unit(&mut content, r, &reader, index);
-    }
-    render_article_sections(
-        &mut content,
-        r,
-        &reader,
-        &reader.sections,
-        false,
-        snapshot,
-        None,
-    );
-    // Nested reading preserves admitted units and indices, not another page.
-    content = content
-        .replace("<h3", "<h5")
-        .replace("</h3>", "</h5>")
-        .replace("<h2", "<h4")
-        .replace("</h2>", "</h4>");
-    html.push_str(&content);
-    html.push_str(&format!("<details class=\"record-box decision-originals\"><summary>{}</summary><div id=\"{}\" tabindex=\"-1\">",text(r.locale,"Decision originals and evidence","결정 원문과 근거"),document_anchor(&reader,"audit")));
-    let mut original_choice = String::new();
-    render_recorded_choice(&mut original_choice, r, &reader, d);
-    html.push_str(
-        &original_choice
-            .replace("<h3", "<h5")
-            .replace("</h3>", "</h5>")
-            .replace("<h2", "<h4")
-            .replace("</h2>", "</h4>"),
-    );
-    render_evidence_index(html, r, &reader);
-    html.push_str(&format!("<div class=\"record-facts\" data-record-subject=\"decision:{}\" data-statement-role=\"deterministic-derived\">",d.decision.decision_id));
-    for fact in &reader.facts {
-        html.push_str(&format!(
-            "<p data-statement-role=\"deterministic-derived\">{}</p>",
-            escape(&fact.text)
-        ));
-    }
-    html.push_str("</div>");
-    html.push_str(&records);
-    if let Some(provenance) = &reader.provenance {
-        html.push_str(&format!(
-            "<details class=\"raw-disclosure\"{}><summary>{}</summary><pre>{}</pre></details>",
-            publication_scope(&reader),
-            text(
-                r.locale,
-                "Explanation publication provenance",
-                "설명 발행 정보"
-            ),
-            escape(&format!("{provenance:?}"))
-        ));
-    }
-    html.push_str("</div></details></div></details></section>");
-    render_source_excerpts(sources, r, &reader, snapshot);
 }
 
 fn repository_explanation(
@@ -4004,209 +3431,6 @@ fn pagination(html: &mut String, r: &ViewerRequest, count: usize, page: usize) {
         );
     }
     html.push_str("</nav>");
-}
-
-fn related_learning(
-    p: &ProjectProjection,
-    work: ContextItemId,
-) -> Vec<(
-    &volicord_projections::CandidateInspection,
-    &volicord_projections::LearningExplanationBasis,
-)> {
-    p.candidate_inspection
-        .iter()
-        .filter(|candidate| {
-            candidate
-                .learning_deliberation
-                .as_ref()
-                .is_some_and(|learning| learning.goal_context_id == work)
-        })
-        .filter_map(|candidate| Some((candidate, candidate.learning_explanation_basis.as_ref()?)))
-        .collect()
-}
-
-fn learning_card(
-    html: &mut String,
-    r: &ViewerRequest,
-    work: ContextItemId,
-    candidate: &volicord_projections::CandidateInspection,
-    basis: &volicord_projections::LearningExplanationBasis,
-) {
-    use volicord_projections::LearningSelectionOutcome as O;
-    let state = match &basis.selection_outcome {
-        O::Selected {
-            completed: true, ..
-        } => text(r.locale, "Selection complete", "선택 완료"),
-        O::Selected {
-            completed: false, ..
-        } => text(
-            r.locale,
-            "Selected, awaiting completion",
-            "선택됨 · 완료 대기",
-        ),
-        O::NotRecorded => text(r.locale, "Response not recorded", "응답 기록 없음"),
-        O::Delegated => text(r.locale, "Selection delegated", "선택 위임"),
-        O::Skipped => text(r.locale, "Skipped", "건너뜀"),
-        O::ResearchOrPrototypeRequired { .. } => {
-            text(r.locale, "Further evidence required", "추가 근거 필요")
-        }
-        O::ReconsiderationRequested => text(r.locale, "Reconsideration requested", "재검토 요청됨"),
-    };
-    let title = basis
-        .alternatives
-        .first()
-        .filter(|first| {
-            basis
-                .alternatives
-                .iter()
-                .all(|a| a.choice_id == first.choice_id)
-                && !first.choice_summary.trim().is_empty()
-        })
-        .map(|alternative| alternative.choice_summary.as_str())
-        .or(basis.problem.as_deref());
-    let body_id = format!("learning-{}", candidate.candidate_id);
-    html.push_str(&format!(
-        "<div class=\"learning-reading\" data-candidate-id=\"{}\" data-work-id=\"{work}\" data-statement-role=\"session-candidate\"><details class=\"record-box related-learning\"><summary><h3 data-toc-entry data-toc-target=\"{body_id}\"><span class=\"related-card-title\"{}>{}</span><span class=\"record-strip\"><span class=\"related-card-kind\">{}</span> {state}</span></h3></summary><div class=\"learning-candidate-inspection\" id=\"{body_id}\" tabindex=\"-1\">",
-        candidate.candidate_id,
-        if title.is_some() { " lang=\"\"" } else { "" },
-        escape(title.unwrap_or(text(r.locale, "Recorded learning", "기록된 학습"))),
-        text(r.locale, "Learning", "학습")
-    ));
-    if let Some(problem) = &basis.problem {
-        html.push_str(&format!(
-            "<blockquote class=\"related-opening-question\" lang=\"\">{}</blockquote>",
-            escape(problem)
-        ));
-    }
-    html.push_str("<div class=\"related-opening-response\">");
-    if let O::Selected { selections, .. } = &basis.selection_outcome {
-        html.push_str(&format!(
-            "<p><strong>{}</strong></p><ul>",
-            text(r.locale, "Selected alternatives", "선택한 대안")
-        ));
-        for selection in selections {
-            let alternative = basis.alternatives.iter().find(|a| {
-                a.choice_id == selection.choice_id && a.alternative_id == selection.alternative_id
-            });
-            if let Some(alternative) = alternative {
-                html.push_str(&format!(
-                    "<li lang=\"\">{}</li>",
-                    escape(&alternative.alternative_summary)
-                ));
-            } else {
-                list_item(
-                    html,
-                    text(
-                        r.locale,
-                        "Selected alternative content unavailable",
-                        "선택한 대안 내용 이용 불가",
-                    ),
-                );
-            }
-        }
-        html.push_str("</ul>");
-    }
-    render_response_origin(html, r, candidate.latest_learning_response_origin);
-    render_opening_rationale(html, r, basis.latest_user_rationale.as_deref());
-    html.push_str("</div>");
-    html.push_str(&format!(
-        "<p class=\"source-note\">{}</p>",
-        text(
-            r.locale,
-            "This is a session learning record of participation and implementation choices.",
-            "학습 참여와 구현 선택을 담은 세션 기록입니다."
-        )
-    ));
-    html.push_str(&format!(
-        "<details class=\"record-box learning-originals\"><summary>{}</summary><div>",
-        text(
-            r.locale,
-            "Learning alternatives, feedback and evidence",
-            "학습 대안, 피드백 및 근거"
-        )
-    ));
-    html.push_str("<dl>");
-    definition(
-        html,
-        text(r.locale, "Content representation", "내용 표현"),
-        text(
-            r.locale,
-            "Retained quotations in their original language",
-            "원래 언어로 보존된 인용",
-        ),
-    );
-    definition(
-        html,
-        text(r.locale, "Availability", "이용 가능성"),
-        match basis.availability {
-            volicord_projections::LearningExplanationAvailability::Available => {
-                text(r.locale, "Available", "이용 가능")
-            }
-            volicord_projections::LearningExplanationAvailability::Degraded => text(
-                r.locale,
-                "Degraded; inspect the gaps below",
-                "부분 이용 가능; 아래 빈틈 확인",
-            ),
-            volicord_projections::LearningExplanationAvailability::Unavailable => {
-                text(r.locale, "Unavailable", "이용 불가")
-            }
-        },
-    );
-    html.push_str("</dl>");
-    html.push_str("<ul>");
-    for fact in &basis.established_facts {
-        list_item(html, fact);
-    }
-    html.push_str("</ul>");
-    for alternative in &basis.alternatives {
-        html.push_str("<details><summary>");
-        html.push_str(&escape(&format!(
-            "{}: {}",
-            alternative.choice_summary, alternative.alternative_summary
-        )));
-        html.push_str("</summary><ul>");
-        for consequence in &alternative.technical_consequences {
-            list_item(html, consequence);
-        }
-        html.push_str("</ul></details>");
-    }
-    html.push_str("<dl>");
-    definition(
-        html,
-        text(r.locale, "Agent feedback", "에이전트 피드백"),
-        basis.latest_agent_feedback.as_deref().unwrap_or(text(
-            r.locale,
-            "Not recorded",
-            "기록되지 않음",
-        )),
-    );
-    if let Some(recommendation) = &basis.latest_agent_recommendation {
-        definition(
-            html,
-            text(r.locale, "Agent recommendation", "에이전트 권고"),
-            &recommendation.rationale,
-        );
-    }
-    html.push_str("</dl><ul>");
-    for reason in basis
-        .availability_reasons
-        .iter()
-        .chain(&basis.remaining_uncertainty)
-    {
-        list_item(html, reason);
-    }
-    html.push_str("</ul><details><summary>");
-    html.push_str(text(
-        r.locale,
-        "Inspect retained rounds and grounding",
-        "보존된 라운드와 근거 확인",
-    ));
-    html.push_str("</summary><pre>");
-    html.push_str(&escape(&format!(
-        "Candidate {} revision {:?}\n{basis:?}\n{:?}",
-        candidate.candidate_id, candidate.revision, candidate.learning_deliberation
-    )));
-    html.push_str("</pre></details></div></details></div></details></div>");
 }
 
 #[cfg(test)]
