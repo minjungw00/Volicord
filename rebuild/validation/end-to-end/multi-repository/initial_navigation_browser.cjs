@@ -107,8 +107,11 @@ async function main(){
    context.setDefaultTimeout(30000);
    const page=await context.newPage();active=page;
    const mounted=()=>page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true'&&!document.querySelector('.page-loading,.page-navigation-error'));
-   const heading=()=>page.locator('#viewer-content .doc-head h1').innerText();
-   await page.goto(first);await mounted();const firstTitle=await heading();
+   const heading=page.locator('#viewer-content .doc-head h1');
+   const deliveredTitle=()=>heading.evaluate(node=>({
+    text:node.innerText,published:node.dataset.titleBasis==='generated-interpretation'
+   }));
+   await page.goto(first);await mounted();const firstTitle=await deliveredTitle();
    // Honour both links through the installed reader without relying on a
    // particular publication having authored a link to the other destination.
    await page.evaluate(href=>{
@@ -116,8 +119,9 @@ async function main(){
     document.getElementById('viewer-content').prepend(link);
    },second);
    await page.getByText('Open the test destination',{exact:true}).click();
-   await mounted();const secondTitle=await heading();
+   await mounted();const secondTitle=await deliveredTitle();
    for(const [direction,destination,title] of [['back',first,firstTitle],['forward',second,secondTitle]]){
+    const reusePublishedTitle=reuseTitle&&title.published;
     let arrive,release;
     const arrived=new Promise(resolve=>arrive=resolve),held=new Promise(resolve=>release=resolve);
     await context.route(destination,async route=>{arrive(route.request());await held;await route.continue();},{times:1});
@@ -127,12 +131,12 @@ async function main(){
      assert.equal(request.isNavigationRequest(),false,'history uses the enhanced reader');
      const loading=page.locator('.page-loading');await loading.waitFor();
      assert.equal(await loading.locator('.work-identifier code').textContent(),new URL(destination).searchParams.get('work'));
-     if(reuseTitle)assert.equal(await loading.locator('h1').textContent(),title,'matching Work keeps its known title');
-     else assert.equal(await loading.locator('h1 .loading-title-placeholder').count(),1,'a different Work or language needs a placeholder');
+     if(reusePublishedTitle)assert.equal(await loading.locator('h1').textContent(),title.text,'matching Work keeps its published title');
+     else assert.equal(await loading.locator('h1 .loading-title-placeholder').count(),1,'unknown, different Work or different-language titles need a placeholder');
      await capturePendingFrame(context,page,path.join(config.output,name+'-'+direction+'-loading.png'));
     }finally{release();}
-    await mounted();assert.equal(await heading(),title,'the response supplies the selected document title');
-    result.conditions.push({name:name+'-'+direction,scripted:true,width:390});
+    await mounted();assert.deepEqual(await deliveredTitle(),title,'the response supplies the selected document title');
+    result.conditions.push({name:name+'-'+direction,scripted:true,width:390,publishedTitleReused:reusePublishedTitle});
    }
    await context.close();
   }
