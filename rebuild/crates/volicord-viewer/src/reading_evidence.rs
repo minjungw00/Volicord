@@ -262,15 +262,6 @@ fn range_limitation_label(
     }
 }
 
-fn source_range_binding(c: &ExplanationCitation) -> String {
-    // Match same_source_range: equal bytes alone never identify a Source.
-    let mut binding = c.clone();
-    binding.claim_start_byte = 0;
-    binding.claim_end_byte = 0;
-    binding.claim_sha256.clear();
-    serde_json::to_string(&binding).unwrap_or_default()
-}
-
 fn citation_use_label(
     locale: ViewerLocale,
     use_kind: volicord_projections::ExplanationSourceUse,
@@ -587,8 +578,20 @@ impl SourcePoint<'_> {
             index,
             n
         );
-            html.push_str(&format!("<div class=\"citation-inspection\" data-citation-url=\"{}\" data-publication-id=\"{}\" data-realization=\"{}\" data-unit=\"{}\" data-citation=\"{}\"><p class=\"source-note citation-status\" role=\"status\"></p><button type=\"button\" class=\"citation-read\">{}</button></div>",
-            escape(&endpoint),escape(provenance.publication_id.as_deref().unwrap_or("")),escape(&provenance.realization_fingerprint),index,n,
+            let pages = answers
+                .applicability
+                .source_ranges
+                .iter()
+                .find(|range| {
+                    range.unit_index == index
+                        && range.citation_index == n
+                        && range.available
+                        && &range.citation == c
+                })
+                .map_or(&[][..], |range| range.citation_pages.as_slice());
+            let pages = serde_json::to_string(pages).expect("citation page digests serialize");
+            html.push_str(&format!("<div class=\"citation-inspection\" data-citation-url=\"{}\" data-citation-pages=\"{}\" data-publication-id=\"{}\" data-realization=\"{}\" data-unit=\"{}\" data-citation=\"{}\"><p class=\"source-note citation-status\" role=\"status\"></p><button type=\"button\" class=\"citation-read\">{}</button></div>",
+            escape(&endpoint),escape(&pages),escape(provenance.publication_id.as_deref().unwrap_or("")),escape(&provenance.realization_fingerprint),index,n,
             text(r.locale,"Read permitted cited bytes (up to 4,096)","허용된 인용 바이트 읽기 (최대 4,096)")));
         } else {
             html.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,
@@ -633,7 +636,7 @@ pub(super) fn render_source_excerpts(
     for excerpt in &answers.source_excerpts {
         included_bytes += excerpt.text.len();
         excerpts
-            .entry(source_range_binding(&excerpt.citation))
+            .entry(excerpt.citation.source_range_binding())
             .or_insert(excerpt);
     }
     let mut seen = BTreeMap::new();
@@ -644,18 +647,17 @@ pub(super) fn render_source_excerpts(
     for (index, answer) in answers.prose.iter().enumerate() {
         for (n, c) in answer.citations.iter().enumerate() {
             let anchor = source_point_anchor(answers, index, n);
-            let binding = source_range_binding(c);
-            let excerpt = excerpts
-                .get(&binding)
-                .copied()
-                .filter(|e| e.citation.same_source_range(c));
+            let binding = c.source_range_binding();
+            let excerpt = excerpts.get(&binding).copied();
+            let encoded =
+                serde_json::to_string(&binding).expect("Source range identity serializes");
             let range = format!(
                 "reader-{}-source-{}",
                 answers.namespace,
-                volicord_projections::explanation_text_hash(&binding).trim_start_matches("sha256:")
+                volicord_projections::explanation_text_hash(&encoded).trim_start_matches("sha256:")
             );
             let next_key = seen.len();
-            let (code_key, first_payload) = match seen.entry(range.clone()) {
+            let (code_key, first_payload) = match seen.entry(binding) {
                 Entry::Occupied(existing) => (*existing.get(), false),
                 Entry::Vacant(slot) => (*slot.insert(next_key), true),
             };

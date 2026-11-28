@@ -3,7 +3,8 @@ use crate::{operations::parse_identity, Error, LocalOperations};
 use serde_json::{json, Value};
 use volicord_context::{CanonicalReadBasis, ContextItemId, ProjectId, SourceId};
 use volicord_projections::{
-    explanation_text_hash, ExplanationRealization, ExplanationSourceUse, ExplanationSubject,
+    citation_page, citation_page_digests, explanation_text_hash, ExplanationRealization,
+    ExplanationSourceUse, ExplanationSubject,
 };
 
 pub(crate) struct ValidatedExplanationSources {
@@ -295,6 +296,7 @@ impl LocalOperations {
         let mut excerpts = Vec::new();
         let mut excerpt_keys = std::collections::BTreeSet::new();
         let mut availability = Vec::new();
+        let mut page_digests = std::collections::BTreeMap::new();
         let mut origins = std::collections::BTreeMap::new();
         for (unit_index, citation_index, citation) in response
             .generated_units()
@@ -306,6 +308,7 @@ impl LocalOperations {
                     .map(move |(c, citation)| (u, c, citation))
             })
         {
+            let mut citation_pages = Vec::new();
             let result = (|| -> Result<(), Error> {
                 if let ExplanationSubject::Repository(analysis) = subject {
                     if citation.analysis_snapshot_id != analysis.to_string()
@@ -607,18 +610,11 @@ impl LocalOperations {
                     .clone();
                 if let Some((target, offset)) = selection.filter(|(target, _)| *target == citation)
                 {
-                    let suffix = range
-                        .get(offset..)
-                        .filter(|s| !s.is_empty())
+                    let page = citation_page(range, offset)
                         .ok_or_else(|| Error::new("invalid selected citation UTF-8 offset"))?;
-                    let mut size = suffix
-                        .len()
-                        .min(volicord_projections::EXPLANATION_SOURCE_RANGE_BYTE_LIMIT);
-                    while !suffix.is_char_boundary(size) {
-                        size -= 1;
-                    }
+                    let size = page.len();
                     selected = Some(json!({
-                        "citation":target, "text":&suffix[..size], "code_origin":code_origin,
+                        "citation":target, "text":page, "code_origin":code_origin,
                         "displayed_start_byte":citation.start_byte + offset,
                         "displayed_end_byte":citation.start_byte + offset + size,
                         "displayed_start_line":line(start + offset),
@@ -641,13 +637,7 @@ impl LocalOperations {
                 }
                 // Materialize only exact cited bytes already admitted by this reader.
                 // Repeated claims may cite the same range; retain one navigation target.
-                let key = (
-                    citation.source_id.clone(),
-                    citation.field.clone(),
-                    citation.start_byte,
-                    citation.end_byte,
-                    format!("{:?}", citation.use_kind),
-                );
+                let key = citation.source_range_binding();
                 if selection.is_none() && excerpt_keys.insert(key) {
                     let mut bytes = range
                         .len()
@@ -680,6 +670,12 @@ impl LocalOperations {
                     });
                     }
                 }
+                if historical && selection.is_none() {
+                    citation_pages = page_digests
+                        .entry(key)
+                        .or_insert_with(|| citation_page_digests(range))
+                        .clone();
+                }
                 Ok(())
             })();
             let failure = result.as_ref().err().map(|e| {
@@ -693,6 +689,7 @@ impl LocalOperations {
                 unit_index,
                 citation_index,
                 citation: citation.clone(),
+                citation_pages,
                 available: failure.is_none(),
                 expires_at_unix_micros: if failure.is_none() {
                     parse_identity(&citation.source_id)

@@ -26,7 +26,8 @@ function validateCitationResponse(result, url, binding, offset) {
   const boundCitation = chunk?.citation &&
     Object.keys(chunk.citation).length === Object.keys(binding.citation).length &&
     Object.entries(binding.citation).every(([key,value]) => chunk.citation[key] === value);
-  const textBytes = typeof chunk?.text === 'string' ? new TextEncoder().encode(chunk.text).length : 0;
+  const bytes = typeof chunk?.text === 'string' ? new TextEncoder().encode(chunk.text) : null;
+  const textBytes = bytes?.length ?? 0;
   const subjectIdentity = Array.isArray(result.subject?.identity)
     ? result.subject.identity.map(b => Number.isInteger(b) && b >= 0 && b <= 255 ? b.toString(16).padStart(2,'0') : '?').join('')
     : result.subject?.identity;
@@ -44,5 +45,16 @@ function validateCitationResponse(result, url, binding, offset) {
       chunk.next_offset !== (chunk.omitted_after_utf8_bytes === 0 ? null : offset + textBytes) ||
       !Number.isSafeInteger(chunk.displayed_start_line) || chunk.displayed_start_line < 1 ||
       chunk.displayed_end_line - chunk.displayed_start_line + 1 !== chunk.text.split('\n').length - Number(chunk.text.endsWith('\n'))) throw Error('binding');
-  return {chunk, textBytes};
+  return {chunk, bytes};
+}
+
+// The page document binds each continuation before the response is requested.
+async function verifyCitationPage(chunk, bytes, offset, control) {
+  const expected = offset === 0 && chunk.next_offset === null
+    ? chunk.citation.range_sha256
+    : JSON.parse(control.dataset.citationPages).find(page => page.offset === offset && page.bytes === bytes.length)?.sha256;
+  if (!expected || new TextDecoder('utf-8',{ignoreBOM:true}).decode(bytes) !== chunk.text) throw Error('citation page binding');
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',bytes));
+  const actual = 'sha256:' + [...digest].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  if (expected !== actual) throw Error('citation page integrity');
 }

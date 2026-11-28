@@ -23,7 +23,9 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
       if(!notice){notice=document.createElement('p');notice.className='source-note range-unavailable';point.querySelector('.source-path')?.after(notice);}
       notice.dataset.rangeState=reason;
       notice.textContent=reason==='expired'?(ko?'보존 기간이 만료되었습니다. 원래 코드를 제공할 수 없습니다.':'Retained evidence expired. The original code is unavailable.'):(ko?'이 원래 근거 범위를 이용할 수 없습니다.':'This original evidence range is unavailable.');
-      const status=inspection(point)?.querySelector('.citation-status');if(status)status.textContent=notice.textContent;
+      const control=inspection(point);
+      if(reason==='expired')control?.removeAttribute('data-citation-pages');
+      const status=control?.querySelector('.citation-status');if(status)status.textContent=notice.textContent;
     }
     for(const code of document.querySelectorAll('.cited-code'))if(code.dataset.sourceId===source){
       const position=document.createElement('span');position.id=code.id;position.dataset.codePlaceholder='true';
@@ -71,6 +73,7 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     const controller = new AbortController();
     pendingRead = controller;
     reads.set(control, controller);
+    const isCurrent = () => !controller.signal.aborted && reads.get(control) === controller && isSelected(point) && point.isConnected;
     const status = control.querySelector('.citation-status');
     const button = control.querySelector('button');
     button.disabled = true;
@@ -79,10 +82,11 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     status.textContent = ko ? '현재 허용된 인용 바이트 확인 중…' : 'Checking current permitted cited bytes…';
     try {
       const codePane=codeDisplay.codeWindow(point,true);if(!codePane)throw Error('code window scope');
-      codePane.dataset.open='true';codePane.querySelectorAll('pre.code-region,.code-caption').forEach(n=>n.hidden=true);
+      codePane.dataset.open='true';
+      if(offset===0)codePane.querySelectorAll('pre.code-region,.code-caption').forEach(n=>n.hidden=true);
       const url = scopedCitationUrl(control.dataset.citationUrl, document.body.dataset.projectId, offset);
       const result = await fetchCitationResponse(url, controller.signal);
-      const {chunk, textBytes} = validateCitationResponse(result, url, {
+      const {chunk, bytes} = validateCitationResponse(result, url, {
         citation: JSON.parse(point.dataset.citationBinding),
         publicationId: control.dataset.publicationId,
         realization: control.dataset.realization,
@@ -91,7 +95,9 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
         sourceId: point.dataset.sourceId,
         claim: point.querySelector('.claim-quote').textContent,
       }, offset);
-      if (controller.signal.aborted || reads.get(control) !== controller || !isSelected(point) || !point.isConnected) return;
+      if (!isCurrent()) return;
+      await verifyCitationPage(chunk,bytes,offset,control);
+      if (!isCurrent()) return;
       if(!codePane.isConnected||codeDisplay.codeWindow(point)!==codePane)throw Error('code window changed');
       updateComparison(control.dataset.publicationId,result.applicability);
       updateAvailability(control.dataset.publicationId,result.applicability);
@@ -101,7 +107,7 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
         const error=Error('body expired during read');error.reason='expired';error.publicationReadable=true;throw error;
       }
       point.querySelectorAll('pre.code-region,.code-caption,.initial-range-omission').forEach(n => n.hidden = true);
-      const startLine=codeDisplay.render(point,codePane,chunk,textBytes,offset,result.highlight);
+      const startLine=codeDisplay.render(point,codePane,chunk,bytes.length,offset,result.highlight);
       status.textContent = `${ko ? '표시 범위' : 'Displayed'}: ${startLine}–${chunk.displayed_end_line} · bytes ${chunk.citation.start_byte}–${chunk.displayed_end_byte} · ${ko ? '생략된 UTF-8 바이트 (앞/뒤)' : 'omitted UTF-8 bytes (before/after)'}: 0/${chunk.omitted_after_utf8_bytes}`;
       button.dataset.nextOffset = chunk.next_offset ?? 0;
       button.textContent = chunk.next_offset === null
@@ -109,7 +115,7 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
         : (ko ? '전체 인용 범위 읽는 중…' : 'Reading the complete cited range…');
       if(chunk.next_offset!==null)await readCitation(point,chunk.next_offset);
     } catch (error) {
-      if (controller.signal.aborted || reads.get(control) !== controller || !isSelected(point) || !point.isConnected) return;
+      if (!isCurrent()) return;
       // Remove previously displayed bytes from this failed reading point.
       // A deleted shared Source must not leave an earlier claim's cached code.
       purgeBody(point.dataset.sourceId,error.reason||'unavailable');

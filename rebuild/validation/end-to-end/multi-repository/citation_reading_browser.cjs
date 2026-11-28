@@ -3,7 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawn,spawnSync,execFileSync}=require('node:child_process'),{pathToFileURL}=require('node:url');
 const crypto=require('node:crypto');
-const {browserRunIdentity}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity}=require('./navigation_test_support.cjs');
 const {createOutput,embeddedCode,openEmbeddedCode,citationInspection,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex'),write=(n,v)=>fs.writeFileSync(path.join(config.output,n),JSON.stringify(v,null,2),{flag:'wx'});
@@ -65,6 +65,7 @@ async function main(){
  let child,browser,logs='',stdout='',activePage,exit;const responses=[];
  const fail=error=>{if(!result.error){result.outcome='failed';result.error=error.stack||String(error);}else(result.teardown_errors??=[]).push(error.stack||String(error));};
  try{
+ Object.assign(config(config));
  Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}),{
   controls_sha256:hash(fs.readFileSync(require.resolve('../../viewer-design/product_review_controls.cjs'))),
   cli_sha256:hash(fs.readFileSync(config.cli)),
@@ -103,13 +104,43 @@ async function main(){
  let releaseTail,tailArrived;const tailHeld=new Promise(r=>releaseTail=r),tailArrival=new Promise(r=>tailArrived=r);
  await context.route('**/citation?*',async r=>{const response=await r.fetch();if(Number(new URL(r.request().url()).searchParams.get('offset'))>0){tailArrived();await tailHeld;}await r.fulfill({response});});
  const partial=await activate(page,longIndex,true,false);await tailArrival;
- const prefix=await (await code(partial)).textContent(),whole=fixture.originals[longIndex===11?8:longIndex];assert(prefix.length<whole.length&&whole.startsWith(prefix),'bounded partial bytes remain an exact original prefix');
+ const codePrefix=await code(partial);assert(await codePrefix.isVisible(),'verified prefix remains visible while waiting');
+ const prefix=await codePrefix.textContent(),whole=fixture.originals[longIndex===11?8:longIndex];assert(prefix.length<whole.length&&whole.startsWith(prefix),'bounded partial bytes remain an exact original prefix');
  releaseTail();await citationReady(partial);await exact(partial,fixture.originals[longIndex===11?8:longIndex]);await close(partial);await context.unroute('**/citation?*');
  // Expired presentation bytes are removed without changing the actual fixture's
  // retention policy. No removed bytes may remain in the reading surface.
  await partial.locator('.source-deadline').evaluate(n=>n.dataset.expiresAt=String((Date.now()-1000)*1000));await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  assert.equal(await (await code(partial)).count(),0);
  await page.goto(base+'?view=repository');
+ // The response keeps every citation field, length and newline unchanged.
+ const shortIndex=tasks.findIndex((_,i)=>Buffer.byteLength(fixture.originals[i===11?8:i])<=4096);assert(shortIndex>=0);
+ for(const [kind,index] of [['complete-page',shortIndex],['prefix',longIndex],['continuation',longIndex]]){
+  let releaseWrong,wrongArrived;
+  const wrongHeld=new Promise(r=>releaseWrong=r),wrongArrival=new Promise(r=>wrongArrived=r);
+  await context.route('**/citation?*',async route=>{
+   const response=await route.fetch();
+   const offset=Number(new URL(route.request().url()).searchParams.get('offset'));
+   if(kind==='continuation'&&offset===0){await route.fulfill({response});return;}
+   const value=await response.json(),original=value.chunk.text;
+   value.chunk.text=original.replace(/[!-~]/,character=>character==='X'?'Y':'X');
+   assert.notEqual(value.chunk.text,original);
+   assert.equal(Buffer.byteLength(value.chunk.text),Buffer.byteLength(original));
+   wrongArrived();await wrongHeld;await route.fulfill({response,json:value});
+  });
+  const point=await activate(page,index,true,false);
+  try{
+   await bounded(wrongArrival,'altered citation page '+kind);
+   if(kind==='continuation'){
+    const prefix=await code(point);assert(await prefix.isVisible());
+    const displayed=await prefix.textContent();
+    assert(displayed.length>0&&displayed.length<whole.length&&whole.startsWith(displayed));
+   }
+  }finally{releaseWrong();}
+  await status(point,/unavailable or changed/);
+  assert.equal(await (await code(point)).count(),0,'altered Source bytes cannot remain on screen: '+kind);
+  await close(point);await context.unroute('**/citation?*');
+  result.rejected_citation_bindings.push('altered-bytes-'+kind);
+ }
  // Decoration cannot turn captured bytes into markup or alter copy semantics.
  for(const tokens of [[[0,1,'</span><script>bad</script>']],[[2,4,'keyword'],[0,1,'string']],[[0,999999,'string']],[null],{}]){
   await context.route('**/citation?*',async r=>{const response=await r.fetch(),value=await response.json();value.highlight={language:'rust',tokens};await r.fulfill({response,json:value});});

@@ -1,5 +1,8 @@
 //! Applicability is supplied by dependency owners, never parsed from UI text.
-use crate::{ExplanationCitation, ExplanationSourceUse, ExplanationState, RetainedExplanation};
+use crate::{
+    CitationPageDigest, ExplanationCitation, ExplanationSourceUse, ExplanationState,
+    RetainedExplanation,
+};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -42,6 +45,9 @@ pub struct SourceRangeAvailability {
     /// Retain it internally for typed selection without duplicating wire tables.
     #[serde(skip)]
     pub citation: ExplanationCitation,
+    /// Live Viewer proof for each continuation, derived from admitted bytes.
+    #[serde(skip)]
+    pub citation_pages: Vec<CitationPageDigest>,
     pub available: bool,
     /// Original body deadline; never a publication expiry or renewed lifetime.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -3304,8 +3304,13 @@ Live citation responses must match every field of the independently rendered
 admitted citation, including revisions, observation/snapshot identity, locator,
 claim/range hashes and use. Internally consistent response coordinates alone are
 insufficient. Remaining-byte and continuation fields must exactly account for the
-selected page. A mismatch displays no fetched code; server-side revalidation and
-publication-wide typed failure handling retain their existing responsibility.
+selected page. A complete single-page response must hash to the admitted range
+digest. For a paginated range, the live document supplies page digests derived
+from the admitted retained bytes using the same UTF-8 boundaries as the endpoint.
+The browser verifies each response's bytes before displaying them. A verified
+prefix can appear while a continuation is pending. A failed integrity check
+removes the displayed range. Server-side revalidation and publication-wide
+typed failure handling retain their existing responsibility.
 The browser validates the response against the selected citation before the reader
 updates the publication state or displays Source bytes. The reader owns selection,
 cancellation, and display state.
