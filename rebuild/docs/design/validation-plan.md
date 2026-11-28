@@ -1384,8 +1384,9 @@ delete an extra call or relabel its original run as passing. Instruction alignme
 is not a guarantee of model compliance: the fresh actual transcript remains the
 owner of the observed call count.
 
-V11's local MCP transport bounds request writes and complete newline-framed response
-reads with a monotonic per-RPC deadline (the maintained 90-second call ceiling).
+V11 and the Linux integration harness share bounded newline framing and response
+validation. Request and response frames have a 16 MiB byte limit and each call
+has a monotonic deadline (90 seconds for V11, 60 seconds for Linux integration).
 Matching integer request ID, JSON-RPC 2.0 and exclusive valid result/error framing
 are required; explicit RPC errors cannot be tool success. The measured call duration
 remains independent budget evidence. Stderr is captured to a file to avoid pipe
@@ -2677,6 +2678,12 @@ still valid historical evidence.
 
 
 ### Common evidence-bound qualitative review
+
+For an independent review package, triaged inspection includes every pending
+agent-review rubric criterion and reports missing evidence. Machine findings
+attach exact locators and group related observations. Criteria without a machine
+finding remain in the rubric inspection. Shared inspection can be reused across
+groups while each criterion requires its own judgment.
 
 `qualitative-review.md`와 `evaluation.json.qualitative_review_contract`가 공통 rubric,
 reviewer metadata와 reviewer-safe operation 계약을 정의한다. Agent와 human은 같은 criterion을
