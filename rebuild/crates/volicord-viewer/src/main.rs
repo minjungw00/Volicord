@@ -1,10 +1,11 @@
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     io::{self, BufReader, Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
-    sync::{mpsc, Arc, Mutex},
+    sync::{mpsc, Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 use volicord_context::ProjectId;
@@ -128,7 +129,9 @@ const CONNECTION_DEADLINE: Duration = Duration::from_secs(30);
 const SOCKET_IDLE_LIMIT: Duration = Duration::from_secs(5);
 
 fn serve_listener(listener: TcpListener, server: ViewerServer) -> Result<(), String> {
-    let (queue, waiting) = mpsc::sync_channel::<(TcpStream, Instant)>(WAITING_CONNECTIONS);
+    let deadlines = ConnectionDeadlines::start()
+        .map_err(|error| format!("cannot supervise Viewer connection deadlines: {error}"))?;
+    let (queue, waiting) = mpsc::sync_channel::<(TcpStream, ConnectionExpiry)>(WAITING_CONNECTIONS);
     let waiting = Arc::new(Mutex::new(waiting));
     for index in 0..CONNECTION_WORKERS {
         let server = server.worker();
@@ -140,18 +143,21 @@ fn serve_listener(listener: TcpListener, server: ViewerServer) -> Result<(), Str
                     Ok(waiting) => waiting.recv(),
                     Err(_) => return,
                 };
-                let Ok((stream, deadline)) = connection else {
+                let Ok((stream, expiry)) = connection else {
                     return;
                 };
-                if let Err(error) = serve_stream(&server, stream, deadline) {
+                if let Err(error) = serve_stream(&server, stream, expiry.deadline()) {
                     let _ = writeln!(std::io::stderr().lock(), "viewer request failed: {error}");
                 }
             })
             .map_err(|error| format!("cannot start Viewer connection worker: {error}"))?;
     }
-    for stream in listener.incoming() {
+    for (sequence, stream) in listener.incoming().enumerate() {
         let stream = stream.map_err(|error| format!("viewer connection failed: {error}"))?;
-        match queue.try_send((stream, Instant::now() + CONNECTION_DEADLINE)) {
+        let expiry = deadlines
+            .track(&stream, Instant::now() + CONNECTION_DEADLINE, sequence)
+            .map_err(|error| format!("cannot track Viewer connection deadline: {error}"))?;
+        match queue.try_send((stream, expiry)) {
             Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 return Err("Viewer connection workers are unavailable".into());
@@ -159,6 +165,120 @@ fn serve_listener(listener: TcpListener, server: ViewerServer) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+type DeadlineKey = (Instant, usize);
+
+#[derive(Default)]
+struct DeadlineState {
+    sockets: BTreeMap<DeadlineKey, TcpStream>,
+    stopping: bool,
+}
+
+#[derive(Default)]
+struct PendingDeadlines {
+    state: Mutex<DeadlineState>,
+    changed: Condvar,
+}
+
+impl PendingDeadlines {
+    fn supervise(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        while !state.stopping {
+            let Some((&key, _)) = state.sockets.first_key_value() else {
+                let Ok(next) = self.changed.wait(state) else {
+                    return;
+                };
+                state = next;
+                continue;
+            };
+            let remaining = key.0.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                if let Some(socket) = state.sockets.remove(&key) {
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
+                continue;
+            }
+            let Ok((next, _)) = self.changed.wait_timeout(state, remaining) else {
+                return;
+            };
+            state = next;
+        }
+    }
+}
+
+struct ConnectionDeadlines {
+    pending: Arc<PendingDeadlines>,
+    supervisor: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ConnectionDeadlines {
+    fn start() -> io::Result<Self> {
+        let pending = Arc::new(PendingDeadlines::default());
+        let watcher = Arc::clone(&pending);
+        let supervisor = std::thread::Builder::new()
+            .name("viewer-connection-deadlines".into())
+            .spawn(move || watcher.supervise())?;
+        Ok(Self {
+            pending,
+            supervisor: Some(supervisor),
+        })
+    }
+
+    fn track(
+        &self,
+        stream: &TcpStream,
+        deadline: Instant,
+        sequence: usize,
+    ) -> io::Result<ConnectionExpiry> {
+        let socket = stream.try_clone()?;
+        let key = (deadline, sequence);
+        let mut state = self
+            .pending
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Viewer deadline supervisor failed"))?;
+        state.sockets.insert(key, socket);
+        self.pending.changed.notify_one();
+        Ok(ConnectionExpiry {
+            pending: Arc::clone(&self.pending),
+            key,
+        })
+    }
+}
+
+impl Drop for ConnectionDeadlines {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.pending.state.lock() {
+            state.stopping = true;
+            self.pending.changed.notify_one();
+        }
+        if let Some(supervisor) = self.supervisor.take() {
+            let _ = supervisor.join();
+        }
+    }
+}
+
+struct ConnectionExpiry {
+    pending: Arc<PendingDeadlines>,
+    key: DeadlineKey,
+}
+
+impl ConnectionExpiry {
+    fn deadline(&self) -> Instant {
+        self.key.0
+    }
+}
+
+impl Drop for ConnectionExpiry {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.pending.state.lock() {
+            state.sockets.remove(&self.key);
+            self.pending.changed.notify_one();
+        }
+    }
 }
 
 struct DeadlineStream {
@@ -202,30 +322,14 @@ fn serve_stream(server: &ViewerServer, stream: TcpStream, deadline: Instant) -> 
     let response = stream
         .try_clone()
         .map_err(|error| format!("cannot prepare Viewer response stream: {error}"))?;
-    let closer = stream
-        .try_clone()
-        .map_err(|error| format!("cannot track Viewer connection deadline: {error}"))?;
-    std::thread::scope(|scope| {
-        let (finished, completion) = mpsc::channel::<()>();
-        std::thread::Builder::new()
-            .spawn_scoped(scope, move || {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if completion.recv_timeout(remaining) == Err(mpsc::RecvTimeoutError::Timeout) {
-                    let _ = closer.shutdown(Shutdown::Both);
-                }
-            })
-            .map_err(|error| format!("cannot supervise Viewer connection deadline: {error}"))?;
-        let mut reader = BufReader::new(DeadlineStream { stream, deadline });
-        let mut writer = DeadlineStream {
-            stream: response,
-            deadline,
-        };
-        let result = server
-            .serve_connection(&mut reader, &mut writer)
-            .map_err(|error| error.to_string());
-        drop(finished);
-        result
-    })
+    let mut reader = BufReader::new(DeadlineStream { stream, deadline });
+    let mut writer = DeadlineStream {
+        stream: response,
+        deadline,
+    };
+    server
+        .serve_connection(&mut reader, &mut writer)
+        .map_err(|error| error.to_string())
 }
 
 fn parse_project(value: &str) -> Result<ProjectId, String> {
@@ -237,6 +341,19 @@ fn parse_project(value: &str) -> Result<ProjectId, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_connection_closes_before_a_worker_is_available() -> io::Result<()> {
+        let deadlines = ConnectionDeadlines::start()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        client.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let (connection, _) = listener.accept()?;
+        let _queued =
+            deadlines.track(&connection, Instant::now() + Duration::from_millis(100), 0)?;
+        assert_eq!(client.read(&mut [0])?, 0);
+        Ok(())
+    }
 
     #[test]
     fn connection_budget_includes_time_waiting_for_request_data(
