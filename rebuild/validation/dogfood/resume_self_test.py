@@ -711,10 +711,10 @@ class LearningContinuityTests(unittest.TestCase):
         self.item = self.recall.result["learning_context"][0]
 
     def evaluate_capture(self, resume):
-        loader = h.load_codex_capture
+        loader = h.parse_capture_member
         resume_name = self.descriptor["evidence"]["captures"]["resume"]["file"]
-        with patch.object(h, "load_codex_capture", side_effect=lambda path:
-            resume if path.name == Path(resume_name).name else loader(path)):
+        with patch.object(h, "parse_capture_member", side_effect=lambda member:
+            resume if member.path.name == Path(resume_name).name else loader(member)):
             return h.real_session_evidence(self.descriptor, kind="volicord", cycle=1, repository_revision="0" * 40)
 
     def test_redundant_recall_is_reviewable_but_project_conflict_is_hard(self):
@@ -788,11 +788,11 @@ class LearningContinuityTests(unittest.TestCase):
         for items, expected in (([historical, self.item], "passed"), ([historical], "failed")):
             recall = replace(self.recall, result={**self.recall.result, "learning_context": items})
             resume = replace(self.resume, tool_calls=tuple(recall if c is self.recall else c for c in self.resume.tool_calls))
-            loader = h.load_codex_capture
+            loader = h.parse_capture_member
             work_name = self.descriptor["evidence"]["captures"]["work"]["file"]
             resume_name = self.descriptor["evidence"]["captures"]["resume"]["file"]
-            with patch.object(h, "load_codex_capture", side_effect=lambda path:
-                work if path.name == Path(work_name).name else resume if path.name == Path(resume_name).name else loader(path)):
+            with patch.object(h, "parse_capture_member", side_effect=lambda member:
+                work if member.path.name == Path(work_name).name else resume if member.path.name == Path(resume_name).name else loader(member)):
                 result = h.real_session_evidence(self.descriptor, kind="volicord", cycle=1, repository_revision="0" * 40)
             self.assertEqual(result["checks"]["learning_deliberation_order"], "passed")
             self.assertEqual(result["checks"]["learning_recall_continuity"], expected)

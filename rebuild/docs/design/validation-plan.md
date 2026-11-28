@@ -6306,7 +6306,9 @@ Ancestor synchronization also covers an existing prefix left by an interrupted
 publication. Test-only conversation generators live outside the evaluator's
 policy file inventory so fixture edits do not change policy identity.
 Copied lineage verification checks metadata and semantic input bytes against the
-receipt as the consumers read them. Directory staging, installation and final
+receipt as the consumers read them. Work replay uses the same receipt-bound byte
+reader for rollouts, canonical bundles, support summaries and referenced artifacts.
+Parsers consume those bytes directly. Directory staging, installation and final
 synchronization share the same opened parent. A moved destination after install
 reports the published effect with an unconfirmed requested path.
 

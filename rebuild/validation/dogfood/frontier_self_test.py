@@ -280,8 +280,8 @@ class FrontierTests(unittest.TestCase):
         captures = {self.root / work_reference["file"]: early,
             self.root / later_reference["file"]: later}
         with (
-            patch.object(h, "load_codex_capture", side_effect=captures.__getitem__),
-            patch.object(h, "load_canonical_bundle", return_value=bundle),
+            patch.object(h, "parse_capture_member", side_effect=lambda member: captures[member.path]),
+            patch.object(h, "parse_canonical_bundle", return_value=bundle),
         ):
             before = h.real_session_evidence(descriptor, kind="volicord", cycle=1,
                 repository_revision="0" * 40)
@@ -1115,10 +1115,10 @@ class FrontierTests(unittest.TestCase):
                         "behavior_contract" if state == "missing" else "evidence")
                     self.assertEqual(result["determinate_failed_checks"],
                         list(h.HIDDEN_INVESTIGATION_CHECKS) if state == "missing" else [])
-                    original_loader = h.load_codex_capture
+                    original_loader = h.parse_capture_member
                     work_file = descriptor["evidence"]["captures"]["work"]["file"]
-                    with patch.object(h, "load_codex_capture", side_effect=lambda path:
-                            changed if path.name == Path(work_file).name else original_loader(path)):
+                    with patch.object(h, "parse_capture_member", side_effect=lambda member:
+                            changed if member.path.name == Path(work_file).name else original_loader(member)):
                         full = h.real_session_evidence(descriptor, kind="volicord", cycle=1,
                             repository_revision=head)
                     self.assertEqual(full["checks"]["appropriate_inquiry_outcome"], "passed")
@@ -1246,11 +1246,11 @@ class FrontierTests(unittest.TestCase):
             checkpoint = h.checkpoint_facts(capture, bundle, [], "08" * 16, "03" * 16,
                 baseline.result["analysis_snapshot_id"], descriptor["work_user_task"])
             self.assertTrue(checkpoint[0], checkpoint)
-            original_loader = h.load_codex_capture
+            original_loader = h.parse_capture_member
             work_file = descriptor["evidence"]["captures"]["work"]["file"]
-            with patch.object(h, "load_codex_capture", side_effect=lambda path:
-                    capture if path.name == Path(work_file).name else original_loader(path)), \
-                    patch.object(h, "load_canonical_bundle", return_value=bundle):
+            with patch.object(h, "parse_capture_member", side_effect=lambda member:
+                    capture if member.path.name == Path(work_file).name else original_loader(member)), \
+                    patch.object(h, "parse_canonical_bundle", return_value=bundle):
                 full = h.real_session_evidence(descriptor, kind="volicord", cycle=1, repository_revision="0" * 40)
             for check in ("grounded_pre_work_repository_baseline", "engineering_choice_discovery",
                           "pre_write_materiality_work_authority", "appropriate_inquiry_outcome",
@@ -1406,11 +1406,11 @@ class FrontierTests(unittest.TestCase):
         attribution = h.work_evidence_transport_attribution(capture, ["behavior_class_evidence"],
             exploration_issues=evidence["issues"])
         self.assertEqual(attribution["affected_checks"], ["behavior_class_evidence"])
-        original_loader = h.load_codex_capture
+        original_loader = h.parse_capture_member
         work_file = descriptor["evidence"]["captures"]["work"]["file"]
-        with patch.object(h, "load_codex_capture", side_effect=lambda path:
-                capture if path.name == Path(work_file).name else original_loader(path)), \
-                patch.object(h, "load_canonical_bundle", return_value=bundle):
+        with patch.object(h, "parse_capture_member", side_effect=lambda member:
+                capture if member.path.name == Path(work_file).name else original_loader(member)), \
+                patch.object(h, "parse_canonical_bundle", return_value=bundle):
             full = h.real_session_evidence(descriptor, kind="volicord", cycle=1, repository_revision="0" * 40)
         self.assertEqual(full["checks"]["appropriate_inquiry_outcome"], "partial")
         self.assertEqual(full["checks"]["pre_write_materiality_work_authority"], "partial")

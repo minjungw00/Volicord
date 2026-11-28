@@ -75,7 +75,7 @@ class InteractionDiagnosticTests(unittest.TestCase):
             decision, = bundle.rows("decisions")
             invalid = replace(bundle, tables={**bundle.tables,
                 "decisions": ({**decision, "user_turn_source_id": "ef" * 16},)})
-            with patch.object(h, "load_canonical_bundle", return_value=invalid):
+            with patch.object(h, "parse_canonical_bundle", return_value=invalid):
                 rejected = h.real_session_evidence(descriptor, **options)
             self.assertEqual(rejected["checks"]["decision_provenance_when_required"], "failed")
             self.assertEqual(rejected["machine_facts"]["recorded_decision_integrity"]["status"],
@@ -112,7 +112,7 @@ class InteractionDiagnosticTests(unittest.TestCase):
                 with self.subTest(name=name):
                     captures = {"volicord-A-work-events.jsonl": initial,
                         "volicord-A-resume-events.jsonl": resumed}
-                    with patch.object(h, "load_codex_capture", side_effect=lambda path: captures[path.name]):
+                    with patch.object(h, "parse_capture_member", side_effect=lambda member: captures[member.path.name]):
                         observed = h.real_session_evidence(descriptor, **options)
                     finding, = [f for f in machine.from_observation(observed)
                         if f["check"] == "recorded_decision_integrity"]
@@ -201,7 +201,7 @@ class InteractionDiagnosticTests(unittest.TestCase):
                             key=lambda c: c.sequence)))
                         initial, resumed = (retried, resume) if role == "start" else (empty_work, retried)
                         captures = {"volicord-A-work-events.jsonl": initial, "volicord-A-resume-events.jsonl": resumed}
-                        with patch.object(h, "load_codex_capture", side_effect=lambda path: captures[path.name]):
+                        with patch.object(h, "parse_capture_member", side_effect=lambda member: captures[member.path.name]):
                             observed = h.real_session_evidence(descriptor, kind="volicord", cycle="A",
                                 repository_revision="ab" * 20)
                         finding, = [f for f in machine.from_observation(observed)

@@ -44,8 +44,8 @@ class SupportEvidenceTests(unittest.TestCase):
         if mutate:
             mutate(evidence, context)
         original = h.verified_json_evidence
-        def changed(reference, directory):
-            path, value = original(reference, directory)
+        def changed(reference, directory, **options):
+            path, value = original(reference, directory, **options)
             if json_mutate and value is not None:
                 value = deepcopy(value)
                 json_mutate(value)

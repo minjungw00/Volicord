@@ -21,7 +21,7 @@ import shlex
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
-from evidence_paths import MAX_CAPTURE_BYTES
+from evidence_paths import MAX_CAPTURE_BYTES, bounded_read
 
 # Mirrors the maintained portable writer; direct Product round trips and the
 # explanation evidence self-test challenge drift. No historical decoder.
@@ -3002,9 +3002,11 @@ def repository_operation_is_inspection(call: ToolCall) -> bool:
 
 
 def load_codex_capture(path: Path) -> CodexCapture:
-    if not path.is_file() or path.stat().st_size > MAX_CAPTURE_BYTES:
-        raise EvidenceError("Codex capture is absent or exceeds the bounded size")
-    return parse_codex_capture(path.read_bytes())
+    try:
+        data = bounded_read(path, MAX_CAPTURE_BYTES)
+    except ValueError as error:
+        raise EvidenceError("Codex capture is absent or exceeds the bounded size") from error
+    return parse_codex_capture(data)
 
 
 def capture_events(raw_bytes: bytes) -> list[dict[str, Any]]:
@@ -3931,9 +3933,16 @@ def portable_value(value: Any) -> Any:
 
 
 def load_canonical_bundle(path: Path) -> CanonicalBundle:
-    if not path.is_file() or path.stat().st_size > MAX_CAPTURE_BYTES:
-        raise EvidenceError("canonical bundle is absent or exceeds the bounded size")
-    raw_bytes = path.read_bytes()
+    try:
+        data = bounded_read(path, MAX_CAPTURE_BYTES)
+    except ValueError as error:
+        raise EvidenceError("canonical bundle is absent or exceeds the bounded size") from error
+    return parse_canonical_bundle(data)
+
+
+def parse_canonical_bundle(raw_bytes: bytes) -> CanonicalBundle:
+    if len(raw_bytes) > MAX_CAPTURE_BYTES:
+        raise EvidenceError("canonical bundle exceeds the bounded size")
     try:
         envelope = json.loads(raw_bytes)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:

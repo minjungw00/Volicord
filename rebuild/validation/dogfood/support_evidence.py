@@ -1,6 +1,6 @@
 """Current Work activation and journey-final projection integrity predicates."""
 
-from evidence_paths import nonempty_string, verified_evidence_path
+from evidence_paths import nonempty_string
 from work_scope import CLASSES, journey_id, session_roles, work_slot_id, work_slots
 
 
@@ -37,7 +37,7 @@ def runtime_activation_valid(runtime, activation, kind, work):
     )
 
 
-def journey_projection_valid(context, evidence, bundle, project, candidate, kind, work, directory):
+def journey_projection_valid(context, evidence, bundle, project, candidate, kind, work):
     if not isinstance(context, dict) or bundle is None:
         return False
     finals = context.get("final_entries")
@@ -77,8 +77,9 @@ def journey_projection_valid(context, evidence, bundle, project, candidate, kind
                 and item.get("project_id") == project
                 and item.get("work_label") == label
                 for label, item in zip(work_slots(kind), (by_slot[slot] for slot in slots)))
-        and all(evidence.get(key) == inventory.get(key) and
-                verified_evidence_path(inventory.get(key), directory) is not None
+        # The caller already parsed these exact references. Here we compare
+        # their identities with the journey's declared projection inventory.
+        and all(evidence.get(key) == inventory.get(key)
                 for key in ("canonical_bundle", "generated_documents", "viewer_snapshot"))
         and canonical.get("sha256") == bundle.source_sha256
         and all(item.get("canonical_evidence", {}).get("journey_final_shared_projection") is True

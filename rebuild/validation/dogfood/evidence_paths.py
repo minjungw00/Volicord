@@ -5,7 +5,7 @@ import os
 import stat
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 
 def sha256(path: Path) -> str:
@@ -21,10 +21,7 @@ def valid_capture_sha256(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
-def verified_evidence_path(
-    reference: Any,
-    evidence_directory: Path | None,
-) -> Path | None:
+def _reference_path(reference: Any, evidence_directory: Path | None) -> Path | None:
     if not isinstance(reference, dict) or evidence_directory is None:
         return None
     relative_value = reference.get("file")
@@ -39,13 +36,37 @@ def verified_evidence_path(
         path.relative_to(evidence_directory.resolve())
     except ValueError:
         return None
-    if not path.is_file() or sha256(path) != expected_hash:
-        return None
     return path
 
 
 MAX_FILE_BYTES = 32 << 20
 MAX_CAPTURE_BYTES = 64 << 20
+
+
+class VerifiedEvidence(NamedTuple):
+    path: Path
+    data: bytes
+
+
+def read_verified_evidence(reference, directory, *, maximum=MAX_FILE_BYTES, read_member=None):
+    """Check a reference against the exact bounded bytes its consumer receives."""
+    path = _reference_path(reference, directory)
+    if path is None:
+        return None
+    if read_member is None:
+        try:
+            data = bounded_read(path, maximum)
+        except (OSError, ValueError):
+            return None
+    else:
+        # Receipt or I/O failure in a copied lineage invalidates the package.
+        try:
+            data = read_member(path, maximum)
+        except OSError as error:
+            raise ValueError(f"cannot read referenced lineage member: {path}") from error
+    if digest(data) != reference['sha256']:
+        return None
+    return VerifiedEvidence(path, data)
 
 
 def _require_artifact(condition, message):

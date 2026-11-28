@@ -416,6 +416,58 @@ class EvidenceControlTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'copied source inventory binding changed'):
                 result_lineage.verify(target)
 
+    def test_lineage_binds_nested_artifacts_when_replaying_work(self):
+        import qualification_policy
+        import result_lineage
+
+        self.collect()
+        manifest = c.load_evidence_set(self.root)
+        evaluation = self.root / c.evaluate_campaign(self.root)['evaluation']
+        qualified = self.parent / 'qualified'
+        qualification_policy.qualify(self.root, evaluation, qualified, candidate=manifest['candidate_head'])
+        target = self.parent / 'lineage'
+        result_lineage.publish(self.root, evaluation, (), qualified / 'qualification.json', target)
+        self.assertEqual(result_lineage.verify(target)['state'], 'verified')
+
+        source = target / 'source'
+        kind = c.CLASSES[-1]
+        work = c.work_labels(kind)[-1]
+        descriptor = c.read_json(source / 'tasks/descriptors' / f'{c.work_key(kind, work)}.json')
+        evidence = descriptor['evidence']
+        documents = c.read_json(source / evidence['generated_documents']['file'])
+        formats = next(iter(documents['documents'].values()))['formats']
+        document_path = next(iter(formats.values()))['relative_evidence_path']
+        snapshot = c.read_json(source / evidence['viewer_snapshot']['file'])
+        references = (
+            evidence['runtime_summary'], evidence['activation_summary'],
+            evidence['captures']['work'], evidence['canonical_bundle'],
+            evidence['generated_documents'], evidence['viewer_snapshot'],
+            {'file': document_path}, {'file': snapshot['relative_evidence_path']},
+        )
+        read = harness.read_verified_evidence
+        for artifact in references:
+            relative = artifact['file']
+            path = source / relative
+            original = path.read_bytes()
+            mode = path.stat().st_mode & 0o777
+
+            def replace_at_replay(reference, directory, **options):
+                if isinstance(reference, dict) and reference.get('file') == relative:
+                    self.assertIsNotNone(options.get('read_member'))
+                    path.chmod(0o600)
+                    path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                return read(reference, directory, **options)
+
+            with self.subTest(artifact=relative):
+                try:
+                    with patch.object(harness, 'read_verified_evidence', side_effect=replace_at_replay):
+                        with self.assertRaisesRegex(ValueError, 'result lineage artifact changed'):
+                            result_lineage.verify(target)
+                finally:
+                    path.chmod(0o600)
+                    path.write_bytes(original)
+                    path.chmod(mode)
+
     def test_lineage_checks_the_exact_evaluation_receipt_and_malformed_package(self):
         import qualification_policy
         import result_lineage

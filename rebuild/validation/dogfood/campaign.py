@@ -2991,7 +2991,8 @@ def evaluate_works(root: Path, manifest: dict[str, Any], *, read_member=None) ->
             descriptor["_evidence_file_sha256"] = descriptor_sha
             observation = harness.real_session_evidence(descriptor, kind=kind, cycle=work,
                 repository_revision=state["repository_revision"], candidate_revision=manifest["candidate_head"],
-                target_repository=Path(state["repository_path"]), journey_projection_context=projection_context)
+                target_repository=Path(state["repository_path"]), journey_projection_context=projection_context,
+                read_member=read_member)
             resume_pair = "resume" in session_roles(kind, work)
             if not resume_pair:
                 for check in machine_findings.RESUME_RULES:

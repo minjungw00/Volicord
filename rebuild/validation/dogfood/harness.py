@@ -28,7 +28,8 @@ import machine_findings
 import workload_intents
 import interaction_diagnostics
 import authority_obligations
-from evidence_paths import nonempty_string, sha256, valid_capture_sha256, verified_evidence_path
+from evidence_paths import (MAX_CAPTURE_BYTES, nonempty_string, read_verified_evidence, sha256,
+                            valid_capture_sha256)
 from work_scope import (
     CLASSES, QUALIFICATION_JOURNEY_COUNT, QUALIFICATION_RESUME_PAIR_COUNT,
     QUALIFICATION_SESSION_COUNT, QUALIFICATION_WORK_COUNT, RESUME_WORK_SLOT_BY_REPOSITORY,
@@ -65,6 +66,8 @@ from codex_events import (
     decode_string_blob,
     load_canonical_bundle,
     load_codex_capture,
+    parse_canonical_bundle,
+    parse_codex_capture,
     parse_custom_call,
     supported_transport_issue,
     parse_mcp_wrapper,
@@ -1333,15 +1336,17 @@ def evidence_check(present: bool, valid: bool) -> str:
 def verified_json_evidence(
     reference: Any,
     evidence_directory: Path | None,
+    *,
+    read_member=None,
 ) -> tuple[Path | None, dict[str, Any] | None]:
-    path = verified_evidence_path(reference, evidence_directory)
-    if path is None:
+    member = read_verified_evidence(reference, evidence_directory, read_member=read_member)
+    if member is None:
         return None, None
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return path, None
-    return path, value if isinstance(value, dict) else None
+        value = json.loads(member.data)
+    except (UnicodeError, json.JSONDecodeError):
+        return member.path, None
+    return member.path, value if isinstance(value, dict) else None
 
 
 def generated_document_summary_valid(
@@ -1352,6 +1357,7 @@ def generated_document_summary_valid(
     candidate_revision: str | None,
     kind: str,
     work_label: str,
+    read_member=None,
 ) -> bool:
     required_kinds = (
         "project-architecture-guide",
@@ -1386,17 +1392,17 @@ def generated_document_summary_valid(
         for format_value in formats.values():
             if not isinstance(format_value, dict) or format_value.get("status") != "passed":
                 return False
-            path = verified_evidence_path(
+            member = read_verified_evidence(
                 {
                     "file": format_value.get("relative_evidence_path"),
                     "sha256": format_value.get("sha256"),
                 },
-                evidence_directory,
+                evidence_directory, read_member=read_member,
             )
             if (
-                path is None
+                member is None
                 or not isinstance(format_value.get("bytes"), int)
-                or format_value["bytes"] != path.stat().st_size
+                or format_value["bytes"] != len(member.data)
             ):
                 return False
     return True
@@ -1412,18 +1418,19 @@ def campaign_support_evidence(
     kind: str,
     work_label: str,
     journey_context: dict[str, Any] | None = None,
+    read_member=None,
 ) -> tuple[dict[str, bool], dict[str, Any]]:
     _runtime_path, runtime = verified_json_evidence(
-        evidence.get("runtime_summary"), evidence_directory
+        evidence.get("runtime_summary"), evidence_directory, read_member=read_member
     )
     _activation_path, activation = verified_json_evidence(
-        evidence.get("activation_summary"), evidence_directory
+        evidence.get("activation_summary"), evidence_directory, read_member=read_member
     )
     _documents_path, documents = verified_json_evidence(
-        evidence.get("generated_documents"), evidence_directory
+        evidence.get("generated_documents"), evidence_directory, read_member=read_member
     )
     _snapshot_path, snapshot = verified_json_evidence(
-        evidence.get("viewer_snapshot"), evidence_directory
+        evidence.get("viewer_snapshot"), evidence_directory, read_member=read_member
     )
     document_files_valid = generated_document_summary_valid(
         documents,
@@ -1432,14 +1439,15 @@ def campaign_support_evidence(
         candidate_revision=candidate_revision,
         kind=kind,
         work_label="A" if journey_context is not None else work_label,
+        read_member=read_member,
     )
     snapshot_file = (
-        verified_evidence_path(
+        read_verified_evidence(
             {
                 "file": snapshot.get("relative_evidence_path"),
                 "sha256": snapshot.get("sha256"),
             },
-            evidence_directory,
+            evidence_directory, read_member=read_member,
         )
         if isinstance(snapshot, dict)
         else None
@@ -1456,12 +1464,12 @@ def campaign_support_evidence(
         and snapshot.get("work") == projection_work
         and snapshot_file is not None
         and type(snapshot.get("bytes")) is int
-        and snapshot["bytes"] == snapshot_file.stat().st_size
+        and snapshot["bytes"] == len(snapshot_file.data)
     )
     if journey_context is not None:
         projection_valid &= journey_projection_valid(
             journey_context, evidence, bundle, project_id, candidate_revision,
-            kind, work_label, evidence_directory)
+            kind, work_label)
     projection_identity = "confirmed_pass" if projection_valid else "confirmed_violation"
     checks = {
         "canonical_bundle_and_provenance": (
@@ -9123,6 +9131,17 @@ def work_project_entry_precedes_goal(
     return False
 
 
+def parse_capture_member(member):
+    return parse_codex_capture(member.data)
+
+
+def referenced_capture(reference, directory, *, read_member=None) -> CodexCapture | None:
+    member = read_verified_evidence(
+        reference, directory, maximum=MAX_CAPTURE_BYTES, read_member=read_member
+    )
+    return parse_capture_member(member) if member is not None else None
+
+
 def real_session_evidence(
     raw: Any,
     *,
@@ -9132,6 +9151,7 @@ def real_session_evidence(
     candidate_revision: str | None = None,
     target_repository: Path | None = None,
     journey_projection_context: dict[str, Any] | None = None,
+    read_member=None,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {
@@ -9167,9 +9187,6 @@ def real_session_evidence(
     materiality_obligations = raw.get("materiality_obligations")
     evaluation_basis = raw.get("evaluation_basis")
     behavior_review = raw.get("behavior_review")
-    work_path = verified_evidence_path(work_reference, evidence_directory)
-    resume_path = verified_evidence_path(resume_reference, evidence_directory)
-    bundle_path = verified_evidence_path(bundle_reference, evidence_directory)
     work_label = normalized_work_label(kind, cycle)
     resume_required = "resume" in session_roles(kind, work_label)
     references_present = (
@@ -9182,9 +9199,12 @@ def real_session_evidence(
     resume_capture: CodexCapture | None = None
     bundle: CanonicalBundle | None = None
     try:
-        work_capture = load_codex_capture(work_path) if work_path else None
-        resume_capture = load_codex_capture(resume_path) if resume_path else None
-        bundle = load_canonical_bundle(bundle_path) if bundle_path else None
+        work_capture = referenced_capture(work_reference, evidence_directory, read_member=read_member)
+        resume_capture = referenced_capture(resume_reference, evidence_directory, read_member=read_member)
+        bundle_member = read_verified_evidence(
+            bundle_reference, evidence_directory, maximum=MAX_CAPTURE_BYTES, read_member=read_member
+        )
+        bundle = parse_canonical_bundle(bundle_member.data) if bundle_member is not None else None
     except (OSError, EvidenceError):
         work_capture = None
         resume_capture = None
@@ -9199,6 +9219,7 @@ def real_session_evidence(
         kind=kind,
         work_label=work_label,
         journey_context=journey_projection_context,
+        read_member=read_member,
     )
     support_references_present = {
         name: isinstance(evidence.get(reference), dict)
@@ -9234,12 +9255,11 @@ def real_session_evidence(
         for call in work_capture.successful_calls("context_record")
     ):
         for reference in (journey_projection_context or {}).get("other_work_captures", ()):
-            path = verified_evidence_path(reference, evidence_directory)
-            if path is not None:
-                try:
-                    other = load_codex_capture(path)
-                except (OSError, EvidenceError):
-                    continue
+            try:
+                other = referenced_capture(reference, evidence_directory, read_member=read_member)
+            except (OSError, EvidenceError):
+                continue
+            if other is not None:
                 later_session_goal_ids.update(witnessed_later_session_goals(
                     work_capture, bundle, other,
                 ))
@@ -9772,12 +9792,12 @@ def real_session_evidence(
     ) if bundle is not None else []
     preceding_captures = []
     for reference in (journey_projection_context or {}).get("other_session_captures", ()):
-        path = verified_evidence_path(reference, evidence_directory)
-        if path is not None:
-            try:
-                preceding_captures.append(load_codex_capture(path))
-            except (OSError, EvidenceError):
-                continue
+        try:
+            other = referenced_capture(reference, evidence_directory, read_member=read_member)
+        except (OSError, EvidenceError):
+            continue
+        if other is not None:
+            preceding_captures.append(other)
     shared_answer_fact = answer_observations.observe(work_capture, resume_capture, bundle, goal_context_id,
         preceding=preceding_captures)
     first_recall_fact = next((fact for fact in shared_answer_fact["basis"]["observations"]
