@@ -468,6 +468,27 @@ class EvidenceControlTests(unittest.TestCase):
                     path.write_bytes(original)
                     path.chmod(mode)
 
+        runtime = source / evidence['runtime_summary']['file']
+        activation = source / evidence['activation_summary']['file']
+        saved = runtime.with_suffix('.saved')
+        runtime_reference = evidence['runtime_summary']
+
+        def replace_with_alias(reference, directory, **options):
+            if reference == runtime_reference:
+                runtime.rename(saved)
+                runtime.symlink_to(activation)
+            return read(reference, directory, **options)
+
+        try:
+            with patch.object(harness, 'read_verified_evidence', side_effect=replace_with_alias):
+                with self.assertRaisesRegex(ValueError, 'symlink review evidence is unsupported'):
+                    result_lineage.verify(target)
+        finally:
+            if saved.exists():
+                runtime.unlink()
+                saved.rename(runtime)
+        self.assertEqual(result_lineage.verify(target)['state'], 'verified')
+
     def test_lineage_checks_the_exact_evaluation_receipt_and_malformed_package(self):
         import qualification_policy
         import result_lineage

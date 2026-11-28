@@ -3003,7 +3003,7 @@ def repository_operation_is_inspection(call: ToolCall) -> bool:
 
 def load_codex_capture(path: Path) -> CodexCapture:
     try:
-        data = bounded_read(path, MAX_CAPTURE_BYTES)
+        data = bounded_read(path.resolve(), MAX_CAPTURE_BYTES)
     except ValueError as error:
         raise EvidenceError("Codex capture is absent or exceeds the bounded size") from error
     return parse_codex_capture(data)
@@ -3934,7 +3934,7 @@ def portable_value(value: Any) -> Any:
 
 def load_canonical_bundle(path: Path) -> CanonicalBundle:
     try:
-        data = bounded_read(path, MAX_CAPTURE_BYTES)
+        data = bounded_read(path.resolve(), MAX_CAPTURE_BYTES)
     except ValueError as error:
         raise EvidenceError("canonical bundle is absent or exceeds the bounded size") from error
     return parse_canonical_bundle(data)

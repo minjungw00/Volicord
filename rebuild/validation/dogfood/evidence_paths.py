@@ -31,12 +31,7 @@ def _reference_path(reference: Any, evidence_directory: Path | None) -> Path | N
     relative = Path(relative_value)
     if relative.is_absolute() or ".." in relative.parts:
         return None
-    path = (evidence_directory / relative).resolve()
-    try:
-        path.relative_to(evidence_directory.resolve())
-    except ValueError:
-        return None
-    return path
+    return evidence_directory / relative
 
 
 MAX_FILE_BYTES = 32 << 20
@@ -55,11 +50,14 @@ def read_verified_evidence(reference, directory, *, maximum=MAX_FILE_BYTES, read
         return None
     if read_member is None:
         try:
+            path = path.resolve()
+            if not path.is_relative_to(directory.resolve()):
+                return None
             data = bounded_read(path, maximum)
         except (OSError, ValueError):
             return None
     else:
-        # Receipt or I/O failure in a copied lineage invalidates the package.
+        # Preserve the referenced name so the receipt reader can reject aliases.
         try:
             data = read_member(path, maximum)
         except OSError as error:
