@@ -32,7 +32,7 @@
   const fragment=()=>resolveReaderFragment(location.hash,evidence.targets);
   let shell=null;
   const outline=createReaderOutline({lifetime,navigate,closeDrawer:()=>shell?.closeForContents()});
-  shell=createReaderShell({lifetime,modal,contents:outline,navigatePage});
+  shell=createReaderShell({lifetime,modal,contents:outline,navigatePage,initialDrawer});
   const figures=createReaderFigures({lifetime,modal});
   const sourceSelection=createReaderSourceSelection({narrow,outline,modal,figures,ko,state,sourceReturns});
   const publicationState=createReaderPublicationState({

@@ -1,5 +1,5 @@
 // The project drawer receives contents and modal coordination from the reader.
-function createReaderShell({lifetime,modal,contents,navigatePage}) {
+function createReaderShell({lifetime,modal,contents,navigatePage,initialDrawer}) {
  const shell=document.querySelector('.project-shell');if(!shell)return;
  const rail=shell.querySelector('.project-rail'),trigger=shell.querySelector(':scope > summary');
  const backdrop=document.querySelector('.nav-backdrop');
@@ -11,7 +11,7 @@ function createReaderShell({lifetime,modal,contents,navigatePage}) {
   if(!navigatePage)lifetime.on(languagePicker,'change',()=>{if(languagePicker.value)location.assign(languagePicker.value);});
  }
  const closeContents=()=>contents.close();
- function sync(restore=false){
+ function sync(restore=false,focus=null){
   if(updating)return;updating=true;
   const open=mobile.matches&&shell.open;
   document.body.dataset.navOpen=String(open);backdrop.hidden=!open;
@@ -19,7 +19,11 @@ function createReaderShell({lifetime,modal,contents,navigatePage}) {
   if(open){
    closeContents();previousFocus=previousFocus||document.activeElement;
    modal.set('drawer',rail,()=>close());
-   trigger.setAttribute('aria-expanded','true');closeControl.focus({preventScroll:true});
+   trigger.setAttribute('aria-expanded','true');
+   if(!rail.contains(document.activeElement)){
+    const next=focus&&rail.contains(focus)&&focus.getClientRects().length?focus:closeControl;
+    next.focus({preventScroll:true});
+   }
   }else{
    modal.set('drawer',null);
    trigger.setAttribute('aria-expanded','false');
@@ -29,7 +33,9 @@ function createReaderShell({lifetime,modal,contents,navigatePage}) {
   updating=false;
  }
  function close(restore=true){shell.open=!mobile.matches;sync(restore);}
- shell.open=!mobile.matches;sync();
+ shell.open=!mobile.matches||!!initialDrawer;
+ if(mobile.matches&&initialDrawer)previousFocus=trigger;
+ sync(false,initialDrawer?.focus);
  lifetime.on(shell,'toggle',()=>sync());
  lifetime.on(trigger,'click',e=>{if(!shell.open)previousFocus=trigger;});
  lifetime.on(rail.querySelector('.rail-close'),'click',()=>close());

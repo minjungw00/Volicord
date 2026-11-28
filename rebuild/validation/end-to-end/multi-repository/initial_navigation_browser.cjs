@@ -52,7 +52,7 @@ async function main(){
   result.transport='local proxy forwards real shell and holds later bytes; Host/Origin rewritten to the owned upstream authority';
   browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
   const target=(view,locale,work,fragment='',query={})=>{const u=new URL(base);const q={locale,language:locale,...query};if(view)q.view=view;if(work)q.work=work;u.search=new URLSearchParams(q);u.hash=fragment;return u.href;};
-  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',query,reload=false,truncate=false,beforeScript=false,reloadWhilePending=false,pendingFocus,deliveredFocus,lateFailure=false},reuse){
+  async function journey(name,{view,locale='ko',work,width=1440,scripted=true,reduce=false,fragment='',query,reload=false,truncate=false,beforeScript=false,reloadWhilePending=false,pendingFocus,deliveredFocus,pendingDrawer=false,lateFailure=false},reuse){
    const context=reuse?.context||await browser.newContext({javaScriptEnabled:scripted,...(reduce?{reducedMotion:'reduce'}:{})});context.setDefaultTimeout(30000);
    if(!reuse)await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());
    const page=reuse?.page||await context.newPage();active=page;await page.setViewportSize({width,height:900});
@@ -80,6 +80,11 @@ async function main(){
    }
    const pendingReturn=page.locator('.page-loading .breadcrumb a[href]');
    const returnAddress=await pendingReturn.count()?await pendingReturn.evaluate(link=>link.href):null;
+   if(pendingDrawer){
+    await page.locator('.mobile-header').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.project-shell[open]').waitFor({state:'attached'});
+   }
    if(pendingFocus)await page.locator(pendingFocus).focus();
    if(enhancedShell&&!truncate&&!reloadWhilePending)await page.evaluate(()=>window.initialLive=document.querySelector('#page-navigation-status'));
    const sample=()=>page.locator('.page-loading-spinner').evaluate(n=>({reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,animation:getComputedStyle(n).animationName,transform:getComputedStyle(n).transform,time:n.getAnimations()[0]?.currentTime}));
@@ -143,6 +148,12 @@ async function main(){
     assert.match(status.text,lateFailure?/^Could not load this page$/:locale==='ko'?/불러왔습니다$/:/Loaded$/);
    }
    if(deliveredFocus)assert(await page.locator(deliveredFocus).evaluate(node=>node===document.activeElement));
+   if(pendingDrawer){
+    assert.equal(await page.locator('.project-shell[open] .project-rail[aria-modal=true]').count(),1);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.project-shell[open]').count(),0);
+    assert(await page.locator('.mobile-header').evaluate(node=>node===document.activeElement));
+   }
    if(returnAddress&&!lateFailure){
     assert.equal(await page.locator('.doc .breadcrumb a').evaluate(link=>link.href),returnAddress,'initial and delivered Work/Repository breadcrumbs share the exact return');
     if(query?.from==='list'){
@@ -225,6 +236,11 @@ async function main(){
    view:'work',work:config.work,locale:'en',pendingFocus:overviewLink,deliveredFocus:overviewLink
   });
   await navigationFocus.context.close();
+  const drawerFocus=await journey('mobile-drawer-focus-to-same-control',{
+   view:'work',work:config.work,locale:'en',width:390,
+   pendingFocus:overviewLink,deliveredFocus:overviewLink,pendingDrawer:true
+  });
+  await drawerFocus.context.close();
   const repository=await journey('native-repository',{view:'repository',locale:'en',scripted:false});await repository.context.close();
   const reduced=await journey('reduced-motion',{view:'overview',reduce:true});await reduced.context.close();
   const incomplete=await journey('incomplete-response-retry',{view:'work',work:config.work,truncate:true});await incomplete.context.close();

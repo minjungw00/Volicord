@@ -807,7 +807,9 @@ delivery. Browser reload keeps the exact fragment and the fallback link
 reopens the same document.
 When the stream completes, the existing live region announces the completed
 outcome. Focus follows a pending control to its delivered counterpart or to
-the reading surface. Focus placed by the selected fragment takes precedence.
+the reading surface. A mobile Project drawer opened during the wait keeps
+its state and the matching navigation focus. Focus placed by the selected
+fragment takes precedence.
 Enhanced reading offers explicit retry and reload after a truncated response.
 First paint still
 requires connection and bounded identity checks; no instantaneous-display promise

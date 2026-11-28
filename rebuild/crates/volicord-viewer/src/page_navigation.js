@@ -1,7 +1,7 @@
 // Progressive live-page navigation over the existing authoritative GET reader.
 // Content is never cached or generated here; native links remain the fallback.
-function createPageNavigation({startReader}) {
-  if(document.body.dataset.viewerMode!=='live'||typeof fetch!=='function'||typeof DOMParser!=='function'){startReader(null);return;}
+function createPageNavigation({startReader,initialDrawer=null}) {
+  if(document.body.dataset.viewerMode!=='live'||typeof fetch!=='function'||typeof DOMParser!=='function'){startReader(null,initialDrawer);return;}
   const lifetime=createReaderLifetime();
   const bundleNode=document.querySelector('script[data-viewer-reading]');
   const bundle=bundleNode?.textContent;
@@ -150,14 +150,18 @@ function createPageNavigation({startReader}) {
     if(active?.matches('.project-navigation a[data-destination]'))return {kind:'chrome',destination:active.dataset.destination};
     return null;
   }
+  function initialChromeControl(focus){
+    if(focus?.kind!=='chrome')return null;
+    return focus.selector?document.querySelector(focus.selector):
+      [...document.querySelectorAll('.project-navigation a[data-destination]')]
+        .find(link=>link.dataset.destination===focus.destination);
+  }
   function restoreInitialFocus(focus){
     if(!focus||document.activeElement!==document.body)return;
     const main=mainSurface();
     const visible=node=>node?.getClientRects().length;
     if(focus.kind==='chrome'){
-      const target=focus.selector?document.querySelector(focus.selector):
-        [...document.querySelectorAll('.project-navigation a[data-destination]')]
-          .find(link=>link.dataset.destination===focus.destination);
+      const target=initialChromeControl(focus);
       const fallback=[...document.querySelectorAll('.project-shell > summary,.project-shell .brand')].find(visible);
       (visible(target)?target:fallback)?.focus({preventScroll:true});
       return;
@@ -220,6 +224,7 @@ function createPageNavigation({startReader}) {
     document.body.dataset.initialEnhanced='true';
     const finish=()=>{
       const focus=initialFocus();
+      const drawerOpen=matchMedia('(max-width:980px)').matches&&document.querySelector('.project-shell')?.open;
       const outcome=attachInitialDocument(bundleNode,destination(url));
       if(outcome){
         const recovery=document.getElementById('viewer-content')?.querySelector('[data-navigation-error]');
@@ -236,7 +241,8 @@ function createPageNavigation({startReader}) {
       delete document.body.dataset.initialRead;delete document.body.dataset.initialEnhanced;delete document.body.dataset.pageLoading;
       if(!outcome)showError(url,{focusRetry:focus?.kind==='reload',focusPage:focus?.kind!=='chrome'});
       document.getElementById('viewer-content')?.removeAttribute('aria-busy');document.title=title;lifetime.dispose();
-      createPageNavigation({startReader});
+      const initialDrawer=drawerOpen?{focus:initialChromeControl(focus)}:null;
+      createPageNavigation({startReader,initialDrawer});
       restoreInitialFocus(focus);
     };
     if(document.readyState==='loading')lifetime.on(document,'DOMContentLoaded',finish,{once:true});
@@ -273,5 +279,5 @@ function createPageNavigation({startReader}) {
   lifetime.on(window,'scroll',()=>{if(scrollFrame===null)scrollFrame=lifetime.frame(()=>{scrollFrame=null;saveScroll();});},{passive:true});
   lifetime.on(window,'pagehide',event=>{pending?.abort();disposeReader?.();disposeReader=null;if(!event.persisted)lifetime.dispose();});
   lifetime.on(window,'pageshow',event=>{if(event.persisted)location.reload();});
-  disposeReader=startReader(go);
+  disposeReader=startReader(go,initialDrawer);
 }

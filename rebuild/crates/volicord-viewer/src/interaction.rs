@@ -27,7 +27,7 @@ pub(crate) const SCRIPT: &str = concat!(
     include_str!("reader_routes.js"),
     "\n",
     include_str!("catalogue_results.js"),
-    "\nlet readerGeneration=0;\nfunction startReader(navigatePage) {\nconst readerNavigationScope=String(performance.timeOrigin)+':'+String(++readerGeneration);\nconst readerLifetime=createReaderLifetime();\nconst readerModal=createReaderModal(readerLifetime);\n",
+    "\nlet readerGeneration=0;\nfunction startReader(navigatePage, initialDrawer = null) {\nconst readerNavigationScope=String(performance.timeOrigin)+':'+String(++readerGeneration);\nconst readerLifetime=createReaderLifetime();\nconst readerModal=createReaderModal(readerLifetime);\n",
     include_str!("reading.js"),
     "\n",
     include_str!("catalogue_navigation.js"),
