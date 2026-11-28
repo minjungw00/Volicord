@@ -599,13 +599,11 @@ bound된 최대 64개 항목이며 graph를 장기 보유하지 않는다. 선�
 schema/identity 검사를 통과해야 한다. 명시적 health/repair 진단은 historical snapshot도
 하나씩 full decode하여 corruption을 보고한다. 최신 graph를 읽는 projection과 전체
 store 진단은 다른 책임이며, 최신 payload 실패를 과거 graph의 current 판정으로 숨기지
-않는다. Latest graph read는 manifest가 지목한 durable blob의 content identity를 먼저
-검증한 뒤 exact snapshot identity/schema로 검증된 rebuildable read cache를 사용할 수
-있다. 이 cache는 newest snapshot과 earliest retained baseline의 bounded 두 항목에만
-유지되고 canonical/Analysis history나
-corruption 판정의 근거가 아니며, 없거나 invalid하면 durable payload를 decode한다.
-Cache 후보는 열린 일반 파일의 해시로 확인하고, decode에 실제 사용된 바이트도
-같은 해시와 대조한다. 읽을 수 없거나 유형이 다른 후보는 건너뛴다.
+않는다. Graph read는 manifest가 지목한 durable blob의 content identity를 확인한다.
+매니페스트에 기록된 해시와 열린 일반 파일의 해시가 일치하는 rebuildable cache만 사용할 수
+있다. Decode에 사용된 바이트도 같은 해시로 검증한다. 캐시는 newest snapshot과 earliest
+retained baseline에 유지하며, 없거나 손상되면 durable payload를 직접 읽는다. 캐시 쓰기와
+정리 실패에도 영구 분석은 게시할 수 있다.
 Normal request의 cache miss와 explicit health/repair는 같은 verified normalized
 shape/value reader를 사용한다. Container punctuation과 scalar references를 직접
 순회하고 기존 typed domain decoder에 값을 전달하며, 전체 JSON 복사본을 만들지 않는다.
@@ -638,6 +636,8 @@ value reconstruction은 packed input과 complete-base scratch를 JSON/typed grap
 보존한다. Writer와 Reader는 manifest 메타데이터에 16 MiB 상한을 적용한다. Reader는 열린 일반
 파일에서 manifest를 읽고, 별도 blob에 저장된 그래프의 content identity를 확인한다. 원래 JSON
 token stream을 복원한 뒤 exact current Analysis Snapshot schema를 검사한다.
+Blob 재사용도 열린 일반 파일에서 확인한다. Shape는 32 KiB 조각과 해당 저장 헤더 크기로
+제한한다. 큰 value와 metadata는 고정 크기 버퍼로 해시를 검사한 뒤 검증된 내용을 해석한다.
 Pretty-printing과 physical blob partition은 durable domain meaning의 일부가 아니다.
 Metadata는 full graph/value보다 작은 별도 payload이며, normalization scratch를 해제한
 뒤 압축 수준 3과 bounded 8 MiB 긴 거리 매칭으로 전체 inventory/capability coverage의

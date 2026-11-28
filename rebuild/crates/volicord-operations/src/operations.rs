@@ -1,5 +1,5 @@
 use crate::analysis_io::{
-    analysis_cache_path, blob_dir, digest_file, encode_analysis, read_analysis,
+    analysis_cache_path, blob_dir, digest_file, digest_reader, encode_analysis, read_analysis,
     read_analysis_durable, read_manifest, write_analysis_cache, AnalysisHeader,
 };
 use crate::forgetting::{ForgettingOperationRecord, ForgettingState, ForgettingStore};
@@ -36,7 +36,7 @@ use std::{
     error::Error as StdError,
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -5238,86 +5238,82 @@ fn publish_analysis(
         &blob_directory.join(format!("{}.metadata", encoded.metadata_hash)),
         &encoded.metadata,
     )?;
-    let manifest = encoded.manifest.clone();
-    drop(encoded);
-    publish_analysis_cache(project_directory, analysis)?;
-    publish_bytes_no_replace(destination, &manifest)
+    let mut manifest = encoded.into_manifest();
+    manifest.cache_sha256 = publish_analysis_cache(project_directory, analysis).ok();
+    publish_bytes_no_replace(destination, &manifest.encode()?)
 }
 
 fn publish_analysis_cache(
     project_directory: &Path,
     analysis: &AnalysisSnapshot,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
     let cache_directory = project_directory.join("cache");
     volicord_local_platform::ensure_private_directory(&cache_directory).map_err(|error| {
         Error::with_source("cannot create private Analysis cache directory", error)
     })?;
-    let temporary = cache_directory.join(format!(
-        ".volicord-analysis-cache-{}.tmp",
-        new_operation_id()?
-    ));
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(target_os = "linux")]
-    options.mode(0o600);
-    let mut file = options
-        .open(&temporary)
-        .map_err(|error| Error::with_source("cannot create Analysis cache temporary", error))?;
-    if let Err(error) = write_analysis_cache(&mut file, analysis).and_then(|_| {
-        file.sync_all()
-            .map_err(|error| Error::with_source("cannot sync Analysis read cache", error))
-    }) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
+    let (stage, mut file) = PublicationStage::create_file(&cache_directory)?;
+    write_analysis_cache(&mut file, analysis)?;
+    file.sync_all()
+        .and_then(|_| file.rewind())
+        .map_err(|error| Error::with_source("cannot synchronize Analysis read cache", error))?;
+    let hash = digest_reader(&mut file)
+        .map_err(|error| Error::with_source("cannot hash Analysis read cache", error))?;
     drop(file);
-    let hash = match digest_file(&temporary) {
-        Ok(hash) => hash,
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-    };
     let destination = analysis_cache_path(project_directory, analysis.identity, &hash);
-    if destination.exists() {
-        let existing = digest_file(&destination);
-        let _ = fs::remove_file(&temporary);
-        return if existing? == hash {
-            Ok(())
-        } else {
-            Err(Error::new(
-                "Analysis read cache content identity is corrupt",
-            ))
-        };
-    }
-    match publish_file_no_replace(&temporary, &destination)
-        .map_err(|error| Error::with_source("cannot publish Analysis read cache", error))?
+    if stage.install_outcome(&destination)? == NoReplacePublicationOutcome::DestinationExists
+        && digest_file(&destination)? != hash
     {
-        NoReplacePublicationOutcome::Published { .. } => Ok(()),
-        NoReplacePublicationOutcome::DestinationExists => {
-            let existing = digest_file(&destination);
-            let _ = fs::remove_file(&temporary);
-            if existing? == hash {
-                Ok(())
-            } else {
-                Err(Error::new(
-                    "Analysis read cache content identity is corrupt",
-                ))
-            }
-        }
+        return Err(Error::new(
+            "Analysis read cache content identity is corrupt",
+        ));
     }
+    Ok(hash)
 }
 
 fn publish_content_blob(destination: &Path, bytes: &[u8]) -> Result<(), Error> {
-    if destination.exists() {
-        let existing = fs::read(destination)
-            .map_err(|error| Error::with_source("cannot verify existing Analysis blob", error))?;
-        if existing == bytes {
-            return Ok(());
+    match volicord_local_platform::open_regular_file(destination) {
+        Ok(file) => return verify_existing_analysis_blob(file, bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(Error::with_source(
+                "cannot open existing Analysis blob",
+                error,
+            ))
         }
-        return Err(Error::new("Analysis content-addressed blob collision"));
     }
-    publish_bytes_no_replace(destination, bytes).map(|_| ())
+    let parent = destination
+        .parent()
+        .ok_or_else(|| Error::new("Analysis blob has no parent"))?;
+    let (stage, mut file) = PublicationStage::create_file(parent)?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| Error::with_source("cannot write staged Analysis blob", error))?;
+    if stage.install_outcome(destination)? == NoReplacePublicationOutcome::DestinationExists {
+        let existing = volicord_local_platform::open_regular_file(destination)
+            .map_err(|error| Error::with_source("cannot open concurrent Analysis blob", error))?;
+        verify_existing_analysis_blob(existing, bytes)?;
+    }
+    Ok(())
+}
+
+fn verify_existing_analysis_blob(mut file: fs::File, expected: &[u8]) -> Result<(), Error> {
+    let read_error = |error| Error::with_source("cannot verify existing Analysis blob", error);
+    let collision = || Error::new("Analysis content-addressed blob collision");
+    if file.metadata().map_err(read_error)?.len() != expected.len() as u64 {
+        return Err(collision());
+    }
+    let mut buffer = [0; 64 * 1024];
+    for chunk in expected.chunks(buffer.len()) {
+        file.read_exact(&mut buffer[..chunk.len()])
+            .map_err(read_error)?;
+        if buffer[..chunk.len()] != *chunk {
+            return Err(collision());
+        }
+    }
+    if file.read(&mut buffer[..1]).map_err(read_error)? != 0 {
+        return Err(collision());
+    }
+    Ok(())
 }
 
 fn collect_orphan_analysis_blobs(project_directory: &Path) -> Result<u64, Error> {
@@ -5377,26 +5373,23 @@ fn collect_orphan_analysis_blobs(project_directory: &Path) -> Result<u64, Error>
         }
     }
     let cache_directory = project_directory.join("cache");
-    if cache_directory.exists() {
+    if fs::symlink_metadata(&cache_directory).is_ok_and(|metadata| metadata.is_dir()) {
         let retained_prefixes = newest
             .into_iter()
             .chain(oldest)
             .map(|(_, identity)| format!("{identity}-"))
             .collect::<BTreeSet<_>>();
         for entry in fs::read_dir(&cache_directory)
-            .map_err(|error| Error::with_source("cannot inspect Analysis read caches", error))?
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
         {
-            let entry = entry
-                .map_err(|error| Error::with_source("cannot inspect Analysis read cache", error))?;
             let retain = entry.file_name().to_str().is_some_and(|name| {
                 retained_prefixes
                     .iter()
                     .any(|prefix| name.starts_with(prefix))
             });
-            if !retain {
-                fs::remove_file(entry.path()).map_err(|error| {
-                    Error::with_source("cannot collect stale Analysis read cache", error)
-                })?;
+            if !retain && fs::remove_file(entry.path()).is_ok() {
                 deleted += 1;
             }
         }
@@ -5463,22 +5456,7 @@ fn publish_with(
         .ok_or_else(|| Error::new("publication destination has no parent"))?;
     fs::create_dir_all(parent)
         .map_err(|error| Error::with_source("cannot create publication directory", error))?;
-    let temporary = parent.join(format!(".volicord-publish-{}.tmp", new_operation_id()?));
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(target_os = "linux")]
-    options.mode(0o600);
-    let mut file = options
-        .open(&temporary)
-        .map_err(|error| Error::with_source("cannot create publication temporary file", error))?;
-    let identity = file
-        .metadata()
-        .map_err(|error| Error::with_source("cannot identify publication temporary file", error))?;
-    let stage = PublicationStage {
-        path: temporary,
-        identity,
-        cleanup_required: true,
-    };
+    let (stage, mut file) = PublicationStage::create_file(parent)?;
     write(&mut file)
         .and_then(|_| file.sync_all())
         .map_err(|error| {
@@ -5499,6 +5477,28 @@ struct PublicationStage {
 }
 
 impl PublicationStage {
+    fn create_file(parent: &Path) -> Result<(Self, fs::File), Error> {
+        let path = parent.join(format!(".volicord-publish-{}.tmp", new_operation_id()?));
+        let mut options = OpenOptions::new();
+        options.create_new(true).read(true).write(true);
+        #[cfg(target_os = "linux")]
+        options.mode(0o600);
+        let file = options.open(&path).map_err(|error| {
+            Error::with_source("cannot create publication temporary file", error)
+        })?;
+        let identity = file.metadata().map_err(|error| {
+            Error::with_source("cannot identify publication temporary file", error)
+        })?;
+        Ok((
+            Self {
+                path,
+                identity,
+                cleanup_required: true,
+            },
+            file,
+        ))
+    }
+
     fn open(path: PathBuf) -> Result<Self, Error> {
         let identity = fs::symlink_metadata(&path).map_err(|error| {
             Error::with_source("cannot identify staged publication directory", error)
@@ -5510,7 +5510,11 @@ impl PublicationStage {
         })
     }
 
-    fn install(mut self, destination: &Path, bytes: u64) -> Result<PublicationOutcome, Error> {
+    fn install(self, destination: &Path, bytes: u64) -> Result<PublicationOutcome, Error> {
+        publication_outcome(destination, bytes, self.install_outcome(destination)?)
+    }
+
+    fn install_outcome(mut self, destination: &Path) -> Result<NoReplacePublicationOutcome, Error> {
         if !self.owns_entry() {
             return Err(Error::new("staged publication entry changed"));
         }
@@ -5524,11 +5528,7 @@ impl PublicationStage {
             Err(error) => error.effect() == NoReplacePublicationEffect::NamesUnchanged,
             Ok(NoReplacePublicationOutcome::DestinationExists) => true,
         };
-        publication_outcome(
-            destination,
-            bytes,
-            result.map_err(|error| Error::with_source("no-replace publication failed", error))?,
-        )
+        result.map_err(|error| Error::with_source("no-replace publication failed", error))
     }
 
     fn owns_entry(&self) -> bool {
@@ -6144,6 +6144,63 @@ fn projection_candidates(
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+
+    #[test]
+    fn damaged_read_cache_does_not_block_a_new_analysis() -> Result<(), Box<dyn StdError>> {
+        let home = tempfile::tempdir()?;
+        let repository = home.path().join("repository");
+        fs::create_dir(&repository)?;
+        let input = repository.join("main.py");
+        fs::write(&input, "def main():\n    return 0\n")?;
+        let operations = LocalOperations::new(RuntimeLayout::new(home.path().join("runtime"))?);
+        let project = operations
+            .initialize_project("Cache availability", Some(&repository))?
+            .project
+            .id;
+        let first = operations
+            .analyze(project, Vec::new())?
+            .value
+            .ok_or("first Analysis")?;
+        let cache = first
+            .stored_at
+            .parent()
+            .ok_or("Analysis directory")?
+            .join("cache");
+        fs::remove_dir_all(&cache)?;
+        fs::write(cache, b"non-directory cache entry")?;
+        fs::write(input, "def main():\n    return 7\n")?;
+        let second = operations
+            .analyze(project, Vec::new())?
+            .value
+            .ok_or("second Analysis")?;
+        assert_ne!(first.analysis.identity, second.analysis.identity);
+        assert!(read_manifest(&second.stored_at)?.cache_sha256.is_none());
+        assert_eq!(read_analysis(&second.stored_at)?, second.analysis);
+        Ok(())
+    }
+
+    #[test]
+    fn analysis_blob_publication_refuses_aliases_and_special_files() -> Result<(), Box<dyn StdError>>
+    {
+        let home = tempfile::tempdir()?;
+        let target = home.path().join("stored.shape");
+        let original = home.path().join("original.shape");
+        fs::write(&original, b"unchanged")?;
+        std::os::unix::fs::symlink(&original, &target)?;
+        assert!(publish_content_blob(&target, b"unchanged").is_err());
+        assert!(fs::symlink_metadata(&target)?.is_symlink());
+        fs::remove_file(&target)?;
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&target)
+            .status()?
+            .success());
+        assert!(publish_content_blob(&target, b"unchanged").is_err());
+        fs::remove_file(&target)?;
+        publish_content_blob(&target, b"unchanged")?;
+        publish_content_blob(&target, b"unchanged")?;
+        assert_eq!(fs::read(target)?, b"unchanged");
+        Ok(())
+    }
 
     #[test]
     fn failed_file_installation_removes_its_snapshot_stage() -> Result<(), Box<dyn StdError>> {

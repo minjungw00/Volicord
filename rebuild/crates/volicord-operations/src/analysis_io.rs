@@ -58,15 +58,36 @@ pub(crate) struct AnalysisManifest {
     pub entity_count: u64,
     pub relation_count: u64,
     pub metadata_blob: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_sha256: Option<String>,
 }
 
 pub(crate) struct EncodedAnalysis {
-    pub manifest: Vec<u8>,
+    pub manifest: AnalysisManifest,
     pub shapes: Vec<(String, Vec<u8>)>,
     pub values: Vec<u8>,
     pub values_hash: String,
     pub metadata: Vec<u8>,
     pub metadata_hash: String,
+}
+
+impl EncodedAnalysis {
+    pub(crate) fn into_manifest(self) -> AnalysisManifest {
+        self.manifest
+    }
+}
+
+impl AnalysisManifest {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
+        let manifest = serde_json::to_vec(self)
+            .map_err(|error| Error::with_source("cannot encode Analysis manifest", error))?;
+        if manifest.len() as u64 > ANALYSIS_MANIFEST_BYTE_LIMIT {
+            return Err(Error::new(format!(
+                "Analysis manifest exceeds the {ANALYSIS_MANIFEST_BYTE_LIMIT} byte limit"
+            )));
+        }
+        Ok(manifest)
+    }
 }
 
 pub(crate) struct PackedAnalysisValues {
@@ -157,14 +178,8 @@ pub(crate) fn encode_analysis(
             .sum::<u64>()
             + analysis.semantic_results.len() as u64,
         metadata_blob: metadata_hash.clone(),
+        cache_sha256: None,
     };
-    let manifest = serde_json::to_vec(&manifest)
-        .map_err(|error| Error::with_source("cannot encode Analysis manifest", error))?;
-    if manifest.len() as u64 > ANALYSIS_MANIFEST_BYTE_LIMIT {
-        return Err(Error::new(format!(
-            "Analysis manifest exceeds the {ANALYSIS_MANIFEST_BYTE_LIMIT} byte limit"
-        )));
-    }
     Ok(EncodedAnalysis {
         manifest,
         shapes,
@@ -251,7 +266,24 @@ pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
             "Analysis manifest uses an unsupported current storage format",
         ));
     }
+    if manifest.shape_blobs.is_empty()
+        || !manifest
+            .shape_blobs
+            .iter()
+            .chain([&manifest.metadata_blob, &manifest.values_blob])
+            .chain(manifest.values_base_blob.iter())
+            .all(|hash| is_blob_digest(hash))
+    {
+        return Err(Error::new("Analysis manifest has an invalid blob identity"));
+    }
     Ok(manifest)
+}
+
+fn is_blob_digest(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(crate) fn read_metadata(
@@ -276,8 +308,8 @@ pub(crate) fn read_metadata(
 
 pub(crate) fn read_analysis(path: &Path) -> Result<AnalysisSnapshot, Error> {
     let manifest = read_manifest(path)?;
-    verify_manifest_blobs(path, &manifest)?;
     if let Some(snapshot) = read_cached_analysis(path, &manifest) {
+        verify_manifest_blobs(path, &manifest)?;
         return Ok(snapshot);
     }
     read_analysis_from_manifest(path, &manifest)
@@ -306,13 +338,13 @@ pub(crate) fn read_analysis_from_manifest(
 /// without certifying or materializing graph content.
 pub(crate) fn read_repository_change_basis(path: &Path) -> Result<RepositoryChangeBasis, Error> {
     let manifest = read_manifest(path)?;
-    verify_manifest_blobs(path, &manifest)?;
     let matches = |value: &RepositoryChangeBasis| {
         value.identity == manifest.identity
             && value.project == manifest.project
             && value.generated_at_unix_micros == manifest.generated_at_unix_micros
     };
     if let Some(value) = read_cached_projection(path, &manifest, matches) {
+        verify_manifest_blobs(path, &manifest)?;
         return Ok(value);
     }
     let value = read_projection_payload(path, &manifest)?;
@@ -337,8 +369,8 @@ fn read_projection_payload<T: serde::de::DeserializeOwned>(
     }
     let mut shape = Vec::new();
     for hash in &manifest.shape_blobs {
-        let packed = read_verified_blob(&blobs.join(format!("{hash}.shape")), hash)?;
-        shape.extend_from_slice(&unpack_blob(&packed)?);
+        let packed = read_verified_shape(&blobs, hash)?;
+        shape.extend_from_slice(&unpack_blob_bounded(&packed, CHUNK_MAX_BYTES)?);
     }
     #[cfg(test)]
     trace_analysis_memory("shape_unpacked");
@@ -479,14 +511,14 @@ fn verify_manifest_blobs(path: &Path, manifest: &AnalysisManifest) -> Result<(),
     read_metadata(path, manifest)?;
     let blobs = blob_dir(path)?;
     for hash in &manifest.shape_blobs {
-        read_verified_blob(&blobs.join(format!("{hash}.shape")), hash)?;
+        read_verified_shape(&blobs, hash)?;
     }
-    read_verified_blob(
+    verify_blob(
         &blobs.join(format!("{}.values", manifest.values_blob)),
         &manifest.values_blob,
     )?;
     if let Some(base) = &manifest.values_base_blob {
-        read_verified_blob(&blobs.join(format!("{base}.values")), base)?;
+        verify_blob(&blobs.join(format!("{base}.values")), base)?;
     }
     Ok(())
 }
@@ -504,41 +536,26 @@ fn read_cached_projection<T: serde::de::DeserializeOwned>(
     manifest: &AnalysisManifest,
     matches: impl Fn(&T) -> bool,
 ) -> Option<T> {
-    let project_directory = path.parent()?;
-    let cache_directory = project_directory.join("cache");
-    let prefix = format!("{}-", manifest.identity);
-    let mut candidates = std::fs::read_dir(cache_directory)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|candidate| {
-            candidate.extension().and_then(|value| value.to_str()) == Some(ANALYSIS_CACHE_EXTENSION)
-                && candidate
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| value.starts_with(&prefix))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort();
-    candidates.into_iter().find_map(|candidate| {
-        let expected = candidate.file_stem()?.to_str()?.strip_prefix(&prefix)?;
-        let mut file = volicord_local_platform::open_regular_file(&candidate).ok()?;
-        if digest_reader(&mut file).ok()?.as_str() != expected {
-            return None;
-        }
-        use std::io::Seek;
-        file.rewind().ok()?;
-        let mut verified = CacheDigestReader {
-            file,
-            digest: Sha256::new(),
-        };
-        let snapshot: T = read_analysis_cache_value(&mut verified).ok()?;
-        // Bind the decoded snapshot to the bytes actually consumed, including
-        // any encoded tail outside the decoder's read-ahead window.
-        std::io::copy(&mut verified, &mut std::io::sink()).ok()?;
-        (format!("{:x}", verified.digest.finalize()) == expected && matches(&snapshot))
-            .then_some(snapshot)
-    })
+    use std::io::Seek;
+    let expected = manifest
+        .cache_sha256
+        .as_deref()
+        .filter(|hash| is_blob_digest(hash))?;
+    let path = analysis_cache_path(path.parent()?, manifest.identity, expected);
+    let mut file = volicord_local_platform::open_regular_file(&path).ok()?;
+    if digest_reader(&mut file).ok()? != expected {
+        return None;
+    }
+    file.rewind().ok()?;
+    let mut verified = CacheDigestReader {
+        file,
+        digest: Sha256::new(),
+    };
+    let snapshot: T = read_analysis_cache_value(&mut verified).ok()?;
+    // Include any encoded tail outside the decoder's read-ahead window.
+    std::io::copy(&mut verified, &mut std::io::sink()).ok()?;
+    (format!("{:x}", verified.digest.finalize()) == expected && matches(&snapshot))
+        .then_some(snapshot)
 }
 
 struct CacheDigestReader {
@@ -586,16 +603,59 @@ pub(crate) fn blob_dir(manifest: &Path) -> Result<PathBuf, Error> {
 }
 
 fn read_verified_blob(path: &Path, expected: &str) -> Result<Vec<u8>, Error> {
-    let mut bytes = Vec::new();
-    volicord_local_platform::open_regular_file(path)
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-        .map_err(|error| Error::with_source("cannot read Analysis blob", error))?;
-    if digest(&bytes) != expected {
-        return Err(Error::new("Analysis blob content identity is corrupt"));
+    use std::io::Seek;
+    let mut file = open_blob(path)?;
+    let size = file.metadata().map_err(blob_read_error)?.len();
+    if size > 1 << 20 {
+        require_blob_digest(
+            digest_reader((&mut file).take(size.saturating_add(1))).map_err(blob_read_error)?,
+            expected,
+        )?;
+        file.rewind().map_err(blob_read_error)?;
     }
+    let mut bytes = Vec::new();
+    file.take(size.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(blob_read_error)?;
+    require_blob_digest(digest(&bytes), expected)?;
     Ok(bytes)
 }
 
+fn read_verified_shape(directory: &Path, hash: &str) -> Result<Vec<u8>, Error> {
+    // The writer keeps whichever packed representation fits in the raw envelope.
+    let limit = (CHUNK_MAX_BYTES + BLOB_RAW_MAGIC.len()) as u64;
+    let bytes = volicord_local_platform::read_regular_file_bounded(
+        &directory.join(format!("{hash}.shape")),
+        limit,
+    )
+    .map_err(blob_read_error)?;
+    require_blob_digest(digest(&bytes), hash)?;
+    Ok(bytes)
+}
+
+fn open_blob(path: &Path) -> Result<File, Error> {
+    volicord_local_platform::open_regular_file(path).map_err(blob_read_error)
+}
+
+fn blob_read_error(error: std::io::Error) -> Error {
+    Error::with_source("cannot read Analysis blob", error)
+}
+
+fn verify_blob(path: &Path, expected: &str) -> Result<(), Error> {
+    let file = open_blob(path)?;
+    let size = file.metadata().map_err(blob_read_error)?.len();
+    require_blob_digest(
+        digest_reader(file.take(size.saturating_add(1))).map_err(blob_read_error)?,
+        expected,
+    )
+}
+
+fn require_blob_digest(actual: String, expected: &str) -> Result<(), Error> {
+    if actual != expected {
+        return Err(Error::new("Analysis blob content identity is corrupt"));
+    }
+    Ok(())
+}
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -606,7 +666,7 @@ pub(crate) fn digest_file(path: &Path) -> Result<String, Error> {
     digest_reader(file).map_err(|error| Error::with_source("cannot hash Analysis cache", error))
 }
 
-fn digest_reader(mut reader: impl Read) -> std::io::Result<String> {
+pub(crate) fn digest_reader(mut reader: impl Read) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -673,8 +733,8 @@ pub(crate) fn reusable_base_values(
             let manifest = read_manifest(&path)?;
             let mut shape = Vec::new();
             for hash in &manifest.shape_blobs {
-                let packed = read_verified_blob(&blobs.join(format!("{hash}.shape")), hash)?;
-                shape.extend_from_slice(&unpack_blob(&packed)?);
+                let packed = read_verified_shape(&blobs, hash)?;
+                shape.extend_from_slice(&unpack_blob_bounded(&packed, CHUNK_MAX_BYTES)?);
             }
             symbols::Dictionary::from_reader(DenormalizingReader::new(
                 shape,
@@ -696,9 +756,8 @@ pub(crate) fn reusable_base_values(
                     if !verified.insert(hash.clone()) {
                         continue;
                     }
-                    let packed =
-                        read_verified_blob(&blobs.join(format!("{hash}.shape")), &hash).ok()?;
-                    let raw = unpack_blob(&packed).ok()?;
+                    let packed = read_verified_shape(&blobs, &hash).ok()?;
+                    let raw = unpack_blob_bounded(&packed, CHUNK_MAX_BYTES).ok()?;
                     shapes.insert(digest(&raw), (hash, packed));
                 }
                 Some(shapes)
@@ -760,12 +819,22 @@ fn wrap_blob(input: &[u8], compressed: Vec<u8>) -> Vec<u8> {
 }
 
 fn unpack_blob(input: &[u8]) -> Result<Vec<u8>, Error> {
+    unpack_blob_bounded(input, usize::MAX)
+}
+
+fn unpack_blob_bounded(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     if let Some(raw) = input.strip_prefix(BLOB_RAW_MAGIC) {
+        if raw.len() > limit {
+            return Err(Error::new("Analysis blob exceeds its decoded size bound"));
+        }
         return Ok(raw.to_vec());
     }
     let mut at = expect_magic(input, BLOB_ZSTD_MAGIC)?;
     let expected = usize::try_from(take_u64(input, &mut at)?)
         .map_err(|_| Error::new("Analysis packed blob length is unsupported"))?;
+    if expected > limit {
+        return Err(Error::new("Analysis blob exceeds its decoded size bound"));
+    }
     let mut decoder = zstd::stream::read::Decoder::new(&input[at..])
         .map_err(|error| Error::with_source("cannot decompress Analysis blob", error))?;
     let mut output = Vec::new();
@@ -1986,7 +2055,7 @@ mod tests {
         assert_eq!(fingerprint(&current)?, expected);
         memory("baseline_and_current_loaded");
         let base = reusable_base_values(input.parent().ok_or("input directory")?)?;
-        let encoded = encode_analysis(&current, base)?;
+        let mut encoded = encode_analysis(&current, base)?;
         memory("encoded_with_baseline_retained");
         // Metadata is consumed separately from the full graph. Check its entire
         // restored JSON, including coverage/provenance, as well as the graph
@@ -2004,7 +2073,7 @@ mod tests {
         eprintln!(
             "analysis_resource input={} manifest={} values={} metadata={} shape_count={} values_bytes={} shape_bytes={}",
             digest(&input_bytes),
-            digest(&encoded.manifest),
+            digest(&encoded.manifest.encode()?),
             encoded.values_hash,
             encoded.metadata_hash,
             encoded.shapes.len(),
@@ -2023,9 +2092,10 @@ mod tests {
                 temporary_cache,
                 analysis_cache_path(&output, current.identity, &hash),
             )?;
+            encoded.manifest.cache_sha256 = Some(hash);
         }
         drop((baseline, current));
-        let manifest: AnalysisManifest = serde_json::from_slice(&encoded.manifest)?;
+        let manifest = &encoded.manifest;
         if let Some(base) = &manifest.values_base_blob {
             let name = format!("{base}.values");
             std::fs::copy(
@@ -2049,8 +2119,8 @@ mod tests {
             &encoded.metadata,
         )?;
         let path = output.join(format!("{}.json", manifest.identity));
-        std::fs::write(&path, &encoded.manifest)?;
-        drop(encoded);
+        std::fs::write(&path, encoded.manifest.encode()?)?;
+        let manifest = encoded.into_manifest();
         if std::env::var_os("VOLICORD_ANALYSIS_RESOURCE_PAIRED_READER").is_some() {
             // Normal Work consumers retain a baseline while reading the current
             // graph. By default the copy has no read cache; the explicit cache
@@ -2107,6 +2177,27 @@ mod tests {
         let original_manifest = std::fs::read(&outcome.stored_at)?;
         let original_canonical = operations.canonical_basis(project)?;
         assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);
+        let directory = outcome.stored_at.parent().ok_or("parent")?;
+        let cache_hash = read_manifest(&outcome.stored_at)?
+            .cache_sha256
+            .ok_or("cache binding")?;
+        let cache = analysis_cache_path(directory, outcome.analysis.identity, &cache_hash);
+        assert!(cache.is_file());
+        let saved_cache = cache.with_extension("saved");
+        std::fs::rename(&cache, &saved_cache)?;
+        let mut different = outcome.analysis.clone();
+        different.inventory.entries[0].area.path = "unbound-cache-entry".to_owned();
+        let mut encoded_cache = Vec::new();
+        write_analysis_cache_value(&mut encoded_cache, &different)?;
+        let unbound_cache =
+            analysis_cache_path(directory, different.identity, &digest(&encoded_cache));
+        std::fs::write(&unbound_cache, &encoded_cache)?;
+        assert_eq!(read_analysis(&outcome.stored_at)?, outcome.analysis);
+        assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);
+        std::fs::remove_file(unbound_cache)?;
+        std::fs::write(&cache, &encoded_cache)?;
+        assert_eq!(read_analysis(&outcome.stored_at)?, outcome.analysis);
+        std::fs::rename(saved_cache, &cache)?;
         #[cfg(target_os = "linux")]
         {
             let saved = outcome.stored_at.with_extension("saved");
@@ -2122,14 +2213,9 @@ mod tests {
             assert!(read_analysis(&outcome.stored_at).is_err());
             assert!(AnalysisHeader::read(&outcome.stored_at, project).is_err());
             std::fs::rename(saved, &outcome.stored_at)?;
-            let cache = outcome.stored_at.parent().ok_or("parent")?.join("cache");
-            let entry = std::fs::read_dir(cache)?
-                .next()
-                .ok_or("cache file")??
-                .path();
-            std::fs::remove_file(&entry)?;
+            std::fs::remove_file(&cache)?;
             assert!(std::process::Command::new("mkfifo")
-                .arg(entry)
+                .arg(&cache)
                 .status()?
                 .success());
             assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);
