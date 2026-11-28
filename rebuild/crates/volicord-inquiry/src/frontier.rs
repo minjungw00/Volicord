@@ -94,6 +94,15 @@ pub fn compute_frontier(canonical: &CanonicalReadBasis, scope: &InquiryScope) ->
         .iter()
         .map(|source| source.source.id)
         .collect::<BTreeSet<_>>();
+    let mut question_revisions = BTreeMap::<_, BTreeSet<_>>::new();
+    for basis in &canonical.revisions {
+        if basis.record_kind == CanonicalRecordKind::Question {
+            question_revisions
+                .entry(basis.record_identity.as_str())
+                .or_default()
+                .extend(basis.revisions.iter().copied());
+        }
+    }
     let cycle_members = dependency_cycle_members(&all);
     for question_id in &cycle_members {
         diagnostics.push(FrontierDiagnostic {
@@ -127,11 +136,9 @@ pub fn compute_frontier(canonical: &CanonicalReadBasis, scope: &InquiryScope) ->
                 blocked = true;
                 continue;
             };
-            let revision_is_valid = canonical.revisions.iter().any(|basis| {
-                basis.record_kind == CanonicalRecordKind::Question
-                    && basis.record_identity == dependency.question_id.to_string()
-                    && basis.revisions.contains(&dependency.required_revision)
-            });
+            let revision_is_valid = question_revisions
+                .get(dependency.question_id.to_string().as_str())
+                .is_some_and(|revisions| revisions.contains(&dependency.required_revision));
             if !revision_is_valid || prerequisite.revision < dependency.required_revision {
                 diagnostics.push(FrontierDiagnostic {
                     kind: FrontierDiagnosticKind::InvalidDependencyRevision,
@@ -250,36 +257,49 @@ fn presentation(question: &Question) -> QuestionPresentation {
 }
 
 fn dependency_cycle_members(all: &BTreeMap<QuestionId, &Question>) -> BTreeSet<QuestionId> {
-    fn visit(
-        current: QuestionId,
-        all: &BTreeMap<QuestionId, &Question>,
-        visiting: &mut Vec<QuestionId>,
-        finished: &mut BTreeSet<QuestionId>,
-        cycles: &mut BTreeSet<QuestionId>,
-    ) {
-        if let Some(position) = visiting.iter().position(|value| *value == current) {
-            cycles.extend(visiting[position..].iter().copied());
-            return;
-        }
-        if finished.contains(&current) {
-            return;
-        }
-        visiting.push(current);
-        if let Some(question) = all.get(&current) {
-            for dependency in &question.dependencies {
-                if all.contains_key(&dependency.question_id) {
-                    visit(dependency.question_id, all, visiting, finished, cycles);
+    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    let mut order = Vec::with_capacity(all.len());
+    let mut reached = BTreeSet::new();
+    // First collect DFS postorder. Keep the traversal on the heap so a long
+    // chain of valid prerequisite Questions does not consume the thread stack.
+    let mut stack = Vec::new();
+    for id in all.keys().copied() {
+        stack.push((id, false));
+        while let Some((current, exiting)) = stack.pop() {
+            if exiting {
+                order.push(current);
+            } else if reached.insert(current) {
+                stack.push((current, true));
+                for dependency in &all[&current].dependencies {
+                    let target = dependency.question_id;
+                    if all.contains_key(&target) {
+                        incoming.entry(target).or_default().push(current);
+                        stack.push((target, false));
+                    }
                 }
             }
         }
-        let _ = visiting.pop();
-        finished.insert(current);
     }
-
+    // Walk reversed edges in decreasing postorder. Each walk is exactly one
+    // strongly connected component, including members behind a cross edge.
     let mut cycles = BTreeSet::new();
-    let mut finished = BTreeSet::new();
-    for id in all.keys().copied() {
-        visit(id, all, &mut Vec::new(), &mut finished, &mut cycles);
+    let mut component = Vec::new();
+    let mut pending = Vec::new();
+    for id in order.into_iter().rev() {
+        if !reached.remove(&id) {
+            continue;
+        }
+        component.clear();
+        pending.push(id);
+        while let Some(current) = pending.pop() {
+            component.push(current);
+            if let Some(predecessors) = incoming.get(&current) {
+                pending.extend(predecessors.iter().copied().filter(|id| reached.remove(id)));
+            }
+        }
+        if component.len() > 1 || incoming.get(&id).is_some_and(|edges| edges.contains(&id)) {
+            cycles.extend(component.iter().copied());
+        }
     }
     cycles
 }

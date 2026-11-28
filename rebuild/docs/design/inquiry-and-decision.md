@@ -199,6 +199,7 @@ outcome을 가리킨다. Dependency는 단순한 ordering hint가 아니며 다�
 `deferred`나 `out_of_scope` outcome이 dependent implementation Question을 자동으로
 열지 않는다. Dependency cycle이나 missing prerequisite는 empty frontier 성공으로
 숨기지 않고 diagnostic/review 대상으로 표시한다.
+서로 겹치는 순환에 속한 모든 Question에 순환 진단을 제공한다.
 
 ## 3. Current dependency frontier
 

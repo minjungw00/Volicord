@@ -405,6 +405,25 @@ fn frontier_reports_cycles_missing_revision_and_basis_deterministically(
         3
     );
 
+    // The two cycles share the edge Second -> First. Third's edge to
+    // Second may reach a node whose visit has already completed.
+    let mut edge = basis.active_questions[2].dependencies[0].clone();
+    basis.active_questions[0].dependencies.push(edge.clone());
+    edge.question_id = second.id;
+    edge.required_revision = second.revision;
+    basis.active_questions[2].dependencies = vec![edge];
+    let overlapping = compute_frontier(&basis, &scope);
+    assert!(overlapping.questions.is_empty());
+    assert_eq!(
+        overlapping
+            .diagnostics
+            .iter()
+            .filter(|finding| { finding.kind == FrontierDiagnosticKind::DependencyCycle })
+            .map(|finding| finding.question_id)
+            .collect::<Vec<_>>(),
+        vec![first.id, second.id, third.id]
+    );
+
     let mut missing = store.read_canonical_basis(project.id, CanonicalReadOptions::default())?;
     missing.active_questions[0].dependencies = vec![QuestionDependency {
         question_id: QuestionId::from_bytes([77; 16]),
