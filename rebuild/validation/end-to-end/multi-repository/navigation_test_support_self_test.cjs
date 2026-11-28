@@ -81,6 +81,22 @@ test('untracked reconstruction contents bind browser source evidence',()=>{
     assert.deepEqual(evidence(path.join(root,'rebuild')),second);
     assert.equal(first.diff_sha256,second.diff_sha256);
     assert.notEqual(first.source_worktree_sha256,second.source_worktree_sha256);
+    const recorded=path.join(root,'rebuild','recorded.txt');
+    fs.writeFileSync(recorded,'baseline\n');
+    git('add','rebuild/recorded.txt');
+    git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+      '-c','commit.gpgSign=false','-c','core.hooksPath=/dev/null','commit','-qm','large diff baseline');
+    fs.writeFileSync(recorded,'ordinary tracked content for the source evidence fixture\n'.repeat(26000));
+    const large=evidence(path.join(root,'rebuild'));
+    const diff=execFileSync('git',['diff','HEAD','--','rebuild'],{cwd:root,maxBuffer:4*1024*1024});
+    assert(diff.length>1024*1024);
+    const sha=bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+    const status=git('status','--porcelain=v1','-z','--untracked-files=all','--','rebuild');
+    assert.equal(large.source_worktree_clean,false);
+    assert.equal(large.diff_sha256,sha(diff));
+    assert.equal(large.source_worktree_sha256,sha(JSON.stringify([
+      sha(status),sha(diff),[[Buffer.from('rebuild/untracked.js').toString('base64'),sha('second')]]
+    ])));
   }finally{
     fs.rmSync(root,{recursive:true,force:true});
   }

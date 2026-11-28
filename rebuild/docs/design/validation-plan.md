@@ -1390,11 +1390,15 @@ has a monotonic deadline (90 seconds for V11, 60 seconds for Linux integration).
 Matching integer request ID, JSON-RPC 2.0 and exclusive valid result/error framing
 are required; explicit RPC errors cannot be tool success. The measured call duration
 remains independent budget evidence. Stderr is captured to a file to avoid pipe
-backpressure. Linux command/MCP sessions use bounded process-group TERM/KILL cleanup,
-including descendants after leader exit. Recorder evidence separates timeout or
-interruption cause, final numeric exit/signal and cleanup completion; cleanup failure
-cannot become successful execution. Parent SIGINT/SIGTERM unwinds this local boundary.
-Short fake-server/process regressions run within the maintained harness self-check.
+backpressure. The Linux harness keeps the final diagnostics within a bounded
+preview and reports the number of earlier bytes omitted. Linux command/MCP
+sessions use bounded process-group TERM/KILL cleanup, including descendants after
+leader exit. Recorder evidence separates timeout or interruption cause, final
+numeric exit/signal and cleanup completion. Failed cleanup prevents successful
+execution. Parent SIGINT/SIGTERM unwinds this
+local boundary. Short fake-server/process regressions run within the maintained
+harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`
+to check that a large stderr record retains the final failure cause.
 
 The raw V11 credential audit compares whole auth material and individual known
 credential-bearing values, including their JSON string spellings. Each authenticated

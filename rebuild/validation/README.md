@@ -1613,7 +1613,7 @@ files under `rebuild/`. Current review packaging requires the run's clean source
 record in addition to the current checkout's state. Individual drivers also record their relevant
 fixture, browser and helper hashes. Run `node --test
 rebuild/validation/end-to-end/multi-repository/navigation_test_support_self_test.cjs`
-to check that replacing input files leaves the executable copies intact.
+to check pinned executable copies and exact source hashes for Git diffs above 1 MiB.
 
 `end-to-end/multi-repository/initial_navigation_browser.cjs CONFIG` uses the same
 absolute browser/runtime configuration plus an exact `work` ID and a fresh output

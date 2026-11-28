@@ -421,8 +421,13 @@ def stop_host(process: subprocess.Popen[str]) -> None:
     process.stdin.close()
     return_code = process.wait(timeout=10)
     with HOST_PROCESSES.pop(process) as stderr_file:
-        stderr_file.seek(0)
-        stderr = stderr_file.read(65536).decode(errors="replace")
+        maximum = 64 * 1024
+        size = stderr_file.seek(0, os.SEEK_END)
+        omitted = max(0, size - maximum)
+        stderr_file.seek(omitted)
+        stderr = stderr_file.read(maximum).decode(errors="replace")
+        if omitted:
+            stderr = f"[{omitted} earlier stderr bytes omitted]\n{stderr}"
     require(return_code == 0, f"MCP host did not clean up at EOF: {return_code}: {stderr}")
     require(process.poll() == 0, "MCP host remains live after EOF")
 
