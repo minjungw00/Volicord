@@ -507,16 +507,11 @@ impl Store {
     ) -> Result<BundleExport, Error> {
         let destination = BundleDestination::open(path.as_ref())?;
         let path = destination.path.clone();
-        let (bytes, checksum, history_basis) = bundle_bytes(self, project_id)?;
         let key = path_text(&path)?;
-        begin_bundle_publication(
-            self,
-            &destination,
-            key,
-            project_id,
-            &bytes,
-            Some(&history_basis),
-        )?;
+        initialize_bundle_publications(self)?;
+        let current = destination.current_digest()?;
+        let (bytes, checksum, history_basis) =
+            begin_bundle_publication(self, key, project_id, current, true)?;
         finish_bundle_publication(self, &destination, key, project_id, &bytes)?;
         Ok(BundleExport {
             project_id,
@@ -674,14 +669,14 @@ pub(crate) fn refresh_managed_bundles(store: &Store, project_id: ProjectId) -> R
     if paths.is_empty() {
         return Ok(());
     }
-    let (bytes, _, _) = bundle_bytes(store, project_id)?;
     initialize_bundle_publications(store)?;
     for path in paths {
         let destination = BundleDestination::open(&path)?;
         let key = path_text(&path)?;
         let (published, pending) = bundle_publication_basis(store, project_id, key)?;
-        if let Some(current) = destination.current_digest()? {
-            if ![published.as_deref(), pending.as_deref()].contains(&Some(current.as_str())) {
+        let current = destination.current_digest()?;
+        if let Some(current) = current.as_deref() {
+            if ![published.as_deref(), pending.as_deref()].contains(&Some(current)) {
                 let existing = read_bundle(&destination.path)?;
                 if existing.project_id != project_id {
                     // A different Project explicitly replaced this pathname.
@@ -697,7 +692,7 @@ pub(crate) fn refresh_managed_bundles(store: &Store, project_id: ProjectId) -> R
                 // existing Project before the first identity-bound refresh.
             }
         }
-        begin_bundle_publication(store, &destination, key, project_id, &bytes, None)?;
+        let (bytes, _, _) = begin_bundle_publication(store, key, project_id, current, false)?;
         finish_bundle_publication(store, &destination, key, project_id, &bytes)?;
     }
     Ok(())
@@ -2064,19 +2059,20 @@ impl BundleDestination {
         })?;
         let path = parent.join(name);
         path_text(&path)?;
-        let directory = File::open(&parent).map_err(|error| {
+        use rustix::fs::{open, Mode, OFlags};
+        let directory = open(
+            &parent,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .map_err(|error| {
             Error::with_source(
                 ErrorKind::StorageUnavailable,
                 "cannot open bundle directory",
                 error,
             )
         })?;
-        if !directory.metadata().map_err(bundle_file_error)?.is_dir() {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "bundle parent must be a directory",
-            ));
-        }
         rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)
             .map_err(|error| bundle_file_error(error.into()))?;
         Ok(Self { path, directory })
@@ -2166,25 +2162,24 @@ fn bundle_publication_basis(
 
 fn begin_bundle_publication(
     store: &Store,
-    destination: &BundleDestination,
     key: &str,
     project: ProjectId,
-    bytes: &[u8],
-    history_basis: Option<&str>,
-) -> Result<(), Error> {
-    initialize_bundle_publications(store)?;
-    let current = destination.current_digest()?;
+    current: Option<String>,
+    establish_lineage: bool,
+) -> Result<(Vec<u8>, String, String), Error> {
+    // Take the snapshot and register the intent in one SQLite writer transaction.
+    // A concurrent deletion sees either the new registration or a newer snapshot.
+    let transaction =
+        rusqlite::Transaction::new_unchecked(&store.connection, TransactionBehavior::Immediate)
+            .map_err(storage_write)?;
+    let (bytes, checksum, history_basis) = bundle_bytes(store, project)?;
     let (published, pending) = bundle_publication_basis(store, project, key)?;
     let published = if current.is_some() && current == pending {
         pending
     } else {
         published
     };
-    let transaction = store
-        .connection
-        .unchecked_transaction()
-        .map_err(storage_write)?;
-    if let Some(history_basis) = history_basis {
+    if establish_lineage {
         transaction.execute(
             "INSERT OR IGNORE INTO bundle_lineage(project_id, common_base_basis) VALUES (?1, ?2)",
             params![project.as_bytes().as_slice(), history_basis],
@@ -2201,9 +2196,10 @@ fn begin_bundle_publication(
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(project_id, absolute_path) DO UPDATE
          SET published_digest = excluded.published_digest, pending_digest = excluded.pending_digest",
-        params![project.as_bytes().as_slice(), key, published, sha256_hex(bytes)],
+        params![project.as_bytes().as_slice(), key, published, sha256_hex(&bytes)],
     ).map_err(storage_write)?;
-    transaction.commit().map_err(storage_write)
+    transaction.commit().map_err(storage_write)?;
+    Ok((bytes, checksum, history_basis))
 }
 
 fn finish_bundle_publication(

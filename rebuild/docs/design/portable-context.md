@@ -150,8 +150,9 @@ canonical mutation. Temporary export candidates are rejected at that boundary.
 
 Final input validation follows the resolved destination and admits only an
 opened regular file. Local managed export state retains the Project, path and
-published content identity. Publication records its intended identity before
-installing the file. If durable confirmation fails after installation, a retry
+published content identity. Publication captures the canonical snapshot and
+records its intended identity in one writer transaction before installing the
+file. If durable confirmation fails after installation, a retry
 can verify the installed bytes against that intent. Automatic forgetting
 refreshes an owned file and leaves another Project's replacement intact.
 
