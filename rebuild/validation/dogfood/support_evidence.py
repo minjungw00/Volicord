@@ -1,11 +1,13 @@
 """Current Work activation and journey-final projection integrity predicates."""
 
+from evidence_paths import nonempty_string, verified_evidence_path
+from work_scope import CLASSES, journey_id, session_roles, work_slot_id, work_slots
+
 
 def runtime_activation_valid(runtime, activation, kind, work):
-    import harness as h
     if not isinstance(runtime, dict) or not isinstance(activation, dict):
         return False
-    roles = h.session_roles(kind, work)
+    roles = session_roles(kind, work)
     inventory = runtime.get("managed_file_inventory")
     return bool(
         runtime.get("kind") == "phase8_bounded_runtime_summary"
@@ -15,7 +17,7 @@ def runtime_activation_valid(runtime, activation, kind, work):
         and runtime["derived_analysis_bytes"] <= runtime["runtime_home_bytes"]
         and isinstance(inventory, list)
         and all(isinstance(item, dict) and set(item) == {"logical_name", "bytes"}
-                and h.nonempty_string(item["logical_name"])
+                and nonempty_string(item["logical_name"])
                 and "/" not in item["logical_name"] and "\\" not in item["logical_name"]
                 and type(item["bytes"]) is int and item["bytes"] >= 0 for item in inventory)
         and len({item["logical_name"] for item in inventory}) == len(inventory)
@@ -24,8 +26,8 @@ def runtime_activation_valid(runtime, activation, kind, work):
         and runtime.get("resume_session_start_activation_observed") is True
         and activation.get("kind") == "phase8_dogfood_activation_summary"
         and activation.get("repository_class") == kind
-        and activation.get("journey_id") == h.journey_id(kind)
-        and activation.get("work_slot_id") == h.work_slot_id(kind, work)
+        and activation.get("journey_id") == journey_id(kind)
+        and activation.get("work_slot_id") == work_slot_id(kind, work)
         and activation.get("start_session_start_activation_observed") is True
         and (activation.get("resume_session_start_activation_observed") is True
              if "resume" in roles else
@@ -36,7 +38,6 @@ def runtime_activation_valid(runtime, activation, kind, work):
 
 
 def journey_projection_valid(context, evidence, bundle, project, candidate, kind, work, directory):
-    import harness as h
     if not isinstance(context, dict) or bundle is None:
         return False
     finals = context.get("final_entries")
@@ -45,12 +46,12 @@ def journey_projection_valid(context, evidence, bundle, project, candidate, kind
     if (not isinstance(finals, list) or len(finals) != 3
         or not all(isinstance(item, dict) for item in finals)
         or {item.get("journey_id") for item in finals if isinstance(item, dict)}
-            != {h.journey_id(k) for k in h.CLASSES}
+            != {journey_id(k) for k in CLASSES}
         or not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries)
         or not isinstance(journey, dict)):
         return False
-    identity = h.journey_id(kind)
-    slots = [h.work_slot_id(kind, label) for label in h.work_slots(kind)]
+    identity = journey_id(kind)
+    slots = [work_slot_id(kind, label) for label in work_slots(kind)]
     final = next(item for item in finals if item.get("journey_id") == identity)
     related = [item for item in entries if item.get("work_slot_id") in slots]
     by_slot = {item["work_slot_id"]: item for item in related}
@@ -67,17 +68,17 @@ def journey_projection_valid(context, evidence, bundle, project, candidate, kind
         context.get("candidate_head") == candidate
         and journey.get("project_id") == final.get("project_id") == project == bundle.project_id
         and final.get("represented_work_slot_ids") == slots
-        and h.work_slot_id(kind, work) in final["represented_work_slot_ids"]
-        and final.get("projection_source_work_slot_id") == h.work_slot_id(kind, "A")
+        and work_slot_id(kind, work) in final["represented_work_slot_ids"]
+        and final.get("projection_source_work_slot_id") == work_slot_id(kind, "A")
         and final.get("ordered_work_item_ids") == ordered_ids
-        and all(h.nonempty_string(value) for value in ordered_ids)
+        and all(nonempty_string(value) for value in ordered_ids)
         and len(set(ordered_ids)) == len(slots)
         and all(item.get("journey_id") == identity and item.get("repository_class") == kind
                 and item.get("project_id") == project
                 and item.get("work_label") == label
-                for label, item in zip(h.work_slots(kind), (by_slot[slot] for slot in slots)))
+                for label, item in zip(work_slots(kind), (by_slot[slot] for slot in slots)))
         and all(evidence.get(key) == inventory.get(key) and
-                h.verified_evidence_path(inventory.get(key), directory) is not None
+                verified_evidence_path(inventory.get(key), directory) is not None
                 for key in ("canonical_bundle", "generated_documents", "viewer_snapshot"))
         and canonical.get("sha256") == bundle.source_sha256
         and all(item.get("canonical_evidence", {}).get("journey_final_shared_projection") is True

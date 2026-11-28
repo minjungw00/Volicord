@@ -74,19 +74,37 @@ def prepared_plan(index, specs, assessments, human_only, missing_surfaces):
     """Route exact pending criteria from the verified review package once."""
     by_sample = {}
     for number, (spec, assessment) in enumerate(zip(specs, assessments, strict=True), 1):
-        if not human_only(spec):
-            by_sample.setdefault(spec['sample_id'], []).append((number, spec, assessment))
+        if not human_only(spec) and assessment['assessment'] in {'not_reviewed', 'insufficient_evidence'}:
+            by_sample.setdefault(spec['sample_id'], []).append((number, spec, assessment['assessment']))
     surface_gaps = {}
     groups = {}
+    routed = set()
+
+    def group_for(route_name, sample, subject):
+        return groups.setdefault((route_name, sample, subject), {'route': route_name,
+            'sample_id': sample, 'subject': subject, 'finding_locators': [], 'criterion_numbers': set(),
+            'pending_evidence': {}})
+
+    def add_criterion(group, number, spec, state):
+        routed.add(number)
+        if state == 'insufficient_evidence':
+            group['pending_evidence'][number] = {'reason': 'previously_insufficient', 'required_surfaces': []}
+            return
+        if number not in surface_gaps:
+            surface_gaps[number] = missing_surfaces(spec)
+        if surface_gaps[number]:
+            group['pending_evidence'][number] = {'reason': 'missing_required_surface',
+                'required_surfaces': surface_gaps[number]}
+        else:
+            group['criterion_numbers'].add(number)
+
     for identity, item in sorted(index['machine_findings'].items()):
         finding = item['finding']
         if finding['disposition'] == machine.Disposition.ADVISORY:
             continue
         route_name, subject = route(finding)
         sample = item['sample_id']
-        group = groups.setdefault((route_name, sample, subject), {'route': route_name,
-            'sample_id': sample, 'subject': subject, 'finding_locators': [], 'criterion_numbers': set(),
-            'pending_evidence': {}})
+        group = group_for(route_name, sample, subject)
         group['finding_locators'].append({'evidence_id': 'machine-findings',
             'json_pointer': '/' + identity.replace('~', '~0').replace('/', '~1'),
             'status': finding['status'], 'disposition': finding['disposition']})
@@ -95,32 +113,30 @@ def prepared_plan(index, specs, assessments, human_only, missing_surfaces):
         check = finding['check']
         permitted = machine.review_groups(check)
         precise_interaction = INTERACTION_CRITERIA.get(check)
-        for number, spec, assessment in by_sample.get(sample, ()):
+        for number, spec, state in by_sample.get(sample, ()):
             if spec['group'] not in permitted:
                 continue
             if (spec['group'] == 'interaction' and precise_interaction is not None
                     and spec['name'] not in precise_interaction):
                 continue
-            if assessment['assessment'] == 'insufficient_evidence':
-                group['pending_evidence'][number] = {'reason': 'previously_insufficient', 'required_surfaces': []}
-            elif assessment['assessment'] == 'not_reviewed':
-                if number not in surface_gaps:
-                    surface_gaps[number] = missing_surfaces(spec)
-                missing = surface_gaps[number]
-                if missing:
-                    group['pending_evidence'][number] = {'reason': 'missing_required_surface', 'required_surfaces': missing}
-                else:
-                    group['criterion_numbers'].add(number)
+            add_criterion(group, number, spec, state)
+    for sample, pending in by_sample.items():
+        for number, spec, state in pending:
+            if number not in routed:
+                add_criterion(group_for('rubric_review', sample, spec['group']), number, spec, state)
     actions = {'capture_gap': 'recover_execution_evidence', 'missing_observation': 'await_observation_evidence',
         'observation_scope': 'outside_current_review_queue', 'blocking_evidence': 'investigate_confirmed_violation',
-        'independent_judgment': 'inspect_semantic_evidence'}
+        'independent_judgment': 'inspect_semantic_evidence', 'rubric_review': 'inspect_semantic_evidence'}
     assigned = set()
-    result = [groups[key] for key in sorted(groups)]
+    result = [groups[key] for key in sorted(groups, key=lambda key: (key[0], key[1] or "", key[2]))]
     for group in result:
         action = actions[group['route']]
-        if group['route'] == 'independent_judgment' and not group['criterion_numbers']:
-            action = 'await_observation_evidence' if group['pending_evidence'] else 'no_pending_semantic_criterion'
         numbers = group['criterion_numbers']
+        if group['route'] in {'independent_judgment', 'rubric_review'} and not numbers - assigned:
+            if numbers:
+                action = 'reuse_criterion_inspection'
+            else:
+                action = 'await_observation_evidence' if group['pending_evidence'] else 'no_pending_semantic_criterion'
         group.update(next_action=action, criterion_numbers=sorted(numbers - assigned),
             shared_criterion_numbers=sorted(numbers & assigned))
         assigned.update(numbers)

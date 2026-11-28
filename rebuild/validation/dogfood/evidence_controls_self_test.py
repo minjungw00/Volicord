@@ -1,10 +1,13 @@
 """Collector/publication/reviewer integration over a real disposable Git target."""
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch
 
@@ -221,23 +224,84 @@ class EvidenceControlTests(unittest.TestCase):
                 c.write_json(c.inventory_path(path), c.load_inventory(path))
             baseline = {name: (root / name).read_bytes()
                         for name in ("campaign.json", "evidence-inventory.json")}
-            real_open = Path.open
             journal = root / "batch-publication.json"
-            first_published = False
-
-            def schedule_writer(path, mode="r", *args, **kwargs):
-                nonlocal first_published
-                if path == journal and mode == "x" and not first_published:
-                    first_published = True
-                    c.publish_batch(root, first, baseline)
-                return real_open(path, mode, *args, **kwargs)
-
             with patch.object(c, "require_current_candidate"), patch.object(c, "verify_candidate_artifacts"), \
-                    patch.object(c, "verify_final_repository_states_for_publication"), patch.object(Path, "open", schedule_writer):
+                    patch.object(c, "verify_final_repository_states_for_publication"):
+                c.publish_batch(root, first, baseline)
                 with self.assertRaisesRegex(c.CampaignError, "changed during batch evaluation"):
                     c.publish_batch(root, second, baseline)
             self.assertEqual(c.read_json(root / "campaign.json")["state"], "first")
             self.assertFalse(journal.exists())
+
+    def test_interruption_preserves_the_exact_publication_phase(self):
+        baseline = {name: (self.root / name).read_bytes()
+                    for name in ("campaign.json", "evidence-inventory.json")}
+        original = c.atomic_write_bytes
+        stage = self.root / "fixture-stage"
+        stage.mkdir()
+        for name, value in baseline.items():
+            (stage / name).write_bytes(value)
+        c.write_json(stage / "campaign.json", {**c.read_json(stage / "campaign.json"), "fixture": True})
+        journal = self.root / "batch-publication.json"
+
+        def interrupt(first_target):
+            child = os.fork()
+            if child == 0:
+                def write(path, value):
+                    if path == first_target:
+                        os._exit(29)
+                    original(path, value)
+                with patch.object(c, "atomic_write_bytes", side_effect=write), \
+                        patch.object(c, "verify_final_repository_states_for_publication"):
+                    try:
+                        c.publish_batch(self.root, stage, baseline)
+                    finally:
+                        os._exit(30)
+            _, status = os.waitpid(child, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 29)
+
+        # Use a manifest with only the staged fixture files.
+        c.write_json(c.inventory_path(stage), {"kind": "phase8_dogfood_evidence_inventory", "artifacts": {}})
+        interrupt(journal)
+        self.assertFalse(journal.exists())
+        self.assertEqual(c.load_campaign(self.root)["collection_state"], "pending")
+        shutil.rmtree(stage / "publication-backup")
+        interrupt(self.root / "evidence-inventory.json")
+        marker = c.read_json(journal)
+        self.assertEqual(marker["stage_directory"], stage.name)
+        self.assertTrue(marker["artifacts"])
+        with self.assertRaisesRegex(c.CampaignError, "batch publication is incomplete"):
+            c.load_campaign(self.root)
+        self.assertEqual({name: (self.root / name).read_bytes() for name in baseline}, baseline)
+
+    def test_resource_writer_reads_state_after_collection_unlocks(self):
+        from publication import directory_lock
+
+        started = threading.Event()
+        loaded = threading.Event()
+        path = self.root / "campaign.json"
+
+        def attach():
+            started.set()
+            return c.record_resources(self.root, self.root / "unused-resource.json")
+
+        def load(root):
+            loaded.set()
+            return c.read_json(root / "campaign.json")
+
+        with patch.object(c, "load_campaign_for_mutation", side_effect=load):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                with directory_lock(self.root):
+                    result = executor.submit(attach)
+                    self.assertTrue(started.wait(5))
+                    self.assertFalse(loaded.wait(0.1))
+                    metadata = c.read_json(path)
+                    metadata["collection_state"] = "collected"
+                    c.save_campaign(self.root, metadata)
+                with self.assertRaisesRegex(c.CampaignError, "uncollected campaign"):
+                    result.result(timeout=5)
+        self.assertTrue(loaded.is_set())
+        self.assertEqual(c.read_json(path)["collection_state"], "collected")
 
     def test_non_descendant_target_rejected_before_any_publication(self):
         before = self.snapshot_campaign()

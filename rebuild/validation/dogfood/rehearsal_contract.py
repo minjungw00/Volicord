@@ -17,15 +17,15 @@ def require(value, message):
 
 CONTRACT = "product-backed-dogfood-evidence-rehearsal-2"
 FIXTURE = Path(__file__).with_name("fixtures") / "evidence-rehearsal.json"
-PRODUCER_FILES = ("rehearsal.py", "rehearsal_support.py", "launch_boundary_support.py", "retention_support.py", "resource_boundary_controls.py", "resource_observer_self_test.py", "resource_coverage_self_test.py", "../linux-codex-integration/launch_readiness.py", "../../crates/volicord-viewer/tests/work_explanation.rs", "../../crates/volicord-operations/tests/support/reading_fixture.rs", "rehearsal_contract.py", "evidence_purpose.py", "campaign.py", "collection_runs.py", "codex_events.py",
+PRODUCER_FILES = ("rehearsal.py", "rehearsal_support.py", "launch_boundary_support.py", "retention_support.py", "resource_boundary_controls.py", "resource_observer_self_test.py", "resource_coverage_self_test.py", "../linux-codex-integration/launch_readiness.py", "../../crates/volicord-viewer/tests/work_explanation.rs", "../../crates/volicord-operations/tests/support/reading_fixture.rs", "rehearsal_contract.py", "evidence_paths.py", "evidence_purpose.py", "campaign.py", "collection_runs.py", "codex_events.py",
     "verification_reconciliation.py", "delivery_checks.py", "delivery_checks_self_test.py",
     "answer_observations.py", "explanation_evidence.py", "document_realization.py", "collector_provenance.py", "collector_provenance_self_test.py",
     "review_operations.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "human_observation_plan.py", "human_observation_plan_self_test.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py",
-    "qualification_policy.py", "result_lineage.py", "resource_observer.py", "harness.py",
+    "publication.py", "qualification_policy.py", "result_lineage.py", "resource_observer.py", "harness.py",
     "harness_contract_tests.py", "harness_entrypoint.py", "../shared/mcp_frames.py",
     "evaluation.json", "evaluation_runs.py", "machine_findings.py", "machine-policy.json",
     "answer_projection.py", "support_evidence.py", "authority_obligations.py", "cli_observations.py",
-    "qualitative_review.py", "workload_intents.py", "identity_provenance.py", "repository_state.py",
+    "qualitative_review.py", "work_scope.py", "workload_intents.py", "identity_provenance.py", "repository_state.py",
     "interaction_diagnostics.py", "../shared/recorded_action_evidence.py", "../shared/build_boundary.py", "../end-to-end/multi-repository/restart_recall.py", "../../install.sh", "../../scripts/dogfood-campaign",
     "collection_support.py", "collection_runs_self_test.py", "campaign_self_test.py", "resume_self_test.py", "capture_self_test.py",
     "answer_observations_self_test.py", "latest_work_self_test.py", "review_operations_self_test.py", "qualification_self_test.py",

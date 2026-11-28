@@ -336,6 +336,14 @@ success를 함께 보존한다. Aggregate caller는 모든 bounded child outcome
 failure/partial/degraded를 판정하며 첫 실패에서 나머지 독립 작업을 조용히 생략하지
 않는다.
 
+Campaign mutations serialize on the campaign directory for the lifetime of
+the writer. An interruption during preparation releases the lock. The
+publication journal becomes visible only after the rollback files and staged
+updates are ready. Once the journal is visible it identifies the stage and
+protects reads and writes until publication or rollback finishes. Evaluation
+and review directories are published by rename and verified by their receipts.
+A completed immutable directory stays readable after an interrupted publisher.
+
 Retained Naturalistic campaign reprocessing is a validation correction, not a
 Product retry or source repair. A separate immutable collection run may normalize
 the original observations with a new collector revision while retaining the exact

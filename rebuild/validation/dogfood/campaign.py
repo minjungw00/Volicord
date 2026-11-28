@@ -42,6 +42,7 @@ import repository_state
 import resource_observer
 import collection_runs
 import reading_surfaces
+from publication import serialized_mutation, sync_directory
 from codex_events import EvidenceError, command_is_repository_inspection, load_codex_capture
 
 
@@ -176,7 +177,7 @@ def campaign_file(root: Path) -> Path:
     return root / "campaign.json"
 
 
-def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any]:
+def require_publication_clear(root: Path) -> None:
     if (root / "batch-publication.json").exists():
         raise CampaignError(
             "batch publication is incomplete; preserve its journal and create a new campaign identity",
@@ -184,6 +185,10 @@ def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any
                         "domain": "evidence", "basis": "batch_publication_incomplete",
                         "qualification_state": "not_run", "outcome": "repair_required"},
         )
+
+
+def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any]:
+    require_publication_clear(root)
     value = read_json(campaign_file(root))
     if (value.get("kind") != "phase8_dogfood_campaign"
             or value.get("schema_version") != 9):
@@ -1164,6 +1169,7 @@ def verify_frozen_campaign(root: Path, campaign: dict[str, Any], *, verify_execu
         raise CampaignError("journey or Work slot identity is not isolated")
 
 
+@serialized_mutation
 def activate_journey(root: Path, kind: str) -> dict[str, Any]:
     campaign = load_campaign_for_mutation(root)
     verify_frozen_campaign(root, campaign)
@@ -1194,6 +1200,7 @@ def activate_journey(root: Path, kind: str) -> dict[str, Any]:
     }
 
 
+@serialized_mutation
 def activate_all(root: Path) -> dict[str, Any]:
     campaign = load_campaign_for_mutation(root)
     verify_frozen_campaign(root, campaign)
@@ -2449,6 +2456,17 @@ def aggregate_batch_failure_attribution(
     return domains, checks
 
 
+@contextmanager
+def campaign_stage(root):
+    stage = Path(tempfile.mkdtemp(prefix=".batch-intake-", dir=root))
+    try:
+        yield stage
+    finally:
+        if not (root / "batch-publication.json").exists():
+            shutil.rmtree(stage)
+
+
+@serialized_mutation
 def collect_batch(
     root: Path,
     raw_paths: list[Path],
@@ -2489,8 +2507,7 @@ def collect_batch(
     baseline = {name: (root / name).read_bytes() for name in
                 ["campaign.json", "evidence-inventory.json"]}
     collection_run, collection_inputs, collection_producers = collection_runs.request(root, raw_paths, mode="live")
-    stage = Path(tempfile.mkdtemp(prefix=".batch-intake-", dir=root))
-    try:
+    with campaign_stage(root) as stage:
         for name in load_inventory(root)["artifacts"]:
             copy_exact(root / name, stage / name)
         write_json(inventory_path(stage), load_inventory(root))
@@ -2517,12 +2534,9 @@ def collect_batch(
         # No supported capture/extraction failure reaches publication as an exception.
         publish_batch(root, stage, baseline)
         return summary
-    finally:
-        # Interrupted/failed rollback evidence stays available behind the journal.
-        if not (root / "batch-publication.json").exists():
-            shutil.rmtree(stage)
 
 
+@serialized_mutation
 def publish_batch(root: Path, stage: Path, baseline: dict[str, bytes]) -> None:
     """Controlled publication with rollback and an explicit crash/read barrier.
 
@@ -2533,46 +2547,61 @@ def publish_batch(root: Path, stage: Path, baseline: dict[str, bytes]) -> None:
     require_current_candidate(staged_campaign["candidate_head"])
     verify_candidate_artifacts(staged_campaign)
     integrity_check("project_binding", verify_final_repository_states_for_publication, stage)
+    names = sorted(load_inventory(stage)["artifacts"])
+    names += ["evidence-inventory.json", "campaign.json"]
+
+    def recheck():
+        verify_candidate_artifacts(staged_campaign)
+        integrity_check("project_binding", verify_final_repository_states_for_publication, stage)
+
+    publish_campaign_files(root, stage, baseline, names, staged_campaign["candidate_head"], recheck)
+
+
+def sync_campaign_parents(directory: Path, root: Path) -> None:
+    while directory != root:
+        sync_directory(directory)
+        directory = directory.parent
+
+
+def publish_campaign_files(root, stage, baseline, names, candidate_head, recheck):
+    """Publish under the caller's mutation lock with a durable rollback record."""
     journal = root / "batch-publication.json"
-    # Acquire the exclusive barrier before checking the live baseline or
-    # taking rollback copies. A completed concurrent writer cannot be missed.
-    with journal.open("x", encoding="utf-8") as output:
-        try:
-            verify_inventory(root)
-            if any((root / name).read_bytes() != data for name, data in baseline.items()):
-                raise CampaignError("campaign changed during batch evaluation")
-            names = sorted(load_inventory(stage)["artifacts"])
-            names += ["evidence-inventory.json", "campaign.json"]
-            known = set(load_inventory(root)["artifacts"]) | {"evidence-inventory.json", "campaign.json"}
-            if any((root / name).exists() and name not in known for name in names):
-                raise IntegrityError("destination_collision", CampaignError("evidence destination collision during publication"))
-            changed = [name for name in names if not (root / name).is_file()
-                       or harness.sha256(root / name) != harness.sha256(stage / name)]
-            backup = stage / "publication-backup"
-            originals: set[str] = set()
-            for name in changed:
-                if (root / name).exists():
-                    copy_exact(root / name, backup / name)
-                    originals.add(name)
-            marker = {"kind": "phase8_dogfood_batch_publication", "state": "publishing",
-                      "candidate_head": read_json(stage / "campaign.json")["candidate_head"],
-                      "qualification_state": "not_run", "stage_directory": relative(root, stage),
-                      "artifacts": [{"path": name, "before_sha256": harness.sha256(backup / name) if name in originals else None,
-                                     "after_sha256": harness.sha256(stage / name)} for name in changed]}
-            output.write(json.dumps(marker))
-            output.flush()
-            os.fsync(output.fileno())
-        except BaseException:
-            # No target file has been written by this publication yet.
-            journal.unlink()
-            raise
+    require_publication_clear(root)
+    verify_inventory(root)
+    if any((root / name).read_bytes() != data for name, data in baseline.items()):
+        raise CampaignError("campaign changed during batch evaluation")
+    known = set(load_inventory(root)["artifacts"]) | {"evidence-inventory.json", "campaign.json"}
+    if any((root / name).exists() and name not in known for name in names):
+        raise IntegrityError("destination_collision", CampaignError("evidence destination collision during publication"))
+    changed = [name for name in names if not (root / name).is_file()
+               or harness.sha256(root / name) != harness.sha256(stage / name)]
+    backup = stage / "publication-backup"
+    originals: set[str] = set()
+    for name in changed:
+        if (root / name).exists():
+            copy_exact(root / name, backup / name)
+            with (backup / name).open("rb") as original:
+                os.fsync(original.fileno())
+            originals.add(name)
+    marker = {"kind": "phase8_dogfood_batch_publication", "state": "publishing",
+              "candidate_head": candidate_head,
+              "qualification_state": "not_run", "stage_directory": relative(root, stage),
+              "artifacts": [{"path": name, "before_sha256": harness.sha256(backup / name) if name in originals else None,
+                             "after_sha256": harness.sha256(stage / name)} for name in changed]}
+    for name in changed:
+        with (stage / name).open("rb") as staged:
+            os.fsync(staged.fileno())
+    for directory, _, _ in os.walk(stage, topdown=False):
+        sync_directory(Path(directory))
+    atomic_write_bytes(journal, json_bytes(marker))
+    sync_directory(root)
     written: list[str] = []
     try:
         for name in changed:
             written.append(name)
             atomic_write_bytes(root / name, (stage / name).read_bytes())
-        verify_candidate_artifacts(staged_campaign)
-        integrity_check("project_binding", verify_final_repository_states_for_publication, stage)
+            sync_campaign_parents((root / name).parent, root)
+        recheck()
     except BaseException:
         try:
             for name in reversed(written):
@@ -2580,6 +2609,7 @@ def publish_batch(root: Path, stage: Path, baseline: dict[str, bytes]) -> None:
                     atomic_write_bytes(root / name, (backup / name).read_bytes())
                 else:
                     (root / name).unlink(missing_ok=True)
+                sync_campaign_parents((root / name).parent, root)
         except BaseException:
             # The durable marker continues to block every campaign consumer.
             raise CampaignError(
@@ -2589,8 +2619,10 @@ def publish_batch(root: Path, stage: Path, baseline: dict[str, bytes]) -> None:
                             "qualification_state": "not_run", "outcome": "repair_required"},
             )
         journal.unlink()
+        sync_directory(root)
         raise
     journal.unlink()
+    sync_directory(root)
 
 
 def extract_batch_resume(root: Path, kind: str, work: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -2851,6 +2883,7 @@ def normalize_batch(
     return {**summary, "evidence_set": campaign["evidence_set"]}
 
 
+@serialized_mutation
 def record_resources(root: Path, source: Path) -> dict[str, Any]:
     campaign = load_campaign_for_mutation(root)
     verify_candidate_artifacts(campaign)
@@ -2869,16 +2902,20 @@ def record_resources(root: Path, source: Path) -> dict[str, Any]:
     if any((i["identity"]["runtime_binding"], i["identity"]["cwd_binding"]) not in bindings
             for i in value["instances"]):
         raise CampaignError("observed process Runtime/repository binding mismatch")
-    destination = root / "resources/observation.json"
-    if destination.exists():
+    name = "resources/observation.json"
+    if (root / name).exists():
         raise CampaignError("resource evidence is immutable; start a new campaign")
-    destination.parent.mkdir(exist_ok=True)
-    with destination.open("xb") as output:
-        output.write(data)
-    register_artifact(root, destination)
+    baseline = {name: (root / name).read_bytes() for name in
+                ("campaign.json", "evidence-inventory.json")}
     campaign["naturalistic_memory_evidence"] = value
     campaign["live_evidence_obligations"] = live_evidence_obligations(campaign["candidate_artifacts"], value)
-    save_campaign(root, campaign)
+    with campaign_stage(root) as stage:
+        write_json(inventory_path(stage), load_inventory(root))
+        atomic_write_bytes(stage / name, data)
+        register_artifact(stage, stage / name)
+        save_campaign(stage, campaign)
+        publish_campaign_files(root, stage, baseline, [name, "evidence-inventory.json", "campaign.json"],
+            campaign["candidate_head"], lambda: verify_candidate_artifacts(campaign))
     return {"status": value["status"], "sample_count": value["measurement"]["sample_count"]}
 
 
@@ -3199,6 +3236,7 @@ def diagnose_campaign(root: Path, output: Path) -> dict[str, Any]:
         "qualification_state": "not_run", "phase_9_ready": False}
 
 
+@serialized_mutation
 def finalize_manifest(root: Path, output: Path | None = None) -> Path:
     campaign = load_campaign_for_mutation(root)
     verify_inventory(root)

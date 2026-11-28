@@ -36,8 +36,9 @@ class ReviewTriageTests(unittest.TestCase):
         plan = review_triage.prepared_plan(index, specs, [{'assessment': 'not_reviewed'}] * len(specs),
             lambda _: False, lambda spec: inspected.append(spec['name']) or [])
         self.assertEqual([(p['subject'], p['criterion_numbers'], p['shared_criterion_numbers']) for p in plan],
-            [('authority_and_inquiry', [1, 3, 4], []), ('learning_exchange', [2], [3, 4])])
-        self.assertEqual(len(inspected), 4)
+            [('authority_and_inquiry', [1, 3, 4], []), ('learning_exchange', [2], [3, 4]),
+             ('interaction', [5], [])])
+        self.assertEqual(len(inspected), 5)
 
     def test_preparation_routes_unready_criteria_without_repeating_inspection(self):
         items = {

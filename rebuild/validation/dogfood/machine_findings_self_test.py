@@ -22,7 +22,8 @@ class MachineFindingTests(unittest.TestCase):
         files = evaluator_files()
         baseline = policy_identity(files)
         original = harness.sha256
-        for name in ("harness.py", "campaign.py", "authority_obligations.py", "machine_findings.py"):
+        for name in ("harness.py", "campaign.py", "authority_obligations.py", "machine_findings.py",
+                     "qualification_policy.py", "work_scope.py", "evidence_paths.py", "architecture_owners.py"):
             changed = lambda path: "0" * 64 if path.name == name else original(path)
             with self.subTest(name=name), patch.object(harness, "sha256", side_effect=changed):
                 observed = evaluator_files()

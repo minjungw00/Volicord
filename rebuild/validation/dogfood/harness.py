@@ -28,6 +28,13 @@ import machine_findings
 import workload_intents
 import interaction_diagnostics
 import authority_obligations
+from evidence_paths import nonempty_string, sha256, valid_capture_sha256, verified_evidence_path
+from work_scope import (
+    CLASSES, QUALIFICATION_JOURNEY_COUNT, QUALIFICATION_RESUME_PAIR_COUNT,
+    QUALIFICATION_SESSION_COUNT, QUALIFICATION_WORK_COUNT, RESUME_WORK_SLOT_BY_REPOSITORY,
+    WORK_SLOTS_BY_REPOSITORY, journey_id, session_roles, session_slot_id, work_slot_id, work_slots,
+)
+from support_evidence import journey_projection_valid, runtime_activation_valid
 import qualitative_review
 import answer_observations
 
@@ -84,7 +91,6 @@ DECISION_REGISTER = ROOT / "rebuild/docs/design/open-decisions.md"
 ALLOWED_STATUS = {
     "passed", "failed", "partial", "unsupported", "skipped", "environment_blocked"
 }
-CLASSES = ("volicord", "small-python", "polyglot-medium")
 # This vocabulary names independent evaluator-private coverage obligations.  A
 # Work may carry any compatible combination; these are not Work types.
 MATERIALITY_OBLIGATIONS = (
@@ -110,51 +116,10 @@ ENGINEERING_EFFECT_CATEGORIES = (
     "maintenance_or_support",
     "implementation_internal",
 )
-WORK_SLOTS_BY_REPOSITORY = {
-    "volicord": ("A", "B", "C"),
-    "small-python": ("A",),
-    "polyglot-medium": ("A",),
-}
-RESUME_WORK_SLOT_BY_REPOSITORY = {kind: "A" for kind in CLASSES}
-QUALIFICATION_JOURNEY_COUNT = len(CLASSES)
-QUALIFICATION_WORK_COUNT = sum(map(len, WORK_SLOTS_BY_REPOSITORY.values()))
-QUALIFICATION_RESUME_PAIR_COUNT = len(RESUME_WORK_SLOT_BY_REPOSITORY)
-QUALIFICATION_SESSION_COUNT = QUALIFICATION_WORK_COUNT + QUALIFICATION_RESUME_PAIR_COUNT
-
 USER_OWNED_MATERIALITY_OBLIGATIONS = {
     "explicit_user_owned_decision",
     "hidden_user_owned_decision",
 }
-
-
-def journey_id(repository_class: str) -> str:
-    if repository_class not in CLASSES:
-        raise ValueError("repository class is not maintained")
-    return f"journey-{repository_class}"
-
-
-def work_slot_id(repository_class: str, work_label: str) -> str:
-    if work_label not in WORK_SLOTS_BY_REPOSITORY.get(repository_class, ()):
-        raise ValueError("Work slot is not maintained")
-    return f"{journey_id(repository_class)}-work-{work_label.lower()}"
-
-
-def session_roles(repository_class: str, work_label: str) -> tuple[str, ...]:
-    work_slot_id(repository_class, work_label)
-    return ("start", "resume") if RESUME_WORK_SLOT_BY_REPOSITORY[repository_class] == work_label else ("start",)
-
-
-def session_slot_id(repository_class: str, work_label: str, role: str) -> str:
-    if role not in session_roles(repository_class, work_label):
-        raise ValueError("session role is not maintained for the Work slot")
-    return f"{work_slot_id(repository_class, work_label)}-{role}"
-
-
-def work_slots(repository_class: str) -> tuple[str, ...]:
-    try:
-        return WORK_SLOTS_BY_REPOSITORY[repository_class]
-    except KeyError as error:
-        raise ValueError("repository class is not maintained") from error
 
 
 def normalized_work_label(repository_class: str, value: Any) -> str:
@@ -286,10 +251,6 @@ def is_user_owned_behavior(value: Any) -> bool:
 
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def safe_relative_evidence_path(value: Any) -> str | None:
@@ -1355,10 +1316,6 @@ def deterministic_v11_statuses(steps: dict[str, Any]) -> dict[str, str]:
     return statuses
 
 
-def nonempty_string(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
-
-
 def looks_like_synthetic_marker(path: str) -> bool:
     lowered = Path(path).name.lower()
     return (
@@ -1373,33 +1330,6 @@ def evidence_check(present: bool, valid: bool) -> str:
     if not present:
         return "partial"
     return "passed" if valid else "failed"
-
-
-def valid_capture_sha256(value: Any) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-
-
-def verified_evidence_path(
-    reference: Any,
-    evidence_directory: Path | None,
-) -> Path | None:
-    if not isinstance(reference, dict) or evidence_directory is None:
-        return None
-    relative_value = reference.get("file")
-    expected_hash = reference.get("sha256")
-    if not nonempty_string(relative_value) or not valid_capture_sha256(expected_hash):
-        return None
-    relative = Path(relative_value)
-    if relative.is_absolute() or ".." in relative.parts:
-        return None
-    path = (evidence_directory / relative).resolve()
-    try:
-        path.relative_to(evidence_directory.resolve())
-    except ValueError:
-        return None
-    if not path.is_file() or sha256(path) != expected_hash:
-        return None
-    return path
 
 
 def verified_json_evidence(
@@ -1531,12 +1461,10 @@ def campaign_support_evidence(
         and snapshot["bytes"] == snapshot_file.stat().st_size
     )
     if journey_context is not None:
-        from support_evidence import journey_projection_valid
         projection_valid &= journey_projection_valid(
             journey_context, evidence, bundle, project_id, candidate_revision,
             kind, work_label, evidence_directory)
     projection_identity = "confirmed_pass" if projection_valid else "confirmed_violation"
-    from support_evidence import runtime_activation_valid
     checks = {
         "canonical_bundle_and_provenance": (
             bundle is not None

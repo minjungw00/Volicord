@@ -5,6 +5,7 @@ evaluated candidate to be the current checkout. Only the active rubric is used.
 No repository/rollout instruction is executed, and no provider is contacted.
 """
 from __future__ import annotations
+from publication import directory_lock, sync_directory
 
 import copy
 import base64
@@ -259,12 +260,9 @@ def publish_directory(destination, files):
     """Cooperative single-writer publication; a completed directory is never replaced."""
     destination = destination.absolute()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    lock = destination.with_name(destination.name + ".publication-lock")
-    lock.mkdir(mode=0o700)  # Exclusive; a crash leaves a visible fail-closed barrier.
-    stage = None
+    review.require(not destination.exists() and not destination.is_symlink(), "review destination is immutable and already exists")
+    stage = Path(tempfile.mkdtemp(prefix=".qualitative-review-", dir=destination.parent))
     try:
-        review.require(not destination.exists() and not destination.is_symlink(), "review destination is immutable and already exists")
-        stage = Path(tempfile.mkdtemp(prefix=".qualitative-review-", dir=destination.parent))
         for name, data in sorted(files.items()):
             path = safe_path(stage, name)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -273,12 +271,16 @@ def publish_directory(destination, files):
                 out.flush()
                 os.fsync(out.fileno())
             path.chmod(0o600 if name == "draft.json" else 0o400)
-        os.rename(stage, destination)
-        stage = None
+        for directory, _, _ in os.walk(stage, topdown=False):
+            sync_directory(Path(directory))
+        with directory_lock(destination.parent):
+            review.require(not destination.exists() and not destination.is_symlink(), "review destination is immutable and already exists")
+            os.rename(stage, destination)
+            stage = None
+            sync_directory(destination.parent)
     finally:
         if stage is not None:
             shutil.rmtree(stage)
-        lock.rmdir()
 
 
 def canonical_decision_scopes(bundle):
@@ -1209,7 +1211,6 @@ def verified_package_bytes(root):
 
 def _load_package(root):
     root = root.resolve()
-    review.require(not root.with_name(root.name + ".publication-lock").exists(), "review publication requires recovery")
     package_data = bounded_read(root / "package.json")
     package = json.loads(package_data)
     review.require(isinstance(package, dict) and set(package) == {"kind", "schema_version", "package_id", "preparation_sha256", "artifacts"}
@@ -1413,9 +1414,7 @@ def record(root, draft):
 
 def recorded_files(root, preparation, sha):
     if not (root / "recorded").exists():
-        review.require(not (root / "recorded.publication-lock").exists(), "review recording requires recovery")
         return {}
-    review.require(not (root / "recorded.publication-lock").exists(), "review recording requires recovery")
     data = bounded_read(safe_path(root, "recorded/review.json"), MAX_DRAFT_BYTES)
     receipt_bytes = bounded_read(safe_path(root, "recorded/receipt.json"))
     receipt = json.loads(receipt_bytes)

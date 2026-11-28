@@ -1424,6 +1424,38 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(locator['disposition'], 'hard_blocking')
         self.assertEqual(snapshot(target), before)
 
+    def test_triaged_review_includes_unreviewed_cli_without_machine_findings(self):
+        observation_root = self.parent / (self._testMethodName + "-cli")
+        collect_cli_fixture(self.root, observation_root)
+        target = self.target()
+        ops.prepare(self.root, target, reviewer_kind="agent", session_id="cli-triage",
+            evaluation_path=self.evaluation, cli_observation_root=observation_root)
+        report = ops.inspect_agent_batch(target)
+        cli = [row for row in report["criteria"] if row["criterion"]["group"] == "cli"]
+        self.assertEqual(len(cli), 21)
+        self.assertTrue(all(row["current_state"] == "not_reviewed"
+            and any(entry["surface"] == "cli_observation" and entry["required_surface"]
+                for entry in row["evidence"]) for row in cli))
+
+    def test_immutable_receipts_remain_readable_with_a_stale_lock(self):
+        from evaluation_runs import load
+        from unittest.mock import patch
+        completed = self.evaluation.parent
+        lock = completed.with_name(completed.name + ".publication-lock")
+        lock.mkdir()
+        try:
+            self.assertEqual(load(self.evaluation)["run_id"], self.evaluation_result["run_id"])
+            target = self.target()
+            ops.prepare(self.root, target, reviewer_kind="human")
+            target.with_name(target.name + ".publication-lock").mkdir()
+            ops.load_package(target)
+            with patch.object(ops.os, "rename", wraps=ops.os.rename) as rename:
+                with self.assertRaisesRegex(ValueError, "already exists"):
+                    ops.publish_directory(target, {"other": b"would replace"})
+                rename.assert_not_called()
+        finally:
+            lock.rmdir()
+
     def test_candidate_bound_cli_observations_are_isolated_hash_checked_and_reviewer_safe(self):
         observation_root = self.parent / (self._testMethodName + "-observations")
         before = snapshot(self.root)

@@ -5,6 +5,8 @@ prose, dispatches a semantic provider, or changes canonical Project records.
 """
 from __future__ import annotations
 
+from publication import serialized_mutation
+
 import hashlib
 import json
 import os
@@ -233,6 +235,7 @@ def validate_provenance(preparation: dict[str, Any], provenance: Any, *,
             raise c.CampaignError("runtime-observed identity requires its exact rollout during preflight/record")
 
 
+@serialized_mutation
 def bind_runtime_provenance(root: Path, identity: str, draft_path: Path,
                             rollout: Path) -> dict[str, Any]:
     """Replace weaker mutable draft claims with exact host-recorded observations."""
@@ -333,6 +336,7 @@ def inspect_state(root: Path) -> dict[str, Any]:
         "remaining_realization_ids": remaining, "next_action": next_action}
 
 
+@serialized_mutation
 def prepare(root: Path, raw_paths: list[Path], *, progress=None) -> dict[str, Any]:
     c = campaign_api()
     campaign = c.load_campaign_for_mutation(root)
@@ -458,6 +462,7 @@ def validate(root: Path, identity: str, draft_path: Path,
     return {"state": "valid", "realization_id": identity, "qualification_state": "not_run"}
 
 
+@serialized_mutation
 def record(root: Path, identity: str, draft_path: Path,
            runtime_rollout: Path | None = None) -> dict[str, Any]:
     c = campaign_api()

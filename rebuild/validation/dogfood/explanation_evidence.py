@@ -6,6 +6,8 @@ is post-session material, independent of earlier measured-session observations.
 """
 from __future__ import annotations
 
+from publication import serialized_mutation
+
 import copy
 import datetime as dt
 import hashlib
@@ -622,6 +624,7 @@ def publication_relations(root):
     return relations
 
 
+@serialized_mutation
 def prepare(root, raw_paths, *, languages=None, work_ids=None, decision_ids=None):
     c = api()
     campaign = c.load_campaign_for_mutation(root)
@@ -703,6 +706,7 @@ def prepare(root, raw_paths, *, languages=None, work_ids=None, decision_ids=None
     return {'state': 'prepared', 'explanations': index, 'qualification_state': 'not_run'}
 
 
+@serialized_mutation
 def record(root, identity, input_path):
     c = api()
     campaign = c.load_campaign_for_mutation(root)
