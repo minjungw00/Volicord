@@ -10,8 +10,6 @@ mod process_identity;
 pub use process_identity::LinuxProcessIdentity;
 mod runtime;
 
-#[cfg(target_os = "linux")]
-pub use filesystem::open_regular_file_at;
 pub use filesystem::{
     open_regular_file, publish_directory_no_replace, publish_file_no_replace,
     read_regular_file_bounded, DirectoryEntryDurability, DirtyObservation, GitWorktreeLayout,
@@ -20,6 +18,8 @@ pub use filesystem::{
     RepositoryPathState, RepositoryRoot, ResolvedRepositoryPath, SourceFingerprint,
     SourceFingerprintError, VerifiedFileExcerpt,
 };
+#[cfg(target_os = "linux")]
+pub use filesystem::{open_regular_file_at, try_lock_directory};
 pub use process::{
     CancellationFlag, ProcessCompletion, ProcessObservation, ProcessRequest, ProcessStartError,
     ProcessStopTrigger, ProcessStreamArtifact, ProcessStreamCompleteness, ProcessTermination,

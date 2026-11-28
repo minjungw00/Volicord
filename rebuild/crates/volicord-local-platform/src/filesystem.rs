@@ -52,6 +52,19 @@ pub fn read_regular_file_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>>
     read_open_file_bounded(&open_regular_file(path)?, limit)
 }
 
+/// Serialize cooperating directory updates without leaving a lock file.
+#[cfg(target_os = "linux")]
+pub fn try_lock_directory(path: &Path) -> io::Result<File> {
+    use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
+    let file = File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+    Ok(file)
+}
+
 fn read_open_file_bounded(file: &File, limit: u64) -> io::Result<Vec<u8>> {
     let limit_error = || {
         io::Error::new(

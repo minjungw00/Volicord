@@ -252,6 +252,11 @@ authorization으로 시작한다. 설치된 CLI가 trusted project의 `.codex/co
 context로 전달할 뿐, 직접 MCP를 호출하거나 Project/Runtime Home/repository content를
 읽지 않는다. Project와 hook trust는 Codex와 user의 authority이며 adapter가 대신
 설정하지 않는다. 다른 repository에는 이 project layer의 authority가 없다.
+Enable과 disable은 저장소와 공유 Git 제외 파일의 동시 갱신을 직렬화한다. 설정, 제외 규칙,
+소유권 기록을 바꾸기 전에 저장소 로컬 복구 기록을 비공개 파일로 내구성 있게 게시한다.
+중단 뒤 다음 호출은 현재 파일이 기록된 전후 상태에 해당할 때만 이전 상태를 복구한다.
+별도 수정이 확인되면 해당 파일과 복구 기록을 보존한다. 입력은 최대 1 MiB의 열린 UTF-8
+일반 파일에서 읽는다.
 Hook context는 설치된 CLI 절대 경로와 explicit Runtime/repository의 quoted command prefix도
 전달한다. 이후 tool shell의 PATH는 별도이므로 MCP 연결이나 parent PATH로 CLI identity를
 추론하지 않는다. Read-only readiness probe는 같은 tool-shell channel에서 설치 manifest,
