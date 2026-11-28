@@ -10,12 +10,15 @@ mod process_identity;
 pub use process_identity::LinuxProcessIdentity;
 mod runtime;
 
+#[cfg(target_os = "linux")]
+pub use filesystem::open_regular_file_at;
 pub use filesystem::{
-    publish_directory_no_replace, publish_file_no_replace, DirectoryEntryDurability,
-    DirtyObservation, GitWorktreeLayout, LocalRepositoryCoordinate, NoReplacePublicationEffect,
-    NoReplacePublicationError, NoReplacePublicationOutcome, NoReplacePublicationPhase,
-    RepositoryPathError, RepositoryPathState, RepositoryRoot, ResolvedRepositoryPath,
-    SourceFingerprint, SourceFingerprintError, VerifiedFileExcerpt,
+    open_regular_file, publish_directory_no_replace, publish_file_no_replace,
+    read_regular_file_bounded, DirectoryEntryDurability, DirtyObservation, GitWorktreeLayout,
+    LocalRepositoryCoordinate, NoReplacePublicationEffect, NoReplacePublicationError,
+    NoReplacePublicationOutcome, NoReplacePublicationPhase, RepositoryPathError,
+    RepositoryPathState, RepositoryRoot, ResolvedRepositoryPath, SourceFingerprint,
+    SourceFingerprintError, VerifiedFileExcerpt,
 };
 pub use process::{
     CancellationFlag, ProcessCompletion, ProcessObservation, ProcessRequest, ProcessStartError,

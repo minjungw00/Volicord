@@ -11,7 +11,64 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+/// Open the final component once and refuse links and special files. Nonblocking
+/// open prevents a replaced regular file from waiting for a FIFO peer.
+pub fn open_regular_file(path: &Path) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    {
+        return open_regular_file_at(rustix::fs::CWD, path);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no-follow regular file reads require Linux",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_regular_file_at(directory: impl rustix::fd::AsFd, path: &Path) -> io::Result<File> {
+    use rustix::fs::{openat, Mode, OFlags};
+    let file = File::from(openat(
+        directory,
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+pub fn read_regular_file_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    read_open_file_bounded(&open_regular_file(path)?, limit)
+}
+
+fn read_open_file_bounded(file: &File, limit: u64) -> io::Result<Vec<u8>> {
+    let limit_error = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds the {limit} byte limit"),
+        )
+    };
+    if file.metadata()?.len() > limit {
+        return Err(limit_error());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(limit_error());
+    }
+    Ok(bytes)
+}
 
 const CONTROL_FILE_LIMIT: u64 = 4096;
 const GIT_CONFIG_LIMIT: u64 = 256 * 1024;
@@ -142,16 +199,7 @@ impl RepositoryRoot {
         limit: usize,
     ) -> Result<Vec<u8>, RepositoryPathError> {
         let file = self.open_scoped_regular_file(relative)?;
-        let mut bytes = Vec::new();
-        file.take(limit.saturating_add(1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(path_error)?;
-        if bytes.len() > limit {
-            return Err(RepositoryPathError(
-                "source exceeds bounded observation limit".into(),
-            ));
-        }
-        Ok(bytes)
+        read_open_file_bounded(&file, limit as u64).map_err(path_error)
     }
 
     /// Verify all UTF-8 bytes through the same no-follow descriptor, retaining
@@ -572,19 +620,7 @@ fn resolve_git_layout(root: &Path) -> Result<Option<GitWorktreeLayout>, Reposito
 }
 
 fn read_control_file(path: &Path) -> Result<String, RepositoryPathError> {
-    let metadata = fs::symlink_metadata(path).map_err(path_error)?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() > CONTROL_FILE_LIMIT
-    {
-        return Err(RepositoryPathError(
-            "Git control path must be a bounded regular file".to_owned(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-        .map_err(path_error)?;
+    let bytes = read_regular_file_bounded(path, CONTROL_FILE_LIMIT).map_err(path_error)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| RepositoryPathError("Git control file is not UTF-8".to_owned()))?;
     let line = text
@@ -600,17 +636,7 @@ fn read_control_file(path: &Path) -> Result<String, RepositoryPathError> {
 }
 
 fn read_bounded_regular_file(path: &Path, limit: u64) -> Result<Vec<u8>, RepositoryPathError> {
-    let metadata = fs::symlink_metadata(path).map_err(path_error)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > limit {
-        return Err(RepositoryPathError(
-            "Git metadata path must be a bounded regular file".to_owned(),
-        ));
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(path)
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-        .map_err(path_error)?;
-    Ok(bytes)
+    read_regular_file_bounded(path, limit).map_err(path_error)
 }
 
 fn unambiguous_origin_url(config: &str) -> Option<&str> {
@@ -907,6 +933,7 @@ pub fn publish_directory_no_replace(
     publish_no_replace(source, destination, StagedPublication::Directory)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum StagedPublication {
     File,
     Directory,
@@ -944,7 +971,21 @@ fn publish_no_replace(
             ),
         ));
     }
-    let metadata = fs::symlink_metadata(source).map_err(|error| {
+    let directory = open_publication_directory(destination_parent).map_err(|error| {
+        publication_error(
+            NoReplacePublicationPhase::Validation,
+            NoReplacePublicationEffect::NamesUnchanged,
+            DirectoryEntryDurability::NotApplicable,
+            error,
+        )
+    })?;
+    let source_name = source
+        .file_name()
+        .ok_or_else(|| invalid_publication_path("source must have an entry name"))?;
+    let destination_name = destination
+        .file_name()
+        .ok_or_else(|| invalid_publication_path("destination must have an entry name"))?;
+    let metadata = publication_entry_kind(&directory, source_name).map_err(|error| {
         publication_error(
             NoReplacePublicationPhase::Validation,
             NoReplacePublicationEffect::NamesUnchanged,
@@ -953,10 +994,16 @@ fn publish_no_replace(
         )
     })?;
     let (valid, requirement) = match staged {
-        StagedPublication::File => (metadata.is_file(), "source must be an ordinary file"),
-        StagedPublication::Directory => (metadata.is_dir(), "source must be an ordinary directory"),
+        StagedPublication::File => (
+            metadata == StagedPublication::File,
+            "source must be an ordinary file",
+        ),
+        StagedPublication::Directory => (
+            metadata == StagedPublication::Directory,
+            "source must be an ordinary directory",
+        ),
     };
-    if !valid || metadata.file_type().is_symlink() {
+    if !valid {
         return Err(publication_error(
             NoReplacePublicationPhase::Validation,
             NoReplacePublicationEffect::NamesUnchanged,
@@ -964,19 +1011,15 @@ fn publish_no_replace(
             io::Error::new(io::ErrorKind::InvalidInput, requirement),
         ));
     }
-    match fs::symlink_metadata(destination) {
-        Ok(_) => return Ok(NoReplacePublicationOutcome::DestinationExists),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(publication_error(
-                NoReplacePublicationPhase::Validation,
-                NoReplacePublicationEffect::NamesUnchanged,
-                DirectoryEntryDurability::NotApplicable,
-                error,
-            ))
-        }
-    }
-    match move_no_replace(source, destination) {
+    verify_publication_parent(&directory, destination_parent).map_err(|error| {
+        publication_error(
+            NoReplacePublicationPhase::Validation,
+            NoReplacePublicationEffect::NamesUnchanged,
+            DirectoryEntryDurability::NotApplicable,
+            error,
+        )
+    })?;
+    match move_no_replace(&directory, source_name, destination_name) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             return Ok(NoReplacePublicationOutcome::DestinationExists);
@@ -990,41 +1033,113 @@ fn publish_no_replace(
             ));
         }
     }
-    sync_parent(destination_parent).map_err(|error| {
-        publication_error(
-            NoReplacePublicationPhase::ParentDirectorySynchronization,
-            NoReplacePublicationEffect::Published,
-            DirectoryEntryDurability::ParentSynchronizationFailed,
-            error,
-        )
-    })?;
+    sync_parent(&directory)
+        .and_then(|()| verify_publication_parent(&directory, destination_parent))
+        .map_err(|error| {
+            publication_error(
+                NoReplacePublicationPhase::ParentDirectorySynchronization,
+                NoReplacePublicationEffect::Published,
+                DirectoryEntryDurability::ParentSynchronizationFailed,
+                error,
+            )
+        })?;
     Ok(NoReplacePublicationOutcome::Published {
         durability: DirectoryEntryDurability::ParentSynchronized,
     })
 }
 
 #[cfg(target_os = "linux")]
-fn move_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
-    use rustix::fs::{renameat_with, RenameFlags, CWD};
-    renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE).map_err(io::Error::from)
+fn move_no_replace(directory: &File, source: &OsStr, destination: &OsStr) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags};
+    renameat_with(
+        directory,
+        source,
+        directory,
+        destination,
+        RenameFlags::NOREPLACE,
+    )
+    .map_err(io::Error::from)
+}
+
+#[cfg(target_os = "linux")]
+fn open_publication_directory(path: &Path) -> io::Result<File> {
+    use rustix::fs::{open, Mode, OFlags};
+    Ok(File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn move_no_replace(_source: &Path, _destination: &Path) -> io::Result<()> {
+fn open_publication_directory(_path: &Path) -> io::Result<File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic no-replace publication requires Linux",
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn move_no_replace(_directory: &File, _source: &OsStr, _destination: &OsStr) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "atomic no-replace publication is supported only on Linux",
     ))
 }
 
-fn sync_parent(parent: &Path) -> io::Result<()> {
+fn invalid_publication_path(message: &str) -> NoReplacePublicationError {
+    publication_error(
+        NoReplacePublicationPhase::Validation,
+        NoReplacePublicationEffect::NamesUnchanged,
+        DirectoryEntryDurability::NotApplicable,
+        io::Error::new(io::ErrorKind::InvalidInput, message),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn publication_entry_kind(directory: &File, name: &OsStr) -> io::Result<StagedPublication> {
+    use rustix::fs::{statat, AtFlags, FileType};
+    let metadata = statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    match FileType::from_raw_mode(metadata.st_mode) {
+        FileType::RegularFile => Ok(StagedPublication::File),
+        FileType::Directory => Ok(StagedPublication::Directory),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an ordinary staged entry",
+        )),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn publication_entry_kind(_directory: &File, _name: &OsStr) -> io::Result<StagedPublication> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic no-replace publication requires Linux",
+    ))
+}
+
+fn verify_publication_parent(directory: &File, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let pinned = directory.metadata()?;
+        let named = fs::metadata(path)?;
+        if pinned.dev() != named.dev() || pinned.ino() != named.ino() {
+            return Err(io::Error::other("publication directory moved"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (directory, path);
+    Ok(())
+}
+
+fn sync_parent(parent: &File) -> io::Result<()> {
     #[cfg(test)]
     if FAIL_PARENT_SYNC.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return Err(io::Error::other(
             "injected parent-directory synchronization failure",
         ));
     }
-    File::open(parent)?.sync_all()
+    parent.sync_all()
 }
 
 #[cfg(test)]
