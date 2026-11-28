@@ -43,6 +43,15 @@ def png():
 
 
 class ReviewPackageTests(unittest.TestCase):
+    def test_current_package_requires_source_state_from_the_run(self):
+        empty = hashlib.sha256(b'').hexdigest()
+        clean = {'source_worktree_clean': True, 'source_worktree_sha256': empty, 'diff_sha256': empty}
+        package.require_clean_source(clean, 'review')
+        with self.assertRaises(ValueError):
+            package.require_clean_source({'diff_sha256': empty}, 'review')
+        with self.assertRaises(ValueError):
+            package.require_clean_source({**clean, 'source_worktree_clean': False}, 'supplement')
+
     def test_entry_links_only_current_reading_destinations_and_exact_work(self):
         class Links(HTMLParser):
             def __init__(self):

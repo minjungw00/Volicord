@@ -121,6 +121,14 @@ def public_case(case):
         'key', 'project_name', 'project', 'work', 'decision', 'evidence_class', 'origin', 'language', 'locale'}}
 
 
+def require_clean_source(meta, label):
+    empty = hashlib.sha256(b'').hexdigest()
+    require(meta.get('source_worktree_clean') is True
+        and meta.get('source_worktree_sha256') == empty
+        and meta.get('worktree_diff_sha256', meta.get('diff_sha256')) == empty,
+        f'{label} source was dirty or has no complete worktree observation')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, required=True)
@@ -151,7 +159,7 @@ def main():
         require(len(matches) == 1 and all(matches[0].get(k) == case.get(k)
             for k in ('project', 'work', 'decision', 'evidence_class', 'origin')), 'case identity/origin changed')
     if not args.early:
-        require(result['diff_sha256'] == hashlib.sha256(b'').hexdigest(), 'reviewed tracked source was dirty')
+        require_clean_source(result, 'reviewed')
         require(not subprocess.check_output(['git', 'status', '--porcelain', '--', 'rebuild']), 'current source is dirty')
     if not config['cases'] or len({c['key'] for c in config['cases']}) != len(config['cases']):
         raise ValueError('review requires unique explicit cases')
@@ -197,7 +205,7 @@ def main():
         if name == 'citation':
             require(meta.get('controls_sha256') == digest(Path(__file__).with_name('product_review_controls.cjs')), 'citation output controls changed')
         if not args.early:
-            require(meta.get('worktree_diff_sha256', meta.get('diff_sha256')) == hashlib.sha256(b'').hexdigest(), 'supplement source was dirty')
+            require_clean_source(meta, 'supplement')
         destination = output / name
         copy_supplement(source, destination)
         supplements[name] = {'result_sha256': digest(source / 'result.json'), 'classification': 'synthetic technical/browser controls only'}

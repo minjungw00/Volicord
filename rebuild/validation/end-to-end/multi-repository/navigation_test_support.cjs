@@ -2,9 +2,32 @@ const {execFileSync,spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
 const {tmpdir}=require('node:os');
+const {reconstructionSourceEvidence}=require('../../shared/source_worktree.cjs');
+
+const activeViewers=new Map();
+let handlesSignals=false,stopping=false;
+function installSignalCleanup(){
+  if(handlesSignals)return;
+  handlesSignals=true;
+  for(const [signal,code] of [['SIGINT',130],['SIGTERM',143]]){
+    process.on(signal,async()=>{
+      if(stopping)return;
+      stopping=true;
+      const viewers=[...activeViewers];
+      for(const [child] of viewers)child.kill('SIGTERM');
+      await bounded(Promise.all(viewers.map(([,closed])=>closed)),'interrupted Viewer shutdown',1500)
+        .catch(async()=>{
+          for(const [child] of activeViewers)child.kill('SIGKILL');
+          await bounded(Promise.all(activeViewers.values()),'forced Viewer shutdown',1500).catch(()=>{});
+        });
+      process.exit(code);
+    });
+  }
+}
 
 // The same private copies supply the digests and every launch in a driver.
 function pinBrowserExecutables({viewer,cli}) {
+  installSignalCleanup();
   const directory=fs.mkdtempSync(path.join(tmpdir(),'volicord-browser-'));
   process.once('exit',()=>fs.rmSync(directory,{recursive:true,force:true}));
   function copy(source,name) {
@@ -24,7 +47,7 @@ function browserRunIdentity({driver,config,viewer,cli}) {
   const digest=file=>hash(fs.readFileSync(file));
   return {
     candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
-    diff_sha256:hash(execFileSync('git',['diff','HEAD','--','rebuild'])),
+    ...reconstructionSourceEvidence(),
     viewer_sha256:digest(viewer),
     ...(cli?{cli_sha256:digest(cli)}:{}),
     driver_sha256:digest(driver),
@@ -50,6 +73,8 @@ async function startViewer(viewer,{runtime,project},{args=[],startupTimeout=1500
   let stdout='',stderr='';
   child.stdout.on('data',bytes=>stdout+=bytes);
   const closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal,stdout,stderr})));
+  activeViewers.set(child,closed);
+  closed.then(()=>activeViewers.delete(child));
   async function stop(){
     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
     return bounded(closed,'Viewer did not terminate after SIGTERM',15000);
@@ -65,7 +90,7 @@ async function startViewer(viewer,{runtime,project},{args=[],startupTimeout=1500
   });
   try{
     const address=await bounded(listening,'Viewer startup timeout',startupTimeout);
-    return {address,stop};
+    return {address,stop,streams:()=>({stdout,stderr})};
   }catch(error){
     error.viewerExit=await stop().catch(()=>({stdout,stderr}));
     throw error;
@@ -73,9 +98,13 @@ async function startViewer(viewer,{runtime,project},{args=[],startupTimeout=1500
 }
 
 async function finishViewer(output,viewer,failure) {
-  const {stdout='',stderr='',...exit}=viewer?await viewer.stop():(failure?.viewerExit||{});
+  let verdict,teardown;
+  try{verdict=viewer?await viewer.stop():failure?.viewerExit;}
+  catch(error){teardown=error;verdict=viewer.streams();}
+  const {stdout='',stderr='',...exit}=verdict||{};
   fs.writeFileSync(path.join(output,'viewer.stdout'),stdout);
   fs.writeFileSync(path.join(output,'viewer.stderr'),stderr);
+  if(teardown)throw teardown;
   if('code' in exit)return exit;
 }
 

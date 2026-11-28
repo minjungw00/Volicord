@@ -1,3 +1,4 @@
+const {reconstructionSourceEvidence}=require('../shared/source_worktree.cjs');
 const {embeddedCode,citationPoint}=require('./product_review_controls.cjs');
 // Actual Product journeys and review packaging. No case prose or expected claims
 // are authored here; all pages are served/exported by the selected executable.
@@ -12,7 +13,7 @@ const {chromium}=require(config.playwright);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const output=path.resolve(config.output);createOutput(output);
 const result={candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
- diff_sha256:hash(execFileSync('git',['diff','HEAD','--','rebuild'])),
+ ...reconstructionSourceEvidence(),
  executable_sha256:hash(fs.readFileSync(config.viewer)),cli_sha256:hash(fs.readFileSync(config.cli)),
  controls_sha256:hash(fs.readFileSync(path.join(__dirname,'product_review_controls.cjs'))),
  config_sha256:hash(fs.readFileSync(process.argv[2])),driver_sha256:hash(fs.readFileSync(__filename)),commands:[],cases:[],
