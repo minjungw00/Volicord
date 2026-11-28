@@ -346,6 +346,10 @@ A completed immutable directory stays readable after an interrupted publisher.
 The directory is installed by an atomic no-replace rename. A synchronization
 failure after the rename reports a visible publication with unconfirmed directory
 durability, so inspection can verify the receipt before any further action.
+A file batch whose final journal removal could not be synchronized reports the
+visible publication or rollback and keeps the staged recovery data. A failure
+to synchronize the initial journal leaves the previous files in place and
+reports that the journal needs inspection.
 
 Retained Naturalistic campaign reprocessing is a validation correction, not a
 Product retry or source repair. A separate immutable collection run may normalize

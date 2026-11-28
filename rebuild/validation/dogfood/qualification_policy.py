@@ -10,6 +10,7 @@ import evaluation_runs
 import machine_findings as machine
 import qualitative_review as review
 import review_operations as operations
+from publication import publish_directory
 
 REVISION = "replacement-qualification-16"
 COVERAGE_CRITERION = "campaign/campaign_interaction/interaction_coverage_adequacy"
@@ -359,7 +360,7 @@ def qualify(root, evaluation_path, output, *, candidate, review_roots=(), capsul
             "candidate": candidate, "review_roots": [str(p.resolve()) for p in review_roots],
             "capsule": str(capsule_path.resolve()) if capsule_path else None,
             "archive": str(archive_path.resolve()) if archive_path else None}
-        operations.publish_directory(output, {"qualification.json": operations.encoded(result),
+        publish_directory(output, {"qualification.json": operations.encoded(result),
             "inputs.json": operations.encoded(inputs)})
     return result
 
@@ -440,7 +441,7 @@ def approve(qualification_path, output, *, operator, statement):
     review.require(not output.resolve().is_relative_to(Path(inputs["campaign_root"]).resolve()), "approval must remain outside immutable campaign")
     result = approval_value(value, data, operator, statement)
     review.require(operations.bounded_read(qualification_path) == data, "qualification changed before approval publication")
-    operations.publish_directory(output, {"approval.json": operations.encoded(result), "qualification.json": data})
+    publish_directory(output, {"approval.json": operations.encoded(result), "qualification.json": data})
     return result
 
 

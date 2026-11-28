@@ -1,5 +1,8 @@
 """Local evidence path and content identity checks."""
 import hashlib
+import json
+import os
+import stat
 from pathlib import Path
 import re
 from typing import Any
@@ -39,3 +42,76 @@ def verified_evidence_path(
     if not path.is_file() or sha256(path) != expected_hash:
         return None
     return path
+
+
+MAX_FILE_BYTES = 32 << 20
+MAX_CAPTURE_BYTES = 64 << 20
+
+
+def _require_artifact(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def check_regular(path, maximum):
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError as error:
+        raise ValueError("missing, symlink or oversized review artifact") from error
+    _require_artifact(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= maximum,
+                      "missing, symlink or oversized review artifact")
+
+
+def _open_artifact(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def verify_file_binding(path, expected, maximum=MAX_FILE_BYTES):
+    """Verify file size and identity without allocating the observed body."""
+    size = expected['bytes']
+    _require_artifact(type(size) is int and 0 <= size <= maximum, "invalid artifact byte bound")
+    check_regular(path, size)
+    with open(path, "rb", opener=_open_artifact) as source:
+        metadata = os.fstat(source.fileno())
+        _require_artifact(stat.S_ISREG(metadata.st_mode) and metadata.st_size == size,
+                          "artifact size changed")
+        digest = hashlib.sha256()
+        remaining = size
+        while remaining:
+            chunk = source.read(min(remaining, 64 * 1024))
+            _require_artifact(bool(chunk), "artifact size changed")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        _require_artifact(not source.read(1), "artifact size changed")
+        _require_artifact(digest.hexdigest() == expected['sha256'], "artifact hash changed")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encoded(value):
+    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def safe_path(root, name):
+    _require_artifact(isinstance(name, str) and name and not Path(name).is_absolute()
+        and all(part and part not in {".", ".."} for part in name.split("/")), "unsafe review artifact path")
+    path = root / name
+    _require_artifact(path.resolve().is_relative_to(root.resolve()), "review artifact escaped package")
+    current = path
+    while current != root:
+        _require_artifact(not current.is_symlink(), "symlink review evidence is unsupported")
+        current = current.parent
+    return path
+
+
+def bounded_read(path, maximum=MAX_FILE_BYTES):
+    check_regular(path, maximum)
+    with open(path, "rb", opener=_open_artifact) as source:
+        metadata = os.fstat(source.fileno())
+        _require_artifact(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= maximum,
+                          "oversized review artifact")
+        data = source.read(maximum + 1)
+    _require_artifact(len(data) <= maximum, "review artifact exceeds bound")
+    return data

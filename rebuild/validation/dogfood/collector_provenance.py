@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 
-import review_operations as operations
+import evidence_paths as operations
 
 
 def require(condition, message):

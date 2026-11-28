@@ -1400,6 +1400,15 @@ local boundary. Short fake-server/process regressions run within the maintained
 harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`
 to check that a large stderr record retains the final failure cause.
 
+MCP lifecycle registration and Viewer observations use the same Product-side
+Linux executable and process identity reader. Validation observes and verifies
+those bindings independently.
+
+Private result lineage uses the same 64 MiB limit as collection for retained
+capture inputs. Review metadata and screenshot bindings retain their separate
+32 MiB checks. Screenshot size and digest are verified against a stream before
+the observed context is admitted.
+
 The raw V11 credential audit compares whole auth material and individual known
 credential-bearing values, including their JSON string spellings. Each authenticated
 probe captures the actual staged auth before execution and refreshed auth before

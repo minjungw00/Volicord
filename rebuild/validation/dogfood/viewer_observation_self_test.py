@@ -74,6 +74,26 @@ def prepared_context_directories(parent, name, manifest, *, campaign_root, decis
 
 
 class ContextTests(unittest.TestCase):
+    def test_screenshot_size_mismatch_rejects_before_payload_read(self):
+        import builtins
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = context_directory(Path(temp), 'display', self.manifest, 'en')
+            screenshot = folder / 'display.png'
+            with screenshot.open('ab') as stream:
+                stream.truncate((32 << 20) + 1)
+            original = builtins.open
+
+            def guarded_open(path, *args, **kwargs):
+                if path == screenshot:
+                    raise AssertionError('oversized screenshot opened')
+                return original(path, *args, **kwargs)
+
+            with patch.object(builtins, 'open', guarded_open):
+                with self.assertRaisesRegex(ValueError, 'displayed screenshot changed'):
+                    observer.load_contexts([folder], self.manifest, self.subjects, locales=('en',))
+
     def test_current_work_catalogue_and_list_return_contexts(self):
         views = [dict(view='work', page='0', q='', sort='recent'),
             dict(view='work', page='2', q='작업', sort='name', state='paused', basis='sha256:'+'f'*64),

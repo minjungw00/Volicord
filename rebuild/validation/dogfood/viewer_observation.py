@@ -1,5 +1,7 @@
 """Closed browser-display context, separate from HTTP and human judgments."""
 import hashlib
+
+from evidence_paths import verify_file_binding
 import json
 from pathlib import Path
 import re
@@ -204,9 +206,10 @@ def load_contexts(paths, manifest, subjects, *, locales=("en", "ko")):
         value=json.loads((path/'display-context.json').read_bytes())
         locale=value['context']['locale'];for_manifest(manifest,value,locale,subjects)
         screenshot=path/value['screenshot']['path']
-        data=screenshot.read_bytes()
-        require(len(data)==value['screenshot']['bytes'] and hashlib.sha256(data).hexdigest()==value['screenshot']['sha256'],
-            'displayed screenshot changed')
+        try:
+            verify_file_binding(screenshot, value['screenshot'])
+        except (OSError, ValueError) as error:
+            raise ValueError('displayed screenshot changed') from error
         identity=hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
         require(identity not in seen,'same displayed observation cannot be reused')
         seen.add(identity);contexts[locale].append(value)

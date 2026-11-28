@@ -6,6 +6,11 @@ import errno
 import fcntl
 from functools import wraps
 import os
+from pathlib import Path
+import shutil
+import tempfile
+
+from evidence_paths import safe_path
 
 _locked = ContextVar("locked_publication_directories", default=frozenset())
 
@@ -21,11 +26,11 @@ def sync_directory(path):
 class PublicationDurabilityError(OSError):
     """The destination is visible; its directory entry could not be synchronized."""
 
-    def __init__(self, destination, cause):
+    def __init__(self, destination, cause, *, effect="published"):
         self.destination = destination
-        self.publication = {"path": str(destination), "effect": "published",
+        self.publication = {"path": str(destination), "effect": effect,
                             "directory_sync": "unconfirmed"}
-        super().__init__(f"publication is visible at {destination}; directory synchronization failed: {cause}")
+        super().__init__(f"publication at {destination} is {effect}; directory synchronization failed: {cause}")
 
 
 def rename_directory_no_replace(source, destination):
@@ -73,3 +78,39 @@ def serialized_mutation(function):
         with directory_lock(root):
             return function(root, *args, **kwargs)
     return locked
+
+
+def publish_directory(destination, files):
+    """Publish bytes or staged files at a new immutable destination."""
+    destination = destination.absolute()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("review destination is immutable and already exists")
+    stage = Path(tempfile.mkdtemp(prefix=".qualitative-review-", dir=destination.parent))
+    try:
+        for name, data in sorted(files.items()):
+            path = safe_path(stage, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as out:
+                if isinstance(data, Path):
+                    with data.open("rb") as source:
+                        shutil.copyfileobj(source, out)
+                else:
+                    out.write(data)
+                out.flush()
+                os.fchmod(out.fileno(), 0o600 if name == "draft.json" else 0o400)
+                os.fsync(out.fileno())
+        for directory, _, _ in os.walk(stage, topdown=False):
+            sync_directory(Path(directory))
+        try:
+            rename_directory_no_replace(stage, destination)
+        except FileExistsError as error:
+            raise ValueError("review destination is immutable and already exists") from error
+        stage = None
+        try:
+            sync_directory(destination.parent)
+        except OSError as error:
+            raise PublicationDurabilityError(destination, error) from error
+    finally:
+        if stage is not None:
+            shutil.rmtree(stage)

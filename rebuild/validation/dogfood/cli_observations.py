@@ -393,8 +393,8 @@ def collect(campaign_root: Path, output: Path, *,
             "evidence_set_sha256": value["evidence_set_sha256"], "observations_sha256": digest(data)}
         for name, original in before.items():
             require((campaign_root / name).read_bytes() == original, "CLI observation mutated immutable campaign state")
-        import review_operations
-        review_operations.publish_directory(output, {"observations.json": data, "receipt.json": encoded(receipt)})
+        from publication import publish_directory
+        publish_directory(output, {"observations.json": data, "receipt.json": encoded(receipt)})
         load(campaign_root, output)
         return {"state": "collected", "observation_root": str(output),
             "observation_run_id": observation_run_id, "candidate_head": manifest["candidate_head"],

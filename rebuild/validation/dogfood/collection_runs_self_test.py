@@ -10,6 +10,7 @@ from unittest.mock import patch
 import campaign as c
 import campaign_self_test as fixtures
 import collection_runs as runs
+from reprocess_collection import reprocess
 import harness
 import machine_findings as machine
 import review_operations
@@ -69,7 +70,7 @@ class CollectionTests(unittest.TestCase):
         options = {'source_sha256': self.hash, 'rejected': [self.rejected],
             'exporter': export, 'documenter': fixtures.documenter, 'snapshotter': fixtures.snapshotter}
         options.update(changes)
-        result = runs.reprocess(self.source, self.raw, self.output, **options)
+        result = reprocess(self.source, self.raw, self.output, **options)
         self.assertEqual(runs.tree_identity(self.source), self.before)
         return result, observed
 
@@ -211,7 +212,7 @@ class CollectionTests(unittest.TestCase):
             self.rejected.write_bytes(b'changed historical diagnostic')
             exporter(*args)
         with self.assertRaisesRegex(c.CampaignError, 'source or collector changed'):
-            runs.reprocess(self.source, self.raw, self.output, source_sha256=self.hash,
+            reprocess(self.source, self.raw, self.output, source_sha256=self.hash,
                 rejected=[self.rejected], exporter=mutate, documenter=fixtures.documenter,
                 snapshotter=fixtures.snapshotter)
         self.assertFalse(self.output.exists())
@@ -247,6 +248,23 @@ class CollectionTests(unittest.TestCase):
         raw.write_bytes(raw.read_bytes() + b'\n')
         with self.assertRaisesRegex(c.CampaignError, 'retained input/producer changed'):
             runs.verify(self.output, manifest)
+
+
+class LineageCaptureBoundsTests(unittest.TestCase):
+    def test_capture_and_review_metadata_have_separate_limits(self):
+        from result_lineage import read_lineage_artifact
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'source').mkdir()
+            capture = root / 'source/active.rollout.jsonl'
+            with capture.open('wb') as output:
+                output.truncate((32 << 20) + 1)
+            self.assertEqual(len(read_lineage_artifact(root, 'source/' + capture.name)), (32 << 20) + 1)
+            metadata = capture.with_suffix('.json')
+            capture.rename(metadata)
+            with self.assertRaisesRegex(ValueError, 'oversized review artifact'):
+                read_lineage_artifact(root, 'source/' + metadata.name)
 
 
 if __name__ == '__main__':

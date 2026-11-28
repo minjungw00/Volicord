@@ -21,8 +21,8 @@ import shlex
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
+from evidence_paths import MAX_CAPTURE_BYTES
 
-MAX_CAPTURE_BYTES = 64 * 1024 * 1024
 # Mirrors the maintained portable writer; direct Product round trips and the
 # explanation evidence self-test challenge drift. No historical decoder.
 CURRENT_BUNDLE_FORMAT_VERSION = 11

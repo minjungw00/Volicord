@@ -9,7 +9,7 @@ import machine_findings as machine
 POLICY_REVISION = "evidence-evaluation-18"
 EVALUATOR_FILES = (
     "answer_observations.py", "answer_projection.py", "authority_obligations.py",
-    "campaign.py", "cli_observations.py", "codex_events.py", "collection_runs.py",
+    "campaign.py", "campaign_artifacts.py", "cli_observations.py", "codex_events.py", "collection_runs.py",
     "collector_provenance.py", "delivery_checks.py", "document_realization.py",
     "evaluation.json", "evaluation_runs.py", "evidence_paths.py", "evidence_purpose.py",
     "explanation_evidence.py", "harness.py", "identity_provenance.py",
@@ -41,7 +41,7 @@ def policy_identity(files=None):
 
 
 def historical_reference(path, candidate, evidence):
-    from review_operations import bounded_read, digest
+    from evidence_paths import bounded_read, digest
     data = bounded_read(path)
     value = json.loads(data)
     # Historical schemas/policies are opaque comparison inputs, never qualification.
@@ -52,7 +52,8 @@ def historical_reference(path, candidate, evidence):
 
 
 def publish(destination, result):
-    from review_operations import publish_directory, encoded, digest
+    from evidence_paths import encoded, digest
+    from publication import publish_directory
     machine.validate_run(result)
     data = encoded(result)
     receipt = {"kind": "dogfood_evaluation_receipt", "run_id": result["run_id"],
@@ -67,7 +68,7 @@ def load(path, *, for_review=False):
     Both use the same current machine schema, finding semantics and publication
     integrity checks. Reading for review cannot attest current-policy equivalence.
     """
-    from review_operations import bounded_read, digest
+    from evidence_paths import bounded_read, digest
     if path.name != "evaluation.json":
         raise ValueError("evaluation is not a completed immutable run")
     data = bounded_read(path)

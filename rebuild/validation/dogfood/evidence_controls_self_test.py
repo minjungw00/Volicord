@@ -279,6 +279,32 @@ class EvidenceControlTests(unittest.TestCase):
             c.load_campaign(self.root)
         self.assertEqual({name: (self.root / name).read_bytes() for name in baseline}, baseline)
 
+    def test_failed_commit_sync_reports_visible_resource_and_retains_recovery(self):
+        import errno
+        from publication import PublicationDurabilityError
+
+        initial = c.load_campaign(self.root)
+        sample = self.parent / "resource.json"
+        c.write_json(sample, initial["naturalistic_memory_evidence"])
+        sync = c.sync_directory
+        observed = self.root / "resources/observation.json"
+        journal = self.root / "batch-publication.json"
+
+        def fail_final_sync(path):
+            if path == self.root and observed.exists() and not journal.exists():
+                raise OSError(errno.EIO, "fixture: final sync fails")
+            sync(path)
+
+        with patch.object(c, "sync_directory", side_effect=fail_final_sync):
+            with self.assertRaises(PublicationDurabilityError) as failed:
+                c.record_resources(self.root, sample)
+        self.assertEqual(failed.exception.publication, {
+            "path": str(self.root), "effect": "published", "directory_sync": "unconfirmed"})
+        c.verify_inventory(self.root)
+        self.assertEqual(sample.read_bytes(), observed.read_bytes())
+        self.assertFalse(journal.exists())
+        self.assertEqual(len(list(self.root.glob(".batch-intake-*"))), 1)
+
     def test_oversized_resource_evidence_is_rejected_before_reading_payload(self):
         path = self.parent / "resource.json"
         with path.open("wb") as output:

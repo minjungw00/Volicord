@@ -5,7 +5,8 @@ evaluated candidate to be the current checkout. Only the active rubric is used.
 No repository/rollout instruction is executed, and no provider is contacted.
 """
 from __future__ import annotations
-from publication import PublicationDurabilityError, rename_directory_no_replace, sync_directory
+from publication import publish_directory
+from evidence_paths import MAX_FILE_BYTES, bounded_read, digest, encoded, safe_path
 
 import copy
 import base64
@@ -20,7 +21,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import tarfile
 import tempfile
 
@@ -35,7 +35,6 @@ import review_explanations
 import reading_surfaces
 
 MAX_FILES = 512
-MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_DRAFT_BYTES = 8 * 1024 * 1024
 
@@ -95,35 +94,6 @@ def workflow_contract():
 def campaign_api():
     import campaign
     return campaign
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def encoded(value):
-    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
-
-
-def safe_path(root, name):
-    review.require(isinstance(name, str) and name and not Path(name).is_absolute()
-        and all(part and part not in {".", ".."} for part in name.split("/")), "unsafe review artifact path")
-    path = root / name
-    review.require(path.resolve().is_relative_to(root.resolve()), "review artifact escaped package")
-    current = path
-    while current != root:
-        review.require(not current.is_symlink(), "symlink review evidence is unsupported")
-        current = current.parent
-    return path
-
-
-def bounded_read(path, maximum=MAX_FILE_BYTES):
-    review.require(path.is_file() and not path.is_symlink() and path.stat().st_size <= maximum,
-                   "missing, symlink or oversized review artifact")
-    with path.open("rb") as source:
-        data = source.read(maximum + 1)
-    review.require(len(data) <= maximum, "review artifact exceeds bound")
-    return data
 
 
 def normalized_sensitive_key(value):
@@ -254,41 +224,6 @@ def locators(data):
     except (ValueError, UnicodeDecodeError):
         pass
     return result, len(data.splitlines())
-
-
-def publish_directory(destination, files):
-    """Publish bytes or staged files at a new immutable destination."""
-    destination = destination.absolute()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    review.require(not destination.exists() and not destination.is_symlink(), "review destination is immutable and already exists")
-    stage = Path(tempfile.mkdtemp(prefix=".qualitative-review-", dir=destination.parent))
-    try:
-        for name, data in sorted(files.items()):
-            path = safe_path(stage, name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("xb") as out:
-                if isinstance(data, Path):
-                    with data.open("rb") as source:
-                        shutil.copyfileobj(source, out)
-                else:
-                    out.write(data)
-                out.flush()
-                os.fchmod(out.fileno(), 0o600 if name == "draft.json" else 0o400)
-                os.fsync(out.fileno())
-        for directory, _, _ in os.walk(stage, topdown=False):
-            sync_directory(Path(directory))
-        try:
-            rename_directory_no_replace(stage, destination)
-        except FileExistsError as error:
-            raise ValueError("review destination is immutable and already exists") from error
-        stage = None
-        try:
-            sync_directory(destination.parent)
-        except OSError as error:
-            raise PublicationDurabilityError(destination, error) from error
-    finally:
-        if stage is not None:
-            shutil.rmtree(stage)
 
 
 def canonical_decision_scopes(bundle):
@@ -1128,7 +1063,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
         "completion_obligations": review.completion_obligations(index, policy),
         "preparer_revision": c.harness.git_head(c.ROOT),
         "preparer_files": {name: c.harness.sha256(Path(__file__).parent / name) for name in
-            (("review_operations.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "human_observation_plan.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py", "answer_projection.py", "explanation_evidence.py", "answer_observations.py", "codex_events.py", "qualitative_review.py", "cli_observations.py", "identity_provenance.py",
+            (("review_operations.py", "evidence_paths.py", "publication.py", "campaign_artifacts.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "human_observation_plan.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py", "answer_projection.py", "explanation_evidence.py", "answer_observations.py", "codex_events.py", "qualitative_review.py", "cli_observations.py", "identity_provenance.py",
               "authority_obligations.py", "interaction_diagnostics.py", "workload_intents.py", "evaluation.json")
              + (("collector_provenance.py",) if code_sources else ()))}}
     preparation_bytes = encoded(preparation)

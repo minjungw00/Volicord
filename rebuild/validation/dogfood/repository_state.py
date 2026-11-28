@@ -5,10 +5,13 @@ Product snapshot or canonical authority. Ignored content is outside its scope.
 """
 from __future__ import annotations
 
+from campaign_artifacts import CampaignError, read_json
+
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+from typing import Any
 import stat
 import subprocess
 
@@ -217,3 +220,25 @@ def verify_retained(value, patches):
             raise StateError("tampered repository-state diff")
     for item in value.get("tracked", []) + value.get("untracked", []):
         path_text(os.fsencode(item["path"]))
+
+
+def verify_final_repository_states(root: Path, manifest: dict[str, Any], *, live: bool) -> None:
+    """Live recheck only at publication; historical consumers verify retained bytes."""
+    for entry in manifest["journey_final_evidence"]:
+        lineage = entry["repository_revision_lineage"]
+        binding = lineage["attestation_artifacts"]
+        state = read_json(root / binding["state"])
+        patches = {key: (root / binding[key]).read_bytes() for key in ("staged", "unstaged")}
+        verify_retained(state, patches)
+        if state != lineage["repository_state"] or state["final_head"] != lineage["final_revision"]:
+            raise CampaignError("journey repository-state binding changed")
+        if "git_observations" in binding and read_json(root / binding["git_observations"]) != journey_git_projection(entry["journey_id"], lineage):
+            raise CampaignError("journey Git observation binding changed")
+        if live:
+            verify(Path(manifest["journeys"][entry["journey_id"]]["repository_path"]), state)
+
+
+def journey_git_projection(identity: str, lineage: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "dogfood_journey_git_observations", "schema_version": 1,
+            "journey_id": identity, "observation": {key: value for key, value in lineage.items()
+                if key not in {"repository_state", "attestation_artifacts"}}}

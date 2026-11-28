@@ -21,6 +21,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -28,6 +29,10 @@ import tomllib
 from typing import Any, BinaryIO, Callable
 
 import harness
+from campaign_artifacts import (
+    CampaignError, ROOT, copy_exact, inventory_path, json_bytes, load_inventory,
+    read_json, register_artifact, relative, verify_inventory, write_json,
+)
 import evidence_purpose
 import workload_intents
 import interaction_diagnostics
@@ -35,18 +40,15 @@ import cli_observations
 import document_realization
 import explanation_evidence
 import machine_findings
-import review_operations
-import human_review
-import result_lineage
 import repository_state
+from repository_state import journey_git_projection, verify_final_repository_states
 import resource_observer
 import collection_runs
 import reading_surfaces
-from publication import PublicationDurabilityError, serialized_mutation, sync_directory
+from publication import PublicationDurabilityError, publish_directory, serialized_mutation, sync_directory
 from codex_events import EvidenceError, command_is_repository_inspection, load_codex_capture
 
 
-ROOT = Path(__file__).resolve().parents[3]
 CLASSES = harness.CLASSES
 WORK_SLOTS_BY_REPOSITORY = harness.WORK_SLOTS_BY_REPOSITORY
 QUALIFICATION_WORK_COUNT = harness.QUALIFICATION_WORK_COUNT
@@ -78,14 +80,6 @@ GIT_STATE_CHECK = (
 )
 WORK_SLOT_ID = re.compile(r"journey-(?:volicord|small-python|polyglot-medium)-work-[abc]")
 CANDIDATE_ARTIFACTS = ("volicord", "volicord-mcp", "volicord-viewer")
-
-
-class CampaignError(ValueError):
-    """A bounded campaign input or state is invalid."""
-
-    def __init__(self, message: str, *, diagnostic: dict[str, Any] | None = None):
-        super().__init__(message)
-        self.diagnostic = diagnostic
 
 
 class IntegrityError(CampaignError):
@@ -136,21 +130,6 @@ class MappedRollout:
     task_transport: harness.FrozenTaskTransportComparison
 
 
-def read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise CampaignError(f"cannot read JSON: {path}") from error
-
-
-def write_json(path: Path, value: Any) -> None:
-    harness.write_json(path, value)
-
-
-def json_bytes(value: Any) -> bytes:
-    return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
-
-
 def atomic_write(path: Path, emit: Callable[[BinaryIO], object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -175,25 +154,23 @@ def atomic_copy_file(source: Path, destination: Path) -> None:
         atomic_write(destination, lambda output: shutil.copyfileobj(original, output))
 
 
-def relative(root: Path, path: Path) -> str:
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError as error:
-        raise CampaignError("campaign artifact escaped the campaign root") from error
-
-
 def campaign_file(root: Path) -> Path:
     return root / "campaign.json"
 
 
+def publication_repair_required(message: str, *, effect: str | None = None) -> CampaignError:
+    diagnostic = {"kind": "phase8_dogfood_batch_publication_failure",
+                  "domain": "evidence", "basis": "batch_publication_incomplete",
+                  "qualification_state": "not_run", "outcome": "repair_required"}
+    if effect is not None:
+        diagnostic["publication_effect"] = effect
+    return CampaignError(message, diagnostic=diagnostic)
+
+
 def require_publication_clear(root: Path) -> None:
     if (root / "batch-publication.json").exists():
-        raise CampaignError(
-            "batch publication is incomplete; preserve its journal and create a new campaign identity",
-            diagnostic={"kind": "phase8_dogfood_batch_publication_failure",
-                        "domain": "evidence", "basis": "batch_publication_incomplete",
-                        "qualification_state": "not_run", "outcome": "repair_required"},
-        )
+        raise publication_repair_required(
+            "batch publication is incomplete; preserve its journal and create a new campaign identity")
 
 
 def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any]:
@@ -507,28 +484,6 @@ def collect_journey_git_evidence(
     return evidence
 
 
-def verify_final_repository_states(root: Path, manifest: dict[str, Any], *, live: bool) -> None:
-    """Live recheck only at publication; historical consumers verify retained bytes."""
-    for entry in manifest["journey_final_evidence"]:
-        lineage = entry["repository_revision_lineage"]
-        binding = lineage["attestation_artifacts"]
-        state = read_json(root / binding["state"])
-        patches = {key: (root / binding[key]).read_bytes() for key in ("staged", "unstaged")}
-        repository_state.verify_retained(state, patches)
-        if state != lineage["repository_state"] or state["final_head"] != lineage["final_revision"]:
-            raise CampaignError("journey repository-state binding changed")
-        if "git_observations" in binding and read_json(root / binding["git_observations"]) != journey_git_projection(entry["journey_id"], lineage):
-            raise CampaignError("journey Git observation binding changed")
-        if live:
-            repository_state.verify(Path(manifest["journeys"][entry["journey_id"]]["repository_path"]), state)
-
-
-def journey_git_projection(identity: str, lineage: dict[str, Any]) -> dict[str, Any]:
-    return {"kind": "dogfood_journey_git_observations", "schema_version": 1,
-            "journey_id": identity, "observation": {key: value for key, value in lineage.items()
-                if key not in {"repository_state", "attestation_artifacts"}}}
-
-
 def verify_final_repository_states_for_publication(root: Path) -> None:
     verify_final_repository_states(root, read_json(root / "evidence-set.json"), live=True)
 
@@ -590,55 +545,6 @@ def slot_artifact_path(root: Path, plane: str, directory: str, work_slot_id: str
 
 
 
-
-
-
-
-def inventory_path(root: Path) -> Path:
-    return root / "evidence-inventory.json"
-
-
-def load_inventory(root: Path) -> dict[str, Any]:
-    path = inventory_path(root)
-    if not path.exists():
-        return {"kind": "phase8_dogfood_evidence_inventory", "schema_version": 1, "artifacts": {}}
-    value = read_json(path)
-    if value.get("kind") != "phase8_dogfood_evidence_inventory":
-        raise CampaignError("unexpected evidence inventory")
-    return value
-
-
-def verify_inventory(root: Path) -> None:
-    inventory = load_inventory(root)
-    for name, expected in sorted(inventory.get("artifacts", {}).items()):
-        path = root / name
-        if (
-            relative(root, path) != name
-            or not path.is_file()
-            or path.stat().st_size != expected.get("bytes")
-            or harness.sha256(path) != expected.get("sha256")
-        ):
-            raise CampaignError(f"evidence hash mismatch: {name}")
-
-
-def register_artifact(root: Path, path: Path, *, replace: bool = False) -> None:
-    name = relative(root, path)
-    inventory = load_inventory(root)
-    artifacts = inventory.setdefault("artifacts", {})
-    if name in artifacts and not replace:
-        raise CampaignError(f"evidence artifact is already sealed: {name}")
-    artifacts[name] = {"bytes": path.stat().st_size, "sha256": harness.sha256(path)}
-    write_json(inventory_path(root), inventory)
-
-
-def copy_exact(source: Path, destination: Path) -> None:
-    if destination.exists():
-        raise CampaignError(f"capture destination already exists: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with source.open("rb") as incoming, destination.open("xb") as outgoing:
-        shutil.copyfileobj(incoming, outgoing)
-    if harness.sha256(source) != harness.sha256(destination):
-        raise CampaignError("raw capture copy did not preserve source bytes")
 
 
 
@@ -2468,10 +2374,15 @@ def aggregate_batch_failure_attribution(
 @contextmanager
 def campaign_stage(root):
     stage = Path(tempfile.mkdtemp(prefix=".batch-intake-", dir=root))
+    durability_unconfirmed = False
     try:
         yield stage
+    except PublicationDurabilityError:
+        # The journal removal may not survive a crash. Keep its recovery files.
+        durability_unconfirmed = True
+        raise
     finally:
-        if not (root / "batch-publication.json").exists():
+        if not durability_unconfirmed and not (root / "batch-publication.json").exists():
             shutil.rmtree(stage)
 
 
@@ -2515,7 +2426,7 @@ def collect_batch(
             raise IntegrityError("destination_collision", CampaignError("batch evidence destination must be absent and distinct from its source"))
     baseline = {name: (root / name).read_bytes() for name in
                 ["campaign.json", "evidence-inventory.json"]}
-    collection_run, collection_inputs, collection_producers = collection_runs.request(root, raw_paths, mode="live")
+    collection_run, collection_inputs, collection_producers = collection_runs.request(root, raw_paths, campaign, mode="live")
     with campaign_stage(root) as stage:
         for name in load_inventory(root)["artifacts"]:
             copy_exact(root / name, stage / name)
@@ -2603,7 +2514,13 @@ def publish_campaign_files(root, stage, baseline, names, candidate_head, recheck
     for directory, _, _ in os.walk(stage, topdown=False):
         sync_directory(Path(directory))
     atomic_write_bytes(journal, json_bytes(marker))
-    sync_directory(root)
+    try:
+        sync_directory(root)
+    except OSError as error:
+        raise publication_repair_required(
+            "campaign updates were not installed; publication journal requires inspection",
+            effect="unchanged",
+        ) from error
     written: list[str] = []
     try:
         for name in changed:
@@ -2619,19 +2536,27 @@ def publish_campaign_files(root, stage, baseline, names, candidate_head, recheck
                 else:
                     (root / name).unlink(missing_ok=True)
                 sync_campaign_parents((root / name).parent, root)
-        except BaseException:
+        except BaseException as error:
             # The durable marker continues to block every campaign consumer.
-            raise CampaignError(
-                "batch publication rollback failed; journal requires inspection",
-                diagnostic={"kind": "phase8_dogfood_batch_publication_failure",
-                            "domain": "evidence", "basis": "batch_publication_incomplete",
-                            "qualification_state": "not_run", "outcome": "repair_required"},
-            )
-        journal.unlink()
-        sync_directory(root)
+            raise publication_repair_required(
+                "batch publication rollback failed; journal requires inspection") from error
+        finish_campaign_publication(root, journal, effect="rolled_back")
         raise
-    journal.unlink()
-    sync_directory(root)
+    finish_campaign_publication(root, journal, effect="published")
+
+
+def finish_campaign_publication(root: Path, journal: Path, *, effect: str) -> None:
+    try:
+        journal.unlink()
+    except OSError as error:
+        raise publication_repair_required(
+            "publication journal could not be removed; inspection is required",
+            effect=effect,
+        ) from error
+    try:
+        sync_directory(root)
+    except OSError as error:
+        raise PublicationDurabilityError(root, error, effect=effect) from error
 
 
 def extract_batch_resume(root: Path, kind: str, work: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -3242,7 +3167,7 @@ def diagnose_campaign(root: Path, output: Path) -> dict[str, Any]:
         raise CampaignError("historical evidence changed during diagnostic inspection")
     if output.resolve().is_relative_to(root.resolve()):
         raise CampaignError("diagnostic output must be outside historical campaign")
-    review_operations.publish_directory(output, {"diagnostic.json": json_bytes(result)})
+    publish_directory(output, {"diagnostic.json": json_bytes(result)})
     return {"diagnostic": str(output / "diagnostic.json"),
         "run_id": result["run_id"], "candidate_head": result["candidate_head"],
         "inspection_state": result["inspection_state"],
@@ -3520,6 +3445,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    import human_review
+    import result_lineage
+    import review_operations
+
     args = parser().parse_args()
     if args.command == "supervise-reader-attempt":
         import reader_execution
@@ -3555,7 +3484,6 @@ def main() -> int:
         print(json.dumps(value, indent=2, sort_keys=True))
         return int(value["state"] != "complete")
     if args.command == "rehearse-evidence":
-        import sys
         argv = [sys.executable, "-B", str(Path(__file__).with_name("rehearsal.py")), "--candidate-head", args.candidate_head, "--output", args.output]
         if args.bin_dir:
             argv.extend(["--bin-dir", args.bin_dir])
@@ -3618,7 +3546,8 @@ def main() -> int:
                  if args.command == "prepare-document-realizations"
                  else collect_batch(root, paths))
     elif args.command == "reprocess-collection":
-        value = collection_runs.reprocess(root, batch_rollout_paths(None, Path(args.rollout_directory)),
+        from reprocess_collection import reprocess
+        value = reprocess(root, batch_rollout_paths(None, Path(args.rollout_directory)),
             Path(args.output), source_sha256=args.source_campaign_sha256,
             rejected=[Path(p) for p in args.rejected_attempt])
     elif args.command == "verify-collection":
@@ -3677,12 +3606,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("campaign", sys.modules[__name__])
     try:
         raise SystemExit(main())
     except (CampaignError, EvidenceError, OSError, ValueError) as error:
         output = {"status": "failed", "error": str(error)}
         if isinstance(error, PublicationDurabilityError):
-            output.update(status="published_durability_unconfirmed", publication=error.publication)
+            output.update(status=error.publication["effect"] + "_durability_unconfirmed", publication=error.publication)
         if isinstance(error, CampaignError) and error.diagnostic is not None:
             output["diagnostic"] = error.diagnostic
         print(json.dumps(output, sort_keys=True))
