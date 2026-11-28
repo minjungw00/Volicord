@@ -515,6 +515,31 @@ const {bounded,browserRunIdentity,pinBrowserExecutables,runtimeRows,startViewer,
    assert.equal(await page.locator('.pagination [aria-current=page]').textContent(),'2');
    check('matching-request-route-with-an-unrelated-applied-page-is-refused');
 
+   await page.locator('.pagination a').filter({hasText:/^1$/}).press('Enter');
+   await ready();
+   await context.route(u=>matcher(u)&&u.searchParams.get('page')==='1',async route=>{
+    const requested=await route.fetch();
+    const other=new URL(route.request().url());other.searchParams.set('page','0');
+    const different=await route.fetch({url:other.href});
+    const body=await page.evaluate(({requested,different})=>{
+     const parser=new DOMParser(),marker='meta[name=volicord-reader-route]';
+     const expected=parser.parseFromString(requested,'text/html');
+     const response=parser.parseFromString(different,'text/html');
+     response.querySelector(marker).content=expected.querySelector(marker).content;
+     response.querySelector('[data-result-count]').dataset.resultCount='';
+     const reset=response.createElement('p');reset.dataset.catalogueReset='';
+     response.querySelector('[data-catalogue-results]').append(reset);
+     return '<!doctype html>'+response.documentElement.outerHTML;
+    },{requested:await requested.text(),different:await different.text()});
+    await route.fulfill({response:different,body});
+   },{times:1});
+   await page.locator('.pagination a').filter({hasText:/^2$/}).press('Enter');
+   await results.locator('.page-navigation-error').waitFor();
+   assert.equal(await results.locator('.work-row,[data-result-count]').count(),0);
+   await page.locator('[data-retry-page]').click();await ready();
+   assert.equal(await results.locator('.pagination [aria-current=page]').textContent(),'2');
+   check('empty-result-count-cannot-authorize-a-catalogue-reset');
+
    const pair=await page.locator('a.work-row').evaluateAll(rows=>rows.slice(0,2).map(row=>({id:row.dataset.workId,href:row.href})));
    assert.equal(pair.length,2);
    await context.route(u=>u.searchParams.get('work')===pair[0].id,async route=>{

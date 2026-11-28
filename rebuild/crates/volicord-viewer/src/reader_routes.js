@@ -37,6 +37,8 @@ function readMatchingScope(href, requested) {
   if (!href) return null;
   const url = new URL(href, location.href);
   if (url.origin !== location.origin || url.pathname !== '/') return null;
+  const page = url.searchParams.get('page');
+  if (page !== null && parseCatalogueCount(page) === null) return null;
   const delivered = readerDestination(url);
   const scope = ['project', 'locale', 'language', 'view', 'work', 'from'];
   return scope.every(name => delivered[name] === requested[name]) ? delivered : null;
@@ -58,14 +60,20 @@ function matchesCatalogueControlDestination(href, expected) {
     matchesReaderDestination(url.href, expected);
 }
 
+function parseCatalogueCount(value) {
+  if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
 function matchesAppliedCatalogue(catalogue, requested) {
   const applied = readMatchingScope(catalogue?.list.dataset.catalogueRoute, requested)?.query;
   if (!applied || !['q','sort','state'].every(name => applied[name] === requested.query[name])) return false;
   const {results, list} = catalogue;
   if (!/^sha256:[0-9a-f]{64}$/.test(applied.basis ?? '') || applied.basis !== list.dataset.catalogueBasis) return false;
-  const pageSize = Number(results.dataset.cataloguePageSize);
-  const count = Number(results.querySelector(':scope > [data-result-count]')?.dataset.resultCount);
-  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || !Number.isSafeInteger(count) || count < 0) return false;
+  const pageSize = parseCatalogueCount(results.dataset.cataloguePageSize);
+  const count = parseCatalogueCount(results.querySelector(':scope > [data-result-count]')?.dataset.resultCount);
+  if (!pageSize || count === null) return false;
   const query = requested.query;
   const basisChanged = query.basis !== null && query.basis !== applied.basis;
   const outsideResults = query.page > 0 && query.page >= Math.ceil(count / pageSize);

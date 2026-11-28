@@ -145,7 +145,8 @@ def main():
     observed = Path(config['output'])
     result = json.loads(boundary.read_member(observed, 'result.json'))
     require(result['outcome'] == 'passed', 'review precondition failed')
-    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    source_root = Path(__file__).resolve().parents[3]
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source_root, text=True).strip()
     require(result['candidate'] == head, 'review belongs to another candidate')
     require(result['config_sha256'] == digest(args.config), 'review config changed')
     require(result['executable_sha256'] == digest(Path(config['viewer'])), 'reviewed viewer changed')
@@ -160,7 +161,8 @@ def main():
             for k in ('project', 'work', 'decision', 'evidence_class', 'origin')), 'case identity/origin changed')
     if not args.early:
         require_clean_source(result, 'reviewed')
-        require(not subprocess.check_output(['git', 'status', '--porcelain', '--', 'rebuild']), 'current source is dirty')
+        require(not subprocess.check_output(['git', 'status', '--porcelain=v1',
+            '--untracked-files=all', '--', 'rebuild'], cwd=source_root), 'current source is dirty')
     if not config['cases'] or len({c['key'] for c in config['cases']}) != len(config['cases']):
         raise ValueError('review requires unique explicit cases')
     output = args.output.absolute()

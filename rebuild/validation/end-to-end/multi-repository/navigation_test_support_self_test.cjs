@@ -70,14 +70,15 @@ test('untracked reconstruction contents bind browser source evidence',()=>{
     git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
       '-c','commit.gpgSign=false','-c','core.hooksPath=/dev/null','commit','--allow-empty','-qm','fixture');
     const helper=require.resolve('../../shared/source_worktree.cjs');
-    const evidence=()=>JSON.parse(execFileSync(process.execPath,['-e',
-      'console.log(JSON.stringify(require(process.argv[1]).reconstructionSourceEvidence()))',helper],{cwd:root}));
+    const evidence=(cwd=root)=>JSON.parse(execFileSync(process.execPath,['-e',
+      'console.log(JSON.stringify(require(process.argv[1]).reconstructionSourceEvidence()))',helper],{cwd}));
     assert.equal(evidence().source_worktree_clean,true);
     fs.writeFileSync(scratch,'first');
     const first=evidence();
     fs.writeFileSync(scratch,'second');
     const second=evidence();
     assert.equal(first.source_worktree_clean,false);
+    assert.deepEqual(evidence(path.join(root,'rebuild')),second);
     assert.equal(first.diff_sha256,second.diff_sha256);
     assert.notEqual(first.source_worktree_sha256,second.source_worktree_sha256);
   }finally{
