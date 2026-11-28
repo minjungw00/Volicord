@@ -76,7 +76,7 @@ pub(crate) struct PackedAnalysisValues {
     shapes: HashMap<String, (String, Vec<u8>)>,
 }
 
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
+fn read_manifest_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
     let bytes =
         volicord_local_platform::read_regular_file_bounded(path, ANALYSIS_MANIFEST_BYTE_LIMIT)
             .map_err(|error| Error::with_source("cannot read Analysis manifest", error))?;
@@ -158,9 +158,15 @@ pub(crate) fn encode_analysis(
             + analysis.semantic_results.len() as u64,
         metadata_blob: metadata_hash.clone(),
     };
+    let manifest = serde_json::to_vec(&manifest)
+        .map_err(|error| Error::with_source("cannot encode Analysis manifest", error))?;
+    if manifest.len() as u64 > ANALYSIS_MANIFEST_BYTE_LIMIT {
+        return Err(Error::new(format!(
+            "Analysis manifest exceeds the {ANALYSIS_MANIFEST_BYTE_LIMIT} byte limit"
+        )));
+    }
     Ok(EncodedAnalysis {
-        manifest: serde_json::to_vec(&manifest)
-            .map_err(|error| Error::with_source("cannot encode Analysis manifest", error))?,
+        manifest,
         shapes,
         values,
         values_hash,
@@ -236,7 +242,7 @@ fn trace_analysis_memory(stage: &str) {
 }
 
 pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
-    let manifest: AnalysisManifest = read_json(path)?;
+    let manifest: AnalysisManifest = read_manifest_json(path)?;
     if manifest.format_kind != ANALYSIS_SNAPSHOT_KIND
         || manifest.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION
         || manifest.storage_format != STORAGE_FORMAT
@@ -1200,7 +1206,7 @@ enum DeltaOperation {
 
 impl AnalysisHeader {
     pub fn read(path: &Path, project_id: ProjectId) -> Result<Self, Error> {
-        let header: Self = read_json(path)?;
+        let header: Self = read_manifest_json(path)?;
         if header.format_kind != ANALYSIS_SNAPSHOT_KIND
             || header.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION
             || header.project.identity() != project_id
@@ -2112,7 +2118,7 @@ mod tests {
             assert!(read_analysis(&outcome.stored_at).is_err());
             assert!(AnalysisHeader::read(&outcome.stored_at, project).is_err());
             std::fs::remove_file(&outcome.stored_at)?;
-            File::create(&outcome.stored_at)?.set_len(ANALYSIS_MANIFEST_BYTE_LIMIT as u64 + 1)?;
+            File::create(&outcome.stored_at)?.set_len(ANALYSIS_MANIFEST_BYTE_LIMIT + 1)?;
             assert!(read_analysis(&outcome.stored_at).is_err());
             assert!(AnalysisHeader::read(&outcome.stored_at, project).is_err());
             std::fs::rename(saved, &outcome.stored_at)?;

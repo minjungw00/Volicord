@@ -635,10 +635,9 @@ Project/Analysis identity를 확인한 뒤 Recall 및 V11 capability evidence에
 value reconstruction은 packed input과 complete-base scratch를 JSON/typed graph
 복원 전에 해제한다. Full graph와 durable wire bytes, content identity 및 corruption
 검사는 그대로 보존한다. Manifest는 exact Analysis Snapshot identity/history와 payload blob identity를
-보존한다. Reader는 열린 일반 파일에서 최대 16 MiB의 manifest 메타데이터를 읽는다. 이 상한은
-별도 blob에 저장된 그래프 payload에 적용되지 않는다. Reader는 blob content identity를 확인하고
-원래 JSON token stream을 복원한 뒤
-exact current Analysis Snapshot schema를 검사한다. 이는 별도 old/new decoder가 아니다.
+보존한다. Writer와 Reader는 manifest 메타데이터에 16 MiB 상한을 적용한다. Reader는 열린 일반
+파일에서 manifest를 읽고, 별도 blob에 저장된 그래프의 content identity를 확인한다. 원래 JSON
+token stream을 복원한 뒤 exact current Analysis Snapshot schema를 검사한다.
 Pretty-printing과 physical blob partition은 durable domain meaning의 일부가 아니다.
 Metadata는 full graph/value보다 작은 별도 payload이며, normalization scratch를 해제한
 뒤 압축 수준 3과 bounded 8 MiB 긴 거리 매칭으로 전체 inventory/capability coverage의
