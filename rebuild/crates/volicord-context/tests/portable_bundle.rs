@@ -648,3 +648,32 @@ fn publication_interruption_keeps_previous_file_and_forgetting_refreshes_managed
     assert!(String::from_utf8(refreshed)?.contains("tombstones"));
     Ok(())
 }
+
+#[test]
+fn forgetting_does_not_replace_another_projects_published_bundle(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let clone = root.path().join("first");
+    fs::create_dir(&clone)?;
+    let mut first = test_store(
+        &root.path().join("first.sqlite3"),
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+    )?;
+    let fixture = populate(&mut first, &clone, "first Project only")?;
+    let mut second = test_store(&root.path().join("second.sqlite3"), &[55])?;
+    let other = second
+        .create_project(operation(51), "Second Project")?
+        .value;
+    let bundle = root.path().join("shared.json");
+    first.export_bundle(fixture.project.id, &bundle)?;
+    second.export_bundle(other.id, &bundle)?;
+    let expected = fs::read(&bundle)?;
+    first.forget_context_item(
+        operation(52),
+        fixture.project.id,
+        fixture.item.id,
+        fixture.authorization.id,
+    )?;
+    assert_eq!(fs::read(bundle)?, expected);
+    Ok(())
+}

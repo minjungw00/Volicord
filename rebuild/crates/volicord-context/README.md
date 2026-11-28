@@ -187,17 +187,16 @@ owned by `rebuild/docs/design/`.
   current-snapshot mismatch, or semantic mutation disguised as correction. The
   same boundary is reached by import, explicit merged input, generated merge
   targets, state replacement, and export before mutation or publication.
-- Publication writes a fixed sibling temporary candidate, syncs it, atomically
-  renames it over the final path, and syncs the containing directory. Import
-  rejects the temporary name as non-authoritative. A regular orphan candidate
-  is cleaned on the next export; an unexpected directory or other obstruction
-  fails without replacing the prior final bundle.
-- Successfully published paths are local managed state and never enter bundle
-  bytes. User-authorized forgetting republishes those current managed bundles
-  after SQLite deletion hygiene, removing forgotten raw content from both
-  managed representations while retaining only the minimal tombstone. If a
-  local obstruction prevents that post-commit refresh, forgetting reports
-  `RepairRequired` explicitly rather than claiming complete managed cleanup.
+- Publication serializes writers in the destination directory. It records
+  the intended content identity, syncs a sibling temporary candidate, installs
+  it atomically, and synchronizes the directory before confirming management.
+  Failed confirmation leaves a durable intent that can be matched to the
+  visible file. Bundle readers accept a regular file at a resolved final path.
+- Managed paths and publication identities are local state outside the bundle
+  format. User-authorized forgetting refreshes a managed file that still
+  matches its publication identity after SQLite deletion hygiene. A confirmed
+  replacement belonging to another Project is left intact. Changed files of
+  uncertain ownership and local refresh failures report `RepairRequired`.
 
 ## Divergent merge choices
 

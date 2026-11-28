@@ -149,3 +149,80 @@ fn all_bundle_consumers_reject_unpublished_temporary_candidates(
     assert_eq!(merge.kind(), import.kind());
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn portable_inputs_refuse_staging_aliases_and_special_files(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+    let root = tempdir()?;
+    let mut store = Store::open(root.path().join("local.sqlite3"))?;
+    let project = store.create_project(operation(15), "Input checks")?.value;
+    let bundle = root.path().join("bundle.json");
+    store.export_bundle(project.id, &bundle)?;
+    let staged = root.path().join(".bundle.json.volicord-context.tmp");
+    fs::copy(&bundle, &staged)?;
+    let alias = root.path().join("alias.json");
+    symlink(&staged, &alias)?;
+    assert_eq!(
+        store.compare_bundle(None, &alias, None).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    let fifo = root.path().join("fifo.json");
+    let status = Command::new("mkfifo").arg(&fifo).status()?;
+    assert!(status.success());
+    assert_eq!(
+        store.compare_bundle(None, &fifo, None).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    Ok(())
+}
+
+#[test]
+fn export_preserves_the_visible_effect_and_recovers_management_after_retry(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let db = root.path().join("local.sqlite3");
+    let mut store = Store::open(&db)?;
+    let project = store
+        .create_project(operation(18), "Publication checks")?
+        .value;
+    let connection = Connection::open(&db)?;
+    connection.execute_batch(
+        "CREATE TRIGGER deny_path BEFORE INSERT ON managed_bundle_paths
+         BEGIN SELECT RAISE(ABORT, 'path unavailable'); END;",
+    )?;
+    let bundle = root.path().join("bundle.json");
+    assert!(store.export_bundle(project.id, &bundle).is_err());
+    assert!(!bundle.exists());
+    connection.execute_batch(
+        "DROP TRIGGER deny_path;
+        CREATE TRIGGER deny_confirmation BEFORE UPDATE ON managed_bundle_publications
+        WHEN NEW.pending_digest IS NULL
+        BEGIN SELECT RAISE(ABORT, 'confirmation unavailable'); END;",
+    )?;
+    let failure = store.export_bundle(project.id, &bundle).unwrap_err();
+    assert_eq!(failure.kind(), ErrorKind::RepairRequired);
+    assert!(failure.to_string().contains("bundle published"));
+    assert_eq!(
+        store.compare_bundle(None, &bundle, None)?.project_id,
+        project.id
+    );
+    let pending: Option<String> = connection.query_row(
+        "SELECT pending_digest FROM managed_bundle_publications",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(pending.is_some());
+    connection.execute_batch("DROP TRIGGER deny_confirmation")?;
+    let previous = fs::read(&bundle)?;
+    store.export_bundle(project.id, &bundle)?;
+    assert_eq!(fs::read(bundle)?, previous);
+    let confirmed: (Option<String>, Option<String>) = connection.query_row(
+        "SELECT pending_digest, published_digest FROM managed_bundle_publications",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(confirmed, (None, pending));
+    Ok(())
+}

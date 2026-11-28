@@ -2137,7 +2137,14 @@ fn portable(
         "export" => {
             let project = resolve_project(operations, selection)?;
             let destination = absolute_path(required_path(args, "output")?)?;
-            let result = operations.export_bundle(project, &destination)?;
+            let result = operations
+                .export_bundle(project, &destination)
+                .map_err(|error| match error.canonical_cause() {
+                    Some(cause) if cause.kind() == volicord_context::ErrorKind::RepairRequired => {
+                        Error::with_source(cause.to_string(), error)
+                    }
+                    _ => error,
+                })?;
             Ok(
                 json!({"operation":"portable_export","project_id":result.project_id.to_string(),"path":result.path,"checksum":result.checksum,"history_basis":result.history_basis,"bytes_written":result.bytes_written}),
             )
