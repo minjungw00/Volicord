@@ -12,9 +12,10 @@ import machine_findings as machine
 import qualification_policy
 import qualitative_review as review
 import review_operations as operations
-from evidence_paths import MAX_CAPTURE_BYTES, MAX_FILE_BYTES, bounded_read, verify_file_binding
+from evidence_paths import (MAX_CAPTURE_BYTES, MAX_FILE_BYTES, bounded_read,
+                            decode_json_object, verify_file_binding)
 from publication import SealedFile, ensure_directory, publish_directory
-from campaign_artifacts import ROOT, read_json_object, verify_inventory
+from campaign_artifacts import ROOT, verify_inventory
 
 
 SCHEMA_VERSION = 2
@@ -73,20 +74,20 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
     import campaign
 
     campaign_root = campaign_root.resolve()
-    manifest = campaign.load_evidence_set(campaign_root)
-    evidence_data = operations.bounded_read(campaign_root / "evidence-set.json")
+    inventory_path = campaign_root / 'evidence-inventory.json'
+    inventory_data = operations.bounded_read(inventory_path)
+    inventory_value = decode_json_object(inventory_data, inventory_path)
+    manifest, evidence_data = campaign.read_evidence_set(campaign_root, inventory=inventory_value)
     evidence_sha = operations.digest(evidence_data)
     evaluation_path = evaluation_path.resolve()
-    evaluation_data = operations.bounded_read(evaluation_path)
-    evaluation = evaluation_runs.load(evaluation_path)
+    evaluation, evaluation_data, evaluation_receipt = evaluation_runs.read_publication(evaluation_path)
     evidence_purpose.require_same(manifest, evaluation)
     review.require(evaluation["candidate_head"] == manifest["candidate_head"]
         and evaluation["evidence_set"] == {"path": "evidence-set.json", "sha256": evidence_sha},
         "evaluation does not bind the campaign candidate/evidence set")
 
     qualification_path = qualification_path.resolve()
-    qualification_data = operations.bounded_read(qualification_path)
-    qualification = qualification_policy.verify_qualification(qualification_path)
+    qualification, qualification_data, _ = qualification_policy.read_qualification(qualification_path)
     review.require(qualification["candidate_head"] == manifest["candidate_head"]
         and qualification["evidence_set"] == evaluation["evidence_set"]
         and qualification["evaluation_run"] == {"run_id": evaluation["run_id"],
@@ -96,13 +97,17 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
     files = {
         "source/evidence-set.json": evidence_data,
         "evaluation/evaluation.json": evaluation_data,
-        "evaluation/receipt.json": operations.bounded_read(evaluation_path.with_name("receipt.json")),
+        "evaluation/receipt.json": evaluation_receipt,
         "qualification/qualification.json": qualification_data,
     }
     import collector_provenance
     collector_proof_path = 'provenance/collector-revision-proof.json'
-    collector_proof = operations.encoded(collector_provenance.create(campaign_root,
-        read_json_object(campaign_root / 'collection/run.json'), collector_repository))
+    run_path = campaign_root / 'collection/run.json'
+    run_data = operations.bounded_read(run_path)
+    review.require(operations.digest(run_data) == manifest['collection_run']['sha256'],
+        'collection run changed before lineage publication')
+    run = decode_json_object(run_data, run_path)
+    collector_proof = operations.encoded(collector_provenance.create(campaign_root, run, collector_repository))
     files[collector_proof_path] = collector_proof
     # Retain exact immutable replay inputs, including raw conversations. This is
     # the private lineage, never the reviewer-safe package or technical archive.
@@ -111,20 +116,23 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
         files[member] = sealed_member(campaign_root, name, binding, limit=lineage_artifact_limit(member))
     # Lifecycle preparation discovery is inventory-owned. Its absence must not
     # silently turn retained steward history into an empty list in a copy.
-    files['source/evidence-inventory.json'] = operations.bounded_read(
-        campaign_root / 'evidence-inventory.json')
+    files['source/evidence-inventory.json'] = inventory_data
     if evaluation['previous_evaluation'] is not None:
         review.require(previous_evaluation is not None,
             'historical comparison requires the exact previous evaluation bytes')
         data = operations.bounded_read(previous_evaluation)
-        review.require(evaluation_runs.historical_reference(previous_evaluation,
+        review.require(evaluation_runs.historical_reference_bytes(data, previous_evaluation,
             manifest['candidate_head'], evaluation['evidence_set']) == evaluation['previous_evaluation'],
             'historical evaluation reference changed')
         files['evaluation/previous-evaluation.json'] = data
     else:
         review.require(previous_evaluation is None, 'unexpected historical evaluation input')
-    if (campaign_root / 'collection/publication.json').is_file():
-        files['source/collection/publication.json'] = operations.bounded_read(campaign_root / 'collection/publication.json')
+    collection_path = campaign_root / 'collection/publication.json'
+    if collection_path.is_file():
+        from collection_runs import validate_collected_publication
+        collection_data = operations.bounded_read(collection_path)
+        validate_collected_publication(decode_json_object(collection_data, collection_path), run, evidence_sha)
+        files['source/collection/publication.json'] = collection_data
     reviews, observed_references, review_snapshots = [], [], []
     for review_root in review_roots:
         review_root = review_root.resolve()
@@ -154,11 +162,9 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
     approval = None
     if approval_path is not None:
         approval_path = approval_path.resolve()
-        approval_data = operations.bounded_read(approval_path)
-        approval_value = qualification_policy.verify_approval(approval_path, qualification_path)
+        approval_value, approval_data = qualification_policy.read_approval(approval_path, qualification, qualification_data)
         files["approval/approval.json"] = approval_data
-        files["approval/qualification.json"] = operations.bounded_read(
-            approval_path.with_name("qualification.json"))
+        files["approval/qualification.json"] = qualification_data
         approval = {"run_id": approval_value["run_id"], "path": "approval/approval.json",
             "sha256": operations.digest(approval_data),
             "qualification_run_id": approval_value["qualification_run_id"],
@@ -196,11 +202,11 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
         "result lineage must not mutate the immutable campaign")
 
     # Recheck every source identity immediately before create-only publication.
-    campaign.load_evidence_set(campaign_root)
-    review.require(operations.bounded_read(campaign_root / "evidence-set.json") == evidence_data
-        and operations.bounded_read(campaign_root / 'evidence-inventory.json')
-            == files['source/evidence-inventory.json']
+    _, current_evidence = campaign.read_evidence_set(campaign_root)
+    review.require(current_evidence == evidence_data
+        and operations.bounded_read(inventory_path) == inventory_data
         and operations.bounded_read(evaluation_path) == evaluation_data
+        and operations.bounded_read(evaluation_path.with_name("receipt.json")) == evaluation_receipt
         and operations.bounded_read(qualification_path) == qualification_data,
         "result source changed during lineage publication")
     for root, snapshot, recorded in review_snapshots:
@@ -223,7 +229,8 @@ def retain_collector_provenance(root, output, *, collector_repository=ROOT):
         'collector provenance requires a separate new output')
     index_data = operations.bounded_read(root / 'index.json')
     receipt_data = operations.bounded_read(root / 'receipt.json')
-    index, receipt = json.loads(index_data), json.loads(receipt_data)
+    index = decode_json_object(index_data, 'lineage index')
+    receipt = decode_json_object(receipt_data, 'lineage receipt')
     review.require(index.get('kind') == 'dogfood_result_lineage'
         and index.get('schema_version') == SCHEMA_VERSION
         and 'collector_revision_proof' not in index,
@@ -241,8 +248,8 @@ def retain_collector_provenance(root, output, *, collector_repository=ROOT):
     files = {name: sealed_member(root, name, binding) for name, binding in inventory.items()}
     run_name = 'source/collection/run.json'
     run_data = read_lineage_artifact(root, run_name)
-    review.require(_binding(run_data) == inventory[run_name], 'original lineage payload changed')
-    run = json.loads(run_data)
+    review.require(_binding(run_data) == inventory.get(run_name), 'original lineage payload changed')
+    run = decode_json_object(run_data, run_name)
     proof_path = 'provenance/collector-revision-proof.json'
     review.require(proof_path not in files, 'unbound proof already present')
     proof_data = operations.encoded(collector_provenance.create(root / 'source', run, collector_repository))
@@ -274,10 +281,17 @@ def retain_collector_provenance(root, output, *, collector_repository=ROOT):
 
 def verify(root):
     """Verify a copied package without consulting original campaign/staging paths."""
+    try:
+        return _verify(root)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError('invalid result lineage metadata fields') from error
+
+
+def _verify(root):
     root = root.resolve()
     index_data = operations.bounded_read(root / "index.json")
-    index = json.loads(index_data)
-    receipt = json.loads(operations.bounded_read(root / "receipt.json"))
+    index = decode_json_object(index_data, 'lineage index')
+    receipt = decode_json_object(operations.bounded_read(root / "receipt.json"), 'lineage receipt')
     review.require(isinstance(index, dict) and index.get("kind") == "dogfood_result_lineage"
         and index.get("schema_version") == SCHEMA_VERSION
         and re.fullmatch(r"[0-9a-f]{64}", str(index.get("lineage_id", ""))),
@@ -304,7 +318,7 @@ def verify(root):
         root, index["campaign"]["evidence_set_path"]))
     review.require(operations.digest(evidence_data) == index["campaign"]["evidence_set_sha256"],
         "result lineage evidence-set binding changed")
-    evidence_set = json.loads(evidence_data)
+    evidence_set = decode_json_object(evidence_data, 'lineage evidence set')
     review.require(evidence_set.get("kind") == "dogfood_evidence_set"
         and evidence_set.get("schema_version") == 9
         and evidence_set.get("candidate_head") == index["candidate_head"],
@@ -312,8 +326,8 @@ def verify(root):
     import collection_runs
     import campaign
     try:
-        operations.bounded_read(root / 'source/evidence-inventory.json')
-        verify_inventory(root / 'source')
+        source_inventory = root / 'source/evidence-inventory.json'
+        verify_inventory(root / 'source', decode_json_object(operations.bounded_read(source_inventory), source_inventory))
     except (ValueError, OSError) as error:
         raise ValueError(f'copied source inventory binding changed: {error}') from error
     proof_binding = index.get('collector_revision_proof')
@@ -324,7 +338,7 @@ def verify(root):
     review.require(operations.digest(proof_data) == proof_binding['sha256'],
         'copied collector revision proof changed')
     collection = collection_runs.verify(root / 'source', evidence_set,
-        revision_proof=json.loads(proof_data))
+        revision_proof=decode_json_object(proof_data, 'collector revision proof'))
     import explanation_evidence
     from types import SimpleNamespace
     def copied_capture(slot):
@@ -339,7 +353,7 @@ def verify(root):
     current_explanations = explanation_evidence.verify_collection_index(root / 'source', mapped,
         evidence_set['explanation_evidence'], collection['producers'])
     evaluation_path = operations.safe_path(root, index["evaluation"]["path"])
-    evaluation = evaluation_runs.load(evaluation_path, for_review=True)
+    evaluation, evaluation_data, _ = evaluation_runs.read_publication(evaluation_path, for_review=True)
     previous_path = root / 'evaluation/previous-evaluation.json'
     if evaluation['previous_evaluation'] is not None:
         review.require(evaluation_runs.historical_reference(previous_path,
@@ -349,7 +363,7 @@ def verify(root):
         review.require(not previous_path.exists(), 'unexpected copied historical evaluation')
     evidence_purpose.require_same(index, evidence_set, evaluation)
     review.require(index["evaluation"] == {"run_id": evaluation["run_id"],
-        "path": "evaluation/evaluation.json", "sha256": operations.digest(operations.bounded_read(evaluation_path)),
+        "path": "evaluation/evaluation.json", "sha256": operations.digest(evaluation_data),
         "receipt_path": "evaluation/receipt.json", "evaluator_revision": evaluation["evaluator_revision"],
         "policy": evaluation["policy"]}, "result lineage evaluation binding changed")
     review.require(evaluation["candidate_head"] == index["candidate_head"]
@@ -440,7 +454,7 @@ def verify(root):
 
     qualification_path = operations.safe_path(root, index["qualification"]["path"])
     qualification_data = operations.bounded_read(qualification_path)
-    qualification = json.loads(qualification_data)
+    qualification = decode_json_object(qualification_data, qualification_path)
     qualification_policy.validate_result(qualification, for_archive=True)
     evidence_purpose.require_same(index, evidence_set, evaluation, qualification)
     review.require(qualification["candidate_head"] == index["candidate_head"]
@@ -450,7 +464,7 @@ def verify(root):
         and evidence_set.get("live_evidence_obligations", {}).get("naturalistic_resource")
             == evidence_set.get("naturalistic_memory_evidence")
         and qualification["evaluation_run"] == {"run_id": evaluation["run_id"],
-            "sha256": operations.digest(operations.bounded_read(evaluation_path))}
+            "sha256": operations.digest(evaluation_data)}
         and qualification["qualitative_review_runs"] == sorted(review_refs, key=lambda item: item["run_id"]),
         "result lineage qualification inputs changed")
     expected_qualification = {"run_id": qualification["run_id"],
@@ -477,7 +491,7 @@ def verify(root):
     approval = index["approval"]
     if approval is not None:
         approval_data = operations.bounded_read(operations.safe_path(root, approval["path"]))
-        value = json.loads(approval_data)
+        value = decode_json_object(approval_data, 'lineage approval')
         expected = qualification_policy.approval_value(qualification, qualification_data,
             value.get("operator", {}).get("identity"), "approve-phase-9")
         review.require(qualification["replacement_qualification"] == "qualified"

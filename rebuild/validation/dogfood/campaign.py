@@ -2872,15 +2872,23 @@ def record_resources(root: Path, source: Path) -> dict[str, Any]:
 
 def load_evidence_set(root: Path) -> dict[str, Any]:
     """Read-only identity verification; never repairs or upgrades older campaigns."""
+    return read_evidence_set(root)[0]
+
+
+def read_evidence_set(root: Path, *, inventory=None) -> tuple[dict[str, Any], bytes]:
+    from evidence_paths import bounded_read, decode_json_object, digest
     collection_runs.require_publication(root)
     campaign = load_campaign(root)
-    verify_inventory(root)
+    verify_inventory(root, inventory)
     reference = campaign.get("evidence_set")
     if (campaign.get("collection_state") != "collected" or not isinstance(reference, dict)
-        or reference.get("path") != "evidence-set.json"
-        or reference.get("sha256") != harness.sha256(root / "evidence-set.json")):
+        or reference.get("path") != "evidence-set.json"):
         raise CampaignError("campaign has no intact immutable evidence set")
-    manifest = read_json(root / "evidence-set.json")
+    path = root / "evidence-set.json"
+    data = bounded_read(path)
+    if reference.get("sha256") != digest(data):
+        raise CampaignError("campaign has no intact immutable evidence set")
+    manifest = decode_json_object(data, path)
     evidence_purpose.require_same(campaign, manifest, read_json(root / "preparation.json"))
     if (manifest.get("kind") != "dogfood_evidence_set" or manifest.get("schema_version") != 9
         or manifest.get("candidate_head") != campaign["candidate_head"]
@@ -2895,9 +2903,7 @@ def load_evidence_set(root: Path) -> dict[str, Any]:
     if (manifest.get("naturalistic_memory_evidence")
             != campaign.get("naturalistic_memory_evidence")):
         raise CampaignError("evidence-set naturalistic memory classification changed")
-    if (manifest.get("naturalistic_memory_evidence")
-                != campaign.get("naturalistic_memory_evidence")
-                or manifest.get("live_evidence_obligations")
+    if (manifest.get("live_evidence_obligations")
                 != campaign.get("live_evidence_obligations")):
         raise CampaignError("evidence-set live evidence obligations changed")
     resource_observer.validate(manifest["naturalistic_memory_evidence"],
@@ -2946,7 +2952,7 @@ def load_evidence_set(root: Path) -> dict[str, Any]:
     explanation_evidence.verify_collection_index(root, mapped,
         manifest.get("explanation_evidence"), collection['producers'])
     integrity_check("project_binding", verify_retained_repository_states, root, manifest)
-    return manifest
+    return manifest, data
 
 
 def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:

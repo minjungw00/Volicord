@@ -6300,6 +6300,12 @@ revision/current-policy verification; archival reading verifies the recorded
 current-schema policy and replays its observations without claiming current-policy
 equivalence or new authority.
 
+Lineage publication retains the exact evaluation, receipt and qualification
+bytes checked by their loaders. Bound raw artifacts are verified while copying.
+Ancestor synchronization also covers an existing prefix left by an interrupted
+publication. Test-only conversation generators live outside the evaluator's
+policy file inventory so fixture edits do not change policy identity.
+
 `retain-collector-provenance` may publish a separate corrected lineage after
 verifying all original payload hashes and fully checking the new package. It must
 leave original observations, evaluations, reviews, qualifications, approval and

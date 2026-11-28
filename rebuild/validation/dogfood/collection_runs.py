@@ -291,16 +291,20 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
         raise CampaignError("collection raw input binding changed")
     publication_path = root / "collection/publication.json"
     if publication_output and publication_path.is_file():
-        publication = read_json_object(publication_path)
-        if (publication.get("publication_id") != machine.digest({k: v for k, v in publication.items() if k != "publication_id"})
-            or publication.get("collection_run_id") != value["run_id"]
-            or publication.get("candidate_head") != value["candidate_head"]
-            or publication.get("collector_revision") != value["collector_revision"]
-            or publication.get("blocker") is not None
-            or publication.get("collection_state") != "collected"
-            or publication.get("evidence_set") != {"path": "evidence-set.json", "sha256": evidence_paths.sha256(root / "evidence-set.json")}):
-            raise CampaignError("collection publication output identity changed")
+        validate_collected_publication(read_json_object(publication_path), value,
+                                       evidence_paths.sha256(root / "evidence-set.json"))
     return value
+
+
+def validate_collected_publication(publication, run, evidence_sha):
+    if (publication.get("publication_id") != machine.digest({k: v for k, v in publication.items() if k != "publication_id"})
+        or publication.get("collection_run_id") != run["run_id"]
+        or publication.get("candidate_head") != run["candidate_head"]
+        or publication.get("collector_revision") != run["collector_revision"]
+        or publication.get("blocker") is not None
+        or publication.get("collection_state") != "collected"
+        or publication.get("evidence_set") != {"path": "evidence-set.json", "sha256": evidence_sha}):
+        raise CampaignError("collection publication output identity changed")
 
 
 def tree_identity(root):

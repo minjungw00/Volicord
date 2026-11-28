@@ -89,7 +89,7 @@ class SealedFile:
 
 
 def ensure_directory(path):
-    """Create any missing ancestors with each new directory entry durable."""
+    """Make this directory and its path back to the mount root durable."""
     missing = []
     current = path
     while not current.is_dir():
@@ -100,6 +100,13 @@ def ensure_directory(path):
     for directory in reversed(missing):
         directory.mkdir(exist_ok=True)
         sync_directory(directory.parent)
+    # A previous attempt may have created the existing prefix and failed to
+    # sync its parent. Durability cannot be inferred from existence alone.
+    current = current.resolve()
+    device = current.stat().st_dev
+    while current != current.parent and current.parent.stat().st_dev == device:
+        current = current.parent
+        sync_directory(current)
 
 
 def publish_directory(destination, files):

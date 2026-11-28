@@ -432,12 +432,9 @@ def validate_result(value, *, for_archive=False):
 
 def approve(qualification_path, output, *, operator, statement):
     """Explicit operator action, never invoked by evaluation or reviewer recording."""
-    data = operations.bounded_read(qualification_path)
-    value = json.loads(data)
-    review.require(verify_qualification(qualification_path) == value, "qualification changed during approval")
+    value, data, inputs = read_qualification(qualification_path)
     review.require(value["replacement_qualification"] == "qualified", "operator approval cannot replace missing evidence or required review")
     review.require(review.authority.bounded_text(operator) and statement == "approve-phase-9", "explicit operator authorization is required")
-    inputs = json.loads(operations.bounded_read(qualification_path.with_name("inputs.json")))
     review.require(not output.resolve().is_relative_to(Path(inputs["campaign_root"]).resolve()), "approval must remain outside immutable campaign")
     result = approval_value(value, data, operator, statement)
     review.require(operations.bounded_read(qualification_path) == data, "qualification changed before approval publication")
@@ -458,9 +455,16 @@ def approval_value(value, data, operator, statement):
 
 
 def verify_qualification(path):
-    value = json.loads(operations.bounded_read(path))
+    return read_qualification(path)[0]
+
+
+def read_qualification(path):
+    from evidence_paths import decode_json_object
+    data = operations.bounded_read(path)
+    value = decode_json_object(data, path)
     validate_result(value)
-    inputs = json.loads(operations.bounded_read(path.with_name("inputs.json")))
+    input_path = path.with_name("inputs.json")
+    inputs = decode_json_object(operations.bounded_read(input_path), input_path)
     recomputed = qualify(Path(inputs["campaign_root"]), Path(inputs["evaluation"]), None,
         candidate=inputs["candidate"], review_roots=[Path(p) for p in inputs["review_roots"]],
         capsule_path=Path(inputs["capsule"]) if inputs["capsule"] else None,
@@ -468,16 +472,23 @@ def verify_qualification(path):
     for key in ("run_id", "run_nonce", "evaluator_revision"):
         recomputed[key] = value[key]
     review.require(value == recomputed, "qualification differs from verified evidence and recorded reviews")
-    return value
+    return value, data, inputs
 
 
 def verify_approval(path, qualification_path):
-    value = json.loads(operations.bounded_read(path))
-    qualified = verify_qualification(qualification_path)
-    data = operations.bounded_read(qualification_path)
+    qualified, data, _ = read_qualification(qualification_path)
+    return read_approval(path, qualified, data)[0]
+
+
+def read_approval(path, qualified, data):
+    from evidence_paths import decode_json_object
+    approval_data = operations.bounded_read(path)
+    value = decode_json_object(approval_data, path)
     review.require(qualified["replacement_qualification"] == "qualified", "approval cannot replace qualification")
-    operator = value.get("operator", {}).get("identity")
+    operator = value.get("operator")
+    operator = operator.get("identity") if isinstance(operator, dict) else None
     review.require(review.authority.bounded_text(operator), "approval requires explicit operator identity")
     review.require(value == approval_value(qualified, data, operator, "approve-phase-9"), "approval state/hash or qualification binding changed")
-    review.require(operations.bounded_read(path.with_name("qualification.json")) == data, "approval's preserved qualification changed")
-    return value
+    preserved = operations.bounded_read(path.with_name("qualification.json"))
+    review.require(preserved == data, "approval's preserved qualification changed")
+    return value, approval_data

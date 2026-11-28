@@ -55,7 +55,10 @@ def load_inventory(root: Path) -> dict[str, Any]:
     path = inventory_path(root)
     if not path.exists():
         return {"kind": "phase8_dogfood_evidence_inventory", "schema_version": 1, "artifacts": {}}
-    value = read_json_object(path)
+    return validate_inventory(read_json_object(path))
+
+
+def validate_inventory(value: dict[str, Any]) -> dict[str, Any]:
     artifacts = value.get("artifacts")
     if (value.get("kind") != "phase8_dogfood_evidence_inventory" or not isinstance(artifacts, dict)
         or any(not isinstance(binding, dict) or type(binding.get("bytes")) is not int
@@ -65,8 +68,8 @@ def load_inventory(root: Path) -> dict[str, Any]:
     return value
 
 
-def verify_inventory(root: Path) -> None:
-    inventory = load_inventory(root)
+def verify_inventory(root: Path, inventory: dict[str, Any] | None = None) -> None:
+    inventory = load_inventory(root) if inventory is None else validate_inventory(inventory)
     for name, expected in sorted(inventory.get("artifacts", {}).items()):
         path = root / name
         if (

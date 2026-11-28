@@ -623,7 +623,8 @@ class PolicyTests(unittest.TestCase):
             original = ops.encoded(value)
             path.write_bytes(original)
             (root / 'inputs.json').write_bytes(ops.encoded({"campaign_root": str(root / 'source-campaign')}))
-            with patch.object(policy, 'verify_qualification', return_value=value) as verify:
+            inputs = {"campaign_root": str(root / 'source-campaign')}
+            with patch.object(policy, 'read_qualification', return_value=(value, original, inputs)) as verify:
                 approval = policy.approve(path, root / 'approval', operator='synthetic operator', statement='approve-phase-9')
                 verify.assert_called_once_with(path)
                 self.assertTrue(approval['phase_9_ready'])
@@ -642,7 +643,7 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'qualification.json'
             path.write_text(json.dumps({"replacement_qualification": "unresolved"}))
-            with patch.object(policy, 'verify_qualification', return_value={"replacement_qualification": "unresolved"}):
+            with patch.object(policy, 'read_qualification', return_value=({"replacement_qualification": "unresolved"}, b'{}', {})):
                 with self.assertRaisesRegex(ValueError, 'cannot replace'):
                     policy.approve(path, Path(directory) / 'approval', operator='operator', statement='approve-phase-9')
             self.assertFalse((Path(directory) / 'approval').exists())

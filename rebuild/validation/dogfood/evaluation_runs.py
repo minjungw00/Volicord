@@ -1,8 +1,9 @@
 """Append-only machine evaluation storage; historical input is never upgraded."""
-import json
 from pathlib import Path
+from typing import NamedTuple
 
 import machine_findings as machine
+from evidence_paths import bounded_read, decode_json_object, digest, encoded
 
 
 # The recorded file map and current policy binding use one inventory.
@@ -41,9 +42,11 @@ def policy_identity(files=None):
 
 
 def historical_reference(path, candidate, evidence):
-    from evidence_paths import bounded_read, digest
-    data = bounded_read(path)
-    value = json.loads(data)
+    return historical_reference_bytes(bounded_read(path), path, candidate, evidence)
+
+
+def historical_reference_bytes(data, label, candidate, evidence):
+    value = decode_json_object(data, label)
     # Historical schemas/policies are opaque comparison inputs, never qualification.
     if (value.get("candidate_head") != candidate or value.get("evidence_set") != evidence
         or value.get("run_id") != machine.digest({k: v for k, v in value.items() if k != "run_id"})):
@@ -52,7 +55,6 @@ def historical_reference(path, candidate, evidence):
 
 
 def publish(destination, result):
-    from evidence_paths import encoded, digest
     from publication import publish_directory
     machine.validate_run(result)
     data = encoded(result)
@@ -68,14 +70,25 @@ def load(path, *, for_review=False):
     Both use the same current machine schema, finding semantics and publication
     integrity checks. Reading for review cannot attest current-policy equivalence.
     """
-    from evidence_paths import bounded_read, digest
+    return read_publication(path, for_review=for_review).value
+
+
+class EvaluationPublication(NamedTuple):
+    value: dict
+    data: bytes
+    receipt: bytes
+
+
+def read_publication(path, *, for_review=False):
     if path.name != "evaluation.json":
         raise ValueError("evaluation is not a completed immutable run")
     data = bounded_read(path)
-    value = json.loads(data)
+    value = decode_json_object(data, path)
     machine.validate_run(value, require_current_policy=not for_review)
-    receipt = json.loads(bounded_read(path.with_name("receipt.json")))
+    receipt_path = path.with_name("receipt.json")
+    receipt_data = bounded_read(receipt_path)
+    receipt = decode_json_object(receipt_data, receipt_path)
     if receipt != {"kind": "dogfood_evaluation_receipt", "run_id": value["run_id"],
         "evaluation_sha256": digest(data)}:
         raise ValueError("evaluation publication hash/identity changed")
-    return value
+    return EvaluationPublication(value, data, receipt_data)

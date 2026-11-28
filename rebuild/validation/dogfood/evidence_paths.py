@@ -98,6 +98,15 @@ def encoded(value):
     return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
 
 
+def decode_json_object(data, label):
+    try:
+        value = json.loads(data)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read JSON: {label}") from error
+    _require_artifact(isinstance(value, dict), f"expected a JSON metadata object: {label}")
+    return value
+
+
 def safe_path(root, name):
     _require_artifact(isinstance(name, str) and name and not Path(name).is_absolute()
         and all(part and part not in {".", ".."} for part in name.split("/")), "unsafe review artifact path")
