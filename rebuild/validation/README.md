@@ -1554,8 +1554,12 @@ states and never gain ambient Source access.
 Viewer over an existing disposable reading Runtime. Configuration supplies absolute
 `runtime`, `project`, `viewer`, `playwright`, `chromium`, `fontconfig`, and a fresh
 `output` directory (with an existing parent). Use `validate focused`; this is
-support, not gate or human acceptance. The Runtime needs a recorded Work and
-repository explanation for the list/evidence journeys. Held authoritative GET
+support, not gate or human acceptance. The Runtime needs a recorded Work and an
+English repository explanation whose first paragraph evidence action opens a
+currently readable citation. Before the navigation journey, the driver checks the
+exact citation with a local GET in a separate page. Missing or expired fixture
+evidence fails this preflight, and the journey always checks Source reading again
+after remount. Held authoritative GET
 responses verify immediate URL/loading presentation in en/ko at 390/768/1440,
 reduced motion, superseded requests, errors/retry, malformed-response refusal,
 matched page/header geometry and known titles, actual spinner/skeleton transform

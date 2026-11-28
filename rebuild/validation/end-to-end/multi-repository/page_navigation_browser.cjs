@@ -2,13 +2,45 @@
 // No authoring, mutations, provider calls or human acceptance are supplied.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process'),crypto=require('node:crypto');
-const {createOutput,citationReady}=require('../../viewer-design/product_review_controls.cjs');
+const {createOutput,citationPoint,citationInspection,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};
 let viewer,browser,page,startupFailure;
 const check=name=>{result.checks.push(name);console.log(name);};
 const {bounded,startViewer,finishViewer}=require('./navigation_test_support.cjs');
+const firstParagraphEvidence=page=>page.locator('.doc a.paragraph-evidence-action[data-citation-targets]').first();
+async function requireReadableCitation(page,repositoryUrl){
+ const response=await page.goto(repositoryUrl,{timeout:10000});
+ assert.equal(response?.status(),200,'navigation fixture must serve the English repository explanation');
+ const evidence=firstParagraphEvidence(page);
+ assert.equal(await evidence.count(),1,'navigation fixture must include a paragraph with a repository citation');
+ const target=await evidence.getAttribute('href');
+ assert(target?.startsWith('#'),'navigation fixture citation must resolve inside the repository explanation');
+ const point=await citationPoint(page,target);
+ const unavailable=point.locator('.range-unavailable');
+ if(await unavailable.count()){
+  throw Error('navigation fixture citation is unavailable: '+await unavailable.getAttribute('data-range-state'));
+ }
+ const deadline=point.locator('.source-deadline');
+ if(await deadline.count()){
+  assert(Number(await deadline.getAttribute('data-expires-at'))/1000>Date.now(),'navigation fixture citation has expired');
+ }
+ const inspection=await citationInspection(point);
+ assert.equal(await inspection.count(),1,'navigation fixture citation must expose a permitted live read');
+ const href=await inspection.getAttribute('data-citation-url');
+ assert(href,'navigation fixture citation must provide a live read URL');
+ const endpoint=new URL(href,repositoryUrl);
+ assert(endpoint.origin===new URL(repositoryUrl).origin&&endpoint.pathname==='/citation','navigation fixture citation must use the local Viewer endpoint');
+ const probe=await page.evaluate(async url=>{
+  const response=await fetch(url,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+  const result=await response.json();
+  return {status:response.status,reason:result.reason,hasBytes:typeof result.chunk?.text==='string'&&result.chunk.text.length>0};
+ },endpoint.href).catch(cause=>{throw Error('navigation fixture citation could not be read',{cause});});
+ assert(probe.status===200&&probe.hasBytes,'navigation fixture citation must return permitted bytes (HTTP '+probe.status+(probe.reason?', '+probe.reason:'')+')');
+ return {target,status:probe.status};
+}
+
 async function frame(page,selector='main > section'){
  return page.locator(selector).evaluate(n=>{const h=n.querySelector('h1'),r=n.getBoundingClientRect(),v=h.getBoundingClientRect(),s=getComputedStyle(h);return{x:r.x,width:r.width,text:h.textContent,heading:{x:v.x,y:v.y,font:s.font,spacing:s.letterSpacing}};});
 }
@@ -29,8 +61,12 @@ async function main(){
   browser=config.cdp_endpoint?await chromium.connectOverCDP(config.cdp_endpoint):await chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
   result.browser_mode=config.cdp_endpoint?'connected-headful-isolated-context':'launched-headless';
   const context=await browser.newContext();context.setDefaultTimeout(30000);await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());
-  page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const url=(view,locale='ko',extra={})=>{const u=new URL(base);u.search=new URLSearchParams({project:config.project,view,locale,language:locale,...extra});return u.href;};
+  page=await context.newPage();
+  result.fixture_citation=await requireReadableCitation(page,url('repository','en'));
+  check('fixture-repository-citation-readable');
+  await page.close();
+  page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const ready=async(view,locale='ko')=>{await page.waitForFunction(({view,locale})=>document.body.dataset.view===view&&document.documentElement.lang===locale&&document.body.dataset.readerEnhanced==='true'&&!document.querySelector('.page-loading,.page-navigation-error'),{view,locale});};
   const nav=async view=>{if(page.viewportSize().width<=980&&!await page.locator('.project-shell').evaluate(n=>n.open))await page.locator('.project-shell > summary').click();await page.locator('.project-navigation a[data-destination="'+view+'"]').click();};
   // This marker can survive only an enhanced navigation, never a document load.
@@ -144,11 +180,10 @@ async function main(){
   await page.locator('[data-retry-page]').click();await ready('repository','en');check('malformed-response-refused');
   // Evidence remains exact native-fragment navigation, with fresh handlers after
   // several remounts; full page loading must never intercept it.
-  const evidence=page.locator('.doc .paragraph-evidence-action').first();
-  if(await evidence.count()){
-   await evidence.click();const point=page.locator('.source-point[data-selected=true]');await citationReady(point);
-   assert.equal(await page.locator('.page-loading').count(),0);await page.keyboard.press('Escape');check('source-reader-after-remount');
-  }
+  const evidence=firstParagraphEvidence(page);
+  assert.equal(await evidence.count(),1,'the remounted repository explanation must retain its citation');
+  await evidence.click();const point=page.locator('.source-point[data-selected=true]');await citationReady(point);
+  assert.equal(await page.locator('.page-loading').count(),0);await page.keyboard.press('Escape');check('source-reader-after-remount');
   await nav('work');await ready('work','en');
   const row=page.locator('a.work-row').first();assert(await row.count(),'a real recorded Work is required');
   await row.scrollIntoViewIfNeeded();const rowId=await row.getAttribute('id'),top=await row.evaluate(n=>n.getBoundingClientRect().top);
