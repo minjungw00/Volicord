@@ -38,6 +38,15 @@ fn failed_first_export_does_not_establish_a_base_or_create_a_managed_file(
     );
     fs::remove_dir(temporary)?;
     assert!(!missing.exists());
+    let connection = Connection::open(store.path())?;
+    let outstanding: u64 = connection.query_row(
+        "SELECT count(*) FROM managed_bundle_publications",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(outstanding, 0);
+    drop(connection);
+    fs::create_dir(&missing)?;
 
     // Change the canonical snapshot after the first attempt, then establish
     // the first real common base at a different destination.
@@ -73,8 +82,34 @@ fn failed_first_export_does_not_establish_a_base_or_create_a_managed_file(
         value["payload"]["lineage"]["common_base_basis"],
         result.history_basis
     );
+    fs::remove_dir(&missing)?;
     store.forget_source(operation(47), project.id, record.id, authorization.id)?;
     assert!(!missing.exists());
+    Ok(())
+}
+
+#[test]
+fn export_protects_the_live_store_and_its_aliases() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let database = root.path().join("store.sqlite3");
+    let mut store = Store::open(&database)?;
+    let project = store
+        .create_project(operation(48), "Protected store")?
+        .value;
+    let alias = root.path().join("canonical-alias.json");
+    fs::hard_link(&database, &alias)?;
+    for path in [&database, &alias, &root.path().join("store.sqlite3-wal")] {
+        assert_eq!(
+            store.export_bundle(project.id, path).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(
+        Store::open(&database)?
+            .get_project(project.id)?
+            .display_name,
+        "Protected store"
+    );
     Ok(())
 }
 

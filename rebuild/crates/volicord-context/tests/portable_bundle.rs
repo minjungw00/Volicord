@@ -593,6 +593,8 @@ fn publication_interruption_keeps_previous_file_and_forgetting_refreshes_managed
     let fixture = populate(&mut store, &clone, SECRET)?;
     let bundle = root.path().join("context.json");
     store.export_bundle(fixture.project.id, &bundle)?;
+    let second_bundle = root.path().join("second.json");
+    store.export_bundle(fixture.project.id, &second_bundle)?;
     let previous = fs::read(&bundle)?;
     assert!(previous
         .windows(SECRET.len())
@@ -630,6 +632,7 @@ fn publication_interruption_keeps_previous_file_and_forgetting_refreshes_managed
         ErrorKind::NotFound
     );
     assert_eq!(fs::read(&bundle)?, previous);
+    assert!(!String::from_utf8(fs::read(second_bundle)?)?.contains(SECRET));
     fs::remove_dir(&temporary)?;
     assert!(
         store

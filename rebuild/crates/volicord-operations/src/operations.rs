@@ -950,7 +950,9 @@ impl LocalOperations {
         let _mutation = self.layout.acquire_mutation_lock()?;
         let mut canonical = self.open_canonical()?;
         canonical
-            .export_bundle(project_id, destination)
+            .export_bundle_with_destination_check(project_id, destination, |path| {
+                self.layout.check_bundle_destination(path)
+            })
             .map_err(|error| Error::with_source("portable export failed", error))
     }
 

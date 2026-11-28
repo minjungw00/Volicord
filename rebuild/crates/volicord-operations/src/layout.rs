@@ -73,6 +73,45 @@ impl RuntimeLayout {
         self.root.join("operations")
     }
 
+    pub(crate) fn check_bundle_destination(&self, destination: &Path) -> std::io::Result<()> {
+        use std::{fs, io, os::unix::fs::MetadataExt};
+
+        let root = fs::canonicalize(&self.root)?;
+        let reserved_directories = [root.join("derived"), root.join("operations")];
+        let existing = fs::metadata(destination).ok();
+        let reserved_file = [
+            "canonical.sqlite3",
+            "candidates.sqlite3",
+            "privacy.sqlite3",
+            "guarded.sqlite3",
+            "forgetting.sqlite3",
+            "mutation.lock",
+        ]
+        .into_iter()
+        .any(|base| {
+            ["", "-wal", "-shm", "-journal"].into_iter().any(|suffix| {
+                let protected = root.join(format!("{base}{suffix}"));
+                protected == destination
+                    || existing.as_ref().is_some_and(|file| {
+                        fs::metadata(protected).is_ok_and(|reserved| {
+                            file.dev() == reserved.dev() && file.ino() == reserved.ino()
+                        })
+                    })
+            })
+        });
+        if reserved_file
+            || reserved_directories
+                .iter()
+                .any(|path| destination.starts_with(path))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bundle destination is managed by the Runtime Home",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn prepare_private_paths(&self) -> Result<(), Error> {
         ensure_private_directory(&self.root)
             .map_err(|error| Error::with_source("Runtime Home is not private", error))?;

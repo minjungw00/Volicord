@@ -2445,7 +2445,7 @@ fn refresh_bundles_after_forgetting(store: &Store, project_id: ProjectId) -> Res
     crate::portable::refresh_managed_bundles(store, project_id).map_err(|error| {
         Error::with_source(
             ErrorKind::RepairRequired,
-            "canonical forgetting committed, but a managed portable bundle requires refresh",
+            format!("canonical forgetting committed; managed portable bundle refresh is incomplete: {error}"),
             error,
         )
     })

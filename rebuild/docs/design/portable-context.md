@@ -158,6 +158,13 @@ recognize the pending digest and confirm it. Automatic forgetting refreshes
 files with verified ownership and skips missing files or another Project's
 replacement.
 
+The Canonical store, its sidecars and managed Runtime destinations are protected
+from export and destination aliases. An interrupted installation leaves a
+recoverable intent only until the publisher can establish its effect. Known
+pre-installation failures roll back their reservation. Forgetting and merge
+sanitation attempt each managed destination and report incomplete reconciliation
+alongside the number of updated bundles.
+
 ## 7. Common base와 divergence
 
 `common base`는 두 portable histories가 함께 확인할 수 있는 마지막 canonical

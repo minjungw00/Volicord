@@ -1675,7 +1675,7 @@ fn finish_merge_sanitation(
     crate::portable::refresh_managed_bundles(store, project_id).map_err(|error| {
         Error::with_source(
             ErrorKind::RepairRequired,
-            "merge committed, but a managed portable bundle requires sanitation",
+            format!("merge committed; managed portable bundle sanitation is incomplete: {error}"),
             error,
         )
     })?;
