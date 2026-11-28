@@ -1,5 +1,5 @@
 // The project drawer receives contents and modal coordination from the reader.
-function createReaderShell({lifetime,modal,contents,navigatePage,initialDrawer}) {
+function createReaderShell({lifetime,modal,closeContents,navigatePage,initialDrawer}) {
  const shell=document.querySelector('.project-shell');if(!shell)return;
  const rail=shell.querySelector('.project-rail'),trigger=shell.querySelector(':scope > summary');
  const backdrop=document.querySelector('.nav-backdrop');
@@ -10,7 +10,6 @@ function createReaderShell({lifetime,modal,contents,navigatePage,initialDrawer})
   languagePicker.disabled=false;
   if(!navigatePage)lifetime.on(languagePicker,'change',()=>{if(languagePicker.value)location.assign(languagePicker.value);});
  }
- const closeContents=()=>contents.close();
  function sync(restore=false,focus=null){
   if(updating)return;updating=true;
   const open=mobile.matches&&shell.open;

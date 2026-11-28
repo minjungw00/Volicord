@@ -32,7 +32,9 @@
   const fragment=()=>resolveReaderFragment(location.hash,evidence.targets);
   let shell=null;
   const outline=createReaderOutline({lifetime,navigate,closeDrawer:()=>shell?.closeForContents()});
-  shell=createReaderShell({lifetime,modal,contents:outline,navigatePage,initialDrawer});
+  shell=createReaderShell({lifetime:shellLifetime,modal,closeContents:()=>{
+    if(!lifetime.disposed)outline.close();
+  },navigatePage,initialDrawer});
   const figures=createReaderFigures({lifetime,modal});
   const sourceSelection=createReaderSourceSelection({narrow,outline,modal,figures,ko,state,sourceReturns});
   const publicationState=createReaderPublicationState({
@@ -162,6 +164,8 @@
   lifetime.on(window,'pagehide',event=>{citations.cancel();if(!event.persisted)lifetime.dispose();});
   lifetime.on(window,'pageshow',event=>{if(event.persisted){citations.expire();sourceSelection.invalidateFocus();apply();}});
   lifetime.cleanup(()=>{
+    modal.set('evidence',null);
+    modal.set('figure',null);
     const nativeHash=location.hash.split('!')[0];
     if(!navigatePage&&fragment().target&&nativeHash!==location.hash)location.replace(nativeHash);
     diagramReturns.clear();sourceReturns.clear();evidenceBackdrop.remove();fragmentNotice.remove();

@@ -10,7 +10,7 @@ function createPageNavigation({startReader,initialDrawer=null}) {
   const {mainSurface,appendLoading,showLoading,showError,enableNativeReload,enableRecovery,announce,announceOutcome}=
     createPageNavigationSurface(destination);
   const route=url=>url.pathname+url.search;
-  let currentRoute=route(location),sequence=0,pending=null,disposeReader=null,readState='mounted';
+  let currentRoute=route(location),sequence=0,pending=null,reader=null,readState='mounted';
   const state=()=>history.state&&typeof history.state==='object'?history.state:{};
   function eligible(url){return url.origin===location.origin&&url.pathname==='/'&&!url.searchParams.has('guarded');}
   function saveScroll(){
@@ -67,7 +67,7 @@ function createPageNavigation({startReader,initialDrawer=null}) {
     const token=++sequence;pending?.abort();pending=new AbortController();const controller=pending;
     const saved=pop?state().viewerPageScroll:null;
     if(!pop&&!retry)saveScroll();
-    if(!catalogue){disposeReader?.();disposeReader=null;}
+    if(!catalogue)reader?.disposeContent();
     if(!pop&&!retry)history.pushState({},'',url.href);
     currentRoute=route(url);readState='loading';
     let pagingFocus=null;
@@ -84,10 +84,11 @@ function createPageNavigation({startReader,initialDrawer=null}) {
       if(token!==sequence||controller.signal.aborted)return;
       const applyCatalogue=catalogue?catalogueResults.prepareMount(catalogue,page,pagingFocus):null;
       const handoff=catalogue?null:captureNavigationFocus(mainSurface());
+      if(!catalogue)reader?.dispose();
       attachPageDocument(page.parsed,bundleNode,applyCatalogue);
       readState='mounted';pending=null;
       if(!url.hash&&!catalogue)window.scrollTo(0,0);
-      if(!catalogue)disposeReader=startReader(go,restoreNavigationDrawer(handoff));
+      if(!catalogue)reader=startReader(go,restoreNavigationDrawer(handoff));
       if(pop&&saved&&Number.isFinite(saved.x)&&Number.isFinite(saved.y)&&saved.x>=0&&saved.y>=0&&saved.y<100000000)window.scrollTo(saved.x,saved.y);
       if(!catalogue)restoreNavigationFocus(handoff,mainSurface(),!url.hash);
       announceOutcome(url,page.outcome);
@@ -96,7 +97,11 @@ function createPageNavigation({startReader,initialDrawer=null}) {
     } catch(error){
       if(token!==sequence||controller.signal.aborted)return;
       readState='failed';pending=null;
-      showError(url,{surface:catalogue?.querySelector('[data-catalogue-results]'),focusRetry:pagingFocus&&document.activeElement===pagingFocus});
+      showError(url,{
+        surface:catalogue?.querySelector('[data-catalogue-results]'),
+        focusRetry:pagingFocus&&document.activeElement===pagingFocus,
+        focusPage:!captureNavigationFocus(mainSurface()).chrome
+      });
     }
   }
   if(document.body.dataset.initialRead==='pending'){
@@ -161,7 +166,7 @@ function createPageNavigation({startReader,initialDrawer=null}) {
   lifetime.on(window,'popstate',()=>{if(route(location)!==currentRoute)go(location.href,{pop:true});});
   let scrollFrame=null;
   lifetime.on(window,'scroll',()=>{if(scrollFrame===null)scrollFrame=lifetime.frame(()=>{scrollFrame=null;saveScroll();});},{passive:true});
-  lifetime.on(window,'pagehide',event=>{pending?.abort();disposeReader?.();disposeReader=null;if(!event.persisted)lifetime.dispose();});
+  lifetime.on(window,'pagehide',event=>{pending?.abort();reader?.dispose();reader=null;if(!event.persisted)lifetime.dispose();});
   lifetime.on(window,'pageshow',event=>{if(event.persisted)location.reload();});
-  disposeReader=startReader(go,initialDrawer);
+  reader=startReader(go,initialDrawer);
 }

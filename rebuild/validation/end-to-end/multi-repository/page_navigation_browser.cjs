@@ -188,6 +188,31 @@ async function main(){
   await context.route(repository,r=>r.fulfill({status:200,contentType:'text/html',body:'<h1>invalid response</h1>'}));
   await nav('repository');await page.locator('.page-navigation-error').waitFor();await context.unroute(repository);
   await page.locator('[data-retry-page]').click();await ready('repository','en');check('malformed-response-refused');
+  // Keep the drawer interactive while a full read is pending and after it fails.
+  await page.setViewportSize({width:390,height:900});await page.goto(url('overview','en'));
+  await ready('overview','en');
+  let failRead,readArrived;
+  const failDelivery=new Promise(resolve=>failRead=resolve),readArrival=new Promise(resolve=>readArrived=resolve);
+  await context.route(repository,async route=>{readArrived();await failDelivery;await route.abort();},{times:1});
+  const opener=page.locator('.mobile-header');
+  const drawerLink=page.locator('.project-navigation a[data-destination=overview]');
+  try{
+   await nav('repository');await bounded(readArrival,'failed mobile navigation');
+   await opener.press('Enter');await page.locator('.project-rail[aria-modal=true]').waitFor();
+   await drawerLink.focus();
+   assert(await page.locator('main').evaluate(main=>main.inert));
+   assert(await page.locator('.nav-backdrop').isVisible());
+   failRead();await page.locator('.page-navigation-error').waitFor({state:'attached'});
+   assert(await drawerLink.evaluate(node=>node===document.activeElement));
+   assert(await page.locator('main').evaluate(main=>main.inert));
+   await page.keyboard.press('Escape');
+   assert(await opener.evaluate(node=>node===document.activeElement));
+   assert.equal(await page.locator('.project-shell[open]').count(),0);
+   assert.equal(await page.locator('.nav-backdrop:visible').count(),0);
+   assert(await page.locator('main').evaluate(main=>!main.inert));
+   await page.locator('[data-retry-page]').press('Enter');await ready('repository','en');
+   check('mobile-drawer-keeps-modal-and-focus-on-failure-until-dismissal');
+  }finally{failRead();}
   // Evidence remains exact native-fragment navigation, with fresh handlers after
   // several remounts; full page loading must never intercept it.
   const evidence=firstParagraphEvidence(page);
