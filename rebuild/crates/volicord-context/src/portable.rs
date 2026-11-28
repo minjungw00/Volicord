@@ -12,7 +12,7 @@ use rusqlite::{params, params_from_iter, OptionalExtension, TransactionBehavior}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const BUNDLE_KIND: &str = "volicord-context-bundle";
@@ -534,25 +534,7 @@ impl Store {
         operation_id: OperationId,
         path: impl AsRef<Path>,
     ) -> Result<OperationResult<BundleImport>, Error> {
-        let path = validate_final_path(path.as_ref())?;
-        let mut bytes = Vec::new();
-        File::open(&path)
-            .map_err(|error| {
-                Error::with_source(
-                    ErrorKind::StorageUnavailable,
-                    format!("cannot open bundle {}", path.display()),
-                    error,
-                )
-            })?
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
-                Error::with_source(
-                    ErrorKind::StorageUnavailable,
-                    format!("cannot read bundle {}", path.display()),
-                    error,
-                )
-            })?;
-        let validated = validate_bundle(&bytes)?;
+        let validated = read_bundle(path.as_ref())?;
         let project_id = validated.project_id;
         let checksum = validated.checksum.clone();
         let history_basis = validated.payload.lineage.history_basis.clone();
@@ -700,6 +682,18 @@ pub(crate) struct ValidatedBundle {
     pub(crate) payload: Payload,
     pub(crate) project_id: ProjectId,
     pub(crate) checksum: String,
+}
+
+pub(crate) fn read_bundle(path: &Path) -> Result<ValidatedBundle, Error> {
+    let path = validate_final_path(path)?;
+    let bytes = fs::read(&path).map_err(|error| {
+        Error::with_source(
+            ErrorKind::StorageUnavailable,
+            format!("cannot read bundle {}", path.display()),
+            error,
+        )
+    })?;
+    validate_bundle(&bytes)
 }
 
 pub(crate) fn validate_bundle(bytes: &[u8]) -> Result<ValidatedBundle, Error> {

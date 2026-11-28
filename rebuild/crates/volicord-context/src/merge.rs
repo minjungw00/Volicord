@@ -1,6 +1,7 @@
 use crate::portable::{
-    bundle_bytes, insert_row, sha256_hex, validate_bundle, value_bytes, value_key, value_text,
-    Lineage, Payload, PortableTable, PortableValue, SemanticState, TABLES,
+    bundle_bytes, insert_row, read_bundle, sha256_hex, validate_bundle, value_bytes, value_key,
+    value_text, Lineage, Payload, PortableTable, PortableValue, SemanticState, ValidatedBundle,
+    TABLES,
 };
 use crate::{
     Availability, CanonicalRecordId, CanonicalRecordKind, CheckpointId, ContextItemId, DecisionId,
@@ -8,7 +9,6 @@ use crate::{
 };
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,7 +165,9 @@ impl Store {
         incoming_path: &Path,
         incoming_binding: Option<SourceBindingCandidate>,
     ) -> Result<BundleComparison, Error> {
-        Ok(compare_state(self, common_base_path, incoming_path, incoming_binding)?.comparison)
+        let incoming = read_bundle(incoming_path)?;
+        let base = common_base_path.map(read_bundle).transpose()?;
+        Ok(compare_state(self, incoming, base, incoming_binding)?.comparison)
     }
 
     pub fn merge_bundle(
@@ -205,7 +207,7 @@ impl Store {
             });
         }
 
-        let compared = compare_state(self, common_base_path, incoming_path, incoming_binding)?;
+        let compared = compare_state(self, incoming, base, incoming_binding)?;
         if compared.comparison.already_present {
             return self.commit_merge(
                 operation_id,
@@ -419,15 +421,13 @@ impl Store {
 
 fn compare_state(
     store: &Store,
-    common_base_path: Option<&Path>,
-    incoming_path: &Path,
+    incoming: ValidatedBundle,
+    base: Option<ValidatedBundle>,
     incoming_binding: Option<SourceBindingCandidate>,
 ) -> Result<ComparedState, Error> {
-    let incoming = read_bundle(incoming_path)?;
     let (local_bytes, _, _) = bundle_bytes(store, incoming.project_id)?;
     let local = validate_bundle(&local_bytes)?;
     ensure_project(incoming.project_id, local.project_id)?;
-    let base = common_base_path.map(read_bundle).transpose()?;
     if let Some(base) = &base {
         ensure_project(base.project_id, local.project_id)?;
     }
@@ -1407,17 +1407,6 @@ fn validate_resolution(
         ));
     }
     Ok(())
-}
-
-fn read_bundle(path: &Path) -> Result<crate::portable::ValidatedBundle, Error> {
-    let bytes = fs::read(path).map_err(|error| {
-        Error::with_source(
-            ErrorKind::StorageUnavailable,
-            format!("cannot read bundle {}", path.display()),
-            error,
-        )
-    })?;
-    validate_bundle(&bytes)
 }
 
 fn ensure_project(actual: ProjectId, expected: ProjectId) -> Result<(), Error> {

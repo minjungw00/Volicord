@@ -143,6 +143,11 @@ conflict인지 또는 mutation이 필요한지 명시한다.
 구체적인 serialization, checksum, signature, compression, atomic publication과 storage
 transaction technology는 이 문서가 선택하지 않는다.
 
+Import, comparison and merge share final-path and bundle validation. Each input is
+read once for an operation. The validated incoming, common-base and explicit
+resolution bundles supply both request/replay identity and the comparison or
+canonical mutation. Temporary export candidates are rejected at that boundary.
+
 ## 7. Common base와 divergence
 
 `common base`는 두 portable histories가 함께 확인할 수 있는 마지막 canonical

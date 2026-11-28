@@ -126,3 +126,26 @@ fn process_faults_preserve_published_bundle_and_prior_import_state(
     );
     Ok(())
 }
+
+#[test]
+fn all_bundle_consumers_reject_unpublished_temporary_candidates(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let mut store = Store::open(root.path().join("storage.sqlite3"))?;
+    let project = store
+        .create_project(operation(10), "Portable review")?
+        .value;
+    let published = root.path().join("context.json");
+    store.export_bundle(project.id, &published)?;
+    let temporary = root.path().join(".context.json.volicord-context.tmp");
+    fs::copy(published, &temporary)?;
+    let import = store.import_bundle(operation(11), &temporary).unwrap_err();
+    let compare = store.compare_bundle(None, &temporary, None).unwrap_err();
+    let merge = store
+        .merge_bundle(operation(12), None, &temporary, None, None)
+        .unwrap_err();
+    assert_eq!(import.kind(), ErrorKind::InvalidInput);
+    assert_eq!(compare.kind(), import.kind());
+    assert_eq!(merge.kind(), import.kind());
+    Ok(())
+}
