@@ -473,6 +473,28 @@ const {bounded,browserRunIdentity,runtimeRows,startViewer,finishViewer}=require(
    assert.equal(await results.locator('[data-result-count]').getAttribute('data-result-count'),'17');
    check('same-project-response-with-a-different-query-is-refused');
 
+   await context.route(u=>matcher(u)&&u.searchParams.get('page')==='1',async route=>{
+    const requested=await route.fetch();
+    const other=new URL(route.request().url());other.searchParams.set('page','2');
+    const different=await route.fetch({url:other.href});
+    assert.equal(requested.status(),200);assert.equal(different.status(),200);
+    const body=await page.evaluate(({requested,different})=>{
+     const parser=new DOMParser(),marker='meta[name=volicord-reader-route]';
+     const expected=parser.parseFromString(requested,'text/html');
+     const response=parser.parseFromString(different,'text/html');
+     response.querySelector(marker).content=expected.querySelector(marker).content;
+     return '<!doctype html>'+response.documentElement.outerHTML;
+    },{requested:await requested.text(),different:await different.text()});
+    await route.fulfill({response:different,body});
+   },{times:1});
+   await page.locator('.pagination a').filter({hasText:/^2$/}).press('Enter');
+   await results.locator('.page-navigation-error').waitFor();
+   assert.equal(new URL(page.url()).searchParams.get('page'),'1');
+   assert.equal(await results.locator('.work-row,[data-result-count]').count(),0);
+   await page.locator('[data-retry-page]').click();await ready();
+   assert.equal(await page.locator('.pagination [aria-current=page]').textContent(),'2');
+   check('matching-request-route-with-an-unrelated-applied-page-is-refused');
+
    const pair=await page.locator('a.work-row').evaluateAll(rows=>rows.slice(0,2).map(row=>({id:row.dataset.workId,href:row.href})));
    assert.equal(pair.length,2);
    await context.route(u=>u.searchParams.get('work')===pair[0].id,async route=>{

@@ -7,8 +7,7 @@ function readPageOutcome(main,head,status,requested,catalogue){
   if(!matchesReaderDestination(head?.querySelector(routeMarker)?.content,requested))return null;
   if(status>=200&&status<300){
     if(requested.work&&main.querySelector('.doc[data-work-id]')?.dataset.workId!==requested.work)return null;
-    if(requested.view==='work'&&!requested.work&&
-        !matchesReaderDestination(catalogue?.list.dataset.catalogueRoute,requested,{appliedCatalogue:true}))return null;
+    if(requested.view==='work'&&!requested.work&&!matchesAppliedCatalogue(catalogue,requested))return null;
     return {kind:'loaded'};
   }
   if(status===404&&requested.work){

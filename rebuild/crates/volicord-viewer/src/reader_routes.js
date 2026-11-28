@@ -2,7 +2,13 @@
 const catalogueQueryFields = ['q', 'page', 'sort', 'state', 'basis'];
 
 function readCatalogueQuery(params) {
-  return Object.fromEntries(catalogueQueryFields.map(name => [name, params.get(name)]));
+  return {
+    q: params.get('q') ?? '',
+    page: Number(params.get('page') ?? 0),
+    sort: params.get('sort') ?? 'recent',
+    state: params.get('state'),
+    basis: params.get('basis')
+  };
 }
 
 function writeCatalogueQuery(params, query) {
@@ -16,12 +22,6 @@ function writeCatalogueQuery(params, query) {
 function readerDestination(url, defaults) {
   const param = name => url.searchParams.get(name) ?? defaults?.[name];
   const view = param('view');
-  const query = view === 'work' ? readCatalogueQuery(url.searchParams) : null;
-  if (query) {
-    query.q ??= '';
-    query.page = Number(query.page ?? 0);
-    query.sort ??= 'recent';
-  }
   return {
     project: param('project')?.toLowerCase(),
     locale: param('locale'),
@@ -29,20 +29,38 @@ function readerDestination(url, defaults) {
     view,
     work: url.searchParams.get('work')?.toLowerCase(),
     from: url.searchParams.get('from'),
-    query
+    query: view === 'work' ? readCatalogueQuery(url.searchParams) : null
   };
 }
 
-function matchesReaderDestination(href, requested, {appliedCatalogue = false} = {}) {
-  if (!href) return false;
+function readMatchingScope(href, requested) {
+  if (!href) return null;
   const url = new URL(href, location.href);
-  if (url.origin !== location.origin || url.pathname !== '/') return false;
+  if (url.origin !== location.origin || url.pathname !== '/') return null;
   const delivered = readerDestination(url);
   const scope = ['project', 'locale', 'language', 'view', 'work', 'from'];
-  if (!scope.every(name => delivered[name] === requested[name])) return false;
-  if (!requested.query) return true;
-  const fields = appliedCatalogue ? ['q', 'sort', 'state'] : catalogueQueryFields;
-  return fields.every(name => delivered.query[name] === requested.query[name]);
+  return scope.every(name => delivered[name] === requested[name]) ? delivered : null;
+}
+
+function matchesReaderDestination(href, requested) {
+  const delivered = readMatchingScope(href, requested);
+  return !!delivered && (!requested.query || catalogueQueryFields.every(name => delivered.query[name] === requested.query[name]));
+}
+
+function matchesAppliedCatalogue(catalogue, requested) {
+  const applied = readMatchingScope(catalogue?.list.dataset.catalogueRoute, requested)?.query;
+  if (!applied || !['q','sort','state'].every(name => applied[name] === requested.query[name])) return false;
+  const {results, list} = catalogue;
+  if (!/^sha256:[0-9a-f]{64}$/.test(applied.basis ?? '') || applied.basis !== list.dataset.catalogueBasis) return false;
+  const pageSize = Number(results.dataset.cataloguePageSize);
+  const count = Number(results.querySelector(':scope > [data-result-count]')?.dataset.resultCount);
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || !Number.isSafeInteger(count) || count < 0) return false;
+  const query = requested.query;
+  const basisChanged = query.basis !== null && query.basis !== applied.basis;
+  const outsideResults = query.page > 0 && query.page >= Math.ceil(count / pageSize);
+  const reset = basisChanged || outsideResults;
+  return applied.page === (reset ? 0 : query.page) &&
+    !!results.querySelector(':scope > [data-catalogue-reset]') === reset;
 }
 
 function createReaderRoutes(defaults) {
@@ -63,7 +81,7 @@ function createReaderRoutes(defaults) {
 
   function documentReturn(url, trigger) {
     const target = destination(url);
-    const fromList = target.work && url.searchParams.get('from') === 'list';
+    const fromList = target.work && target.from === 'list';
     const list = fromList && trigger?.dataset.workLink === target.work
       && trigger.closest('[data-catalogue-route]');
     if (list && trigger.id === 'row-' + target.work) {
@@ -76,11 +94,7 @@ function createReaderRoutes(defaults) {
     // requested scope in the same canonical form as server return links.
     const fields = [['view', target.work ? 'work' : 'overview']];
     if (fromList) {
-      const query = readCatalogueQuery(url.searchParams);
-      query.q ??= '';
-      query.page = String(Number(query.page ?? 0));
-      query.sort ??= 'recent';
-      fields.push(...catalogueQueryFields.map(name => [name, query[name]]));
+      fields.push(...catalogueQueryFields.map(name => [name, target.query[name]]));
     }
     fields.push(['project', target.project], ['locale', target.locale], ['language', target.language]);
     const encode = value => encodeURIComponent(value).replace(/[!'()*]/g, char =>

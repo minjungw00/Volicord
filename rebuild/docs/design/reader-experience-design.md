@@ -764,8 +764,10 @@ labels and read-observation metadata.
 Enhanced navigation checks the rendered request route before replacing the
 document or mounting catalogue results. A response must identify the requested
 Project, page, interface/content languages, and selected Work or submitted query.
-The applied catalogue route may carry a different page and result-set basis
-after the server adjusts the result set.
+The applied catalogue route preserves the requested page when it remains valid.
+A changed result-set basis or a page outside the result set resets the view to
+the first page with an explicit refresh notice. The applied route and the
+catalogue identify the same result-set basis.
 State links follow the server's order while retaining focus on a link that
 remains available. Keyboard paging keeps focus in the result region while
 waiting and restores it to the selected page, or to the retry control on

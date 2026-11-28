@@ -123,7 +123,7 @@ pub(super) fn index(
     );
     if c.refreshed {
         html.push_str(&format!(
-            "<p class=\"catalogue-refresh\" role=\"status\">{}</p>",
+            "<p class=\"catalogue-refresh\" data-catalogue-reset role=\"status\">{}</p>",
             text(
                 r.locale,
                 "Records or query changed. Showing the first page of the current results.",
@@ -314,7 +314,7 @@ fn start_index(
     }
     html.push_str("</nav>");
     html.push_str(&format!(
-        "<div class=\"catalogue-results\" data-catalogue-results role=\"region\" aria-label=\"{}\" aria-busy=\"false\">",
+        "<div class=\"catalogue-results\" data-catalogue-results data-catalogue-page-size=\"{WORK_CATALOGUE_PAGE_SIZE}\" role=\"region\" aria-label=\"{}\" aria-busy=\"false\">",
         text(r.locale, "Work search results", "작업 검색 결과")
     ));
 }

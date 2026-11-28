@@ -31,8 +31,8 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
   function selectQuery(catalogue,url){
     const form=catalogue.querySelector('.catalog-controls');
     const query=readCatalogueQuery(url.searchParams);
-    for(const [name,fallback] of [['q',''],['sort','recent']]){
-      const control=form.elements.namedItem(name),value=query[name]||fallback;
+    for(const name of ['q','sort']){
+      const control=form.elements.namedItem(name),value=query[name];
       if(control.value!==value)control.value=value;
     }
     let state=form.elements.namedItem('state');
