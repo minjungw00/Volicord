@@ -3,7 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawn,spawnSync,execFileSync}=require('node:child_process'),{pathToFileURL}=require('node:url');
 const crypto=require('node:crypto');
-const {bounded,browserRunIdentity}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity,pinBrowserExecutables}=require('./navigation_test_support.cjs');
 const {createOutput,embeddedCode,openEmbeddedCode,citationInspection,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex'),write=(n,v)=>fs.writeFileSync(path.join(config.output,n),JSON.stringify(v,null,2),{flag:'wx'});
@@ -65,10 +65,9 @@ async function main(){
  let child,browser,logs='',stdout='',activePage,exit;const responses=[];
  const fail=error=>{if(!result.error){result.outcome='failed';result.error=error.stack||String(error);}else(result.teardown_errors??=[]).push(error.stack||String(error));};
  try{
- Object.assign(config(config));
- Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}),{
+ Object.assign(config,pinBrowserExecutables(config));
+ Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer,cli:config.cli}),{
   controls_sha256:hash(fs.readFileSync(require.resolve('../../viewer-design/product_review_controls.cjs'))),
-  cli_sha256:hash(fs.readFileSync(config.cli)),
   fixture_sha256:hash(fs.readFileSync(path.join(config.fixture,'fixture.json'))),
  });
  fixture=JSON.parse(fs.readFileSync(path.join(config.fixture,'fixture.json')));tasks=(fixture.answers.prose||[]).flatMap((u,unit)=>u.citations.map((citation,index)=>({unit,index,citation})));

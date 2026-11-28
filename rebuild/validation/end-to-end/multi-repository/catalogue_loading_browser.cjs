@@ -3,10 +3,10 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const {createOutput}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};let viewer,browser,active,startupFailure;const releases=[];
-const {bounded,browserRunIdentity,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity,pinBrowserExecutables,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 (async()=>{try{
- Object.assign(config(config));
- Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}));
+ Object.assign(config,pinBrowserExecutables(config));
+ Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer,cli:config.cli}));
  const before=runtimeRows(config.runtime);
  viewer=await startViewer(config.viewer,config,{startupTimeout:30000});
  const base=viewer.address;

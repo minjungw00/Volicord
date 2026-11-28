@@ -1,13 +1,14 @@
 // Read-only exact Product article review. No generation or semantic/human verdict.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
 const {spawnSync} = require('node:child_process');
-const {browserRunIdentity,runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
+const {browserRunIdentity,pinBrowserExecutables,runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
 const {pathToFileURL} = require('node:url');
 const {sourceTasks,criticalLink,criticalPoint,citationResponse,criticalBytes,citationPoint,nativeEvidenceContext}=require('../../viewer-design/product_review_controls.cjs');
 const config = JSON.parse(fs.readFileSync(process.argv[2]));
 const {chromium} = require(config.playwright);
 fs.mkdirSync(config.output, {recursive:false});
-const result = {...browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}),
+Object.assign(config,pinBrowserExecutables(config));
+const result = {...browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer,cli:config.cli}),
   semantic_approval:'not_established',human_acceptance:'pending',checks:[],processes:[]};
 function command(label, binary, args) {
   const p = spawnSync(binary,args,{encoding:'utf8',timeout:60000,maxBuffer:16 * 1024 * 1024});

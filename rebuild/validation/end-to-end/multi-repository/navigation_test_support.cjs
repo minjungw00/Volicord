@@ -1,14 +1,32 @@
 const {execFileSync,spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
+const {tmpdir}=require('node:os');
 
-function browserRunIdentity({driver,config,viewer}) {
+// The same private copies supply the digests and every launch in a driver.
+function pinBrowserExecutables({viewer,cli}) {
+  const directory=fs.mkdtempSync(path.join(tmpdir(),'volicord-browser-'));
+  process.once('exit',()=>fs.rmSync(directory,{recursive:true,force:true}));
+  function copy(source,name) {
+    const executable=path.join(directory,name);
+    fs.copyFileSync(source,executable,fs.constants.COPYFILE_FICLONE);
+    fs.chmodSync(executable,0o500);
+    return executable;
+  }
+  const executables={viewer:copy(viewer,'volicord-viewer')};
+  // Keep the CLI next to its Viewer for commands that dispatch to that sibling.
+  if(cli)executables.cli=copy(cli,'volicord');
+  return executables;
+}
+
+function browserRunIdentity({driver,config,viewer,cli}) {
   const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
   const digest=file=>hash(fs.readFileSync(file));
   return {
     candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
     diff_sha256:hash(execFileSync('git',['diff','HEAD','--','rebuild'])),
     viewer_sha256:digest(viewer),
+    ...(cli?{cli_sha256:digest(cli)}:{}),
     driver_sha256:digest(driver),
     config_sha256:digest(config),
     navigation_support_sha256:digest(__filename),
@@ -85,4 +103,4 @@ for path in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
 print(json.dumps(result,sort_keys=True))`,runtime];
 }
 
-module.exports={bounded,browserRunIdentity,runtimeRows,runtimeDumpArgs,startViewer,finishViewer};
+module.exports={bounded,browserRunIdentity,pinBrowserExecutables,runtimeRows,runtimeDumpArgs,startViewer,finishViewer};

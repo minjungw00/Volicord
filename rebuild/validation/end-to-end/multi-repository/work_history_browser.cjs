@@ -2,16 +2,17 @@
 // No authoring, hidden capture, semantic verdict or simulated human observation.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawnSync,execFileSync}=require('node:child_process');
-const {browserRunIdentity,runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
+const {browserRunIdentity,pinBrowserExecutables,runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
 const {pathToFileURL}=require('node:url'),crypto=require('node:crypto');
 const {fragmentErrors}=require('./reader_fragments.cjs');
 const C=JSON.parse(fs.readFileSync(process.argv[2]));
 const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 fs.mkdirSync(C.output,{recursive:false});
-const identity=browserRunIdentity({driver:__filename,config:process.argv[2],viewer:C.viewer});
+Object.assign(C,pinBrowserExecutables(C));
+const identity=browserRunIdentity({driver:__filename,config:process.argv[2],viewer:C.viewer,cli:C.cli});
 const result={status:'not_run',...identity,source_diff_sha256:identity.diff_sha256,
  worktree_clean:execFileSync('git',['status','--porcelain'],{encoding:'utf8'}).trim()==='',
- cli_sha256:sha(fs.readFileSync(C.cli)),browser_sha256:sha(fs.readFileSync(C.chromium)),
+ browser_sha256:sha(fs.readFileSync(C.chromium)),
  human_observation:'not_performed',actual_browser_zoom:'unavailable_in_headless_shell',checks:[],processes:[]};
 if(C.require_clean)assert.equal(result.worktree_clean,true,'exact clean candidate required');
 function command(label,binary,args){

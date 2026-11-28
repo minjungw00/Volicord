@@ -6,7 +6,7 @@ const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.ou
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};
 let viewer,browser,page,startupFailure;
 const check=name=>{result.checks.push(name);console.log(name);};
-const {bounded,browserRunIdentity,startViewer,finishViewer}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity,pinBrowserExecutables,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 const firstParagraphEvidence=page=>page.locator('.doc a.paragraph-evidence-action[data-citation-targets]').first();
 async function requireReadableCitation(page,repositoryUrl){
  const response=await page.goto(repositoryUrl,{timeout:10000});
@@ -49,8 +49,8 @@ function sameFrame(pending,actual){
 }
 async function main(){
  try{
- Object.assign(config(config));
-  Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}));
+ Object.assign(config,pinBrowserExecutables(config));
+  Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer,cli:config.cli}));
   viewer=await startViewer(config.viewer,config);
   const base=viewer.address;
   const chromium=require(config.playwright).chromium;

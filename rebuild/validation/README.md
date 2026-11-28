@@ -1594,7 +1594,8 @@ superseded responses, history and leaving the list. It checks the exact UTF-8
 search boundary in enhanced and native forms, and the retained draft and search
 focus after keyboard retry. Database row hashes must remain unchanged.
 Controlled copies of real responses check refreshed Project metadata and
-authoritative state-link order while retaining existing control nodes and focus. This supports
+authoritative state-link order while retaining existing control nodes and focus.
+They reject a sidebar link pointing to a different state. This supports
 technical navigation evidence, not semantic/human approval.
 The driver also substitutes actual responses for other Works and queries, and
 checks that the missing Work screen preserves its address on language changes
@@ -1603,8 +1604,12 @@ while its separate Work list link restores the submitted query.
 Initial loading, page navigation, catalogue loading, citation reading, document
 navigation, article reading and Work history record the same candidate,
 reconstruction diff, Viewer, driver, configuration and navigation support hashes.
-Individual drivers also record their relevant fixture, CLI, browser and helper
-hashes.
+The shared driver support copies the Viewer and any configured CLI to a private
+directory before hashing and runs every process against those copies. It removes
+the copies when the driver exits. Individual drivers also record their relevant
+fixture, browser and helper hashes. Run `node --test
+rebuild/validation/end-to-end/multi-repository/navigation_test_support_self_test.cjs`
+to check that replacing input files leaves the executable copies intact.
 
 `end-to-end/multi-repository/initial_navigation_browser.cjs CONFIG` uses the same
 absolute browser/runtime configuration plus an exact `work` ID and a fresh output
@@ -1658,8 +1663,8 @@ These are technical observations, not human comprehension or semantic approval.
 
 The current citation driver selects each original unit/citation through the quiet
 complete-family action and its same-pane chooser. It checks complete reassembly
-across bounded responses, independent byte/copy oracles (including CRLF), twenty
-binding/continuity refusal controls, delayed-response isolation, real deletion and
+across bounded responses, independent byte/copy oracles (including CRLF), binding and continuity refusal controls, altered bytes in complete and paginated
+responses, delayed-response isolation, real deletion and
 script-free evidence with the disposable Runtime temporarily unavailable. Shared
 code and per-claim observation controls are resolved separately; code need not be
 a descendant of the selected Source point. Four-KiB transport pages remain bounded

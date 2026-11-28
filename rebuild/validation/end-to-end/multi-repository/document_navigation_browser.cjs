@@ -1,13 +1,14 @@
 // Exact current Product pages and whole offline documents. No generation or human verdict.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
 const {spawnSync} = require('node:child_process');
-const {browserRunIdentity,runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
+const {browserRunIdentity,pinBrowserExecutables,runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
 const {pathToFileURL} = require('node:url'), crypto = require('node:crypto');
 const c = JSON.parse(fs.readFileSync(process.argv[2]));
 const {chromium} = require(c.playwright);
 fs.mkdirSync(c.output, {recursive:false});
+Object.assign(c,pinBrowserExecutables(c));
 const hash = b => crypto.createHash('sha256').update(b).digest('hex');
-const result = {...browserRunIdentity({driver:__filename,config:process.argv[2],viewer:c.viewer}),
+const result = {...browserRunIdentity({driver:__filename,config:process.argv[2],viewer:c.viewer,cli:c.cli}),
   fragment_helper_sha256:hash(fs.readFileSync(path.join(__dirname,'reader_fragments.cjs'))),
   semantic_approval:'not_established',human_acceptance:'unassessed',screen_reader:'not_observed',native_zoom:'not_observed',checks:[],processes:[]};
 function command(label, bin, args) {
