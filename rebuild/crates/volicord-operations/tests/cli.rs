@@ -4,6 +4,14 @@ use std::{collections::BTreeSet, fs, path::Path, process::Command, sync::Barrier
 use volicord_operations::{run_cli, CliExit, RuntimeLayout};
 
 #[test]
+fn non_hexadecimal_project_id_is_rejected_before_lookup() {
+    let spelling = format!("+0{}", "0".repeat(30));
+    let (exit, _, error) = cli(["--project", spelling.as_str(), "status"]);
+    assert_eq!(exit, CliExit::FAILURE);
+    assert!(error.contains("non-hexadecimal digit"), "{error}");
+}
+
+#[test]
 fn help_is_hierarchical_and_obsolete_public_forms_are_rejected() {
     let (exit, output, error) = cli(["--help"]);
     assert_eq!(exit, CliExit::SUCCESS);

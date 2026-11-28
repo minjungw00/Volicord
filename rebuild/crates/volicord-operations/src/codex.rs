@@ -1,4 +1,4 @@
-use crate::{cli::usage, cli::Cursor, Error, RuntimeLayout};
+use crate::{cli::usage, Error, RuntimeLayout};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -74,25 +74,19 @@ struct SessionStartInput {
 
 pub(crate) fn execute(
     runtime: RuntimeLayout,
-    cursor: &mut Cursor,
+    action: &str,
+    repository: &Path,
     input: &mut dyn Read,
 ) -> Result<Option<Value>, Error> {
-    match cursor.next("codex command")?.as_str() {
+    match action {
         "enable" => {
-            let repository = PathBuf::from(cursor.next("absolute repository path")?);
             let executable = env::current_exe().map_err(|error| {
                 Error::with_source("cannot locate the installed volicord executable", error)
             })?;
-            enable(&repository, runtime.root(), &executable).map(Some)
+            enable(repository, runtime.root(), &executable).map(Some)
         }
-        "disable" => {
-            let repository = PathBuf::from(cursor.next("absolute repository path")?);
-            disable(&repository).map(Some)
-        }
-        "hook" => {
-            let repository = PathBuf::from(cursor.next("authorized repository path")?);
-            session_start(&repository, runtime.root(), input)
-        }
+        "disable" => disable(repository).map(Some),
+        "hook" => session_start(repository, runtime.root(), input),
         _ => Err(usage(
             "codex requires enable ABSOLUTE_REPOSITORY or disable ABSOLUTE_REPOSITORY",
         )),

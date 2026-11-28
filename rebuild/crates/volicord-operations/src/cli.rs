@@ -1,3 +1,8 @@
+mod reading_output;
+use reading_output::{
+    render_analysis_summary, render_field, render_repository_answer, render_verification_report,
+};
+
 use crate::{
     bounded_repository_analysis_json, complete_repository_analysis_json,
     operations::{parse_identity, select_document},
@@ -1147,26 +1152,25 @@ fn dispatch(
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| "Volicord Project".to_owned());
-            let mut cursor = cursor(["init", name.as_str()]);
-            if let Some(repository) = repository {
-                cursor.push("--repository");
-                cursor.push(path_text(&repository)?);
-            }
-            project(operations, &mut cursor)?
+            initialize_project(
+                operations,
+                name,
+                repository.as_deref().map(command_path).transpose()?,
+            )?
         }
         "bind" => {
             let selected_project = selection.explicit.ok_or_else(|| Error::new("bind requires --project PROJECT_ID; portable Project identity cannot be inferred from a new clone"))?;
             let repository = repository_path(selection)?;
-            let mut cursor = cursor([
-                "bind",
-                &selected_project.to_string(),
-                path_text(&repository)?,
-            ]);
-            if let Some(revision) = matches.get_one::<String>("revision") {
-                cursor.push("--revision");
-                cursor.push(revision);
-            }
-            project(operations, &mut cursor)?
+            let revision = matches
+                .get_one::<String>("revision")
+                .map(|value| number(value))
+                .transpose()?;
+            bind_project(
+                operations,
+                selected_project,
+                revision,
+                command_path(&repository)?,
+            )?
         }
         "status" => {
             let (language, locale) = reading_options(matches);
@@ -1177,27 +1181,26 @@ fn dispatch(
                 locale,
             )?
         }
-        "analyze" => {
-            let project = resolve_project(operations, selection)?;
-            let mut cursor = cursor([project.to_string()]);
-            append_many(&mut cursor, matches, "exclude", "--exclude");
-            analyze(operations, &mut cursor, false)?
-        }
+        "analyze" => analyze(
+            operations,
+            resolve_project(operations, selection)?,
+            many(matches, "exclude"),
+            false,
+        )?,
         "recall" => {
-            let mut cursor = cursor([resolve_project(operations, selection)?.to_string()]);
-            {
-                let (language, locale) = reading_options(matches);
-                recall(operations, &mut cursor, language, locale)?
-            }
+            let (language, locale) = reading_options(matches);
+            recall(
+                operations,
+                resolve_project(operations, selection)?,
+                language,
+                locale,
+            )?
         }
-        "questions" => {
-            let mut cursor = cursor([
-                "frontier",
-                &resolve_project(operations, selection)?.to_string(),
-            ]);
-            append_values(&mut cursor, matches, "scope");
-            inquiry(operations, &mut cursor)?
-        }
+        "questions" => inquiry(
+            operations,
+            resolve_project(operations, selection)?,
+            many(matches, "scope"),
+        )?,
         "decisions" => {
             let (language, locale) = reading_options(matches);
             decisions(
@@ -1220,10 +1223,12 @@ fn dispatch(
                 .subcommand()
                 .ok_or_else(|| Error::new("a Codex action is required"))?;
             let repository = repository_path(selection)?;
-            let mut cursor = cursor([action, path_text(&repository)?]);
-            let value = crate::codex::execute(runtime.clone(), &mut cursor, input)?;
-            cursor.done()?;
-            return Ok(value);
+            return crate::codex::execute(
+                runtime.clone(),
+                action,
+                command_path(&repository)?,
+                input,
+            );
         }
         _ => return Err(Error::new("unsupported command")),
     };
@@ -1450,24 +1455,18 @@ fn dispatch_document(
     let (action, args) = matches
         .subcommand()
         .ok_or_else(|| Error::new("a document action is required"))?;
-    let kind = required(args, "kind")?;
-    let format = required(args, "format")?;
+    let kind = document_kind(required(args, "kind")?)?;
+    let format = output_format(required(args, "format")?)?;
     let with_audit = action == "export" && args.get_flag("with-audit");
-    if with_audit && format != "markdown" {
+    if with_audit && format != OutputFormat::Markdown {
         return Err(usage("--with-audit requires Markdown output"));
     }
     let project = resolve_project(operations, selection)?;
-    let mut values = vec![
-        action.to_owned(),
-        project.to_string(),
-        kind.to_owned(),
-        format.to_owned(),
-    ];
-    if action == "export" {
-        values.push(path_text(required_path(args, "output")?)?.to_owned());
-    }
-    values.push(required(args, "language")?.to_owned());
-    let mut cursor = Cursor::from_strings(values);
+    let destination = if action == "export" {
+        Some(absolute_path(required_path(args, "output")?)?)
+    } else {
+        None
+    };
     let fixed_locale = if matches
         .get_one::<String>("locale")
         .is_some_and(|value| value == "ko")
@@ -1476,7 +1475,18 @@ fn dispatch_document(
     } else {
         FixedLocale::English
     };
-    documents(operations, &mut cursor, fixed_locale, with_audit)
+    documents(
+        operations,
+        project,
+        DocumentDelivery {
+            kind,
+            format,
+            destination,
+            language: required(args, "language")?.into(),
+            fixed_locale,
+            with_audit,
+        },
+    )
 }
 
 fn dispatch_context(
@@ -1487,30 +1497,7 @@ fn dispatch_context(
     let (action, args) = matches
         .subcommand()
         .ok_or_else(|| Error::new("a context action is required"))?;
-    let mut values = vec![action.to_owned()];
-    match action {
-        "export" => {
-            values.push(resolve_project(operations, selection)?.to_string());
-            values.push(path_text(required_path(args, "output")?)?.to_owned());
-        }
-        "import" => values.push(path_text(required_path(args, "input")?)?.to_owned()),
-        "compare" | "merge" => {
-            values.push(path_text(required_path(args, "input")?)?.to_owned());
-            push_optional_path(&mut values, args, "base", "--base")?;
-        }
-        "resolve" => {
-            values.push(path_text(required_path(args, "input")?)?.to_owned());
-            values.push(required(args, "conflict_set")?.to_owned());
-            values.push(required(args, "revision")?.to_owned());
-            values.push(required(args, "source")?.to_owned());
-            values.push(required(args, "mode")?.to_owned());
-            push_optional_path(&mut values, args, "base", "--base")?;
-            push_optional_path(&mut values, args, "merged_bundle", "--merged-bundle")?;
-        }
-        _ => return Err(Error::new("unsupported context action")),
-    }
-    let mut cursor = Cursor::from_strings(values);
-    portable(operations, &mut cursor)
+    portable(operations, selection, action, args)
 }
 
 fn dispatch_privacy(
@@ -1582,20 +1569,7 @@ fn dispatch_privacy(
         return Ok(json!({"operation":"candidate_collection", "action":action,
             "policies":policies.into_iter().map(crate::collection_policy_json).collect::<Vec<_>>()}));
     }
-    let mut values = vec![action.to_owned(), project.to_string()];
-    match action {
-        "status" => {}
-        "enable" => {
-            values.push(required(args, "provider")?.to_owned());
-            values.push(required(args, "model")?.to_owned());
-            values.push(required(args, "source")?.to_owned());
-            values.extend(many(args, "scope"));
-        }
-        "disable" | "revoke" => values.push(required(args, "source")?.to_owned()),
-        _ => return Err(Error::new("unsupported privacy action")),
-    }
-    let mut cursor = Cursor::from_strings(values);
-    privacy(operations, &mut cursor)
+    privacy(operations, project, action, args)
 }
 
 fn dispatch_doctor(
@@ -1607,29 +1581,25 @@ fn dispatch_doctor(
         .subcommand()
         .ok_or_else(|| Error::new("a doctor action is required"))?;
     match action {
-        "check" => {
-            let project = resolve_project_optional(operations, selection)?;
-            let mut cursor =
-                Cursor::from_strings(project.map(|id| vec![id.to_string()]).unwrap_or_default());
-            health(operations, &mut cursor)
-        }
+        "check" => health(operations, resolve_project_optional(operations, selection)?),
         "repair" => {
             let project = resolve_project(operations, selection)?;
-            let mut values = vec![project.to_string()];
             if let Some(operation) = args.get_one::<String>("forgetting") {
-                values.extend(["forgetting".to_owned(), operation.to_owned()]);
+                forgetting_json(operations.repair_forgetting(project, operation_id(operation)?)?)
             } else {
-                values.push("derived-analysis".to_owned());
-                append_many_strings(&mut values, args, "exclude", "--exclude");
+                repair_json(
+                    "repair",
+                    operations.repair(project, "derived-analysis", many(args, "exclude"))?,
+                )
             }
-            let mut cursor = Cursor::from_strings(values);
-            repair(operations, &mut cursor)
         }
-        "reindex" => {
-            let mut cursor = cursor([resolve_project(operations, selection)?.to_string()]);
-            append_many(&mut cursor, args, "exclude", "--exclude");
-            reindex(operations, &mut cursor)
-        }
+        "reindex" => repair_json(
+            "reindex",
+            operations.reindex(
+                resolve_project(operations, selection)?,
+                many(args, "exclude"),
+            )?,
+        ),
         _ => Err(Error::new("unsupported doctor action")),
     }
 }
@@ -1645,26 +1615,8 @@ fn dispatch_advanced(
     let project = resolve_project(operations, selection)?;
     match group {
         "records" => dispatch_records(operations, project, args),
-        "candidates" => {
-            let mut cursor = cursor([project.to_string()]);
-            candidates(operations, &mut cursor)
-        }
-        "checkpoint" => {
-            let kind = required(args, "kind")?;
-            let mut values = vec![
-                "record".to_owned(),
-                project.to_string(),
-                kind.to_owned(),
-                required(args, "source")?.to_owned(),
-                required(args, "work_item")?.to_owned(),
-                required(args, "next_step")?.to_owned(),
-            ];
-            if let Some(target) = args.get_one::<String>("handoff_to") {
-                values.push(target.clone());
-            }
-            let mut cursor = Cursor::from_strings(values);
-            checkpoint(operations, &mut cursor)
-        }
+        "candidates" => candidates(operations, project),
+        "checkpoint" => checkpoint(operations, project, args),
         "guarded" => dispatch_guarded(operations, project, args),
         _ => Err(Error::new("unsupported advanced action")),
     }
@@ -1678,42 +1630,7 @@ fn dispatch_records(
     let (action, args) = matches
         .subcommand()
         .ok_or_else(|| Error::new("a record action is required"))?;
-    let mut values = vec![action.to_owned(), project.to_string()];
-    match action {
-        "list" => values[0] = "inspect".to_owned(),
-        "source" => {
-            values[0] = "user-source".to_owned();
-            values.extend([
-                required(args, "host")?.to_owned(),
-                required(args, "session")?.to_owned(),
-                required(args, "text")?.to_owned(),
-            ]);
-        }
-        "correct-context" | "correct-decision" => values.extend([
-            required(args, "identity")?.to_owned(),
-            required(args, "revision")?.to_owned(),
-            required(args, "source")?.to_owned(),
-            required(args, "text")?.to_owned(),
-        ]),
-        "supersede-decision" => {
-            values.extend([
-                required(args, "identity")?.to_owned(),
-                required(args, "source")?.to_owned(),
-                required(args, "alternative")?.to_owned(),
-            ]);
-            if let Some(rationale) = args.get_one::<String>("rationale") {
-                values.push(rationale.clone());
-            }
-        }
-        "forget" => values.extend([
-            required(args, "kind")?.to_owned(),
-            required(args, "identity")?.to_owned(),
-            required(args, "source")?.to_owned(),
-        ]),
-        _ => return Err(Error::new("unsupported record action")),
-    }
-    let mut cursor = Cursor::from_strings(values);
-    canonical(operations, &mut cursor)
+    canonical(operations, project, action, args)
 }
 
 fn dispatch_guarded(
@@ -1724,33 +1641,7 @@ fn dispatch_guarded(
     let (action, args) = matches
         .subcommand()
         .ok_or_else(|| Error::new("a Guarded action is required"))?;
-    let mut values = vec![action.to_owned()];
-    match action {
-        "request" => {
-            values.extend([
-                project.to_string(),
-                required(args, "category")?.to_owned(),
-                required(args, "action")?.to_owned(),
-                required(args, "target")?.to_owned(),
-                required(args, "effect")?.to_owned(),
-                required(args, "risk")?.to_owned(),
-                required(args, "expires")?.to_owned(),
-            ]);
-            values.extend(many(args, "scope"));
-        }
-        "show" => values.push(required(args, "request")?.to_owned()),
-        "confirm" | "deny" => values.extend([
-            required(args, "request")?.to_owned(),
-            required(args, "revision")?.to_owned(),
-            required(args, "fingerprint")?.to_owned(),
-            required(args, "host")?.to_owned(),
-            required(args, "session")?.to_owned(),
-            required(args, "response")?.to_owned(),
-        ]),
-        _ => return Err(Error::new("unsupported Guarded action")),
-    }
-    let mut cursor = Cursor::from_strings(values);
-    guarded(operations, &mut cursor)
+    guarded(operations, project, action, args)
 }
 
 fn repository_path(selection: &ProjectSelection) -> Result<PathBuf, Error> {
@@ -2056,901 +1947,6 @@ fn render(value: &Value, mode: OutputMode, stdout: &mut dyn Write) -> Result<(),
     Ok(())
 }
 
-fn render_verification_report(
-    stdout: &mut dyn Write,
-    report: &Value,
-    locale: CliLocale,
-) -> Result<(), Error> {
-    let ko = matches!(locale, CliLocale::Korean);
-    write_line(
-        stdout,
-        if ko {
-            "검증 보고 · 실행과 assertion은 별개"
-        } else {
-            "Verification report · process exit is separate from assertions"
-        },
-    )?;
-    for check in report["checks"].as_array().into_iter().flatten().take(64) {
-        write_line(
-            stdout,
-            format!(
-                "  {}@{} verification[{}] · {} · {} · {}",
-                check["original"]["checkpoint_id"].as_str().unwrap_or(""),
-                check["original"]["checkpoint_revision"],
-                check["original"]["verification_index"],
-                check["reported_at_unix_micros"],
-                check["reported_state"].as_str().unwrap_or("unknown"),
-                check["applicability"].as_str().unwrap_or("unknown")
-            ),
-        )?;
-        if check["scoped_run"]["state"] == "observed" {
-            let run = &check["scoped_run"]["value"];
-            write_line(
-                stdout,
-                format!(
-                    "    Check {} · {} · operator assertion {} · {}",
-                    run["declaration"]["key"].as_str().unwrap_or(""),
-                    run["declaration"]["purpose"].as_str().unwrap_or(""),
-                    run["assertion_state"].as_str().unwrap_or("not_observed"),
-                    run["declaration"]["assertion"].as_str().unwrap_or("")
-                ),
-            )?;
-            write_line(stdout,format!("    Declared coverage {} · declared environment {} · sampled artifacts {} · comparison {}",run["declaration"]["coverage"],run["declaration"]["environment"],run["target_unchanged_during_run"],check["retest_comparison"]))?;
-        }
-        if let Some(quote) = check["original_outcome"].as_str() {
-            write_line(
-                stdout,
-                format!(
-                    "    {}: {quote}",
-                    if ko {
-                        "원래 보고 인용"
-                    } else {
-                        "Original report quotation"
-                    }
-                ),
-            )?;
-        }
-    }
-    for execution in report["executions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(32)
-    {
-        write_line(
-            stdout,
-            format!(
-                "  {} · Source {}@{} · {} · exit {} · {} · body {}",
-                execution["command_label"].as_str().unwrap_or(""),
-                execution["source_id"].as_str().unwrap_or(""),
-                execution["source_revision"],
-                execution["recorded_at_unix_micros"],
-                execution["exit_code"],
-                execution["termination"].as_str().unwrap_or("unknown"),
-                execution["body_state"].as_str().unwrap_or("unknown")
-            ),
-        )?;
-        if execution["observation"]["state"] == "observed" {
-            let o = &execution["observation"]["value"];
-            write_line(
-                stdout,
-                format!(
-                    "    {} → {} · {} · analysis {} · {}",
-                    o["started_at_unix_micros"],
-                    o["ended_at_unix_micros"],
-                    o["operation_id"].as_str().unwrap_or(""),
-                    o["analysis_snapshot_id"].as_str().unwrap_or(""),
-                    o["target_state"].as_str().unwrap_or("unknown")
-                ),
-            )?;
-        }
-    }
-    let checks = report["checks"].as_array().map_or(0, Vec::len);
-    let runs = report["executions"].as_array().map_or(0, Vec::len);
-    write_line(
-        stdout,
-        format!(
-            "{}: checks {checks} / executions {runs}; displayed {}/{}. {}",
-            if ko { "전체" } else { "Total" },
-            checks.min(64),
-            runs.min(32),
-            if ko {
-                "종료 코드 0만으로 assertion은 미확인입니다. 현재 전체 트리 coverage는 미확인입니다. 명시적 검증 보고와 비교는 자체 근거를 유지합니다. 전체 원본: --json / canonical_inspect / work source read."
-            } else {
-                "Exit zero alone establishes no assertion. Current whole-tree coverage is unestablished. Explicit check reports and comparisons retain their own basis. Full originals: --json / canonical_inspect / work source read."
-            }
-        ),
-    )
-}
-
-fn render_repository_answer(
-    stdout: &mut dyn Write,
-    answers: &Value,
-    locale: CliLocale,
-) -> Result<(), Error> {
-    write_line(
-        stdout,
-        format!(
-            "{}: {}",
-            if matches!(locale, CliLocale::English) {
-                "Explanation state"
-            } else {
-                "설명 상태"
-            },
-            answers["explanation_state"]
-                .as_str()
-                .unwrap_or("unavailable")
-        ),
-    )?;
-    render_field(
-        stdout,
-        if matches!(locale, CliLocale::English) {
-            "Repository explanation"
-        } else {
-            "저장소 설명"
-        },
-        &json!({"answers":answers}),
-        0,
-        locale,
-    )?;
-    if let Some(diagnostic) = answers["diagnostic"].as_str() {
-        write_line(stdout, diagnostic)?;
-    }
-    Ok(())
-}
-
-fn render_analysis_summary(
-    value: &Value,
-    locale: CliLocale,
-    stdout: &mut dyn Write,
-) -> Result<(), Error> {
-    let label = |en, ko| match locale {
-        CliLocale::English => en,
-        CliLocale::Korean => ko,
-    };
-    let summary = &value["human_summary"];
-    let word = |value: &Value| value.as_str().unwrap_or("unknown").to_owned();
-    let language = |value: &Value| {
-        if let Some(name) = value["name"].as_str() {
-            return name.to_owned();
-        }
-        match value["kind"].as_str().unwrap_or("repository") {
-            "rust" => "Rust",
-            "python" => "Python",
-            "java" => "Java",
-            "java_script" => "JavaScript",
-            "type_script" => "TypeScript",
-            "c" => "C",
-            "cpp" => "C++",
-            "go" => "Go",
-            other => other,
-        }
-        .to_owned()
-    };
-    write_line(
-        stdout,
-        format!(
-            "{}: {}",
-            label("Scope", "분석 범위"),
-            value["repository_scope"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    )?;
-    write_line(
-        stdout,
-        format!(
-            "{}: {}",
-            label("Operation", "실행 상태"),
-            word(&value["state"])
-        ),
-    )?;
-    write_line(
-        stdout,
-        format!(
-            "{}: {} {}; {} {}; {} {}; {} {}",
-            label("Results", "분석 결과"),
-            summary["files"],
-            label("included files", "포함 파일"),
-            summary["entities"],
-            label("structural entities", "구조 엔터티"),
-            summary["relations"],
-            label("stored relations", "저장 관계"),
-            summary["excluded_areas"],
-            label("excluded inventory areas", "제외 inventory 영역")
-        ),
-    )?;
-    write_line(
-        stdout,
-        label("Coverage (static evidence)", "분석 범위 (정적 근거)"),
-    )?;
-    for row in summary["coverage"].as_array().into_iter().flatten() {
-        write_line(
-            stdout,
-            format!(
-                "  {}: {} {}; structural {}; semantic {}; {} {}; {} {}",
-                language(&row["language"]),
-                row["files"],
-                label("files", "파일"),
-                word(&row["structural"]),
-                word(&row["semantic"]),
-                row["entities"].as_u64().unwrap_or(0),
-                label("entities", "엔터티"),
-                row["relations"].as_u64().unwrap_or(0),
-                label("semantic relations", "의미 관계")
-            ),
-        )?;
-    }
-    if summary["omitted_coverage_count"].as_u64().unwrap_or(0) > 0 {
-        write_line(
-            stdout,
-            format!(
-                "  {}: {}; --json",
-                label("Additional language coverage", "추가 언어 분석 범위"),
-                summary["omitted_coverage_count"]
-            ),
-        )?;
-    }
-    let counts = summary["limitation_counts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|r| format!("{} {}", r["count"], word(&r["state"])))
-        .collect::<Vec<_>>()
-        .join(", ");
-    write_line(
-        stdout,
-        format!(
-            "{}: {}",
-            label("Affected capability scopes", "영향받는 분석 영역"),
-            if counts.is_empty() {
-                label("none", "없음")
-            } else {
-                &counts
-            }
-        ),
-    )?;
-    for limit in summary["limitations"].as_array().into_iter().flatten() {
-        let affected = limit["affected_areas"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        write_line(
-            stdout,
-            format!(
-                "  {} / {} / {} / {}: {}. {} {}",
-                language(&limit["language"]),
-                word(&limit["area"]),
-                word(&limit["capability"]),
-                word(&limit["state"]),
-                limit["reason"]
-                    .as_str()
-                    .unwrap_or(label("coverage limited", "분석 범위 제한")),
-                limit["consequence"].as_str().unwrap_or(""),
-                limit["usable_remainder"].as_str().unwrap_or("")
-            ),
-        )?;
-        if !affected.is_empty() {
-            write_line(
-                stdout,
-                format!(
-                    "    {}: {} (+{}; --json)",
-                    label("Affected areas", "영향 영역"),
-                    affected,
-                    limit["omitted_affected_area_count"]
-                ),
-            )?;
-        }
-    }
-    if summary["omitted_limitation_count"].as_u64().unwrap_or(0) > 0 {
-        write_line(
-            stdout,
-            format!(
-                "  {}: {}; --json",
-                label("Additional affected scopes", "추가 영향 영역"),
-                summary["omitted_limitation_count"]
-            ),
-        )?;
-    }
-    write_line(stdout, label(
-        "Next: use the covered results; inspect --json for complete diagnostics. Restore failed prerequisites and rerun volicord analyze after source changes. Unsupported capabilities require analyzer support.",
-        "다음: 사용 가능한 결과를 활용하고 전체 진단은 --json으로 확인하세요. 실패 원인을 해결하거나 소스를 변경한 뒤 volicord analyze를 실행하세요. 지원하지 않는 기능은 analyzer 지원이 필요합니다."))
-}
-
-fn terminal_explanation_text(text: &str) -> String {
-    text.chars()
-        .map(|ch| {
-            if ch.is_control() && ch != '\n' && ch != '\t' {
-                format!("\\u{{{:04x}}}", ch as u32)
-            } else {
-                ch.to_string()
-            }
-        })
-        .collect()
-}
-
-fn render_field(
-    stdout: &mut dyn Write,
-    key: &str,
-    value: &Value,
-    indent: usize,
-    locale: CliLocale,
-) -> Result<(), Error> {
-    let padding = "  ".repeat(indent);
-    if value["reading_profile"] == "resume" && value.get("work_item_id").is_some() {
-        write_line(stdout, format_args!("{padding}{key}:"))?;
-        render_resume_interpretation(stdout, &value["reading_references"]["article"], locale)?;
-        if let Some(title) = value["reading_title"].as_str() {
-            write_line(
-                stdout,
-                format_args!("{padding}  {}", terminal_explanation_text(title)),
-            )?;
-        } else if let Some(goal) = value["evidence"]["goal"]["original_text"].as_str() {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Recorded Goal quotation",
-                        CliLocale::Korean => "기록된 목표 인용",
-                    },
-                    terminal_explanation_text(goal)
-                ),
-            )?;
-        }
-        if let Some(summary) = value["reading_summary"]["text"].as_str() {
-            write_line(
-                stdout,
-                format_args!("{padding}  {}", terminal_explanation_text(summary)),
-            )?;
-        }
-        render_resume_fact_heading(stdout, locale)?;
-        for fact in value["status_facts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(std::iter::once(&value["next_action"]))
-        {
-            if let Some(text) = fact["text"].as_str() {
-                write_line(
-                    stdout,
-                    format_args!("{padding}  {}", terminal_explanation_text(text)),
-                )?;
-            }
-        }
-        if let Some(result) = value["evidence"]["result"]["original_text"]
-            .as_str()
-            .filter(|_| {
-                value["reading_references"]["article"]["explanation_state"] != "current"
-                    && value["reading_summary"].is_null()
-            })
-        {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Recorded result quotation (original language)",
-                        CliLocale::Korean => "기록된 결과 인용 (원문 언어)",
-                    },
-                    terminal_explanation_text(result)
-                ),
-            )?;
-        }
-        if value["verification_report"]["inspect"]["arguments"].is_array() {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}",
-                    match locale {
-                        CliLocale::English => "Full verification audit: use --json for the exact work verification arguments.",
-                        CliLocale::Korean => "전체 검증 기록: 정확한 work verification 인수는 --json으로 확인하세요.",
-                    }
-                ),
-            )?;
-        }
-        return Ok(());
-    }
-    if value["reading_profile"] == "resume" && value.get("identity").is_some() {
-        write_line(stdout, format_args!("{padding}{key}:"))?;
-        render_resume_interpretation(stdout, &value["reading_reference"], locale)?;
-        render_resume_fact_heading(stdout, locale)?;
-        let state = match (locale, value["state"].as_str()) {
-            (CliLocale::English, Some("current")) => "Decision state: current",
-            (CliLocale::Korean, Some("current")) => "결정 상태: 현재 유효",
-            (CliLocale::English, Some("stale_basis")) => "Decision state: stale basis",
-            (CliLocale::Korean, Some("stale_basis")) => "결정 상태: 오래된 근거",
-            (CliLocale::English, Some("review_required")) => "Decision state: review required",
-            (CliLocale::Korean, Some("review_required")) => "결정 상태: 재검토 필요",
-            (CliLocale::English, Some("superseded")) => "Decision state: superseded",
-            (CliLocale::Korean, Some("superseded")) => "결정 상태: 대체됨",
-            (CliLocale::English, Some("unavailable_basis")) => "Decision state: basis unavailable",
-            (CliLocale::Korean, Some("unavailable_basis")) => "결정 상태: 근거 이용 불가",
-            (CliLocale::English, _) => "Decision state is unavailable here; inspect --json.",
-            (CliLocale::Korean, _) => "결정 상태는 --json으로 확인하세요.",
-        };
-        write_line(stdout, state)?;
-        if let Some(prompt) = value["evidence"]["question_context"]["prompt"].as_str() {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Recorded question quotation",
-                        CliLocale::Korean => "기록된 질문 인용",
-                    },
-                    terminal_explanation_text(prompt)
-                ),
-            )?;
-        }
-        for (field, en, ko) in [
-            ("chosen_alternative_key", "User choice", "사용자 선택"),
-            (
-                "recommended_alternative_key",
-                "Agent recommendation",
-                "에이전트 권고",
-            ),
-        ] {
-            let key = value[field].as_str();
-            let label = key.and_then(|key| {
-                value["displayed_alternatives"]
-                    .as_array()?
-                    .iter()
-                    .find(|alternative| alternative["alternative_key"] == key)?["label"]
-                    .as_str()
-            });
-            let fallback = if field == "chosen_alternative_key" {
-                value["choice"].as_str()
-            } else {
-                None
-            };
-            let text = label.or(fallback).unwrap_or(match locale {
-                CliLocale::English => "Exact choice detail is unavailable here; inspect --json.",
-                CliLocale::Korean => "정확한 선택 상세는 --json으로 확인하세요.",
-            });
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => en,
-                        CliLocale::Korean => ko,
-                    },
-                    terminal_explanation_text(text)
-                ),
-            )?;
-        }
-        for alternative in value["displayed_alternatives"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if let (Some(label), Some(consequence)) = (
-                alternative["label"].as_str(),
-                alternative["expected_consequence"].as_str(),
-            ) {
-                write_line(
-                    stdout,
-                    format_args!(
-                        "{padding}  {}: {}",
-                        terminal_explanation_text(label),
-                        terminal_explanation_text(consequence)
-                    ),
-                )?;
-            }
-        }
-        let scope = match (locale, value["work_scope"]["kind"].as_str()) {
-            (CliLocale::English, Some("project_wide")) => {
-                "Declared scope: this Project; this does not establish applicability everywhere."
-            }
-            (CliLocale::Korean, Some("project_wide")) => {
-                "선언 범위: 이 프로젝트. 모든 곳의 적용 가능성을 입증하지 않습니다."
-            }
-            (CliLocale::English, Some("work_item")) => {
-                "Declared scope: a recorded Work; use --json for the exact Work identity."
-            }
-            (CliLocale::Korean, Some("work_item")) => {
-                "선언 범위: 기록된 작업. 정확한 작업 식별자는 --json으로 확인하세요."
-            }
-            (CliLocale::English, _) => "Declared Work scope is unresolved.",
-            (CliLocale::Korean, _) => "선언된 작업 범위가 미해결입니다.",
-        };
-        write_line(stdout, scope)?;
-        for (field, en, ko) in [
-            (
-                "user_rationale",
-                "Recorded user reason quotation",
-                "기록된 사용자 이유 인용",
-            ),
-            (
-                "recommendation_rationale",
-                "Recorded agent recommendation reason quotation",
-                "기록된 에이전트 권고 이유 인용",
-            ),
-        ] {
-            if let Some(text) = value["evidence"][field].as_str() {
-                write_line(
-                    stdout,
-                    format_args!(
-                        "{padding}  {}: {}",
-                        match locale {
-                            CliLocale::English => en,
-                            CliLocale::Korean => ko,
-                        },
-                        terminal_explanation_text(text)
-                    ),
-                )?;
-            } else if field == "user_rationale" {
-                write_line(stdout, match (locale, value["evidence"].get(field)) {
-                    (CliLocale::English, Some(Value::Null)) => "User reason is not recorded; agent recommendation does not supply it.",
-                    (CliLocale::Korean, Some(Value::Null)) => "사용자 이유가 기록되지 않았습니다. 에이전트 권고가 이를 대신하지 않습니다.",
-                    (CliLocale::English, _) => "User reason is unavailable in this brief; inspect --json.",
-                    (CliLocale::Korean, _) => "사용자 이유는 --json으로 확인하세요.",
-                })?;
-            }
-        }
-        return Ok(());
-    }
-    if let Some(answers) = value.get("answers") {
-        write_line(stdout, format_args!("{padding}{key}:"))?;
-        if let Some(title) = value["reading_title"].as_str() {
-            write_line(stdout, format_args!("{padding}  {title}"))?;
-        }
-        if let Some(summary) = answers.get("work_summary") {
-            render_field(
-                stdout,
-                match locale {
-                    CliLocale::English => "Work summary",
-                    CliLocale::Korean => "작업 요약",
-                },
-                &json!({"answers":summary}),
-                indent + 1,
-                locale,
-            )?;
-        }
-        if answers
-            .get("provenance")
-            .is_some_and(|value| !value.is_null())
-        {
-            write_line(
-                stdout,
-                match locale {
-                    CliLocale::English => {
-                        "Host interpretation; grounded reports, not independent verification."
-                    }
-                    CliLocale::Korean => {
-                        "호스트 해석입니다. 근거 있는 보고이며 독립 검증을 뜻하지 않습니다."
-                    }
-                },
-            )?;
-        }
-        let texts = answers["prose"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|unit| unit["text"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>();
-        let diagrams = answers["diagrams"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|raw| {
-                serde_json::from_value::<volicord_projections::GroundedDiagram>(raw.clone())
-                    .map_err(|error| {
-                        Error::with_source("unsupported diagram meaning in explanation", error)
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (section, facts) in [("prose", false), ("facts", true)] {
-            if facts {
-                write_line(
-                    stdout,
-                    match locale {
-                        CliLocale::English => "Recorded facts and derived states:",
-                        CliLocale::Korean => "기록된 사실과 파생 상태:",
-                    },
-                )?;
-            }
-            for (index, a) in answers[section]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                // A heading printed above still owns its caption position.
-                if let Some(text) = a["text"].as_str().filter(|_| {
-                    facts || a["question"] != "Heading" || a["text"] != value["reading_title"]
-                }) {
-                    write_line(
-                        stdout,
-                        format_args!("{padding}  {}", terminal_explanation_text(text)),
-                    )?;
-                }
-                if !facts {
-                    for diagram in diagrams.iter().filter(|d| d.caption_unit == index) {
-                        let meaning = volicord_projections::diagram_text_localized(
-                            diagram,
-                            &texts,
-                            match locale {
-                                CliLocale::English => FixedLocale::English,
-                                CliLocale::Korean => FixedLocale::Korean,
-                            },
-                        )
-                        .map_err(Error::new)?;
-                        write_line(stdout, terminal_explanation_text(&meaning))?;
-                    }
-                }
-            }
-        }
-        if let Some(provenance) = answers.get("provenance").filter(|p| !p.is_null()) {
-            write_line(
-                stdout,
-                format!(
-                    "{padding}  publication={} realization={}",
-                    provenance["publication_id"]
-                        .as_str()
-                        .unwrap_or("unavailable"),
-                    provenance["realization_fingerprint"]
-                        .as_str()
-                        .unwrap_or("unavailable")
-                ),
-            )?;
-        }
-        for (unit_index, unit) in answers["prose"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            for (citation_index, c) in unit["citations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                let claim = unit["text"]
-                    .as_str()
-                    .and_then(|text| {
-                        text.get(
-                            c["claim_start_byte"].as_u64().unwrap_or(0) as usize
-                                ..c["claim_end_byte"].as_u64().unwrap_or(0) as usize,
-                        )
-                    })
-                    .unwrap_or("");
-                write_line(stdout,format!("{padding}  unit={unit_index} citation={citation_index} claim={} Source={} {}:{}–{} bytes {}–{} {}",
-                    terminal_explanation_text(claim),c["source_id"].as_str().unwrap_or(""),terminal_explanation_text(c["locator"].as_str().unwrap_or("")),
-                    c["start_line"],c["end_line"],c["start_byte"],c["end_byte"],c["range_sha256"].as_str().unwrap_or("")))?;
-            }
-        }
-        if answers["applicability"]["publication"] == "readable" {
-            let comparison = answers["applicability"]["repository_comparison"]
-                .as_str()
-                .unwrap_or("not_checked");
-            write_line(stdout, match locale {
-                CliLocale::English => format!("{padding}Retained publication · repository comparison: {comparison} · original authored basis; semantic impact is unknown after change"),
-                CliLocale::Korean => format!("{padding}보존된 설명 · 저장소 비교: {comparison} · 작성 당시 근거이며 변경의 의미상 영향은 알 수 없습니다"),
-            })?;
-            for range in answers["applicability"]["source_ranges"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["available"] == false)
-            {
-                let citation = &answers["prose"]
-                    [range["unit_index"].as_u64().unwrap_or(0) as usize]["citations"]
-                    [range["citation_index"].as_u64().unwrap_or(0) as usize];
-                write_line(
-                    stdout,
-                    format!(
-                        "{padding}{} {}:{}–{} · {} · {}",
-                        match locale {
-                            CliLocale::English => "Evidence",
-                            CliLocale::Korean => "근거",
-                        },
-                        terminal_explanation_text(citation["locator"].as_str().unwrap_or("")),
-                        citation["start_line"],
-                        citation["end_line"],
-                        range["limitation"].as_str().unwrap_or("unavailable"),
-                        match locale {
-                            CliLocale::English => "body unavailable",
-                            CliLocale::Korean => "본문 이용 불가",
-                        }
-                    ),
-                )?;
-            }
-        }
-        for excerpt in answers["source_excerpts"].as_array().into_iter().flatten() {
-            let c = &excerpt["citation"];
-            if c["use_kind"] == "observed_execution" {
-                write_line(
-                    stdout,
-                    format!(
-                        "{padding}  {} · {} {}–{} · bytes {}–{} · {} {}",
-                        terminal_explanation_text(c["field"].as_str().unwrap_or_default()),
-                        match locale {
-                            CliLocale::English => "Command output lines",
-                            CliLocale::Korean => "명령 출력 행",
-                        },
-                        c["start_line"],
-                        c["end_line"],
-                        c["start_byte"],
-                        c["end_byte"],
-                        match locale {
-                            CliLocale::English => "Source observed at (Unix µs):",
-                            CliLocale::Korean => "근거 관측 시각 (Unix µs):",
-                        },
-                        excerpt["observed_at_unix_micros"]
-                    ),
-                )?;
-            }
-            if let Some(origin) = excerpt["code_origin"].as_object() {
-                write_line(stdout,format!("{padding}  {}: {}:{}–{} · revision {} · {} {}–{} · {}",
-                    match locale {CliLocale::English=>"Verified code origin",CliLocale::Korean=>"검증된 코드 원본"},
-                    terminal_explanation_text(origin["path"].as_str().unwrap_or_default()),origin["start_line"],origin["end_line"],
-                    terminal_explanation_text(origin["revision"].as_str().unwrap_or_default()),
-                    match locale {CliLocale::English=>"Original file bytes",CliLocale::Korean=>"원본 파일 바이트"},origin["start_byte"],origin["end_byte"],
-                    match locale {CliLocale::English=>"Byte equality only; no current-code correspondence or experiment rerun is established.",
-                        CliLocale::Korean=>"바이트 일치만 확인했습니다. 현재 코드 대응이나 실험 재실행을 뜻하지 않습니다."}))?;
-            }
-            write_line(
-                stdout,
-                format!(
-                    "{padding}  {}:{}–{} · {} · {}",
-                    terminal_explanation_text(c["locator"].as_str().unwrap_or_default()),
-                    c["start_line"],
-                    c["end_line"],
-                    c["use_kind"].as_str().unwrap_or_default(),
-                    excerpt["comparison"]
-                        .as_str()
-                        .unwrap_or("historical_observation")
-                ),
-            )?;
-            if excerpt["source_representation"] == "bounded_excerpt" {
-                write_line(stdout, match locale {
-                    CliLocale::English => "Bounded file observation; surrounding code was not retained. Coordinates refer to the repository file.",
-                    CliLocale::Korean => "제한된 파일 관측이며 주변 코드는 보존되지 않았습니다. 좌표는 저장소 파일 기준입니다.",
-                })?;
-            }
-            if let Some(text) = excerpt["text"].as_str() {
-                let safe = terminal_explanation_text(text);
-                if safe != text {
-                    write_line(stdout, match locale {
-                        CliLocale::English => "Terminal controls are escaped; --json preserves exact Source bytes.",
-                        CliLocale::Korean => "터미널 제어 문자를 이스케이프했습니다. 정확한 Source 바이트는 --json에 있습니다.",
-                    })?;
-                }
-                write_line(stdout, safe)?;
-            }
-            if excerpt["omitted_utf8_bytes"].as_u64().unwrap_or(0) > 0 {
-                write_line(
-                    stdout,
-                    format!(
-                        "{padding}  {}: {}",
-                        match locale {
-                            CliLocale::English => "Omitted UTF-8 bytes",
-                            CliLocale::Korean => "생략된 UTF-8 바이트",
-                        },
-                        excerpt["omitted_utf8_bytes"]
-                    ),
-                )?;
-            }
-        }
-        if answers["omitted_source_excerpt_count"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
-        {
-            write_line(
-                stdout,
-                format!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Omitted cited excerpts",
-                        CliLocale::Korean => "생략된 인용 발췌",
-                    },
-                    answers["omitted_source_excerpt_count"]
-                ),
-            )?;
-        }
-        if let Some(report) = value.get("verification_report") {
-            render_verification_report(stdout, report, locale)?;
-        }
-        return Ok(());
-    }
-    let label = field_label(key, locale);
-    match value {
-        Value::Null => write_line(stdout, format_args!("{padding}{label}: -")),
-        Value::Bool(value) => write_line(stdout, format_args!("{padding}{label}: {value}")),
-        Value::Number(value) => write_line(stdout, format_args!("{padding}{label}: {value}")),
-        Value::String(value) => write_line(stdout, format_args!("{padding}{label}: {value}")),
-        Value::Array(values) if values.is_empty() => {
-            write_line(stdout, format_args!("{padding}{label}: -"))
-        }
-        Value::Array(values) => {
-            write_line(stdout, format_args!("{padding}{label}:"))?;
-            for item in values {
-                match item {
-                    Value::Object(fields) => {
-                        write_line(stdout, format_args!("{padding}  -"))?;
-                        if item.get("answers").is_some() || item["reading_profile"] == "resume" {
-                            render_field(stdout, key, item, indent + 2, locale)?;
-                        } else {
-                            for (child, value) in fields {
-                                render_field(stdout, child, value, indent + 2, locale)?;
-                            }
-                        }
-                    }
-                    Value::String(value) => {
-                        write_line(stdout, format_args!("{padding}  - {value}"))?
-                    }
-                    other => write_line(stdout, format_args!("{padding}  - {other}"))?,
-                }
-            }
-            Ok(())
-        }
-        Value::Object(fields) => {
-            write_line(stdout, format_args!("{padding}{label}:"))?;
-            for (child, value) in fields {
-                render_field(stdout, child, value, indent + 1, locale)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-fn render_resume_fact_heading(stdout: &mut dyn Write, locale: CliLocale) -> Result<(), Error> {
-    write_line(
-        stdout,
-        match locale {
-            CliLocale::English => "Recorded facts and derived states:",
-            CliLocale::Korean => "기록된 사실과 파생 상태:",
-        },
-    )
-}
-
-fn render_resume_interpretation(
-    stdout: &mut dyn Write,
-    reference: &Value,
-    locale: CliLocale,
-) -> Result<(), Error> {
-    if !matches!(
-        reference["explanation_state"].as_str(),
-        Some(
-            "current"
-                | "stale"
-                | "missing"
-                | "deleted"
-                | "withheld"
-                | "unavailable"
-                | "unsupported"
-                | "corrupt"
-        )
-    ) {
-        return write_line(
-            stdout,
-            match locale {
-                CliLocale::English => {
-                    "Host interpretation status is unavailable in this brief; inspect --json."
-                }
-                CliLocale::Korean => "이 재개 요약의 호스트 해석 상태는 --json으로 확인하세요.",
-            },
-        );
-    }
-    write_line(stdout, match (locale, reference["explanation_state"] == "current") {
-        (CliLocale::English, true) => "Host interpretation is available separately; use --json for its exact reading reference.",
-        (CliLocale::Korean, true) => "호스트 해석은 별도로 읽을 수 있습니다. 정확한 읽기 참조는 --json으로 확인하세요.",
-        (CliLocale::English, false) => "Host interpretation is unavailable in the requested language; use --json for its status and reading reference.",
-        (CliLocale::Korean, false) => "요청한 언어의 호스트 해석을 사용할 수 없습니다. 상태와 읽기 참조는 --json으로 확인하세요.",
-    })
-}
-
 fn write_line(stdout: &mut dyn Write, args: impl std::fmt::Display) -> Result<(), Error> {
     stdout
         .write_fmt(format_args!("{args}"))
@@ -3028,11 +2024,6 @@ fn required_path<'a>(matches: &'a ArgMatches, id: &str) -> Result<&'a Path, Erro
         .ok_or_else(|| Error::new(format!("missing required {id}")))
 }
 
-fn path_text(path: &Path) -> Result<&str, Error> {
-    path.to_str()
-        .ok_or_else(|| Error::new("path must be valid UTF-8"))
-}
-
 fn many(matches: &ArgMatches, id: &str) -> Vec<String> {
     matches
         .get_many::<String>(id)
@@ -3040,98 +2031,38 @@ fn many(matches: &ArgMatches, id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn append_values(cursor: &mut Cursor, matches: &ArgMatches, id: &str) {
-    for value in many(matches, id) {
-        cursor.push(value);
-    }
-}
-
-fn append_many(cursor: &mut Cursor, matches: &ArgMatches, id: &str, option: &str) {
-    for value in many(matches, id) {
-        cursor.push(option);
-        cursor.push(value);
-    }
-}
-
-fn append_many_strings(values: &mut Vec<String>, matches: &ArgMatches, id: &str, option: &str) {
-    for value in many(matches, id) {
-        values.push(option.to_owned());
-        values.push(value);
-    }
-}
-
-fn push_optional_path(
-    values: &mut Vec<String>,
-    matches: &ArgMatches,
-    id: &str,
-    option: &str,
-) -> Result<(), Error> {
-    if let Some(path) = matches.get_one::<PathBuf>(id) {
-        values.push(option.to_owned());
-        values.push(path_text(path)?.to_owned());
-    }
-    Ok(())
-}
-
-fn cursor<I, S>(values: I) -> Cursor
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    Cursor::new(
-        values
-            .into_iter()
-            .map(|value| value.as_ref().to_os_string())
-            .collect(),
-    )
-}
-
 pub(crate) fn usage(detail: &str) -> Error {
     Error::new(format!("usage: {USAGE}\n{detail}"))
 }
 
-fn project(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    match cursor.next("project command")?.as_str() {
-        "init" => {
-            let name = cursor.next("project display name")?;
-            let repository = if cursor.peek("--repository") {
-                cursor.next("--repository")?;
-                Some(PathBuf::from(cursor.next("repository path")?))
-            } else {
-                None
-            };
-            let value = operations.initialize_project(name, repository.as_deref())?;
-            Ok(json!({
-                "operation": "project_init",
-                "project_id": value.project.id.to_string(),
-                "display_name": value.project.display_name,
-                "revision": value.project.revision,
-                "binding": value.binding.map(|binding| json!({"path": binding.binding.absolute_path, "revision": binding.binding.revision, "clone_identity": binding.clone_identity, "worktree_identity": binding.worktree_identity})),
-            }))
-        }
-        "bind" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let path = PathBuf::from(cursor.next("repository path")?);
-            let revision = if cursor.peek("--revision") {
-                cursor.next("--revision")?;
-                Some(number(&cursor.next("binding revision")?)?)
-            } else {
-                None
-            };
-            let value = operations.bind_project(project, revision, &path)?;
-            Ok(
-                json!({"operation":"project_bind", "project_id":project.to_string(), "path":value.binding.absolute_path, "revision":value.binding.revision, "clone_identity":value.clone_identity, "worktree_identity":value.worktree_identity}),
-            )
-        }
-        _ => Err(usage("project requires init or bind")),
-    }
+fn initialize_project(
+    operations: &LocalOperations,
+    name: String,
+    repository: Option<&Path>,
+) -> Result<Value, Error> {
+    let value = operations.initialize_project(name, repository)?;
+    Ok(json!({
+        "operation": "project_init",
+        "project_id": value.project.id.to_string(),
+        "display_name": value.project.display_name,
+        "revision": value.project.revision,
+        "binding": value.binding.map(|binding| json!({"path": binding.binding.absolute_path, "revision": binding.binding.revision, "clone_identity": binding.clone_identity, "worktree_identity": binding.worktree_identity})),
+    }))
 }
 
-fn health(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    let project = cursor
-        .optional()
-        .map(|value| project_id(&value))
-        .transpose()?;
+fn bind_project(
+    operations: &LocalOperations,
+    project: ProjectId,
+    revision: Option<u64>,
+    path: &Path,
+) -> Result<Value, Error> {
+    let value = operations.bind_project(project, revision, path)?;
+    Ok(
+        json!({"operation":"project_bind", "project_id":project.to_string(), "path":value.binding.absolute_path, "revision":value.binding.revision, "clone_identity":value.clone_identity, "worktree_identity":value.worktree_identity}),
+    )
+}
+
+fn health(operations: &LocalOperations, project: Option<ProjectId>) -> Result<Value, Error> {
     let report = operations.health(project);
     Ok(json!({
         "operation":"health", "state":debug_name(report.state), "runtime_root":report.runtime_root,
@@ -3143,15 +2074,10 @@ fn health(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Er
 
 fn analyze(
     operations: &LocalOperations,
-    cursor: &mut Cursor,
+    project: ProjectId,
+    excludes: Vec<String>,
     rebuild: bool,
 ) -> Result<Value, Error> {
-    let project = project_id(&cursor.next("Project ID")?)?;
-    let mut excludes = Vec::new();
-    while cursor.peek("--exclude") {
-        cursor.next("--exclude")?;
-        excludes.push(cursor.next("excluded path")?);
-    }
     let result = if rebuild {
         operations.rebuild_analysis(project, excludes)?
     } else {
@@ -3172,37 +2098,6 @@ fn analyze(
         ,"repository_scope":result.requested_scope,
         "human_summary":crate::model::human_repository_analysis_summary(&analysis.analysis)
     }))
-}
-
-fn reindex(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    let project = project_id(&cursor.next("Project ID")?)?;
-    let excludes = excluded_paths(cursor)?;
-    repair_json("reindex", operations.reindex(project, excludes)?)
-}
-
-fn repair(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    let project = project_id(&cursor.next("Project ID")?)?;
-    let scope = cursor.next("repair scope")?;
-    if scope == "forgetting" {
-        let operation = operation_id(&cursor.next("forgetting operation ID")?)?;
-        return forgetting_json(operations.repair_forgetting(project, operation)?);
-    }
-    if scope != "derived-analysis" {
-        return Err(Error::new(
-            "unsupported repair scope; supported forms: repair PROJECT derived-analysis [--exclude PATH ...] or repair PROJECT forgetting OPERATION_ID",
-        ));
-    }
-    let excludes = excluded_paths(cursor)?;
-    repair_json("repair", operations.repair(project, scope, excludes)?)
-}
-
-fn excluded_paths(cursor: &mut Cursor) -> Result<Vec<String>, Error> {
-    let mut excludes = Vec::new();
-    while cursor.peek("--exclude") {
-        cursor.next("--exclude")?;
-        excludes.push(cursor.next("excluded path")?);
-    }
-    Ok(excludes)
 }
 
 fn repair_json(operation: &str, result: crate::RepairOutcome) -> Result<Value, Error> {
@@ -3232,58 +2127,67 @@ fn repair_json(operation: &str, result: crate::RepairOutcome) -> Result<Value, E
     }))
 }
 
-fn portable(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    match cursor.next("portable command")?.as_str() {
+fn portable(
+    operations: &LocalOperations,
+    selection: &ProjectSelection,
+    action: &str,
+    args: &ArgMatches,
+) -> Result<Value, Error> {
+    match action {
         "export" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let destination = absolute_path(&cursor.next("bundle destination")?)?;
+            let project = resolve_project(operations, selection)?;
+            let destination = absolute_path(required_path(args, "output")?)?;
             let result = operations.export_bundle(project, &destination)?;
             Ok(
                 json!({"operation":"portable_export","project_id":result.project_id.to_string(),"path":result.path,"checksum":result.checksum,"history_basis":result.history_basis,"bytes_written":result.bytes_written}),
             )
         }
         "import" => {
-            let source = absolute_path(&cursor.next("bundle source")?)?;
+            let source = absolute_path(required_path(args, "input")?)?;
             let result = operations.import_bundle(&source)?;
             Ok(
                 json!({"operation":"portable_import","project_id":result.project_id.to_string(),"checksum":result.checksum,"history_basis":result.history_basis,"status":debug_name(result.status)}),
             )
         }
         "compare" => {
-            let incoming = absolute_path(&cursor.next("incoming bundle")?)?;
-            let base = optional_base(cursor)?;
-            ensure_no_portable_trailing_arguments(cursor)?;
+            let incoming = absolute_path(required_path(args, "input")?)?;
+            let base = args
+                .get_one::<PathBuf>("base")
+                .map(|path| absolute_path(path))
+                .transpose()?;
             let comparison = operations.compare_portable_bundle(base.as_deref(), &incoming)?;
             Ok(portable_comparison_json(&comparison))
         }
         "merge" => {
-            let incoming = absolute_path(&cursor.next("incoming bundle")?)?;
-            let base = optional_base(cursor)?;
-            ensure_no_portable_trailing_arguments(cursor)?;
+            let incoming = absolute_path(required_path(args, "input")?)?;
+            let base = args
+                .get_one::<PathBuf>("base")
+                .map(|path| absolute_path(path))
+                .transpose()?;
             let result = operations.merge_portable_bundle(base.as_deref(), &incoming, None)?;
             Ok(portable_merge_json("portable_merge", result))
         }
         "resolve" => {
-            let incoming = absolute_path(&cursor.next("incoming bundle")?)?;
-            let conflict_set_identity = cursor.next("conflict-set identity")?;
-            let conflict_revision = number(&cursor.next("conflict-set revision")?)?;
-            let user_turn_source_id = source_id(&cursor.next("current-host user Source ID")?)?;
-            let mode_name = cursor.next("resolution mode")?;
-            let base = optional_base(cursor)?;
-            let mode = match mode_name.as_str() {
+            let incoming = absolute_path(required_path(args, "input")?)?;
+            let conflict_set_identity = required(args, "conflict_set")?.to_owned();
+            let conflict_revision = number(required(args, "revision")?)?;
+            let user_turn_source_id = source_id(required(args, "source")?)?;
+            let mode_name = required(args, "mode")?;
+            let base = args
+                .get_one::<PathBuf>("base")
+                .map(|path| absolute_path(path))
+                .transpose()?;
+            let mode = match mode_name {
                 "choose-local" => MergeResolutionMode::ChooseLocal,
                 "choose-incoming" => MergeResolutionMode::ChooseIncoming,
                 "context-branch" => MergeResolutionMode::ContextBranch,
                 "explicit-merged" => {
-                    if !cursor.peek("--merged-bundle") {
+                    let Some(bundle) = args.get_one::<PathBuf>("merged_bundle") else {
                         return Err(usage(
                             "portable resolve explicit-merged requires --merged-bundle ABSOLUTE_PATH",
                         ));
-                    }
-                    cursor.next("--merged-bundle")?;
-                    MergeResolutionMode::ExplicitMerged {
-                        bundle_path: absolute_path(&cursor.next("explicit merged bundle")?)?,
-                    }
+                    };
+                    MergeResolutionMode::ExplicitMerged { bundle_path: absolute_path(bundle)? }
                 }
                 _ => {
                     return Err(usage(
@@ -3291,7 +2195,10 @@ fn portable(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, 
                     ))
                 }
             };
-            ensure_no_portable_trailing_arguments(cursor)?;
+            if mode_name != "explicit-merged" && args.get_one::<PathBuf>("merged_bundle").is_some()
+            {
+                return Err(usage("unexpected portable arguments"));
+            }
             let result = operations.merge_portable_bundle(
                 base.as_deref(),
                 &incoming,
@@ -3307,23 +2214,6 @@ fn portable(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, 
         _ => Err(usage(
             "portable requires export, import, compare, merge, or resolve",
         )),
-    }
-}
-
-fn optional_base(cursor: &mut Cursor) -> Result<Option<PathBuf>, Error> {
-    if cursor.peek("--base") {
-        cursor.next("--base")?;
-        absolute_path(&cursor.next("common-base bundle")?).map(Some)
-    } else {
-        Ok(None)
-    }
-}
-
-fn ensure_no_portable_trailing_arguments(cursor: &Cursor) -> Result<(), Error> {
-    if cursor.has_remaining() {
-        Err(usage("unexpected portable arguments"))
-    } else {
-        Ok(())
     }
 }
 
@@ -3410,31 +2300,33 @@ const fn portable_merge_status(status: BundleMergeStatus) -> &'static str {
     }
 }
 
-fn canonical(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    match cursor.next("canonical command")?.as_str() {
-        "inspect" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
+fn canonical(
+    operations: &LocalOperations,
+    project: ProjectId,
+    action: &str,
+    args: &ArgMatches,
+) -> Result<Value, Error> {
+    match action {
+        "list" => {
             let projection = record_inspection_projection(operations, project)?;
             Ok(
                 json!({"operation":"canonical_inspect","project_id":project.to_string(),"health":debug_name(projection.health),"code_graph":"not_requested","records":projection.canonical_inspection.into_iter().map(|item| json!({"kind":debug_name(item.kind),"identity":item.identity,"revision":item.revision,"lifecycle_state":item.lifecycle_state,"statement_role":item.statement_role,"summary":item.summary,"source_basis":item.source_basis.into_iter().map(|id| id.to_string()).collect::<Vec<_>>()})).collect::<Vec<_>>(),"issues":projection.issues.into_iter().map(|issue| json!({"kind":debug_name(issue.kind),"scope":issue.affected_scope,"reason":issue.reason})).collect::<Vec<_>>() }),
             )
         }
-        "user-source" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
+        "source" => {
             let result = operations.record_user_source(
                 project,
-                cursor.next("host")?,
-                cursor.next("session")?,
-                cursor.next("turn text")?,
+                required(args, "host")?.to_owned(),
+                required(args, "session")?.to_owned(),
+                required(args, "text")?.to_owned(),
             )?;
             mutation_json("canonical_user_source", result)
         }
         "correct-context" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let item = ContextItemId::from_bytes(parse_identity(&cursor.next("Context Item ID")?)?);
-            let revision = number(&cursor.next("expected revision")?)?;
-            let source = source_id(&cursor.next("user Source ID")?)?;
-            let text = cursor.next("corrected statement")?;
+            let item = ContextItemId::from_bytes(parse_identity(required(args, "identity")?)?);
+            let revision = number(required(args, "revision")?)?;
+            let source = source_id(required(args, "source")?)?;
+            let text = required(args, "text")?.to_owned();
             mutation_json(
                 "correct_context",
                 operations.correct_context_item(
@@ -3450,11 +2342,10 @@ fn canonical(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value,
             )
         }
         "correct-decision" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let decision = DecisionId::from_bytes(parse_identity(&cursor.next("Decision ID")?)?);
-            let revision = number(&cursor.next("expected revision")?)?;
-            let source = source_id(&cursor.next("user Source ID")?)?;
-            let rationale = cursor.next("corrected rationale")?;
+            let decision = DecisionId::from_bytes(parse_identity(required(args, "identity")?)?);
+            let revision = number(required(args, "revision")?)?;
+            let source = source_id(required(args, "source")?)?;
+            let rationale = required(args, "text")?.to_owned();
             mutation_json(
                 "correct_decision",
                 operations.correct_decision(
@@ -3470,12 +2361,11 @@ fn canonical(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value,
             )
         }
         "supersede-decision" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
             let previous =
-                DecisionId::from_bytes(parse_identity(&cursor.next("previous Decision ID")?)?);
-            let source = source_id(&cursor.next("current-host user Source ID")?)?;
-            let alternative = cursor.next("displayed alternative key")?;
-            let rationale = cursor.optional();
+                DecisionId::from_bytes(parse_identity(required(args, "identity")?)?);
+            let source = source_id(required(args, "source")?)?;
+            let alternative = required(args, "alternative")?.to_owned();
+            let rationale = args.get_one::<String>("rationale").cloned();
             mutation_json(
                 "supersede_decision",
                 operations.supersede_decision_choice(
@@ -3488,11 +2378,10 @@ fn canonical(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value,
             )
         }
         "forget" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let kind = cursor.next("record kind")?;
-            let identity = parse_identity(&cursor.next("record ID")?)?;
-            let authorization = source_id(&cursor.next("user authorization Source ID")?)?;
-            let record = match kind.as_str() {
+            let kind = required(args, "kind")?;
+            let identity = parse_identity(required(args, "identity")?)?;
+            let authorization = source_id(required(args, "source")?)?;
+            let record = match kind {
                 "source" => CanonicalRecordId::Source(SourceId::from_bytes(identity)),
                 "question" => CanonicalRecordId::Question(volicord_context::QuestionId::from_bytes(identity)),
                 "decision" => CanonicalRecordId::Decision(DecisionId::from_bytes(identity)),
@@ -3508,8 +2397,7 @@ fn canonical(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value,
     }
 }
 
-fn candidates(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    let project = project_id(&cursor.next("Project ID")?)?;
+fn candidates(operations: &LocalOperations, project: ProjectId) -> Result<Value, Error> {
     let projection = record_inspection_projection(operations, project)?;
     Ok(
         json!({"operation":"candidate_inspection","project_id":project.to_string(),"health":debug_name(projection.health),"code_graph":"not_requested","candidates":projection.candidate_inspection.into_iter().map(|candidate| json!({"identity":candidate.candidate_id.to_string(),"exists":candidate.exists,"health":debug_name(candidate.health),"revision":candidate.revision,"kind":candidate.kind.map(debug_name),"summary":candidate.bounded_summary,"content_cleaned":candidate.content_cleaned,"promotion_disposition":candidate.promotion_disposition.map(debug_name)})).collect::<Vec<_>>() }),
@@ -3536,21 +2424,24 @@ fn record_inspection_projection(
         .map(|(projection, _)| projection)
 }
 
-fn privacy(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    match cursor.next("privacy command")?.as_str() {
+fn privacy(
+    operations: &LocalOperations,
+    project: ProjectId,
+    action: &str,
+    args: &ArgMatches,
+) -> Result<Value, Error> {
+    match action {
         "status" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
             let status = operations.privacy_status(project)?;
             Ok(
                 json!({"operation":"privacy_status","project_id":project.to_string(),"configuration_state":debug_name(status.configuration_state),"policy_revision":status.current_opt_in.as_ref().map(|value| value.revision),"policy_state":status.current_opt_in.as_ref().map(|value| debug_name(value.state)),"provider":status.current_opt_in.as_ref().map(|value| value.policy.provider.clone()),"model":status.current_opt_in.as_ref().map(|value| value.policy.model.clone()),"purpose":status.current_opt_in.as_ref().map(|value| value.policy.purpose.clone()),"requested_capability":status.current_opt_in.as_ref().map(|value| value.policy.requested_capability.clone()),"allowed_source_scopes":status.current_opt_in.as_ref().map(|value| value.policy.allowed_source_scopes.clone()),"exclusions":status.current_opt_in.as_ref().map(|value| json!({"path_prefixes":value.policy.exclusions.path_prefixes,"file_classes":value.policy.exclusions.file_classes.iter().map(|class| debug_name(*class)).collect::<Vec<_>>(),"basis":value.policy.exclusions.basis})),"filtering":status.current_opt_in.as_ref().map(|value| json!({"enabled":value.policy.filtering.enabled,"known_limits":value.policy.filtering.known_limits})),"provider_retention":status.current_opt_in.as_ref().map(|value| json!({"expectation":value.policy.retention.provider_expectation,"known_limits":value.policy.retention.provider_known_limits,"local_basis":value.policy.retention.local_basis})),"request_count":status.requests.len(),"requests":status.requests.iter().map(|request| json!({"request_id":request.id.to_string(),"provider":request.provider,"model":request.model,"purpose":request.purpose,"repository_snapshot":request.repository_snapshot.to_string(),"analysis_snapshot":request.analysis_snapshot.to_string(),"outcome":debug_name(request.outcome),"diagnostic":request.diagnostic,"manifest":request.manifest.iter().map(|entry| json!({"source_id":entry.source.identity().to_string(),"locator":entry.locator,"scope_outcome":debug_name(entry.scope_outcome),"filter_outcome":debug_name(entry.filter_outcome),"transmission_outcome":debug_name(entry.transmission_outcome),"transmitted_bytes":entry.transmitted_bytes})).collect::<Vec<_>>()})).collect::<Vec<_>>(),"managed_derived_count":status.managed_derived.len(),"managed_records":status.managed_derived.iter().map(crate::managed_lifecycle_json).collect::<Vec<_>>()}),
             )
         }
         "enable" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let provider = cursor.next("provider")?;
-            let model = cursor.next("model")?;
-            let source = source_id(&cursor.next("current-host user Source ID")?)?;
-            let scopes = cursor.remaining();
+            let provider = required(args, "provider")?.to_owned();
+            let model = required(args, "model")?.to_owned();
+            let source = source_id(required(args, "source")?)?;
+            let scopes = many(args, "scope");
             if scopes.is_empty() {
                 return Err(usage(
                     "privacy enable requires at least one explicit source scope",
@@ -3601,9 +2492,7 @@ fn privacy(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, E
             )
         }
         "disable" | "revoke" => {
-            let action = cursor.previous().unwrap_or_default();
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let source = source_id(&cursor.next("current-host user Source ID")?)?;
+            let source = source_id(required(args, "source")?)?;
             let event = if action == "disable" {
                 operations.disable_provider(
                     project,
@@ -3625,35 +2514,38 @@ fn privacy(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, E
 
 fn recall(
     operations: &LocalOperations,
-    cursor: &mut Cursor,
+    project: ProjectId,
     language: &str,
     locale: FixedLocale,
 ) -> Result<Value, Error> {
-    let project = project_id(&cursor.next("Project ID")?)?;
     let brief = operations.recall(project)?;
     let mut output = crate::resume_brief_json(&brief, language, locale);
     output["operation"] = json!("recall");
     Ok(output)
 }
 
-fn documents(
-    operations: &LocalOperations,
-    cursor: &mut Cursor,
+struct DocumentDelivery {
+    kind: DocumentKind,
+    format: OutputFormat,
+    destination: Option<PathBuf>,
+    language: String,
     fixed_locale: FixedLocale,
     with_audit: bool,
+}
+
+fn documents(
+    operations: &LocalOperations,
+    project: ProjectId,
+    delivery: DocumentDelivery,
 ) -> Result<Value, Error> {
-    let action = cursor.next("documents command")?;
-    let project = project_id(&cursor.next("Project ID")?)?;
-    let kind = document_kind(&cursor.next("document kind")?)?;
-    let format = output_format(&cursor.next("output format")?)?;
-    let destination = if action == "export" {
-        Some(absolute_path(&cursor.next("destination")?)?)
-    } else if action == "preview" {
-        None
-    } else {
-        return Err(usage("documents requires preview or export"));
-    };
-    let language = cursor.optional().unwrap_or_else(|| "en".into());
+    let DocumentDelivery {
+        kind,
+        format,
+        destination,
+        language,
+        fixed_locale,
+        with_audit,
+    } = delivery;
     let requested_destinations = destination
         .as_ref()
         .map(|path| RequestedDestination {
@@ -3721,27 +2613,23 @@ fn documents(
     }
 }
 
-fn inquiry(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    if cursor.next("inquiry command")? != "frontier" {
-        return Err(usage(
-            "inquiry currently supports: inquiry frontier PROJECT [SCOPE ...]",
-        ));
-    }
-    let project = project_id(&cursor.next("Project ID")?)?;
-    let frontier = operations.inquiry_frontier(project, cursor.remaining())?;
+fn inquiry(
+    operations: &LocalOperations,
+    project: ProjectId,
+    scopes: Vec<String>,
+) -> Result<Value, Error> {
+    let frontier = operations.inquiry_frontier(project, scopes)?;
     Ok(
         json!({"operation":"inquiry_frontier","project_id":project.to_string(),"questions":frontier.questions.into_iter().map(|question| json!({"identity":question.question_id.to_string(),"revision":question.displayed_revision,"prompt":question.prompt_basis,"why_now":question.why_it_matters_now,"material_scope":question.material_scope,"what_unlocks":question.what_the_answer_unlocks})).collect::<Vec<_>>(),"diagnostics":frontier.diagnostics.into_iter().map(|diagnostic| json!({"kind":debug_name(diagnostic.kind),"question_id":diagnostic.question_id.to_string(),"detail":diagnostic.detail})).collect::<Vec<_>>() }),
     )
 }
 
-fn checkpoint(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    if cursor.next("checkpoint command")? != "record" {
-        return Err(usage(
-            "checkpoint currently supports: checkpoint record PROJECT KIND SOURCE WORK_ITEM NEXT_STEP [HANDOFF_TARGET]",
-        ));
-    }
-    let project = project_id(&cursor.next("Project ID")?)?;
-    let kind = match cursor.next("checkpoint kind")?.as_str() {
+fn checkpoint(
+    operations: &LocalOperations,
+    project: ProjectId,
+    args: &ArgMatches,
+) -> Result<Value, Error> {
+    let kind = match required(args, "kind")? {
         "completion" => CheckpointKind::Completion,
         "pause" => CheckpointKind::Pause,
         "handoff" => CheckpointKind::Handoff,
@@ -3751,8 +2639,8 @@ fn checkpoint(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value
             ))
         }
     };
-    let source = source_id(&cursor.next("grounding Source ID")?)?;
-    let work_item_id = context_item_id(&cursor.next("Work Item ID")?)?;
+    let source = source_id(required(args, "source")?)?;
+    let work_item_id = context_item_id(required(args, "work_item")?)?;
     let goal = operations
         .canonical_basis(project)?
         .context_items
@@ -3760,16 +2648,14 @@ fn checkpoint(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value
         .find(|item| item.id == work_item_id)
         .map(|item| item.statement)
         .ok_or_else(|| Error::new("Work Item Goal Context was not found"))?;
-    let next_step = cursor.next("next step")?;
-    let handoff_to = if kind == CheckpointKind::Handoff {
-        Some(cursor.next("explicit handoff target")?)
-    } else {
-        None
-    };
-    if cursor.has_remaining() {
-        return Err(usage(
+    let next_step = required(args, "next_step")?.to_owned();
+    let handoff_to = args.get_one::<String>("handoff_to").cloned();
+    match (kind, handoff_to.as_ref()) {
+        (CheckpointKind::Handoff, None) => return Err(usage("missing explicit handoff target")),
+        (CheckpointKind::Handoff, Some(_)) | (_, None) => {}
+        (_, Some(_)) => return Err(usage(
             "checkpoint accepts HANDOFF_TARGET only for handoff and accepts no trailing arguments",
-        ));
+        )),
     }
     let project_revision = operations.canonical_basis(project)?.project.revision;
     let work_state = match kind {
@@ -3813,20 +2699,24 @@ fn checkpoint(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value
     mutation_json("checkpoint_record", result)
 }
 
-fn guarded(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, Error> {
-    match cursor.next("guarded command")?.as_str() {
+fn guarded(
+    operations: &LocalOperations,
+    project: ProjectId,
+    action: &str,
+    args: &ArgMatches,
+) -> Result<Value, Error> {
+    match action {
         "request" => {
-            let project = project_id(&cursor.next("Project ID")?)?;
-            let category = guarded_category(&cursor.next("risk category")?)?;
-            let exact_action = cursor.next("exact action")?;
-            let target = cursor.next("exact target")?;
-            let expected_effect = cursor.next("expected effect")?;
-            let concrete_consequence = cursor.next("concrete risk")?;
-            let expires_at = number(&cursor.next("expiration Unix microseconds")?)?;
+            let category = guarded_category(required(args, "category")?)?;
+            let exact_action = required(args, "action")?.to_owned();
+            let target = required(args, "target")?.to_owned();
+            let expected_effect = required(args, "effect")?.to_owned();
+            let concrete_consequence = required(args, "risk")?.to_owned();
+            let expires_at = number(required(args, "expires")?)?;
             let expires_at = i64::try_from(expires_at)
                 .map(volicord_context::TimestampMicros::from_unix_micros)
                 .map_err(|_| Error::new("expiration exceeds the supported timestamp range"))?;
-            let scope = cursor.remaining();
+            let scope = many(args, "scope");
             if scope.is_empty() {
                 return Err(usage("guarded request requires at least one bounded scope"));
             }
@@ -3854,18 +2744,18 @@ fn guarded(operations: &LocalOperations, cursor: &mut Cursor) -> Result<Value, E
             Ok(guarded_request_json("guarded_request", &candidate))
         }
         "show" => {
-            let request = confirmation_request_id(&cursor.next("confirmation request ID")?)?;
+            let request = confirmation_request_id(required(args, "request")?)?;
             let candidate = operations.guarded_request(request)?;
             Ok(guarded_request_json("guarded_show", &candidate))
         }
         "confirm" | "deny" => {
-            let decision_text = cursor.previous().unwrap_or_default();
-            let request = confirmation_request_id(&cursor.next("confirmation request ID")?)?;
-            let revision = number(&cursor.next("request revision")?)?;
-            let fingerprint = cursor.next("effect fingerprint")?;
-            let host = cursor.next("current host")?;
-            let session = cursor.next("current session")?;
-            let turn = cursor.next("explicit user response")?;
+            let decision_text = action;
+            let request = confirmation_request_id(required(args, "request")?)?;
+            let revision = number(required(args, "revision")?)?;
+            let fingerprint = required(args, "fingerprint")?.to_owned();
+            let host = required(args, "host")?.to_owned();
+            let session = required(args, "session")?.to_owned();
+            let turn = required(args, "response")?.to_owned();
             let decision = if decision_text == "confirm" {
                 ConfirmationDecision::Confirmed
             } else {
@@ -3969,8 +2859,14 @@ fn number(value: &str) -> Result<u64, Error> {
         .parse()
         .map_err(|error| Error::with_source("expected an unsigned integer", error))
 }
-fn absolute_path(value: &str) -> Result<PathBuf, Error> {
-    let path = PathBuf::from(value);
+fn command_path(path: &Path) -> Result<&Path, Error> {
+    path.to_str()
+        .ok_or_else(|| Error::new("path must be valid UTF-8"))?;
+    Ok(path)
+}
+
+fn absolute_path(value: &Path) -> Result<PathBuf, Error> {
+    let path = command_path(value)?.to_path_buf();
     if path.is_absolute() {
         Ok(path)
     } else {
@@ -4020,74 +2916,6 @@ fn guarded_category(value: &str) -> Result<GuardedEffectCategory, Error> {
 }
 fn debug_name(value: impl std::fmt::Debug) -> String {
     format!("{value:?}").to_lowercase()
-}
-
-pub(crate) struct Cursor {
-    args: Vec<OsString>,
-    index: usize,
-    previous: Option<String>,
-}
-impl Cursor {
-    fn new(args: Vec<OsString>) -> Self {
-        Self {
-            args,
-            index: 0,
-            previous: None,
-        }
-    }
-    fn from_strings(args: Vec<String>) -> Self {
-        Self::new(args.into_iter().map(OsString::from).collect())
-    }
-    fn push(&mut self, value: impl Into<OsString>) {
-        self.args.push(value.into());
-    }
-    pub(crate) fn next(&mut self, label: &str) -> Result<String, Error> {
-        let value = self
-            .args
-            .get(self.index)
-            .ok_or_else(|| usage(&format!("missing {label}")))?;
-        let value = value
-            .to_str()
-            .ok_or_else(|| Error::new(format!("{label} must be valid UTF-8")))?
-            .to_owned();
-        self.index += 1;
-        self.previous = Some(value.clone());
-        Ok(value)
-    }
-    fn optional(&mut self) -> Option<String> {
-        if self.index < self.args.len() {
-            self.next("argument").ok()
-        } else {
-            None
-        }
-    }
-    fn peek(&self, value: &str) -> bool {
-        self.args
-            .get(self.index)
-            .is_some_and(|arg| arg == OsStr::new(value))
-    }
-    fn remaining(&mut self) -> Vec<String> {
-        let mut values = Vec::new();
-        while self.index < self.args.len() {
-            if let Ok(value) = self.next("argument") {
-                values.push(value);
-            }
-        }
-        values
-    }
-    fn previous(&self) -> Option<String> {
-        self.previous.clone()
-    }
-    fn has_remaining(&self) -> bool {
-        self.index < self.args.len()
-    }
-    pub(crate) fn done(&self) -> Result<(), Error> {
-        if self.index == self.args.len() {
-            Ok(())
-        } else {
-            Err(usage("unexpected trailing arguments"))
-        }
-    }
 }
 
 fn work_selection_json(selection: volicord_projections::WorkSelection) -> Value {
