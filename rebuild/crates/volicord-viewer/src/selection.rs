@@ -1,7 +1,14 @@
-use crate::ViewerError;
+use crate::{ViewerError, ViewerRequest};
 use std::collections::BTreeMap;
 use volicord_context::ContextItemId;
-use volicord_projections::{WorkCatalogueOrder, WorkCatalogueQuery, WorkSelector};
+use volicord_projections::{
+    WorkCatalogueOrder, WorkCatalogueQuery, WorkSelector, WORK_CATALOGUE_SEARCH_MAX_BYTES,
+};
+
+pub(crate) struct RejectedCatalogueSearch {
+    pub(crate) submitted: ViewerRequest,
+    pub(crate) display: WorkCatalogueQuery,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ViewerView {
@@ -60,6 +67,14 @@ impl ViewerView {
         }
     }
     pub fn parse(values: &BTreeMap<String, String>, default: &Self) -> Result<Self, ViewerError> {
+        Self::parse_page(values, default, false)
+    }
+
+    pub(crate) fn parse_page(
+        values: &BTreeMap<String, String>,
+        default: &Self,
+        allow_rejected_search: bool,
+    ) -> Result<Self, ViewerError> {
         let value = |key: &str| values.get(key).map(String::as_str);
         let name = value("view").unwrap_or(default.key());
         let mut view = Self::named(name)?;
@@ -117,7 +132,25 @@ impl ViewerView {
                 page,
                 expected_basis: value("basis").map(str::to_owned),
             };
-            query.validate().map_err(ViewerError::new)?;
+            if allow_rejected_search
+                && work.is_none()
+                && query.term.len() > WORK_CATALOGUE_SEARCH_MAX_BYTES
+                && !query.term.chars().any(char::is_control)
+            {
+                // Keep the submitted term for the editable HTTP error. All
+                // other selectors must still pass normal query validation.
+                WorkCatalogueQuery {
+                    term: String::new(),
+                    state,
+                    order,
+                    page,
+                    expected_basis: query.expected_basis.clone(),
+                }
+                .validate()
+                .map_err(ViewerError::new)?;
+            } else {
+                query.validate().map_err(ViewerError::new)?;
+            }
             view = match work {
                 Some(work) if from_list => Self::WorkContext { work, query },
                 Some(work) => Self::Work { work: Some(work) },

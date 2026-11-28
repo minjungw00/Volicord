@@ -5,6 +5,7 @@ mod page_route;
 #[path = "http_wire.rs"]
 mod wire;
 use crate::render::ViewerDelivery;
+use crate::selection::RejectedCatalogueSearch;
 use crate::{ViewerAdapter, ViewerError, ViewerLocale, ViewerRequest, ViewerView};
 use std::{
     io::{Read, Write},
@@ -80,9 +81,9 @@ impl ViewerServer {
                     ViewerDelivery::Document(Some(self.navigation_defaults())),
                 )
                 .unwrap_or_else(HttpResponse::error),
-            Ok((RoutedResponse::RejectedCatalogueSearch { request, draft }, _)) => self
+            Ok((RoutedResponse::RejectedCatalogueSearch(rejection), _)) => self
                 .adapter
-                .render_rejected_catalogue_search(&request, &draft, self.navigation_defaults())
+                .render_rejected_catalogue_search(&rejection, self.navigation_defaults())
                 .map(|html| {
                     let mut response = HttpResponse::html(html);
                     response.status = 400;
@@ -242,7 +243,7 @@ impl ViewerServer {
             return Err(HttpFailure::forbidden());
         }
         let form = request.form()?;
-        let view = self.view_parameters(&form.values)?;
+        let view = self.view_parameters(&form.values, false)?;
         let guarded_return = form
             .optional("guarded")
             .map(identity)
@@ -343,10 +344,7 @@ impl ViewerServer {
 enum RoutedResponse {
     Complete(HttpResponse),
     Page(ViewerRequest),
-    RejectedCatalogueSearch {
-        request: ViewerRequest,
-        draft: String,
-    },
+    RejectedCatalogueSearch(RejectedCatalogueSearch),
 }
 
 fn domain_failure(error: ViewerError) -> HttpFailure {
