@@ -329,485 +329,22 @@ pub(super) fn render_field(
     locale: CliLocale,
 ) -> Result<(), Error> {
     let padding = "  ".repeat(indent);
-    if value["reading_profile"] == "resume" && value.get("work_item_id").is_some() {
-        write_line(stdout, format_args!("{padding}{key}:"))?;
-        render_resume_interpretation(stdout, &value["reading_references"]["article"], locale)?;
-        if let Some(title) = value["reading_title"].as_str() {
-            write_line(
+    if value["reading_profile"] == "resume" {
+        if value.get("work_item_id").is_some() {
+            return render_resume_work(
                 stdout,
-                format_args!("{padding}  {}", terminal_explanation_text(title)),
-            )?;
-        } else if let Some(goal) = value["evidence"]["goal"]["original_text"].as_str() {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Recorded Goal quotation",
-                        CliLocale::Korean => "기록된 목표 인용",
-                    },
-                    terminal_explanation_text(goal)
-                ),
-            )?;
+                key,
+                ResumeWorkReading::from(value),
+                &padding,
+                locale,
+            );
         }
-        if let Some(summary) = value["reading_summary"]["text"].as_str() {
-            write_line(
-                stdout,
-                format_args!("{padding}  {}", terminal_explanation_text(summary)),
-            )?;
+        if value.get("identity").is_some() {
+            return render_resume_decision(stdout, key, value, &padding, locale);
         }
-        render_resume_fact_heading(stdout, locale)?;
-        for fact in value["status_facts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(std::iter::once(&value["next_action"]))
-        {
-            if let Some(text) = fact["text"].as_str() {
-                write_line(
-                    stdout,
-                    format_args!("{padding}  {}", terminal_explanation_text(text)),
-                )?;
-            }
-        }
-        if let Some(result) = value["evidence"]["result"]["original_text"]
-            .as_str()
-            .filter(|_| {
-                value["reading_references"]["article"]["explanation_state"] != "current"
-                    && value["reading_summary"].is_null()
-            })
-        {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Recorded result quotation (original language)",
-                        CliLocale::Korean => "기록된 결과 인용 (원문 언어)",
-                    },
-                    terminal_explanation_text(result)
-                ),
-            )?;
-        }
-        if value["verification_report"]["inspect"]["arguments"].is_array() {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}",
-                    match locale {
-                        CliLocale::English => "Full verification audit: use --json for the exact work verification arguments.",
-                        CliLocale::Korean => "전체 검증 기록: 정확한 work verification 인수는 --json으로 확인하세요.",
-                    }
-                ),
-            )?;
-        }
-        return Ok(());
-    }
-    if value["reading_profile"] == "resume" && value.get("identity").is_some() {
-        write_line(stdout, format_args!("{padding}{key}:"))?;
-        render_resume_interpretation(stdout, &value["reading_reference"], locale)?;
-        render_resume_fact_heading(stdout, locale)?;
-        let state = match (locale, value["state"].as_str()) {
-            (CliLocale::English, Some("current")) => "Decision state: current",
-            (CliLocale::Korean, Some("current")) => "결정 상태: 현재 유효",
-            (CliLocale::English, Some("stale_basis")) => "Decision state: stale basis",
-            (CliLocale::Korean, Some("stale_basis")) => "결정 상태: 오래된 근거",
-            (CliLocale::English, Some("review_required")) => "Decision state: review required",
-            (CliLocale::Korean, Some("review_required")) => "결정 상태: 재검토 필요",
-            (CliLocale::English, Some("superseded")) => "Decision state: superseded",
-            (CliLocale::Korean, Some("superseded")) => "결정 상태: 대체됨",
-            (CliLocale::English, Some("unavailable_basis")) => "Decision state: basis unavailable",
-            (CliLocale::Korean, Some("unavailable_basis")) => "결정 상태: 근거 이용 불가",
-            (CliLocale::English, _) => "Decision state is unavailable here; inspect --json.",
-            (CliLocale::Korean, _) => "결정 상태는 --json으로 확인하세요.",
-        };
-        write_line(stdout, state)?;
-        if let Some(prompt) = value["evidence"]["question_context"]["prompt"].as_str() {
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Recorded question quotation",
-                        CliLocale::Korean => "기록된 질문 인용",
-                    },
-                    terminal_explanation_text(prompt)
-                ),
-            )?;
-        }
-        for (field, en, ko) in [
-            ("chosen_alternative_key", "User choice", "사용자 선택"),
-            (
-                "recommended_alternative_key",
-                "Agent recommendation",
-                "에이전트 권고",
-            ),
-        ] {
-            let key = value[field].as_str();
-            let label = key.and_then(|key| {
-                value["displayed_alternatives"]
-                    .as_array()?
-                    .iter()
-                    .find(|alternative| alternative["alternative_key"] == key)?["label"]
-                    .as_str()
-            });
-            let fallback = if field == "chosen_alternative_key" {
-                value["choice"].as_str()
-            } else {
-                None
-            };
-            let text = label.or(fallback).unwrap_or(match locale {
-                CliLocale::English => "Exact choice detail is unavailable here; inspect --json.",
-                CliLocale::Korean => "정확한 선택 상세는 --json으로 확인하세요.",
-            });
-            write_line(
-                stdout,
-                format_args!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => en,
-                        CliLocale::Korean => ko,
-                    },
-                    terminal_explanation_text(text)
-                ),
-            )?;
-        }
-        for alternative in value["displayed_alternatives"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if let (Some(label), Some(consequence)) = (
-                alternative["label"].as_str(),
-                alternative["expected_consequence"].as_str(),
-            ) {
-                write_line(
-                    stdout,
-                    format_args!(
-                        "{padding}  {}: {}",
-                        terminal_explanation_text(label),
-                        terminal_explanation_text(consequence)
-                    ),
-                )?;
-            }
-        }
-        let scope = match (locale, value["work_scope"]["kind"].as_str()) {
-            (CliLocale::English, Some("project_wide")) => {
-                "Declared scope: this Project; this does not establish applicability everywhere."
-            }
-            (CliLocale::Korean, Some("project_wide")) => {
-                "선언 범위: 이 프로젝트. 모든 곳의 적용 가능성을 입증하지 않습니다."
-            }
-            (CliLocale::English, Some("work_item")) => {
-                "Declared scope: a recorded Work; use --json for the exact Work identity."
-            }
-            (CliLocale::Korean, Some("work_item")) => {
-                "선언 범위: 기록된 작업. 정확한 작업 식별자는 --json으로 확인하세요."
-            }
-            (CliLocale::English, _) => "Declared Work scope is unresolved.",
-            (CliLocale::Korean, _) => "선언된 작업 범위가 미해결입니다.",
-        };
-        write_line(stdout, scope)?;
-        for (field, en, ko) in [
-            (
-                "user_rationale",
-                "Recorded user reason quotation",
-                "기록된 사용자 이유 인용",
-            ),
-            (
-                "recommendation_rationale",
-                "Recorded agent recommendation reason quotation",
-                "기록된 에이전트 권고 이유 인용",
-            ),
-        ] {
-            if let Some(text) = value["evidence"][field].as_str() {
-                write_line(
-                    stdout,
-                    format_args!(
-                        "{padding}  {}: {}",
-                        match locale {
-                            CliLocale::English => en,
-                            CliLocale::Korean => ko,
-                        },
-                        terminal_explanation_text(text)
-                    ),
-                )?;
-            } else if field == "user_rationale" {
-                write_line(stdout, match (locale, value["evidence"].get(field)) {
-                    (CliLocale::English, Some(Value::Null)) => "User reason is not recorded; agent recommendation does not supply it.",
-                    (CliLocale::Korean, Some(Value::Null)) => "사용자 이유가 기록되지 않았습니다. 에이전트 권고가 이를 대신하지 않습니다.",
-                    (CliLocale::English, _) => "User reason is unavailable in this brief; inspect --json.",
-                    (CliLocale::Korean, _) => "사용자 이유는 --json으로 확인하세요.",
-                })?;
-            }
-        }
-        return Ok(());
     }
     if let Some(answers) = value.get("answers") {
-        write_line(stdout, format_args!("{padding}{key}:"))?;
-        if let Some(title) = value["reading_title"].as_str() {
-            write_line(stdout, format_args!("{padding}  {title}"))?;
-        }
-        if let Some(summary) = answers.get("work_summary") {
-            render_field(
-                stdout,
-                match locale {
-                    CliLocale::English => "Work summary",
-                    CliLocale::Korean => "작업 요약",
-                },
-                &json!({"answers":summary}),
-                indent + 1,
-                locale,
-            )?;
-        }
-        if answers
-            .get("provenance")
-            .is_some_and(|value| !value.is_null())
-        {
-            write_line(
-                stdout,
-                match locale {
-                    CliLocale::English => {
-                        "Host interpretation; grounded reports, not independent verification."
-                    }
-                    CliLocale::Korean => {
-                        "호스트 해석입니다. 근거 있는 보고이며 독립 검증을 뜻하지 않습니다."
-                    }
-                },
-            )?;
-        }
-        let texts = answers["prose"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|unit| unit["text"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>();
-        let diagrams = answers["diagrams"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|raw| {
-                serde_json::from_value::<volicord_projections::GroundedDiagram>(raw.clone())
-                    .map_err(|error| {
-                        Error::with_source("unsupported diagram meaning in explanation", error)
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (section, facts) in [("prose", false), ("facts", true)] {
-            if facts {
-                write_line(
-                    stdout,
-                    match locale {
-                        CliLocale::English => "Recorded facts and derived states:",
-                        CliLocale::Korean => "기록된 사실과 파생 상태:",
-                    },
-                )?;
-            }
-            for (index, a) in answers[section]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                // A heading printed above still owns its caption position.
-                if let Some(text) = a["text"].as_str().filter(|_| {
-                    facts || a["question"] != "Heading" || a["text"] != value["reading_title"]
-                }) {
-                    write_line(
-                        stdout,
-                        format_args!("{padding}  {}", terminal_explanation_text(text)),
-                    )?;
-                }
-                if !facts {
-                    for diagram in diagrams.iter().filter(|d| d.caption_unit == index) {
-                        let meaning = volicord_projections::diagram_text_localized(
-                            diagram,
-                            &texts,
-                            match locale {
-                                CliLocale::English => FixedLocale::English,
-                                CliLocale::Korean => FixedLocale::Korean,
-                            },
-                        )
-                        .map_err(Error::new)?;
-                        write_line(stdout, terminal_explanation_text(&meaning))?;
-                    }
-                }
-            }
-        }
-        if let Some(provenance) = answers.get("provenance").filter(|p| !p.is_null()) {
-            write_line(
-                stdout,
-                format!(
-                    "{padding}  publication={} realization={}",
-                    provenance["publication_id"]
-                        .as_str()
-                        .unwrap_or("unavailable"),
-                    provenance["realization_fingerprint"]
-                        .as_str()
-                        .unwrap_or("unavailable")
-                ),
-            )?;
-        }
-        for (unit_index, unit) in answers["prose"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            for (citation_index, c) in unit["citations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                let claim = unit["text"]
-                    .as_str()
-                    .and_then(|text| {
-                        text.get(
-                            c["claim_start_byte"].as_u64().unwrap_or(0) as usize
-                                ..c["claim_end_byte"].as_u64().unwrap_or(0) as usize,
-                        )
-                    })
-                    .unwrap_or("");
-                write_line(stdout,format!("{padding}  unit={unit_index} citation={citation_index} claim={} Source={} {}:{}–{} bytes {}–{} {}",
-                    terminal_explanation_text(claim),c["source_id"].as_str().unwrap_or(""),terminal_explanation_text(c["locator"].as_str().unwrap_or("")),
-                    c["start_line"],c["end_line"],c["start_byte"],c["end_byte"],c["range_sha256"].as_str().unwrap_or("")))?;
-            }
-        }
-        if answers["applicability"]["publication"] == "readable" {
-            let comparison = answers["applicability"]["repository_comparison"]
-                .as_str()
-                .unwrap_or("not_checked");
-            write_line(stdout, match locale {
-                CliLocale::English => format!("{padding}Retained publication · repository comparison: {comparison} · original authored basis; semantic impact is unknown after change"),
-                CliLocale::Korean => format!("{padding}보존된 설명 · 저장소 비교: {comparison} · 작성 당시 근거이며 변경의 의미상 영향은 알 수 없습니다"),
-            })?;
-            for range in answers["applicability"]["source_ranges"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["available"] == false)
-            {
-                let citation = &answers["prose"]
-                    [range["unit_index"].as_u64().unwrap_or(0) as usize]["citations"]
-                    [range["citation_index"].as_u64().unwrap_or(0) as usize];
-                write_line(
-                    stdout,
-                    format!(
-                        "{padding}{} {}:{}–{} · {} · {}",
-                        match locale {
-                            CliLocale::English => "Evidence",
-                            CliLocale::Korean => "근거",
-                        },
-                        terminal_explanation_text(citation["locator"].as_str().unwrap_or("")),
-                        citation["start_line"],
-                        citation["end_line"],
-                        range["limitation"].as_str().unwrap_or("unavailable"),
-                        match locale {
-                            CliLocale::English => "body unavailable",
-                            CliLocale::Korean => "본문 이용 불가",
-                        }
-                    ),
-                )?;
-            }
-        }
-        for excerpt in answers["source_excerpts"].as_array().into_iter().flatten() {
-            let c = &excerpt["citation"];
-            if c["use_kind"] == "observed_execution" {
-                write_line(
-                    stdout,
-                    format!(
-                        "{padding}  {} · {} {}–{} · bytes {}–{} · {} {}",
-                        terminal_explanation_text(c["field"].as_str().unwrap_or_default()),
-                        match locale {
-                            CliLocale::English => "Command output lines",
-                            CliLocale::Korean => "명령 출력 행",
-                        },
-                        c["start_line"],
-                        c["end_line"],
-                        c["start_byte"],
-                        c["end_byte"],
-                        match locale {
-                            CliLocale::English => "Source observed at (Unix µs):",
-                            CliLocale::Korean => "근거 관측 시각 (Unix µs):",
-                        },
-                        excerpt["observed_at_unix_micros"]
-                    ),
-                )?;
-            }
-            if let Some(origin) = excerpt["code_origin"].as_object() {
-                write_line(stdout,format!("{padding}  {}: {}:{}–{} · revision {} · {} {}–{} · {}",
-                    match locale {CliLocale::English=>"Verified code origin",CliLocale::Korean=>"검증된 코드 원본"},
-                    terminal_explanation_text(origin["path"].as_str().unwrap_or_default()),origin["start_line"],origin["end_line"],
-                    terminal_explanation_text(origin["revision"].as_str().unwrap_or_default()),
-                    match locale {CliLocale::English=>"Original file bytes",CliLocale::Korean=>"원본 파일 바이트"},origin["start_byte"],origin["end_byte"],
-                    match locale {CliLocale::English=>"Byte equality only; no current-code correspondence or experiment rerun is established.",
-                        CliLocale::Korean=>"바이트 일치만 확인했습니다. 현재 코드 대응이나 실험 재실행을 뜻하지 않습니다."}))?;
-            }
-            write_line(
-                stdout,
-                format!(
-                    "{padding}  {}:{}–{} · {} · {}",
-                    terminal_explanation_text(c["locator"].as_str().unwrap_or_default()),
-                    c["start_line"],
-                    c["end_line"],
-                    c["use_kind"].as_str().unwrap_or_default(),
-                    excerpt["comparison"]
-                        .as_str()
-                        .unwrap_or("historical_observation")
-                ),
-            )?;
-            if excerpt["source_representation"] == "bounded_excerpt" {
-                write_line(stdout, match locale {
-                    CliLocale::English => "Bounded file observation; surrounding code was not retained. Coordinates refer to the repository file.",
-                    CliLocale::Korean => "제한된 파일 관측이며 주변 코드는 보존되지 않았습니다. 좌표는 저장소 파일 기준입니다.",
-                })?;
-            }
-            if let Some(text) = excerpt["text"].as_str() {
-                let safe = terminal_explanation_text(text);
-                if safe != text {
-                    write_line(stdout, match locale {
-                        CliLocale::English => "Terminal controls are escaped; --json preserves exact Source bytes.",
-                        CliLocale::Korean => "터미널 제어 문자를 이스케이프했습니다. 정확한 Source 바이트는 --json에 있습니다.",
-                    })?;
-                }
-                write_line(stdout, safe)?;
-            }
-            if excerpt["omitted_utf8_bytes"].as_u64().unwrap_or(0) > 0 {
-                write_line(
-                    stdout,
-                    format!(
-                        "{padding}  {}: {}",
-                        match locale {
-                            CliLocale::English => "Omitted UTF-8 bytes",
-                            CliLocale::Korean => "생략된 UTF-8 바이트",
-                        },
-                        excerpt["omitted_utf8_bytes"]
-                    ),
-                )?;
-            }
-        }
-        if answers["omitted_source_excerpt_count"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
-        {
-            write_line(
-                stdout,
-                format!(
-                    "{padding}  {}: {}",
-                    match locale {
-                        CliLocale::English => "Omitted cited excerpts",
-                        CliLocale::Korean => "생략된 인용 발췌",
-                    },
-                    answers["omitted_source_excerpt_count"]
-                ),
-            )?;
-        }
-        if let Some(report) = value.get("verification_report") {
-            render_verification_report(stdout, report, locale)?;
-        }
-        return Ok(());
+        return render_authored_reading(stdout, key, value, answers, indent, &padding, locale);
     }
     let label = field_label(key, locale);
     match value {
@@ -848,6 +385,543 @@ pub(super) fn render_field(
             Ok(())
         }
     }
+}
+
+struct ResumeWorkReading<'a> {
+    article: &'a Value,
+    title: Option<&'a str>,
+    goal: Option<&'a str>,
+    summary: Option<&'a str>,
+    result: Option<&'a str>,
+    facts: &'a [Value],
+    next_action: &'a Value,
+    has_verification_audit: bool,
+}
+
+impl<'a> From<&'a Value> for ResumeWorkReading<'a> {
+    fn from(value: &'a Value) -> Self {
+        let article = &value["reading_references"]["article"];
+        let evidence = &value["evidence"];
+        let summary = &value["reading_summary"];
+        Self {
+            article,
+            title: value["reading_title"].as_str(),
+            goal: evidence["goal"]["original_text"].as_str(),
+            summary: summary["text"].as_str(),
+            result: evidence["result"]["original_text"]
+                .as_str()
+                .filter(|_| article["explanation_state"] != "current" && summary.is_null()),
+            facts: value["status_facts"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            next_action: &value["next_action"],
+            has_verification_audit: value["verification_report"]["inspect"]["arguments"].is_array(),
+        }
+    }
+}
+
+fn render_resume_work(
+    stdout: &mut dyn Write,
+    key: &str,
+    reading: ResumeWorkReading<'_>,
+    padding: &str,
+    locale: CliLocale,
+) -> Result<(), Error> {
+    write_line(stdout, format_args!("{padding}{key}:"))?;
+    render_resume_interpretation(stdout, reading.article, locale)?;
+    if let Some(title) = reading.title {
+        write_line(
+            stdout,
+            format_args!("{padding}  {}", terminal_explanation_text(title)),
+        )?;
+    } else if let Some(goal) = reading.goal {
+        write_line(
+            stdout,
+            format_args!(
+                "{padding}  {}: {}",
+                match locale {
+                    CliLocale::English => "Recorded Goal quotation",
+                    CliLocale::Korean => "기록된 목표 인용",
+                },
+                terminal_explanation_text(goal)
+            ),
+        )?;
+    }
+    if let Some(summary) = reading.summary {
+        write_line(
+            stdout,
+            format_args!("{padding}  {}", terminal_explanation_text(summary)),
+        )?;
+    }
+    render_resume_fact_heading(stdout, locale)?;
+    for fact in reading
+        .facts
+        .iter()
+        .chain(std::iter::once(reading.next_action))
+    {
+        if let Some(text) = fact["text"].as_str() {
+            write_line(
+                stdout,
+                format_args!("{padding}  {}", terminal_explanation_text(text)),
+            )?;
+        }
+    }
+    if let Some(result) = reading.result {
+        write_line(
+            stdout,
+            format_args!(
+                "{padding}  {}: {}",
+                match locale {
+                    CliLocale::English => "Recorded result quotation (original language)",
+                    CliLocale::Korean => "기록된 결과 인용 (원문 언어)",
+                },
+                terminal_explanation_text(result)
+            ),
+        )?;
+    }
+    if reading.has_verification_audit {
+        write_line(
+            stdout,
+            format_args!(
+                "{padding}  {}",
+                match locale {
+                    CliLocale::English => "Full verification audit: use --json for the exact work verification arguments.",
+                    CliLocale::Korean => "전체 검증 기록: 정확한 work verification 인수는 --json으로 확인하세요.",
+                }
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn render_resume_decision(
+    stdout: &mut dyn Write,
+    key: &str,
+    value: &Value,
+    padding: &str,
+    locale: CliLocale,
+) -> Result<(), Error> {
+    write_line(stdout, format_args!("{padding}{key}:"))?;
+    render_resume_interpretation(stdout, &value["reading_reference"], locale)?;
+    render_resume_fact_heading(stdout, locale)?;
+    let state = match (locale, value["state"].as_str()) {
+        (CliLocale::English, Some("current")) => "Decision state: current",
+        (CliLocale::Korean, Some("current")) => "결정 상태: 현재 유효",
+        (CliLocale::English, Some("stale_basis")) => "Decision state: stale basis",
+        (CliLocale::Korean, Some("stale_basis")) => "결정 상태: 오래된 근거",
+        (CliLocale::English, Some("review_required")) => "Decision state: review required",
+        (CliLocale::Korean, Some("review_required")) => "결정 상태: 재검토 필요",
+        (CliLocale::English, Some("superseded")) => "Decision state: superseded",
+        (CliLocale::Korean, Some("superseded")) => "결정 상태: 대체됨",
+        (CliLocale::English, Some("unavailable_basis")) => "Decision state: basis unavailable",
+        (CliLocale::Korean, Some("unavailable_basis")) => "결정 상태: 근거 이용 불가",
+        (CliLocale::English, _) => "Decision state is unavailable here; inspect --json.",
+        (CliLocale::Korean, _) => "결정 상태는 --json으로 확인하세요.",
+    };
+    write_line(stdout, state)?;
+    if let Some(prompt) = value["evidence"]["question_context"]["prompt"].as_str() {
+        write_line(
+            stdout,
+            format_args!(
+                "{padding}  {}: {}",
+                match locale {
+                    CliLocale::English => "Recorded question quotation",
+                    CliLocale::Korean => "기록된 질문 인용",
+                },
+                terminal_explanation_text(prompt)
+            ),
+        )?;
+    }
+    for (field, en, ko) in [
+        ("chosen_alternative_key", "User choice", "사용자 선택"),
+        (
+            "recommended_alternative_key",
+            "Agent recommendation",
+            "에이전트 권고",
+        ),
+    ] {
+        let key = value[field].as_str();
+        let label = key.and_then(|key| {
+            value["displayed_alternatives"]
+                .as_array()?
+                .iter()
+                .find(|alternative| alternative["alternative_key"] == key)?["label"]
+                .as_str()
+        });
+        let fallback = if field == "chosen_alternative_key" {
+            value["choice"].as_str()
+        } else {
+            None
+        };
+        let text = label.or(fallback).unwrap_or(match locale {
+            CliLocale::English => "Exact choice detail is unavailable here; inspect --json.",
+            CliLocale::Korean => "정확한 선택 상세는 --json으로 확인하세요.",
+        });
+        write_line(
+            stdout,
+            format_args!(
+                "{padding}  {}: {}",
+                match locale {
+                    CliLocale::English => en,
+                    CliLocale::Korean => ko,
+                },
+                terminal_explanation_text(text)
+            ),
+        )?;
+    }
+    for alternative in value["displayed_alternatives"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(label), Some(consequence)) = (
+            alternative["label"].as_str(),
+            alternative["expected_consequence"].as_str(),
+        ) {
+            write_line(
+                stdout,
+                format_args!(
+                    "{padding}  {}: {}",
+                    terminal_explanation_text(label),
+                    terminal_explanation_text(consequence)
+                ),
+            )?;
+        }
+    }
+    let scope = match (locale, value["work_scope"]["kind"].as_str()) {
+        (CliLocale::English, Some("project_wide")) => {
+            "Declared scope: this Project; this does not establish applicability everywhere."
+        }
+        (CliLocale::Korean, Some("project_wide")) => {
+            "선언 범위: 이 프로젝트. 모든 곳의 적용 가능성을 입증하지 않습니다."
+        }
+        (CliLocale::English, Some("work_item")) => {
+            "Declared scope: a recorded Work; use --json for the exact Work identity."
+        }
+        (CliLocale::Korean, Some("work_item")) => {
+            "선언 범위: 기록된 작업. 정확한 작업 식별자는 --json으로 확인하세요."
+        }
+        (CliLocale::English, _) => "Declared Work scope is unresolved.",
+        (CliLocale::Korean, _) => "선언된 작업 범위가 미해결입니다.",
+    };
+    write_line(stdout, scope)?;
+    for (field, en, ko) in [
+        (
+            "user_rationale",
+            "Recorded user reason quotation",
+            "기록된 사용자 이유 인용",
+        ),
+        (
+            "recommendation_rationale",
+            "Recorded agent recommendation reason quotation",
+            "기록된 에이전트 권고 이유 인용",
+        ),
+    ] {
+        if let Some(text) = value["evidence"][field].as_str() {
+            write_line(
+                stdout,
+                format_args!(
+                    "{padding}  {}: {}",
+                    match locale {
+                        CliLocale::English => en,
+                        CliLocale::Korean => ko,
+                    },
+                    terminal_explanation_text(text)
+                ),
+            )?;
+        } else if field == "user_rationale" {
+            write_line(
+                stdout,
+                match (locale, value["evidence"].get(field)) {
+                    (CliLocale::English, Some(Value::Null)) => {
+                        "User reason is not recorded; agent recommendation does not supply it."
+                    }
+                    (CliLocale::Korean, Some(Value::Null)) => {
+                        "사용자 이유가 기록되지 않았습니다. 에이전트 권고가 이를 대신하지 않습니다."
+                    }
+                    (CliLocale::English, _) => {
+                        "User reason is unavailable in this brief; inspect --json."
+                    }
+                    (CliLocale::Korean, _) => "사용자 이유는 --json으로 확인하세요.",
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn render_authored_reading(
+    stdout: &mut dyn Write,
+    key: &str,
+    value: &Value,
+    answers: &Value,
+    indent: usize,
+    padding: &str,
+    locale: CliLocale,
+) -> Result<(), Error> {
+    write_line(stdout, format_args!("{padding}{key}:"))?;
+    if let Some(title) = value["reading_title"].as_str() {
+        write_line(stdout, format_args!("{padding}  {title}"))?;
+    }
+    if let Some(summary) = answers.get("work_summary") {
+        render_field(
+            stdout,
+            match locale {
+                CliLocale::English => "Work summary",
+                CliLocale::Korean => "작업 요약",
+            },
+            &json!({"answers":summary}),
+            indent + 1,
+            locale,
+        )?;
+    }
+    if answers
+        .get("provenance")
+        .is_some_and(|value| !value.is_null())
+    {
+        write_line(
+            stdout,
+            match locale {
+                CliLocale::English => {
+                    "Host interpretation; grounded reports, not independent verification."
+                }
+                CliLocale::Korean => {
+                    "호스트 해석입니다. 근거 있는 보고이며 독립 검증을 뜻하지 않습니다."
+                }
+            },
+        )?;
+    }
+    let texts = answers["prose"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|unit| unit["text"].as_str().unwrap_or(""))
+        .collect::<Vec<_>>();
+    let diagrams = answers["diagrams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|raw| {
+            serde_json::from_value::<volicord_projections::GroundedDiagram>(raw.clone()).map_err(
+                |error| Error::with_source("unsupported diagram meaning in explanation", error),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (section, facts) in [("prose", false), ("facts", true)] {
+        if facts {
+            write_line(
+                stdout,
+                match locale {
+                    CliLocale::English => "Recorded facts and derived states:",
+                    CliLocale::Korean => "기록된 사실과 파생 상태:",
+                },
+            )?;
+        }
+        for (index, a) in answers[section]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            // A heading printed above still owns its caption position.
+            if let Some(text) = a["text"].as_str().filter(|_| {
+                facts || a["question"] != "Heading" || a["text"] != value["reading_title"]
+            }) {
+                write_line(
+                    stdout,
+                    format_args!("{padding}  {}", terminal_explanation_text(text)),
+                )?;
+            }
+            if !facts {
+                for diagram in diagrams.iter().filter(|d| d.caption_unit == index) {
+                    let meaning = volicord_projections::diagram_text_localized(
+                        diagram,
+                        &texts,
+                        match locale {
+                            CliLocale::English => FixedLocale::English,
+                            CliLocale::Korean => FixedLocale::Korean,
+                        },
+                    )
+                    .map_err(Error::new)?;
+                    write_line(stdout, terminal_explanation_text(&meaning))?;
+                }
+            }
+        }
+    }
+    if let Some(provenance) = answers.get("provenance").filter(|p| !p.is_null()) {
+        write_line(
+            stdout,
+            format!(
+                "{padding}  publication={} realization={}",
+                provenance["publication_id"]
+                    .as_str()
+                    .unwrap_or("unavailable"),
+                provenance["realization_fingerprint"]
+                    .as_str()
+                    .unwrap_or("unavailable")
+            ),
+        )?;
+    }
+    for (unit_index, unit) in answers["prose"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        for (citation_index, c) in unit["citations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let claim = unit["text"]
+                .as_str()
+                .and_then(|text| {
+                    text.get(
+                        c["claim_start_byte"].as_u64().unwrap_or(0) as usize
+                            ..c["claim_end_byte"].as_u64().unwrap_or(0) as usize,
+                    )
+                })
+                .unwrap_or("");
+            write_line(stdout,format!("{padding}  unit={unit_index} citation={citation_index} claim={} Source={} {}:{}–{} bytes {}–{} {}",
+                terminal_explanation_text(claim),c["source_id"].as_str().unwrap_or(""),terminal_explanation_text(c["locator"].as_str().unwrap_or("")),
+                c["start_line"],c["end_line"],c["start_byte"],c["end_byte"],c["range_sha256"].as_str().unwrap_or("")))?;
+        }
+    }
+    if answers["applicability"]["publication"] == "readable" {
+        let comparison = answers["applicability"]["repository_comparison"]
+            .as_str()
+            .unwrap_or("not_checked");
+        write_line(stdout, match locale {
+            CliLocale::English => format!("{padding}Retained publication · repository comparison: {comparison} · original authored basis; semantic impact is unknown after change"),
+            CliLocale::Korean => format!("{padding}보존된 설명 · 저장소 비교: {comparison} · 작성 당시 근거이며 변경의 의미상 영향은 알 수 없습니다"),
+        })?;
+        for range in answers["applicability"]["source_ranges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["available"] == false)
+        {
+            let citation = &answers["prose"][range["unit_index"].as_u64().unwrap_or(0) as usize]
+                ["citations"][range["citation_index"].as_u64().unwrap_or(0) as usize];
+            write_line(
+                stdout,
+                format!(
+                    "{padding}{} {}:{}–{} · {} · {}",
+                    match locale {
+                        CliLocale::English => "Evidence",
+                        CliLocale::Korean => "근거",
+                    },
+                    terminal_explanation_text(citation["locator"].as_str().unwrap_or("")),
+                    citation["start_line"],
+                    citation["end_line"],
+                    range["limitation"].as_str().unwrap_or("unavailable"),
+                    match locale {
+                        CliLocale::English => "body unavailable",
+                        CliLocale::Korean => "본문 이용 불가",
+                    }
+                ),
+            )?;
+        }
+    }
+    for excerpt in answers["source_excerpts"].as_array().into_iter().flatten() {
+        let c = &excerpt["citation"];
+        if c["use_kind"] == "observed_execution" {
+            write_line(
+                stdout,
+                format!(
+                    "{padding}  {} · {} {}–{} · bytes {}–{} · {} {}",
+                    terminal_explanation_text(c["field"].as_str().unwrap_or_default()),
+                    match locale {
+                        CliLocale::English => "Command output lines",
+                        CliLocale::Korean => "명령 출력 행",
+                    },
+                    c["start_line"],
+                    c["end_line"],
+                    c["start_byte"],
+                    c["end_byte"],
+                    match locale {
+                        CliLocale::English => "Source observed at (Unix µs):",
+                        CliLocale::Korean => "근거 관측 시각 (Unix µs):",
+                    },
+                    excerpt["observed_at_unix_micros"]
+                ),
+            )?;
+        }
+        if let Some(origin) = excerpt["code_origin"].as_object() {
+            write_line(stdout,format!("{padding}  {}: {}:{}–{} · revision {} · {} {}–{} · {}",
+                match locale {CliLocale::English=>"Verified code origin",CliLocale::Korean=>"검증된 코드 원본"},
+                terminal_explanation_text(origin["path"].as_str().unwrap_or_default()),origin["start_line"],origin["end_line"],
+                terminal_explanation_text(origin["revision"].as_str().unwrap_or_default()),
+                match locale {CliLocale::English=>"Original file bytes",CliLocale::Korean=>"원본 파일 바이트"},origin["start_byte"],origin["end_byte"],
+                match locale {CliLocale::English=>"Byte equality only; no current-code correspondence or experiment rerun is established.",
+                    CliLocale::Korean=>"바이트 일치만 확인했습니다. 현재 코드 대응이나 실험 재실행을 뜻하지 않습니다."}))?;
+        }
+        write_line(
+            stdout,
+            format!(
+                "{padding}  {}:{}–{} · {} · {}",
+                terminal_explanation_text(c["locator"].as_str().unwrap_or_default()),
+                c["start_line"],
+                c["end_line"],
+                c["use_kind"].as_str().unwrap_or_default(),
+                excerpt["comparison"]
+                    .as_str()
+                    .unwrap_or("historical_observation")
+            ),
+        )?;
+        if excerpt["source_representation"] == "bounded_excerpt" {
+            write_line(stdout, match locale {
+                CliLocale::English => "Bounded file observation; surrounding code was not retained. Coordinates refer to the repository file.",
+                CliLocale::Korean => "제한된 파일 관측이며 주변 코드는 보존되지 않았습니다. 좌표는 저장소 파일 기준입니다.",
+            })?;
+        }
+        if let Some(text) = excerpt["text"].as_str() {
+            let safe = terminal_explanation_text(text);
+            if safe != text {
+                write_line(stdout, match locale {
+                    CliLocale::English => "Terminal controls are escaped; --json preserves exact Source bytes.",
+                    CliLocale::Korean => "터미널 제어 문자를 이스케이프했습니다. 정확한 Source 바이트는 --json에 있습니다.",
+                })?;
+            }
+            write_line(stdout, safe)?;
+        }
+        if excerpt["omitted_utf8_bytes"].as_u64().unwrap_or(0) > 0 {
+            write_line(
+                stdout,
+                format!(
+                    "{padding}  {}: {}",
+                    match locale {
+                        CliLocale::English => "Omitted UTF-8 bytes",
+                        CliLocale::Korean => "생략된 UTF-8 바이트",
+                    },
+                    excerpt["omitted_utf8_bytes"]
+                ),
+            )?;
+        }
+    }
+    if answers["omitted_source_excerpt_count"]
+        .as_u64()
+        .unwrap_or(0)
+        > 0
+    {
+        write_line(
+            stdout,
+            format!(
+                "{padding}  {}: {}",
+                match locale {
+                    CliLocale::English => "Omitted cited excerpts",
+                    CliLocale::Korean => "생략된 인용 발췌",
+                },
+                answers["omitted_source_excerpt_count"]
+            ),
+        )?;
+    }
+    if let Some(report) = value.get("verification_report") {
+        render_verification_report(stdout, report, locale)?;
+    }
+    Ok(())
 }
 
 fn render_resume_fact_heading(stdout: &mut dyn Write, locale: CliLocale) -> Result<(), Error> {

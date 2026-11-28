@@ -334,79 +334,15 @@ impl LocalOperations {
                 let read = &readings[&source];
                 let observation = &read["observation"];
                 let detail = &observation["detail"];
-                if read["observation_fingerprint"] != citation.observation_fingerprint
-                    || observation["source_revision"] != citation.source_revision
-                    || observation["analysis_snapshot_id"] != citation.analysis_snapshot_id
-                    || observation["repository_snapshot_id"] != citation.repository_snapshot_id
-                    || read["citation_basis"]["repository_source_id"]
-                        != citation.repository_source_id
-                {
-                    return Err(Error::new(
-                        "explanation Source identity, revision or retrieval binding changed",
-                    ));
-                }
-                let (body, locator) = match citation.field.as_str() {
-                    "body" if detail["kind"] == "file" => {
-                        (detail["body"].as_str(), detail["path"].as_str())
-                    }
-                    "stdout" | "stderr" if detail["kind"] == "command" => {
-                        let canonical = basis
-                            .sources
-                            .iter()
-                            .find(|s| s.source.id == source)
-                            .ok_or_else(|| Error::new("command Source unavailable"))?;
-                        let volicord_context::SourcePayload::CommandExecution {
-                            command_label, ..
-                        } = &canonical.source.payload
-                        else {
-                            return Err(Error::new("command Source kind mismatch"));
-                        };
-                        (
-                            detail[&citation.field]["body"].as_str(),
-                            Some(command_label.as_str()),
-                        )
-                    }
-                    _ => return Err(Error::new("explanation Source field is not permitted")),
-                };
-                let body =
-                    body.ok_or_else(|| Error::new("explanation Source bytes unavailable"))?;
-                let file_region = (detail["kind"] == "file"
-                    && detail["representation"] == "bounded_excerpt")
-                    .then_some(&detail["region"]);
-                let byte_base = file_region
-                    .and_then(|r| r["start_byte"].as_u64())
-                    .unwrap_or(0) as usize;
-                let line_base = file_region
-                    .and_then(|r| r["start_line"].as_u64())
-                    .unwrap_or(1) as usize;
-                let start = citation
-                    .start_byte
-                    .checked_sub(byte_base)
-                    .ok_or_else(|| Error::new("citation precedes observed excerpt"))?;
-                let end = citation
-                    .end_byte
-                    .checked_sub(byte_base)
-                    .ok_or_else(|| Error::new("citation precedes observed excerpt"))?;
-                let range = body
-                    .get(start..end)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| Error::new("invalid explanation Source range"))?;
-                let line = |offset: usize| {
-                    body.as_bytes()[..offset]
-                        .iter()
-                        .filter(|b| **b == b'\n')
-                        .count()
-                        + line_base
-                };
-                if locator != Some(citation.locator.as_str())
-                    || explanation_text_hash(range) != citation.range_sha256
-                    || line(start) != citation.start_line
-                    || line(end - 1) != citation.end_line
-                {
-                    return Err(Error::new(
-                        "explanation Source locator, range or hash mismatch",
-                    ));
-                }
+                let ObservedCitationRange {
+                    body,
+                    range,
+                    byte_base,
+                    line_base,
+                    start,
+                    file_region,
+                } = observed_citation_range(read, basis, source, citation)?;
+                let line = |offset| citation_line(body, line_base, offset);
                 match citation.use_kind {
                     ExplanationSourceUse::CurrentCode => {
                         if detail["kind"] != "file" {
@@ -742,6 +678,101 @@ impl LocalOperations {
             availability,
         })
     }
+}
+
+struct ObservedCitationRange<'a> {
+    body: &'a str,
+    range: &'a str,
+    byte_base: usize,
+    line_base: usize,
+    start: usize,
+    file_region: Option<&'a Value>,
+}
+
+fn observed_citation_range<'a>(
+    read: &'a Value,
+    basis: &CanonicalReadBasis,
+    source: SourceId,
+    citation: &volicord_projections::ExplanationCitation,
+) -> Result<ObservedCitationRange<'a>, Error> {
+    let observation = &read["observation"];
+    let detail = &observation["detail"];
+    if read["observation_fingerprint"] != citation.observation_fingerprint
+        || observation["source_revision"] != citation.source_revision
+        || observation["analysis_snapshot_id"] != citation.analysis_snapshot_id
+        || observation["repository_snapshot_id"] != citation.repository_snapshot_id
+        || read["citation_basis"]["repository_source_id"] != citation.repository_source_id
+    {
+        return Err(Error::new(
+            "explanation Source identity, revision or retrieval binding changed",
+        ));
+    }
+    let (body, locator) = match citation.field.as_str() {
+        "body" if detail["kind"] == "file" => (detail["body"].as_str(), detail["path"].as_str()),
+        "stdout" | "stderr" if detail["kind"] == "command" => {
+            let canonical = basis
+                .sources
+                .iter()
+                .find(|s| s.source.id == source)
+                .ok_or_else(|| Error::new("command Source unavailable"))?;
+            let volicord_context::SourcePayload::CommandExecution { command_label, .. } =
+                &canonical.source.payload
+            else {
+                return Err(Error::new("command Source kind mismatch"));
+            };
+            (
+                detail[&citation.field]["body"].as_str(),
+                Some(command_label.as_str()),
+            )
+        }
+        _ => return Err(Error::new("explanation Source field is not permitted")),
+    };
+    let body = body.ok_or_else(|| Error::new("explanation Source bytes unavailable"))?;
+    let file_region = (detail["kind"] == "file" && detail["representation"] == "bounded_excerpt")
+        .then_some(&detail["region"]);
+    let byte_base = file_region
+        .and_then(|r| r["start_byte"].as_u64())
+        .unwrap_or(0) as usize;
+    let line_base = file_region
+        .and_then(|r| r["start_line"].as_u64())
+        .unwrap_or(1) as usize;
+    let start = citation
+        .start_byte
+        .checked_sub(byte_base)
+        .ok_or_else(|| Error::new("citation precedes observed excerpt"))?;
+    let end = citation
+        .end_byte
+        .checked_sub(byte_base)
+        .ok_or_else(|| Error::new("citation precedes observed excerpt"))?;
+    let range = body
+        .get(start..end)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::new("invalid explanation Source range"))?;
+    if locator != Some(citation.locator.as_str())
+        || explanation_text_hash(range) != citation.range_sha256
+        || citation_line(body, line_base, start) != citation.start_line
+        || citation_line(body, line_base, end - 1) != citation.end_line
+    {
+        return Err(Error::new(
+            "explanation Source locator, range or hash mismatch",
+        ));
+    }
+    Ok(ObservedCitationRange {
+        body,
+        range,
+        byte_base,
+        line_base,
+        start,
+        file_region,
+    })
+}
+
+fn citation_line(body: &str, line_base: usize, offset: usize) -> usize {
+    body.as_bytes()[..offset]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+        + line_base
 }
 
 fn bound_expiry(
