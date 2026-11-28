@@ -1449,7 +1449,7 @@ class WorkflowTests(unittest.TestCase):
             ops.prepare(self.root, target, reviewer_kind="human")
             target.with_name(target.name + ".publication-lock").mkdir()
             ops.load_package(target)
-            with patch.object(ops.os, "rename", wraps=ops.os.rename) as rename:
+            with patch.object(ops, "rename_directory_no_replace", wraps=ops.rename_directory_no_replace) as rename:
                 with self.assertRaisesRegex(ValueError, "already exists"):
                     ops.publish_directory(target, {"other": b"would replace"})
                 rename.assert_not_called()
@@ -2184,7 +2184,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_preparation_failure_and_collision_leave_no_partial_run(self):
         target = self.target()
-        with patch.object(ops.os, "rename", side_effect=OSError("injected publication failure")):
+        with patch.object(ops, "rename_directory_no_replace", side_effect=OSError("injected publication failure")):
             with self.assertRaises(OSError):
                 ops.prepare(self.root, target, reviewer_kind="human")
         self.assertFalse(target.exists())
@@ -2194,6 +2194,38 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ops.prepare(self.root, target, reviewer_kind="agent", session_id="reviewer")
         self.assertEqual(snapshot(target), before)
+
+    def test_publication_preserves_a_destination_created_at_rename(self):
+        target = self.target()
+        exclusive = ops.rename_directory_no_replace
+
+        def concurrent_create(stage, destination):
+            destination.mkdir()
+            exclusive(stage, destination)
+
+        with patch.object(ops, "rename_directory_no_replace", side_effect=concurrent_create):
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                ops.publish_directory(target, {"receipt.json": b"fixture"})
+        self.assertTrue(target.is_dir())
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_directory_sync_error_reports_an_already_published_review(self):
+        target = self.target()
+        sync = ops.sync_directory
+
+        def fail_destination_parent(path):
+            if path == target.parent:
+                raise OSError("fixture synchronization failure")
+            sync(path)
+
+        with patch.object(ops, "sync_directory", side_effect=fail_destination_parent):
+            with self.assertRaises(ops.PublicationDurabilityError) as raised:
+                ops.prepare(self.root, target, reviewer_kind="human")
+        self.assertEqual(raised.exception.publication, {
+            "path": str(target), "effect": "published", "directory_sync": "unconfirmed"})
+        ops.load_package(target)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            ops.prepare(self.root, target, reviewer_kind="human")
 
     def test_empty_review_and_inventory_bound_drafts_cannot_be_recorded(self):
         target = self.target()
@@ -2224,7 +2256,7 @@ class WorkflowTests(unittest.TestCase):
         ops.prepare(self.root, target, reviewer_kind="human")
         insufficient_draft(target)
         before = snapshot(target)
-        with patch.object(ops.os, "rename", side_effect=OSError("injected recording failure")):
+        with patch.object(ops, "rename_directory_no_replace", side_effect=OSError("injected recording failure")):
             with self.assertRaises(OSError):
                 ops.record(target, target / "draft.json")
         self.assertEqual(snapshot(target), before)

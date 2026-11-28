@@ -236,7 +236,6 @@ class EvidenceControlTests(unittest.TestCase):
     def test_interruption_preserves_the_exact_publication_phase(self):
         baseline = {name: (self.root / name).read_bytes()
                     for name in ("campaign.json", "evidence-inventory.json")}
-        original = c.atomic_write_bytes
         stage = self.root / "fixture-stage"
         stage.mkdir()
         for name, value in baseline.items():
@@ -247,11 +246,17 @@ class EvidenceControlTests(unittest.TestCase):
         def interrupt(first_target):
             child = os.fork()
             if child == 0:
-                def write(path, value):
+                original_write, original_copy = c.atomic_write_bytes, c.atomic_copy_file
+                def write(path, data):
                     if path == first_target:
                         os._exit(29)
-                    original(path, value)
+                    original_write(path, data)
+                def copy(source, destination):
+                    if destination == first_target:
+                        os._exit(29)
+                    original_copy(source, destination)
                 with patch.object(c, "atomic_write_bytes", side_effect=write), \
+                        patch.object(c, "atomic_copy_file", side_effect=copy), \
                         patch.object(c, "verify_final_repository_states_for_publication"):
                     try:
                         c.publish_batch(self.root, stage, baseline)
@@ -273,6 +278,25 @@ class EvidenceControlTests(unittest.TestCase):
         with self.assertRaisesRegex(c.CampaignError, "batch publication is incomplete"):
             c.load_campaign(self.root)
         self.assertEqual({name: (self.root / name).read_bytes() for name in baseline}, baseline)
+
+    def test_oversized_resource_evidence_is_rejected_before_reading_payload(self):
+        path = self.parent / "resource.json"
+        with path.open("wb") as output:
+            output.truncate((32 << 20) + 1)
+        open_file = Path.open
+
+        def observe(candidate, *args, **kwargs):
+            file = open_file(candidate, *args, **kwargs)
+            if candidate != path:
+                return file
+            self.enterContext(patch.object(file, "read", side_effect=AssertionError("oversize payload read")))
+            return file
+
+        with patch.object(Path, "open", observe):
+            with self.assertRaisesRegex(c.CampaignError, "resource evidence exceeds bound"):
+                c.record_resources(self.root, path)
+        self.assertFalse((self.root / "resources/observation.json").exists())
+        self.assertFalse((self.root / "batch-publication.json").exists())
 
     def test_resource_writer_reads_state_after_collection_unlocks(self):
         from publication import directory_lock

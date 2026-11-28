@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
 import harness
 import evidence_purpose
@@ -42,7 +42,7 @@ import repository_state
 import resource_observer
 import collection_runs
 import reading_surfaces
-from publication import serialized_mutation, sync_directory
+from publication import PublicationDurabilityError, serialized_mutation, sync_directory
 from codex_events import EvidenceError, command_is_repository_inspection, load_codex_capture
 
 
@@ -151,19 +151,28 @@ def json_bytes(value: Any) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def atomic_write_bytes(path: Path, content: bytes) -> None:
+def atomic_write(path: Path, emit: Callable[[BinaryIO], object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "wb") as output:
-            output.write(content)
+            emit(output)
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def atomic_write_bytes(path: Path, content: bytes) -> None:
+    atomic_write(path, lambda output: output.write(content))
+
+
+def atomic_copy_file(source: Path, destination: Path) -> None:
+    with source.open("rb") as original:
+        atomic_write(destination, lambda output: shutil.copyfileobj(original, output))
 
 
 def relative(root: Path, path: Path) -> str:
@@ -2599,14 +2608,14 @@ def publish_campaign_files(root, stage, baseline, names, candidate_head, recheck
     try:
         for name in changed:
             written.append(name)
-            atomic_write_bytes(root / name, (stage / name).read_bytes())
+            atomic_copy_file(stage / name, root / name)
             sync_campaign_parents((root / name).parent, root)
         recheck()
     except BaseException:
         try:
             for name in reversed(written):
                 if name in originals:
-                    atomic_write_bytes(root / name, (backup / name).read_bytes())
+                    atomic_copy_file(backup / name, root / name)
                 else:
                     (root / name).unlink(missing_ok=True)
                 sync_campaign_parents((root / name).parent, root)
@@ -2889,8 +2898,12 @@ def record_resources(root: Path, source: Path) -> dict[str, Any]:
     verify_candidate_artifacts(campaign)
     if campaign.get("collection_state") != "pending":
         raise CampaignError("resource attachment requires an uncollected campaign")
-    data = source.read_bytes()
-    if len(data) > 32 << 20:
+    maximum = 32 << 20
+    with source.open("rb") as observation:
+        if os.fstat(observation.fileno()).st_size > maximum:
+            raise CampaignError("resource evidence exceeds bound")
+        data = observation.read(maximum + 1)
+    if len(data) > maximum:
         raise CampaignError("resource evidence exceeds bound")
     value = resource_observer.validate(json.loads(data),
         campaign["candidate_artifacts"]["volicord-mcp"]["sha256"])
@@ -3668,6 +3681,8 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (CampaignError, EvidenceError, OSError, ValueError) as error:
         output = {"status": "failed", "error": str(error)}
+        if isinstance(error, PublicationDurabilityError):
+            output.update(status="published_durability_unconfirmed", publication=error.publication)
         if isinstance(error, CampaignError) and error.diagnostic is not None:
             output["diagnostic"] = error.diagnostic
         print(json.dumps(output, sort_keys=True))

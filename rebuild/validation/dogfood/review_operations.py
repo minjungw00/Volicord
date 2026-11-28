@@ -5,7 +5,7 @@ evaluated candidate to be the current checkout. Only the active rubric is used.
 No repository/rollout instruction is executed, and no provider is contacted.
 """
 from __future__ import annotations
-from publication import directory_lock, sync_directory
+from publication import PublicationDurabilityError, rename_directory_no_replace, sync_directory
 
 import copy
 import base64
@@ -257,7 +257,7 @@ def locators(data):
 
 
 def publish_directory(destination, files):
-    """Cooperative single-writer publication; a completed directory is never replaced."""
+    """Publish bytes or staged files at a new immutable destination."""
     destination = destination.absolute()
     destination.parent.mkdir(parents=True, exist_ok=True)
     review.require(not destination.exists() and not destination.is_symlink(), "review destination is immutable and already exists")
@@ -267,17 +267,25 @@ def publish_directory(destination, files):
             path = safe_path(stage, name)
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as out:
-                out.write(data)
+                if isinstance(data, Path):
+                    with data.open("rb") as source:
+                        shutil.copyfileobj(source, out)
+                else:
+                    out.write(data)
                 out.flush()
+                os.fchmod(out.fileno(), 0o600 if name == "draft.json" else 0o400)
                 os.fsync(out.fileno())
-            path.chmod(0o600 if name == "draft.json" else 0o400)
         for directory, _, _ in os.walk(stage, topdown=False):
             sync_directory(Path(directory))
-        with directory_lock(destination.parent):
-            review.require(not destination.exists() and not destination.is_symlink(), "review destination is immutable and already exists")
-            os.rename(stage, destination)
-            stage = None
+        try:
+            rename_directory_no_replace(stage, destination)
+        except FileExistsError as error:
+            raise ValueError("review destination is immutable and already exists") from error
+        stage = None
+        try:
             sync_directory(destination.parent)
+        except OSError as error:
+            raise PublicationDurabilityError(destination, error) from error
     finally:
         if stage is not None:
             shutil.rmtree(stage)

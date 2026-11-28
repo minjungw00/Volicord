@@ -467,7 +467,7 @@ def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
         # Include only indexed observation outputs, provenance and closed metadata.
         names = set(c.load_inventory(stage)["artifacts"]) | {"campaign.json", "evidence-inventory.json", "collection/publication.json"}
         names = {n for n in names if (stage / n).is_file()}
-        operations.publish_directory(output, {name: (stage / name).read_bytes() for name in names})
+        operations.publish_directory(output, {name: stage / name for name in names})
         return {**publication, "publication_root": str(output)}
     finally:
         shutil.rmtree(stage)

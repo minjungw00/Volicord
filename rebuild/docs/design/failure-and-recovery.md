@@ -343,6 +343,9 @@ updates are ready. Once the journal is visible it identifies the stage and
 protects reads and writes until publication or rollback finishes. Evaluation
 and review directories are published by rename and verified by their receipts.
 A completed immutable directory stays readable after an interrupted publisher.
+The directory is installed by an atomic no-replace rename. A synchronization
+failure after the rename reports a visible publication with unconfirmed directory
+durability, so inspection can verify the receipt before any further action.
 
 Retained Naturalistic campaign reprocessing is a validation correction, not a
 Product retry or source repair. A separate immutable collection run may normalize
@@ -441,7 +444,8 @@ long-running operation은 최소 다음 result contract를 가진다.
 
 - exact operation identity와 requested scope
 - start/end time과 monotonic `duration`
-- complete `stdout` artifact와 complete `stderr` artifact를 서로 분리
+- independent `stdout` and `stderr` completeness, based on each stream's EOF and
+  successful artifact storage. Stdin delivery and process outcome are separate.
 - numeric `exit status` 또는 spawn failure
 - signal/forced `termination` kind와 child cleanup outcome
 - user/host `cancellation` request, observation time와 completion outcome
