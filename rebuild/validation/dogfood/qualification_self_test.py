@@ -886,6 +886,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         import subprocess
         import review_operations as ops
         from review_operations_self_test import insufficient_draft
+        from functools import partial
         import contextlib
         import io
         import sys
@@ -969,8 +970,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                  patch.object(subprocess, 'Popen', side_effect=read_only_spawn), \
                  patch.object(resource_observer, 'start_identity', side_effect=AssertionError('telemetry PID lookup')), \
                  patch.object(resource_observer, 'sample', side_effect=AssertionError('telemetry sampling')):
-                with patch.dict(c.collect_batch.__kwdefaults__, {'exporter': support.batch_exporter(bundles),
-                        'documenter': support.documenter, 'snapshotter': support.snapshotter}):
+                collector = partial(c.collect_batch, exporter=support.batch_exporter(bundles),
+                    documenter=support.documenter, snapshotter=support.snapshotter)
+                with patch.object(c, 'collect_batch', collector):
                     entry('collect-batch', '--campaign-root', root,
                         *[argument for capture in captures for argument in ('--raw-rollout', capture)])
                 evaluation = entry('evaluate', '--campaign-root', root)
