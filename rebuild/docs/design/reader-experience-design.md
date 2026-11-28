@@ -1274,7 +1274,8 @@ and `reader_returns.js` restores the exact focus and figure position.
 `reader_citations.js` owns cancellation, availability and original-body expiry.
 `reader_citation_response.js` checks the response against the selected Source
 and `reader_citation_display.js` assembles admitted pages in the code window.
-The server renders claim controls, shared code and observation metadata as
+The server indexes retained excerpts and totals their included bytes once per
+publication. It renders claim controls, shared code and observation metadata as
 separate regions linked by the same original fragment identities.
 `reader_publication_state.js` applies exact-publication denial and repository
 comparison updates across the document, including associated return memories.

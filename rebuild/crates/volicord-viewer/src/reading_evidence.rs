@@ -262,21 +262,13 @@ fn range_limitation_label(
     }
 }
 
-fn source_excerpt_anchor(
-    answers: &ReaderAnswers<'_>,
-    c: &volicord_projections::ExplanationCitation,
-) -> String {
+fn source_range_binding(c: &ExplanationCitation) -> String {
     // Match same_source_range: equal bytes alone never identify a Source.
     let mut binding = c.clone();
     binding.claim_start_byte = 0;
     binding.claim_end_byte = 0;
     binding.claim_sha256.clear();
-    let key = serde_json::to_string(&binding).unwrap_or_default();
-    format!(
-        "reader-{}-source-{}",
-        answers.namespace,
-        volicord_projections::explanation_text_hash(&key).trim_start_matches("sha256:")
-    )
+    serde_json::to_string(&binding).unwrap_or_default()
 }
 
 fn citation_use_label(
@@ -522,7 +514,7 @@ impl SourcePoint<'_> {
         payloads.push_str("</details>");
     }
 
-    fn render_metadata(self, html: &mut String) {
+    fn render_metadata(self, html: &mut String, included_bytes: usize) {
         let Self {
             r,
             answers,
@@ -606,7 +598,7 @@ impl SourcePoint<'_> {
 
         html.push_str(&format!("<details class=\"source-context\"><summary>{}</summary>{context}<p class=\"source-note\">{}: {} / {} UTF-8 bytes · {}</p></details>",
         text(r.locale,"Observation scope and limits", "관측 범위와 한계"),text(r.locale,"Included unique cited text", "포함된 고유 인용 텍스트"),
-        answers.source_excerpts.iter().map(|e|e.text.len()).sum::<usize>(),volicord_projections::EXPLANATION_SOURCE_EXCERPT_BYTE_LIMIT,if snapshot {text(r.locale,"Offline: embedded windows only", "오프라인: 포함된 범위만 제공")} else {text(r.locale,"Live citation pages: up to 4,096 bytes", "실시간 인용 페이지: 최대 4,096바이트")}));
+        included_bytes,volicord_projections::EXPLANATION_SOURCE_EXCERPT_BYTE_LIMIT,if snapshot {text(r.locale,"Offline: embedded windows only", "오프라인: 포함된 범위만 제공")} else {text(r.locale,"Live citation pages: up to 4,096 bytes", "실시간 인용 페이지: 최대 4,096바이트")}));
         diagram_source_returns(html, r, answers, index, n);
         let observed = excerpt
             .map(|e| {
@@ -635,7 +627,16 @@ pub(super) fn render_source_excerpts(
     }
     let pane = format!("reader-{}-evidence", answers.namespace);
     html.push_str(&format!("<aside class=\"appendix\" id=\"{pane}\" role=\"region\" aria-label=\"{}\" data-reading-role=\"cited-source\" data-statement-role=\"observed-fact\">", text(r.locale,"Evidence","근거")));
-    let mut seen = std::collections::BTreeMap::new();
+    use std::collections::{btree_map::Entry, BTreeMap};
+    let mut excerpts = BTreeMap::new();
+    let mut included_bytes = 0;
+    for excerpt in &answers.source_excerpts {
+        included_bytes += excerpt.text.len();
+        excerpts
+            .entry(source_range_binding(&excerpt.citation))
+            .or_insert(excerpt);
+    }
+    let mut seen = BTreeMap::new();
     let mut payloads = String::new();
     let mut metadata_blocks = String::new();
     let mut selected_styles = String::new();
@@ -643,14 +644,21 @@ pub(super) fn render_source_excerpts(
     for (index, answer) in answers.prose.iter().enumerate() {
         for (n, c) in answer.citations.iter().enumerate() {
             let anchor = source_point_anchor(answers, index, n);
-            let excerpt = answers
-                .source_excerpts
-                .iter()
-                .find(|e| e.citation.same_source_range(c));
-            let range = source_excerpt_anchor(answers, c);
+            let binding = source_range_binding(c);
+            let excerpt = excerpts
+                .get(&binding)
+                .copied()
+                .filter(|e| e.citation.same_source_range(c));
+            let range = format!(
+                "reader-{}-source-{}",
+                answers.namespace,
+                volicord_projections::explanation_text_hash(&binding).trim_start_matches("sha256:")
+            );
             let next_key = seen.len();
-            let first_payload = !seen.contains_key(&range);
-            let code_key = *seen.entry(range.clone()).or_insert(next_key);
+            let (code_key, first_payload) = match seen.entry(range.clone()) {
+                Entry::Occupied(existing) => (*existing.get(), false),
+                Entry::Vacant(slot) => (*slot.insert(next_key), true),
+            };
             let point_key = format!("{index}-{n}");
             let point = SourcePoint {
                 r,
@@ -671,7 +679,7 @@ pub(super) fn render_source_excerpts(
             if first_payload {
                 point.render_payload(&mut payloads, &mut selected_styles, &pane);
             }
-            point.render_metadata(&mut metadata_blocks);
+            point.render_metadata(&mut metadata_blocks, included_bytes);
             selected_styles.push_str(&format!("#{pane}:has(>[data-point-key=\"{point_key}\"]:target,>[data-point-key=\"{point_key}\"] :target)>:is(.cited-code[data-code-key=\"{code_key}\"],[data-point-key=\"{point_key}\"]){{display:block}}"));
         }
     }
