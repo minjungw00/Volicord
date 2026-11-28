@@ -144,15 +144,7 @@ fn serve_stream(server: &ViewerServer, stream: &mut TcpStream) -> Result<(), Str
 }
 
 fn parse_project(value: &str) -> Result<ProjectId, String> {
-    let value = value.as_bytes();
-    if value.len() != 32 {
-        return Err("Project ID must contain 32 hexadecimal digits".into());
-    }
-    let mut bytes = [0_u8; 16];
-    for (index, pair) in value.chunks_exact(2).enumerate() {
-        let text = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
-        bytes[index] = u8::from_str_radix(text, 16)
-            .map_err(|_| "Project ID contains a non-hexadecimal digit".to_owned())?;
-    }
-    Ok(ProjectId::from_bytes(bytes))
+    volicord_context::decode_hex_identity(value)
+        .map(ProjectId::from_bytes)
+        .map_err(|error| format!("Project ID: {error}"))
 }

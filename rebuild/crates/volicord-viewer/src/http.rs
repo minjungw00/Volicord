@@ -360,19 +360,8 @@ fn domain_failure(error: ViewerError) -> HttpFailure {
 }
 
 fn identity(value: &str) -> Result<[u8; 16], HttpFailure> {
-    if value.len() != 32 {
-        return Err(HttpFailure::bad_request(
-            "identity must contain 32 hexadecimal digits",
-        ));
-    }
-    let mut bytes = [0_u8; 16];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
-        let pair =
-            std::str::from_utf8(pair).map_err(|_| HttpFailure::bad_request("invalid identity"))?;
-        bytes[index] = u8::from_str_radix(pair, 16)
-            .map_err(|_| HttpFailure::bad_request("identity contains a non-hexadecimal digit"))?;
-    }
-    Ok(bytes)
+    volicord_context::decode_hex_identity(value)
+        .map_err(|error| HttpFailure::bad_request(error.to_string()))
 }
 
 fn new_request_authenticity() -> Result<String, ViewerError> {

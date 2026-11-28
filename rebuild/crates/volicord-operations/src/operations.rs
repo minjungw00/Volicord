@@ -5567,19 +5567,7 @@ fn forgetting_outcome(
 }
 
 pub(crate) fn parse_identity(value: &str) -> Result<[u8; 16], Error> {
-    if value.len() != 32 {
-        return Err(Error::new(
-            "identity must contain exactly 32 hexadecimal characters",
-        ));
-    }
-    let mut bytes = [0_u8; 16];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
-        let text = std::str::from_utf8(pair)
-            .map_err(|error| Error::with_source("identity is not UTF-8", error))?;
-        bytes[index] = u8::from_str_radix(text, 16)
-            .map_err(|error| Error::with_source("identity is not hexadecimal", error))?;
-    }
-    Ok(bytes)
+    volicord_context::decode_hex_identity(value).map_err(|error| Error::new(error.to_string()))
 }
 
 pub(crate) fn select_document(set: &DocumentSet, kind: DocumentKind) -> &GeneratedDocument {

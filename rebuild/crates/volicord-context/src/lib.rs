@@ -22,8 +22,8 @@ pub use error::{
     validate_checkpoint_decision_work_scope, CheckpointDecisionWorkMismatch, Error, ErrorKind,
 };
 pub use identity::{
-    CheckpointId, ContextItemId, DecisionId, DeterministicIdGenerator, IdGenerator, LocalBindingId,
-    OperationId, ProjectId, QuestionId, SourceId, SystemIdGenerator,
+    decode_hex_identity, CheckpointId, ContextItemId, DecisionId, DeterministicIdGenerator,
+    IdGenerator, LocalBindingId, OperationId, ProjectId, QuestionId, SourceId, SystemIdGenerator,
 };
 pub use merge::{
     BundleBasis, BundleComparison, BundleConflict, BundleConflictClass, BundleMerge,

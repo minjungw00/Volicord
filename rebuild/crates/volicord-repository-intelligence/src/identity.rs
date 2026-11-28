@@ -135,28 +135,7 @@ pub(crate) fn analysis_identity_from_json(
 }
 
 pub(crate) fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N], String> {
-    if value.len() != N * 2 {
-        return Err(format!(
-            "identity must contain {} hexadecimal digits",
-            N * 2
-        ));
-    }
-    let mut bytes = [0_u8; N];
-    for (slot, pair) in bytes.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
-        let high = hex_digit(pair[0])?;
-        let low = hex_digit(pair[1])?;
-        *slot = (high << 4) | low;
-    }
-    Ok(bytes)
-}
-
-fn hex_digit(value: u8) -> Result<u8, String> {
-    match value {
-        b'0'..=b'9' => Ok(value - b'0'),
-        b'a'..=b'f' => Ok(value - b'a' + 10),
-        b'A'..=b'F' => Ok(value - b'A' + 10),
-        _ => Err("identity contains a non-hexadecimal digit".into()),
-    }
+    volicord_context::decode_hex_identity(value).map_err(|error| error.to_string())
 }
 
 fn encode_hex(bytes: &[u8; 32]) -> [u8; 64] {

@@ -3,6 +3,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 
+/// Decode the exact hexadecimal wire spelling of an opaque identity.
+pub fn decode_hex_identity<const N: usize>(value: &str) -> Result<[u8; N], Error> {
+    if value.len() != N * 2 {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("identity must contain {} hexadecimal digits", N * 2),
+        ));
+    }
+    let mut decoded = [0; N];
+    for (byte, pair) in decoded.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+        *byte = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
+    }
+    Ok(decoded)
+}
+
+fn hex_digit(value: u8) -> Result<u8, Error> {
+    match value {
+        b'0'..=b'9' => Ok(value - b'0'),
+        b'a'..=b'f' => Ok(value - b'a' + 10),
+        b'A'..=b'F' => Ok(value - b'A' + 10),
+        _ => Err(Error::new(
+            ErrorKind::InvalidInput,
+            "identity contains a non-hexadecimal digit",
+        )),
+    }
+}
+
 macro_rules! opaque_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -140,6 +167,19 @@ mod formatting_tests {
             let expected = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
             assert_eq!(ProjectId::from_bytes(bytes).to_string(), expected);
             assert_eq!(format!("{:?}", SourceId::from_bytes(bytes)), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod hex_tests {
+    use super::decode_hex_identity;
+
+    #[test]
+    fn accepts_exact_ascii_hex_digits_only() {
+        assert_eq!(decode_hex_identity::<2>("0aF1").ok(), Some([10, 241]));
+        for spelling in ["+af1", "-0f1", " af1", "é12", "0aF", "0aF11"] {
+            assert!(decode_hex_identity::<2>(spelling).is_err(), "{spelling}");
         }
     }
 }

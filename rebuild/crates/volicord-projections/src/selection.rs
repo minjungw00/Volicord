@@ -69,15 +69,9 @@ impl std::error::Error for WorkSelectionError {}
 impl WorkSelector {
     /// Parse only the existing canonical identity representation; no aliases.
     pub fn exact(identity: &str) -> Result<Self, WorkSelectionError> {
-        if identity.len() != 32 || !identity.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(WorkSelectionError::InvalidIdentity);
-        }
-        let mut bytes = [0; 16];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&identity[index * 2..index * 2 + 2], 16)
-                .map_err(|_| WorkSelectionError::InvalidIdentity)?;
-        }
-        Ok(Self::ExactWork(ContextItemId::from_bytes(bytes)))
+        volicord_context::decode_hex_identity(identity)
+            .map(|bytes| Self::ExactWork(ContextItemId::from_bytes(bytes)))
+            .map_err(|_| WorkSelectionError::InvalidIdentity)
     }
 
     pub fn resolve(

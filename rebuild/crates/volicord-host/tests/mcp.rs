@@ -5304,6 +5304,31 @@ fn stdio_ends_cleanly_at_eof_and_preserves_ordered_responses() {
 }
 
 #[test]
+fn malformed_stdio_frame_reports_an_error_and_keeps_later_requests() {
+    let (_temporary, mut adapter, _project) = setup();
+    let mut input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+        "{invalid\n",
+    )
+    .as_bytes()
+    .to_vec();
+    input.extend_from_slice(b"\xff\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+    let mut output = Vec::new();
+    run_stdio(&mut adapter, input.as_slice(), &mut output).expect("stdio completes");
+    let lines = String::from_utf8(output).expect("UTF-8");
+    let responses = lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("JSON"))
+        .collect::<Vec<_>>();
+    assert_eq!(responses.len(), 4);
+    assert_eq!(responses[0]["id"], 1);
+    assert_eq!(responses[1]["id"], Value::Null);
+    assert_eq!(responses[1]["error"]["code"], -32700);
+    assert_eq!(responses[2]["error"]["code"], -32700);
+    assert_eq!(responses[3]["id"], 2);
+}
+
+#[test]
 fn recall_documents_and_inspection_are_read_only_host_calls() {
     let (_temporary, mut adapter, project) = setup();
     let before = adapter
