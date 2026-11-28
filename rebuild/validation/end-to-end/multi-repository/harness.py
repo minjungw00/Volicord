@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import selectors
 import shlex
 import shutil
 import signal
@@ -32,6 +31,10 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
+_frames_spec = importlib.util.spec_from_file_location("validation_mcp_frames", ROOT / "rebuild/validation/shared/mcp_frames.py")
+assert _frames_spec is not None and _frames_spec.loader is not None
+mcp_frames = importlib.util.module_from_spec(_frames_spec)
+_frames_spec.loader.exec_module(mcp_frames)
 _restart_spec = importlib.util.spec_from_file_location("v11_restart_recall", HERE / "restart_recall.py")
 assert _restart_spec is not None and _restart_spec.loader is not None
 restart_recall = importlib.util.module_from_spec(_restart_spec)
@@ -773,30 +776,10 @@ class Mcp:
         self.request_id += 1
         deadline = time.monotonic() + self.rpc_timeout_seconds
         message = {"jsonrpc": "2.0", "id": self.request_id, "method": method, "params": params}
-        pending = memoryview((json.dumps(message, separators=(",", ":")) + "\n").encode())
-        with selectors.DefaultSelector() as selector:
-            selector.register(self.process.stdin, selectors.EVENT_WRITE)
-            selector.register(self.process.stdout, selectors.EVENT_READ)
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("MCP RPC deadline expired")
-                if not pending and b"\n" in self.buffer:
-                    line, _, remainder = self.buffer.partition(b"\n")
-                    self.buffer = bytearray(remainder)
-                    break
-                for key, _events in selector.select(remaining):
-                    if key.fileobj is self.process.stdin:
-                        count = os.write(key.fd, pending[:65536])
-                        pending = pending[count:]
-                        if not pending:
-                            selector.unregister(self.process.stdin)
-                    else:
-                        chunk = os.read(key.fd, 65536)
-                        if not chunk:
-                            raise RuntimeError("MCP ended before a complete response frame")
-                        self.stdout_sink.write(chunk)
-                        self.buffer.extend(chunk)
+        line = mcp_frames.exchange(
+            self.process.stdin, self.process.stdout, message, deadline, self.buffer,
+            self.stdout_sink.write,
+        )
         try:
             response = json.loads(line, object_pairs_hook=self._unique_object,
                                   parse_constant=lambda _value: (_ for _ in ()).throw(ValueError()))

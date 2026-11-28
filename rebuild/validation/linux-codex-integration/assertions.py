@@ -165,7 +165,9 @@ def main() -> int:
         "Codex integration conflict",
     ):
         require(required in codex_source, f"repository Codex integration is missing {required}")
-    host_text = (ROOT / "rebuild/crates/volicord-host/src/mcp.rs").read_text(encoding="utf-8")
+    host_sources = ROOT / "rebuild/crates/volicord-host/src"
+    host_text = "\n".join(path.read_text(encoding="utf-8")
+        for path in [host_sources / "mcp.rs", *sorted((host_sources / "mcp").glob("*.rs"))])
     for forbidden in ("volicord_mcp_protocol", "write_ticket", "final_acceptance", '"intake"'):
         require(forbidden not in host_text, f"host contains legacy MCP surface: {forbidden}")
 

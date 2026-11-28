@@ -6,6 +6,7 @@ from __future__ import annotations
 import atexit
 from copy import deepcopy
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,12 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[3]
+_frames_spec = importlib.util.spec_from_file_location("validation_mcp_frames", ROOT / "rebuild/validation/shared/mcp_frames.py")
+assert _frames_spec is not None and _frames_spec.loader is not None
+mcp_frames = importlib.util.module_from_spec(_frames_spec)
+_frames_spec.loader.exec_module(mcp_frames)
+MCP_RESPONSE_TIMEOUT = 60.0
+
 INSTALLER = ROOT / "rebuild/install.sh"
 EXPECTED_TOOLS = [
     "project_resolve",
@@ -160,11 +167,13 @@ def rpc(
 ) -> dict[str, Any]:
     require(process.stdin is not None and process.stdout is not None, "MCP pipes unavailable")
     message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
-    process.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
-    process.stdin.flush()
-    response_line = process.stdout.readline()
-    require(bool(response_line), f"MCP host ended before responding to {method}")
-    response = json.loads(response_line)
+    os.set_blocking(process.stdin.fileno(), False)
+    os.set_blocking(process.stdout.fileno(), False)
+    buffer = getattr(process, "_volicord_rpc_buffer", None)
+    if buffer is None:
+        buffer = process._volicord_rpc_buffer = bytearray()
+    deadline = time.monotonic() + MCP_RESPONSE_TIMEOUT
+    response = json.loads(mcp_frames.exchange(process.stdin, process.stdout, message, deadline, buffer))
     require(response.get("id") == request_id, f"MCP response identity mismatch for {method}")
     require("error" not in response, f"MCP protocol error for {method}: {response}")
     return response
