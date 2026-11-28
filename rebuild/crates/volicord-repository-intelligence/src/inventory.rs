@@ -1,3 +1,5 @@
+mod content;
+
 use crate::model::{
     AdapterIdentity, AnalysisDiagnostic, AnalysisSnapshot, AreaId, AreaKind, CandidateKind,
     CanonicalProjectRef, CanonicalSourceBasis, CanonicalSourceRef, Capability, CapabilityReport,
@@ -419,26 +421,26 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
         return;
     }
 
-    match fs::read(&absolute) {
-        Ok(bytes) => {
-            let binary = bytes.iter().take(8192).any(|byte| *byte == 0);
-            if binary {
+    match content::observe(&absolute, &relative) {
+        Ok(content) => {
+            if content.binary {
                 classifications.insert(InventoryClassification::Binary);
             } else {
-                classify_text_role(&relative, &bytes, &mut classifications);
+                classify_text_role(&relative, content.workspace_manifest, &mut classifications);
             }
-            let language = if binary {
+            let language = if content.binary {
                 None
             } else {
-                detect_language(&relative, &bytes)
+                detect_language_from_path(&relative)
+                    .or(content.utf8.then_some(Language::UnknownText))
             };
             state.entries.push(InventoryEntry {
                 area,
                 entry_kind: EntryKind::File,
                 language,
                 classifications,
-                size_bytes: Some(metadata.len()),
-                content_sha256: Some(sha256_hex(&bytes)),
+                size_bytes: Some(content.size),
+                content_sha256: Some(content.sha256),
                 diagnostic_ids: Vec::new(),
             });
         }
@@ -502,7 +504,11 @@ fn classify_path(
     values
 }
 
-fn classify_text_role(path: &Path, bytes: &[u8], values: &mut BTreeSet<InventoryClassification>) {
+fn classify_text_role(
+    path: &Path,
+    workspace_manifest: bool,
+    values: &mut BTreeSet<InventoryClassification>,
+) {
     let locator = portable_locator(path);
     let basename = path
         .file_name()
@@ -512,7 +518,7 @@ fn classify_text_role(path: &Path, bytes: &[u8], values: &mut BTreeSet<Inventory
     if manifest_observation(&locator).is_some() {
         values.insert(InventoryClassification::Manifest);
     }
-    if is_workspace_manifest(path, bytes) {
+    if workspace_manifest {
         values.insert(InventoryClassification::WorkspaceManifest);
     }
     if is_configuration_file(&lower) {
@@ -532,18 +538,6 @@ fn classify_text_role(path: &Path, bytes: &[u8], values: &mut BTreeSet<Inventory
         || lower.contains("_test.")
     {
         values.insert(InventoryClassification::Test);
-    }
-}
-
-fn detect_language(path: &Path, bytes: &[u8]) -> Option<Language> {
-    let detected = detect_language_from_path(path);
-    if detected.is_some() {
-        return detected;
-    }
-    if std::str::from_utf8(bytes).is_ok() {
-        Some(Language::UnknownText)
-    } else {
-        None
     }
 }
 
@@ -619,27 +613,6 @@ fn is_configuration_file(lower_basename: &str) -> bool {
         || lower_basename.ends_with(".yml")
         || lower_basename.ends_with(".toml")
         || lower_basename.ends_with(".xml")
-}
-
-fn is_workspace_manifest(path: &Path, bytes: &[u8]) -> bool {
-    let Some(basename) = path.file_name().and_then(|value| value.to_str()) else {
-        return false;
-    };
-    if matches!(
-        basename,
-        "settings.gradle" | "settings.gradle.kts" | "pnpm-workspace.yaml"
-    ) {
-        return true;
-    }
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    match basename {
-        "Cargo.toml" => text.lines().any(|line| line.trim() == "[workspace]"),
-        "package.json" => text.contains("\"workspaces\""),
-        "pom.xml" => text.contains("<modules") || text.contains("<module>"),
-        _ => false,
-    }
 }
 
 fn is_document_file(lower_basename: &str) -> bool {
