@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import collector_provenance as proof
-import review_operations as operations
+import evidence_paths
 
 
 class ProvenanceTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class ProvenanceTests(unittest.TestCase):
             'commit', '-qm', 'independent witness fixture')
         self.value = {'run_id': 'a' * 64,
             'collector_revision': self.git('rev-parse', 'HEAD').decode().strip(),
-            'producers': {n: {'bytes': len(b), 'sha256': operations.digest(b)} for n, b in self.bodies.items()}}
+            'producers': {n: {'bytes': len(b), 'sha256': evidence_paths.digest(b)} for n, b in self.bodies.items()}}
         self.root = self.parent / 'retained'
         for name, body in self.bodies.items():
             p = self.root / 'collection/producers' / name
@@ -49,10 +49,10 @@ class ProvenanceTests(unittest.TestCase):
         shutil.copytree(self.root, copied)
         shutil.rmtree(self.repository)
         shutil.rmtree(self.root)
-        self.assertNotIn(b'unrelated body must not be retained', operations.encoded(self.witness))
+        self.assertNotIn(b'unrelated body must not be retained', evidence_paths.encoded(self.witness))
         with patch.object(subprocess, 'run', side_effect=AssertionError('copied read used Git')), \
              patch.object(subprocess, 'Popen', side_effect=AssertionError('copied read spawned Git')):
-            result = proof.verify(copied, self.value, json.loads(operations.encoded(self.witness)))
+            result = proof.verify(copied, self.value, json.loads(evidence_paths.encoded(self.witness)))
         self.assertEqual(result['producer_files'], 2)
         self.assertFalse(result['original_git_required'])
 
@@ -85,7 +85,7 @@ class ProvenanceTests(unittest.TestCase):
         body = b'# an attacker rehashed this producer\n'
         value = copy.deepcopy(self.value)
         value['producers']['rebuild/validation/reader.py'] = {
-            'bytes': len(body), 'sha256': operations.digest(body)}
+            'bytes': len(body), 'sha256': evidence_paths.digest(body)}
         p = self.root / 'collection/producers/rebuild/validation/reader.py'
         p.write_bytes(body)
         with self.assertRaisesRegex(ValueError, 'producer blob'):
@@ -103,7 +103,7 @@ class ProvenanceTests(unittest.TestCase):
         value['collector_revision'] = self.git('rev-parse', 'HEAD').decode().strip()
         body = b'../../unrelated.txt'
         (self.root / 'collection/producers' / name).write_bytes(body)
-        value['producers'][name] = {'bytes': len(body), 'sha256': operations.digest(body)}
+        value['producers'][name] = {'bytes': len(body), 'sha256': evidence_paths.digest(body)}
         with self.assertRaisesRegex(ValueError, 'producer blob or mode'):
             proof.create(self.root, value, self.repository)
 
@@ -131,7 +131,7 @@ class ProvenanceTests(unittest.TestCase):
             process.stdout = CappedReader(process.stdout)
             children.append(process)
             return process
-        with patch.object(operations, 'MAX_FILE_BYTES', 1024), \
+        with patch.object(evidence_paths, 'MAX_FILE_BYTES', 1024), \
              patch.object(subprocess, 'Popen', side_effect=observe):
             with self.assertRaisesRegex(ValueError, 'remaining metadata bound'):
                 proof.create(self.root, value, self.repository)
