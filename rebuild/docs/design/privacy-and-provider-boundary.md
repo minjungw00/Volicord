@@ -515,6 +515,13 @@ confirmed transmitted bytes. A Guarded Operation with unconfirmed transmission
 has an indeterminate execution outcome. A known local rejection can still
 establish `not_transmitted`.
 
+Before invoking an authorized provider, Privacy durably records
+`dispatch_unconfirmed` for the request and `unconfirmed` for its included
+Sources. Excluded Sources keep their existing observation. Failure to write this
+state prevents the invocation. A restart can inspect the pending observation
+without reconstructing the request payload or retrying the provider. CLI and
+MCP serialize the same recorded status.
+
 The response's local annotations and terminal request state use one storage
 transaction. Validate the complete response before inserting annotations. If the
 response or local publication fails, record the terminal failure with the

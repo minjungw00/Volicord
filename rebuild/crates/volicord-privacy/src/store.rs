@@ -380,18 +380,30 @@ impl PrivacyStore {
                 })
                 .collect(),
         };
-        let result = provider.invoke(invocation);
-        let transmission = provider.transmission_observation(&result);
-        for entry in &mut record.manifest {
-            if let Some(length) =
-                prepared_lengths.get(&(entry.source.identity(), entry.locator.as_str()))
-            {
-                entry.transmission_outcome = transmission;
-                if transmission == TransmissionOutcome::Transmitted {
-                    entry.transmitted_bytes = *length;
+        let set_transmission = |record: &mut ProviderRequestRecord, transmission| {
+            for entry in &mut record.manifest {
+                if let Some(length) =
+                    prepared_lengths.get(&(entry.source.identity(), entry.locator.as_str()))
+                {
+                    entry.transmission_outcome = transmission;
+                    entry.transmitted_bytes = if transmission == TransmissionOutcome::Transmitted {
+                        *length
+                    } else {
+                        0
+                    };
                 }
             }
-        }
+        };
+        // After this commit an interrupted invocation cannot establish non-transmission.
+        record.outcome = ProviderRequestOutcome::DispatchUnconfirmed;
+        record.diagnostic =
+            Some("provider invocation outcome has not been durably observed".into());
+        set_transmission(&mut record, TransmissionOutcome::Unconfirmed);
+        self.update_request(&record)?;
+
+        let result = provider.invoke(invocation);
+        let transmission = provider.transmission_observation(&result);
+        set_transmission(&mut record, transmission);
         let (outcome, annotations, diagnostic, derived_state) = match result {
             ProviderExecution::Completed {
                 annotations,

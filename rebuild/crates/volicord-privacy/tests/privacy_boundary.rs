@@ -220,6 +220,7 @@ struct TestProvider {
     executions: VecDeque<ProviderExecution>,
     deletion: ProviderDeletionOutcome,
     invocations: Vec<ProviderInvocation>,
+    expected_dispatch_store: Option<std::path::PathBuf>,
     deletions: Vec<ProviderDeletionRequest>,
 }
 
@@ -234,6 +235,7 @@ impl TestProvider {
             executions: executions.into_iter().collect(),
             deletion: ProviderDeletionOutcome::Succeeded { diagnostic: None },
             invocations: Vec::new(),
+            expected_dispatch_store: None,
             deletions: Vec::new(),
         }
     }
@@ -249,6 +251,28 @@ impl BackgroundSemanticProvider for TestProvider {
     }
 
     fn invoke(&mut self, request: ProviderInvocation) -> ProviderExecution {
+        if let Some(path) = &self.expected_dispatch_store {
+            let durable = PrivacyStore::open(path)
+                .and_then(|store| store.provider_request(request.project_id, request.request_id))
+                .expect("dispatch state must be readable from a fresh connection");
+            assert_eq!(durable.outcome, ProviderRequestOutcome::DispatchUnconfirmed);
+            assert!(durable.completed_at.is_none());
+            for entry in &durable.manifest {
+                let prepared = request.sources.iter().any(|source| {
+                    source.source.identity() == entry.source.identity()
+                        && source.locator == entry.locator
+                });
+                assert_eq!(
+                    entry.transmission_outcome,
+                    if prepared {
+                        TransmissionOutcome::Unconfirmed
+                    } else {
+                        TransmissionOutcome::NotTransmitted
+                    }
+                );
+                assert_eq!(entry.transmitted_bytes, 0);
+            }
+        }
         self.invocations.push(request);
         self.executions
             .pop_front()
@@ -261,6 +285,43 @@ impl BackgroundSemanticProvider for TestProvider {
         self.deletions.push(request);
         self.deletion.clone()
     }
+}
+
+#[test]
+fn failure_to_persist_dispatch_state_prevents_the_provider_call() -> Result<(), Box<dyn Error>> {
+    let fixture = canonical_fixture()?;
+    let root = tempdir()?;
+    let mut privacy = privacy_store(&root)?;
+    let canonical = fixture
+        .store
+        .read_canonical_basis(fixture.project.id, CanonicalReadOptions::default())?;
+    privacy.enable(
+        &canonical,
+        policy(fixture.project.id),
+        intent(fixture.user_source, "local fixture"),
+    )?;
+    let prepared = match privacy
+        .prepare_background_request(request(&fixture, ["fixture", "excluded", "docs"])?)?
+    {
+        PreparationOutcome::Ready(prepared) => prepared,
+        PreparationOutcome::Rejected(_) => return Err("fixture request rejected".into()),
+    };
+    let before = privacy.inspect_project(fixture.project.id)?.requests;
+    let db = rusqlite::Connection::open(root.path().join("privacy.sqlite3"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_dispatch BEFORE UPDATE ON provider_requests
+        BEGIN SELECT RAISE(ABORT, 'dispatch marker write failed'); END;",
+    )?;
+    let mut provider = TestProvider::new([]);
+    assert!(privacy
+        .dispatch_background(prepared, &mut provider)
+        .is_err());
+    assert!(provider.invocations.is_empty());
+    assert_eq!(
+        privacy.inspect_project(fixture.project.id)?.requests,
+        before
+    );
+    Ok(())
 }
 
 #[test]
@@ -311,6 +372,7 @@ fn provider_validation_and_storage_failure_both_preserve_atomic_completion(
             ],
             diagnostic: None,
         }]);
+        provider.expected_dispatch_store = Some(privacy_root.path().join("privacy.sqlite3"));
         let completed = privacy.dispatch_background(prepared, &mut provider)?;
         assert_eq!(provider.invocations.len(), 1);
         assert_eq!(completed.outcome, ProviderRequestOutcome::ProviderFailed);

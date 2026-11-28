@@ -44,9 +44,9 @@ use volicord_operations::{
     LearningDeliberationDraft, LearningFeedbackDraft, LearningReconsiderationDraft,
     LearningResponseDraft, LocalOperations, MaterialOutcomeSignal, MaterialityDimension,
     MaterialityDisposition, MaterialityReviewDraft, MaterialityReviewRevisionDraft,
-    ProjectResolution, ProviderRequestId, ProviderRequestOutcome, ProviderRequestRecord,
-    RequestingProvenance, ScopeOutcome, SourceClass, TransmissionOutcome, WorkAuthorityBasis,
-    WorkAuthorityBasisKind, WorkflowDirective, WorkflowDisposition, WorkflowStage,
+    ProjectResolution, ProviderRequestId, ProviderRequestRecord, RequestingProvenance,
+    ScopeOutcome, SourceClass, WorkAuthorityBasis, WorkAuthorityBasisKind, WorkflowDirective,
+    WorkflowDisposition, WorkflowStage,
 };
 use volicord_projections::{
     build_learning_explanation_basis, build_project_understanding, CandidateDependencyState,
@@ -6467,7 +6467,7 @@ fn provider_request_json(record: &ProviderRequestRecord) -> Value {
         "purpose":record.purpose,
         "requested_capability":record.requested_capability,
         "requested_source_scopes":record.requested_source_scopes,
-        "outcome":provider_outcome_name(record.outcome),
+        "outcome":record.outcome,
         "diagnostic":record.diagnostic,
         "requested_at_unix_micros":record.requested_at.as_unix_micros(),
         "completed_at_unix_micros":record.completed_at.map(TimestampMicros::as_unix_micros),
@@ -6477,7 +6477,7 @@ fn provider_request_json(record: &ProviderRequestRecord) -> Value {
             "class":source_class_name(entry.class),
             "scope_outcome":scope_outcome_name(entry.scope_outcome),
             "filter_outcome":filter_outcome_name(entry.filter_outcome),
-            "transmission_outcome":if entry.transmission_outcome == TransmissionOutcome::Transmitted { "transmitted" } else { "not_transmitted" },
+            "transmission_outcome":entry.transmission_outcome,
             "original_bytes":entry.original_bytes,
             "transmitted_bytes":entry.transmitted_bytes,
             "filtered_line_count":entry.filtered_line_count,
@@ -6540,21 +6540,6 @@ const fn confirmation_rejection_name(rejection: ConfirmationRejection) -> &'stat
         ConfirmationRejection::Mismatched => "mismatched",
         ConfirmationRejection::Reused => "reused",
         ConfirmationRejection::InvalidUserSource => "invalid_user_source",
-    }
-}
-
-const fn provider_outcome_name(outcome: ProviderRequestOutcome) -> &'static str {
-    match outcome {
-        ProviderRequestOutcome::Prepared => "prepared",
-        ProviderRequestOutcome::NotAuthorized => "not_authorized",
-        ProviderRequestOutcome::NotTransmitted => "not_transmitted",
-        ProviderRequestOutcome::ProviderUnavailable => "provider_unavailable",
-        ProviderRequestOutcome::ProviderFailed => "provider_failed",
-        ProviderRequestOutcome::ProviderTimedOut => "provider_timed_out",
-        ProviderRequestOutcome::ProviderCancelled => "provider_cancelled",
-        ProviderRequestOutcome::Completed => "completed",
-        ProviderRequestOutcome::Partial => "partial",
-        ProviderRequestOutcome::Stale => "stale",
     }
 }
 

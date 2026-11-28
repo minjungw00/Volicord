@@ -210,6 +210,7 @@ pub struct SourceManifestEntry {
 #[serde(rename_all = "snake_case")]
 pub enum ProviderRequestOutcome {
     Prepared,
+    DispatchUnconfirmed,
     NotAuthorized,
     NotTransmitted,
     ProviderUnavailable,
