@@ -604,6 +604,8 @@ store 진단은 다른 책임이며, 최신 payload 실패를 과거 graph의 cu
 있다. 이 cache는 newest snapshot과 earliest retained baseline의 bounded 두 항목에만
 유지되고 canonical/Analysis history나
 corruption 판정의 근거가 아니며, 없거나 invalid하면 durable payload를 decode한다.
+Cache 후보는 열린 일반 파일의 해시로 확인하고, decode에 실제 사용된 바이트도
+같은 해시와 대조한다. 읽을 수 없거나 유형이 다른 후보는 건너뛴다.
 Normal request의 cache miss와 explicit health/repair는 같은 verified normalized
 shape/value reader를 사용한다. Container punctuation과 scalar references를 직접
 순회하고 기존 typed domain decoder에 값을 전달하며, 전체 JSON 복사본을 만들지 않는다.

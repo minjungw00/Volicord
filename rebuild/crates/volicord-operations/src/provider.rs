@@ -480,17 +480,12 @@ fn invalid_response(process_summary: String, detail: &str) -> ProviderExecution 
 }
 
 fn read_bounded_response(path: &Path) -> Result<WireResponse, String> {
-    let metadata = fs::metadata(path)
-        .map_err(|error| format!("Codex CLI did not produce a final response: {error}"))?;
-    if metadata.len() == 0 || metadata.len() > MAX_RESPONSE_BYTES {
-        return Err(format!(
-            "Codex final response size {} is outside the bounded range",
-            metadata.len()
-        ));
-    }
-    let encoded = fs::read_to_string(path)
+    let encoded = volicord_local_platform::read_regular_file_bounded(path, MAX_RESPONSE_BYTES)
         .map_err(|error| format!("cannot read Codex final response: {error}"))?;
-    serde_json::from_str(&encoded)
+    if encoded.is_empty() {
+        return Err("Codex final response is empty".into());
+    }
+    serde_json::from_slice(&encoded)
         .map_err(|error| format!("cannot decode Codex structured response: {error}"))
 }
 

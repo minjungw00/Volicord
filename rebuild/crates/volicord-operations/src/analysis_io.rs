@@ -512,18 +512,38 @@ fn read_cached_projection<T: serde::de::DeserializeOwned>(
         })
         .collect::<Vec<_>>();
     candidates.sort();
-    for candidate in candidates {
-        let stem = candidate.file_stem()?.to_str()?;
-        let expected = stem.strip_prefix(&prefix)?;
-        if digest_file(&candidate).ok()?.as_str() != expected {
-            continue;
+    candidates.into_iter().find_map(|candidate| {
+        let expected = candidate.file_stem()?.to_str()?.strip_prefix(&prefix)?;
+        let mut file = volicord_local_platform::open_regular_file(&candidate).ok()?;
+        if digest_reader(&mut file).ok()?.as_str() != expected {
+            return None;
         }
-        let snapshot: T = read_analysis_cache_value(File::open(&candidate).ok()?).ok()?;
-        if matches(&snapshot) {
-            return Some(snapshot);
-        }
+        use std::io::Seek;
+        file.rewind().ok()?;
+        let mut verified = CacheDigestReader {
+            file,
+            digest: Sha256::new(),
+        };
+        let snapshot: T = read_analysis_cache_value(&mut verified).ok()?;
+        // Bind the decoded snapshot to the bytes actually consumed, including
+        // any encoded tail outside the decoder's read-ahead window.
+        std::io::copy(&mut verified, &mut std::io::sink()).ok()?;
+        (format!("{:x}", verified.digest.finalize()) == expected && matches(&snapshot))
+            .then_some(snapshot)
+    })
+}
+
+struct CacheDigestReader {
+    file: File,
+    digest: Sha256,
+}
+
+impl Read for CacheDigestReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.file.read(buffer)?;
+        self.digest.update(&buffer[..count]);
+        Ok(count)
     }
-    None
 }
 
 fn read_analysis_cache_value<T: serde::de::DeserializeOwned>(input: impl Read) -> Result<T, Error> {
@@ -558,7 +578,9 @@ pub(crate) fn blob_dir(manifest: &Path) -> Result<PathBuf, Error> {
 }
 
 fn read_verified_blob(path: &Path, expected: &str) -> Result<Vec<u8>, Error> {
-    let bytes = std::fs::read(path)
+    let mut bytes = Vec::new();
+    volicord_local_platform::open_regular_file(path)
+        .and_then(|mut file| file.read_to_end(&mut bytes))
         .map_err(|error| Error::with_source("cannot read Analysis blob", error))?;
     if digest(&bytes) != expected {
         return Err(Error::new("Analysis blob content identity is corrupt"));
@@ -571,15 +593,16 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn digest_file(path: &Path) -> Result<String, Error> {
-    let file = File::open(path)
+    let file = volicord_local_platform::open_regular_file(path)
         .map_err(|error| Error::with_source("cannot open Analysis cache for hashing", error))?;
-    let mut reader = BufReader::with_capacity(1024 * 1024, file);
+    digest_reader(file).map_err(|error| Error::with_source("cannot hash Analysis cache", error))
+}
+
+fn digest_reader(mut reader: impl Read) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let count = reader
-            .read(&mut buffer)
-            .map_err(|error| Error::with_source("cannot hash Analysis cache", error))?;
+        let count = reader.read(&mut buffer)?;
         if count == 0 {
             break;
         }
@@ -2076,6 +2099,21 @@ mod tests {
         let original_manifest = std::fs::read(&outcome.stored_at)?;
         let original_canonical = operations.canonical_basis(project)?;
         assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);
+        #[cfg(target_os = "linux")]
+        {
+            let cache = outcome.stored_at.parent().ok_or("parent")?.join("cache");
+            let entry = std::fs::read_dir(cache)?
+                .next()
+                .ok_or("cache file")??
+                .path();
+            std::fs::remove_file(&entry)?;
+            assert!(std::process::Command::new("mkfifo")
+                .arg(entry)
+                .status()?
+                .success());
+            assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);
+            assert_eq!(read_analysis(&outcome.stored_at)?, outcome.analysis);
+        }
         std::fs::remove_dir_all(outcome.stored_at.parent().ok_or("parent")?.join("cache"))?;
         assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);
         assert_eq!(read_analysis_durable(&outcome.stored_at)?, outcome.analysis);
