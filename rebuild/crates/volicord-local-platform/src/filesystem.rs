@@ -18,7 +18,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 pub fn open_regular_file(path: &Path) -> io::Result<File> {
     #[cfg(target_os = "linux")]
     {
-        return open_regular_file_at(rustix::fs::CWD, path);
+        open_regular_file_at(rustix::fs::CWD, path)
     }
     #[cfg(not(target_os = "linux"))]
     {

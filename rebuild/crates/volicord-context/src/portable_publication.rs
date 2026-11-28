@@ -195,8 +195,17 @@ pub(crate) fn read_bundle(path: &Path) -> Result<ValidatedBundle, Error> {
         )
     })?;
     let target = validate_final_path(&target)?;
-    let mut file =
-        volicord_local_platform::open_regular_file(&target).map_err(bundle_file_error)?;
+    let mut file = volicord_local_platform::open_regular_file(&target).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidInput {
+            Error::with_source(
+                ErrorKind::InvalidInput,
+                "bundle input must be a regular file",
+                error,
+            )
+        } else {
+            bundle_file_error(error)
+        }
+    })?;
     read_bundle_file(&mut file)
 }
 
