@@ -26,6 +26,7 @@ const BLOB_RAW_MAGIC: &[u8] = b"VOLICORD-BLOB-RAW1\0";
 const BLOB_ZSTD_MAGIC: &[u8] = b"VOLICORD-BLOB-ZSTD1\0";
 const ANALYSIS_CACHE_MAGIC: &[u8] = b"VOLICORD-ANALYSIS-CACHE1\0";
 const ANALYSIS_CACHE_EXTENSION: &str = "snapshot";
+const ANALYSIS_MANIFEST_BYTE_LIMIT: u64 = 16 << 20;
 const CHUNK_MIN_BYTES: usize = 8 * 1024;
 const CHUNK_MAX_BYTES: usize = 32 * 1024;
 const CHUNK_WINDOW_BYTES: usize = 63;
@@ -76,9 +77,10 @@ pub(crate) struct PackedAnalysisValues {
 }
 
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
-    let file = File::open(path)
-        .map_err(|error| Error::with_source("cannot open Analysis Snapshot", error))?;
-    serde_json::from_reader(BufReader::with_capacity(64 * 1024, file)).map_err(|error| {
+    let bytes =
+        volicord_local_platform::read_regular_file_bounded(path, ANALYSIS_MANIFEST_BYTE_LIMIT)
+            .map_err(|error| Error::with_source("cannot read Analysis manifest", error))?;
+    serde_json::from_slice(&bytes).map_err(|error| {
         Error::with_source(
             format!(
                 "Analysis Snapshot {} is unsupported or corrupt",
@@ -2101,6 +2103,19 @@ mod tests {
         assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);
         #[cfg(target_os = "linux")]
         {
+            let saved = outcome.stored_at.with_extension("saved");
+            std::fs::rename(&outcome.stored_at, &saved)?;
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&outcome.stored_at)
+                .status()?
+                .success());
+            assert!(read_analysis(&outcome.stored_at).is_err());
+            assert!(AnalysisHeader::read(&outcome.stored_at, project).is_err());
+            std::fs::remove_file(&outcome.stored_at)?;
+            File::create(&outcome.stored_at)?.set_len(ANALYSIS_MANIFEST_BYTE_LIMIT as u64 + 1)?;
+            assert!(read_analysis(&outcome.stored_at).is_err());
+            assert!(AnalysisHeader::read(&outcome.stored_at, project).is_err());
+            std::fs::rename(saved, &outcome.stored_at)?;
             let cache = outcome.stored_at.parent().ok_or("parent")?.join("cache");
             let entry = std::fs::read_dir(cache)?
                 .next()

@@ -66,9 +66,9 @@ use volicord_inquiry::{
 };
 use volicord_local_platform::{
     publish_file_no_replace, CancellationFlag, DirectoryEntryDurability, DirtyObservation,
-    GitWorktreeLayout, NoReplacePublicationOutcome, ProcessCompletion, ProcessRequest,
-    ProcessStopTrigger, ProcessTermination, ProcessTreeCleanup, RepositoryPathState,
-    RepositoryRoot,
+    GitWorktreeLayout, NoReplacePublicationEffect, NoReplacePublicationOutcome, ProcessCompletion,
+    ProcessRequest, ProcessStopTrigger, ProcessTermination, ProcessTreeCleanup,
+    RepositoryPathState, RepositoryRoot,
 };
 use volicord_privacy::{
     BackgroundSemanticProvider, BackgroundSemanticRequest, BackgroundSource, PreparationOutcome,
@@ -5430,32 +5430,25 @@ fn publish_document_directory(
     builder
         .create(&staging)
         .map_err(|error| Error::with_source("cannot create staged document directory", error))?;
-    let result = (|| {
-        let mut size = 0;
-        for (name, bytes) in members {
-            let mut options = OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(target_os = "linux")]
-            options.mode(0o600);
-            let mut file = options
-                .open(staging.join(name))
-                .map_err(|error| Error::with_source("cannot create staged document file", error))?;
-            file.write_all(bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(|error| Error::with_source("cannot write staged document file", error))?;
-            size += bytes.len() as u64;
-        }
-        fs::File::open(&staging)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| Error::with_source("cannot synchronize staged documents", error))?;
-        let outcome = volicord_local_platform::publish_directory_no_replace(&staging, destination)
-            .map_err(|error| Error::with_source("no-replace document publication failed", error))?;
-        publication_outcome(destination, size, outcome)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(staging);
+    let stage = PublicationStage::open(staging)?;
+    let mut size = 0;
+    for (name, bytes) in members {
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(target_os = "linux")]
+        options.mode(0o600);
+        let mut file = options
+            .open(stage.path.join(name))
+            .map_err(|error| Error::with_source("cannot create staged document file", error))?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|error| Error::with_source("cannot write staged document file", error))?;
+        size += bytes.len() as u64;
     }
-    result
+    fs::File::open(&stage.path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| Error::with_source("cannot synchronize staged documents", error))?;
+    stage.install(destination, size)
 }
 
 fn publish_with(
@@ -5478,24 +5471,84 @@ fn publish_with(
     let mut file = options
         .open(&temporary)
         .map_err(|error| Error::with_source("cannot create publication temporary file", error))?;
-    if let Err(error) = write(&mut file).and_then(|_| file.sync_all()) {
-        let _ = fs::remove_file(&temporary);
-        return Err(Error::with_source(
-            "cannot durably write publication temporary file",
-            error,
-        ));
-    }
+    let identity = file
+        .metadata()
+        .map_err(|error| Error::with_source("cannot identify publication temporary file", error))?;
+    let stage = PublicationStage {
+        path: temporary,
+        identity,
+        cleanup_required: true,
+    };
+    write(&mut file)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| {
+            Error::with_source("cannot durably write publication temporary file", error)
+        })?;
     let bytes = file
         .metadata()
         .map_err(|error| Error::with_source("cannot inspect publication size", error))?
         .len();
     drop(file);
-    let outcome = publish_file_no_replace(&temporary, destination)
-        .map_err(|error| Error::with_source("no-replace publication failed", error))?;
-    if matches!(outcome, NoReplacePublicationOutcome::DestinationExists) {
-        let _ = fs::remove_file(&temporary);
+    stage.install(destination, bytes)
+}
+
+struct PublicationStage {
+    path: PathBuf,
+    identity: fs::Metadata,
+    cleanup_required: bool,
+}
+
+impl PublicationStage {
+    fn open(path: PathBuf) -> Result<Self, Error> {
+        let identity = fs::symlink_metadata(&path).map_err(|error| {
+            Error::with_source("cannot identify staged publication directory", error)
+        })?;
+        Ok(Self {
+            path,
+            identity,
+            cleanup_required: true,
+        })
     }
-    publication_outcome(destination, bytes, outcome)
+
+    fn install(mut self, destination: &Path, bytes: u64) -> Result<PublicationOutcome, Error> {
+        if !self.owns_entry() {
+            return Err(Error::new("staged publication entry changed"));
+        }
+        let result = if self.identity.is_dir() {
+            volicord_local_platform::publish_directory_no_replace(&self.path, destination)
+        } else {
+            publish_file_no_replace(&self.path, destination)
+        };
+        self.cleanup_required = match &result {
+            Ok(NoReplacePublicationOutcome::Published { .. }) => false,
+            Err(error) => error.effect() == NoReplacePublicationEffect::NamesUnchanged,
+            Ok(NoReplacePublicationOutcome::DestinationExists) => true,
+        };
+        publication_outcome(
+            destination,
+            bytes,
+            result.map_err(|error| Error::with_source("no-replace publication failed", error))?,
+        )
+    }
+
+    fn owns_entry(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(&self.path).is_ok_and(|named| {
+            named.dev() == self.identity.dev() && named.ino() == self.identity.ino()
+        })
+    }
+}
+
+impl Drop for PublicationStage {
+    fn drop(&mut self) {
+        if self.cleanup_required && self.owns_entry() {
+            if self.identity.is_dir() {
+                let _ = fs::remove_dir_all(&self.path);
+            } else {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+    }
 }
 
 fn publication_outcome(
@@ -6091,6 +6144,15 @@ fn projection_candidates(
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+
+    #[test]
+    fn failed_file_installation_removes_its_snapshot_stage() -> Result<(), Box<dyn StdError>> {
+        let publication = tempfile::tempdir()?;
+        let destination = publication.path().join("a".repeat(256));
+        assert!(publish_bytes_no_replace(&destination, b"staged snapshot").is_err());
+        assert_eq!(fs::read_dir(publication.path())?.count(), 0);
+        Ok(())
+    }
 
     #[test]
     fn memory_inspection_does_not_read_graphs_and_preserves_full_inspection_sections(
