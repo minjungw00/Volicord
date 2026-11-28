@@ -14,7 +14,8 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
  for(const locale of ['ko','en'])for(const width of config.widths||[390,768,1440]){
   const context=await browser.newContext({viewport:{width,height:900}});context.setDefaultTimeout(10000);await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());const page=await context.newPage();active=page;const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const url=new URL(base);url.search=new URLSearchParams({project:config.project,view:'work',locale,language:'en'});await page.goto(url.href);await page.waitForFunction(()=>document.body.dataset.readerEnhanced==='true');
-  await page.evaluate(()=>window.keptCatalogue={form:document.querySelector('.catalog-controls'),search:document.querySelector('#work-search'),sort:document.querySelector('select[name=sort]'),filters:document.querySelector('.status-filters'),header:document.querySelector('.catalogue-page .page-header'),sideFilters:[...document.querySelectorAll('.status-side-link:not([data-state=open],[data-state=superseded])')],rail:document.querySelector('.project-rail')});
+  const rememberCatalogue=()=>page.evaluate(()=>window.keptCatalogue={form:document.querySelector('.catalog-controls'),search:document.querySelector('#work-search'),sort:document.querySelector('select[name=sort]'),filters:document.querySelector('.status-filters'),header:document.querySelector('.catalogue-page .page-header'),sideFilters:[...document.querySelectorAll('.status-side-link:not([data-state=open],[data-state=superseded])')],rail:document.querySelector('.project-rail')});
+  await rememberCatalogue();
   const search=page.locator('#work-search'),sort=page.locator('select[name=sort]'),results=page.locator('[data-catalogue-results]');
   const stable=async()=>{
    assert(await page.evaluate(()=>{const n=keptCatalogue;return n.form===document.querySelector('.catalog-controls')&&n.search===document.querySelector('#work-search')&&n.sort===document.querySelector('select[name=sort]')&&n.filters===document.querySelector('.status-filters')&&n.header===document.querySelector('.catalogue-page .page-header')&&n.rail===document.querySelector('.project-rail')&&n.sideFilters.every(link=>link.isConnected);}),'basic controls keep their original DOM nodes');
@@ -432,6 +433,8 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
   }
   if(width===1440){
    await page.goto(url.href);
+   await page.locator('body[data-reader-enhanced=true]').waitFor({state:'attached'});
+   await rememberCatalogue();
    await ready();
    const prior=await observation.getAttribute('content');
    await context.route(matcher,async route=>{
