@@ -1,6 +1,7 @@
+use crate::canonical_codec::{decode_alternatives, decode_source_ids};
 use crate::store::{
-    decision_choice_is_valid, decision_outcome, decode_alternatives, decode_source_ids,
-    is_current_host_user_authority, meaning_preserving_correction, CURRENT_HOST_USER_AUTHORITY,
+    decision_choice_is_valid, decision_outcome, is_current_host_user_authority,
+    meaning_preserving_correction, CURRENT_HOST_USER_AUTHORITY,
 };
 use crate::{
     CanonicalRecordId, CheckpointId, ContextItemId, DecisionId, Error, ErrorKind, OperationId,

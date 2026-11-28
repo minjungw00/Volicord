@@ -6,11 +6,12 @@
 //! the transaction's complete Project view before commit. Local operation rows
 //! and clone bindings remain outside portable Canonical Context.
 
+use crate::canonical_codec::{decode_source_ids, decode_strings};
 use crate::portable::{
     export_table, optional_text, required_table, validate_portable_canonical_invariants,
     value_bytes, value_integer, value_key, value_text, Lineage, Payload, PortableValue, TABLES,
 };
-use crate::store::{decode_source_ids, decode_strings, meaning_preserving_correction};
+use crate::store::meaning_preserving_correction;
 use crate::{
     ApplicabilityScope, Availability, CheckpointDraft, CheckpointId, CheckpointKind,
     CommandOutcome, CommandTermination, ContextItemDraft, ContextItemId, ContextItemRole,
