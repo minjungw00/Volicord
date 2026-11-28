@@ -1,5 +1,6 @@
 //! Pure validation and transition policy for retained Materiality Reviews.
 use super::*;
+use std::collections::BTreeMap;
 
 pub(crate) fn validate_engineering_choice_discovery(
     discovery: &EngineeringChoiceDiscovery,
@@ -622,19 +623,14 @@ pub(crate) fn validate_review_against_discovery(
     let discovered = discovery
         .choices
         .iter()
-        .map(|choice| choice.choice_id.as_str())
-        .collect::<BTreeSet<_>>();
+        .map(|choice| (choice.choice_id.as_str(), choice))
+        .collect::<BTreeMap<_, _>>();
     let mut reviewed = BTreeSet::new();
     for dimension in &review.dimensions {
         let expected_alternatives = dimension
             .discovered_choice_ids
             .iter()
-            .filter_map(|choice_id| {
-                discovery
-                    .choices
-                    .iter()
-                    .find(|choice| &choice.choice_id == choice_id)
-            })
+            .filter_map(|choice_id| discovered.get(choice_id.as_str()))
             .flat_map(|choice| {
                 choice
                     .alternatives
@@ -686,7 +682,8 @@ pub(crate) fn validate_review_against_discovery(
             }
         }
         for choice_id in &dimension.discovered_choice_ids {
-            if !discovered.contains(choice_id.as_str()) || !reviewed.insert(choice_id.as_str()) {
+            if !discovered.contains_key(choice_id.as_str()) || !reviewed.insert(choice_id.as_str())
+            {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
                     "each discovered choice must be referenced by exactly one Materiality dimension",
@@ -697,12 +694,7 @@ pub(crate) fn validate_review_against_discovery(
             let choices = dimension
                 .discovered_choice_ids
                 .iter()
-                .filter_map(|choice_id| {
-                    discovery
-                        .choices
-                        .iter()
-                        .find(|choice| &choice.choice_id == choice_id)
-                })
+                .filter_map(|choice_id| discovered.get(choice_id.as_str()))
                 .collect::<Vec<_>>();
             let effect_categories = choices
                 .iter()
@@ -775,7 +767,7 @@ pub(crate) fn validate_review_against_discovery(
             }
         }
     }
-    if reviewed != discovered {
+    if reviewed.len() != discovered.len() {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             "Materiality Review must classify every discovered engineering choice",
@@ -1059,13 +1051,14 @@ pub(super) fn validate_learning_value_revisions(
             ));
         }
     }
+    let previous_dimensions = existing
+        .dimensions
+        .iter()
+        .map(|dimension| (dimension.dimension_id.as_str(), dimension))
+        .collect::<BTreeMap<_, _>>();
     let mut revisions = Vec::new();
     for revised in revised_dimensions {
-        let Some(previous) = existing
-            .dimensions
-            .iter()
-            .find(|dimension| dimension.dimension_id == revised.dimension_id)
-        else {
+        let Some(&previous) = previous_dimensions.get(revised.dimension_id.as_str()) else {
             continue;
         };
         let downgrade = matches!(
