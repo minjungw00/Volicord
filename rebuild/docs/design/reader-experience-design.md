@@ -1258,7 +1258,9 @@ bounded buffers, request cancellation, binding checks and original-body expiry.
 comparison updates across the document, including associated return memories.
 `reader_figures.js` owns responsive figure geometry and expansion;
 `reader_outline.js` owns the contents disclosure and section cues; `shell.js`
-owns the project drawer. The latter requests contents closure through its owner.
+owns the project drawer and applies refreshed project navigation after partial
+reads. It requests contents closure through the outline. `catalogue_results.js`
+owns the catalogue editor, result regions and paging focus.
 `reader_runtime.js` owns the common lifetime and modal coordinator: controllers
 request modal ownership rather than independently resetting inert state, trapping
 Tab or responding twice to Escape. Ending one modal cannot release another's
