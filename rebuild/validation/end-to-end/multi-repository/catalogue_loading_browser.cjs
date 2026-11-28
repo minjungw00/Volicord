@@ -200,9 +200,12 @@ const {bounded,browserRunIdentity,pinBrowserExecutables,runtimeRows,startViewer,
     ['duplicate-project-choice','[data-project-choices] > [data-project-choice]','duplicate'],
     ['duplicate-work-state','.rail-states > [data-state=completed]','duplicate'],
     ['wrong-work-state-destination','.rail-states > [data-state=paused]','redirect'],
-    ['ambiguous-work-state-destination','.rail-states > [data-state=paused]','append-state']
+    ['ambiguous-work-state-destination','.rail-states > [data-state=paused]','append-state'],
+    ['invalid-sidebar-page','.rail-states > [data-state=paused]','empty-page'],
+    ['wrong-language-view','[data-language-picker] option[lang=ko]','wrong-view'],
+    ['wrong-filter-locale','.filter-tab[href*="state=paused"]','wrong-locale']
    ]){
-    const links=()=>page.locator('[data-project-choice],.rail-states > [data-state]').evaluateAll(nodes=>nodes.map(node=>node.outerHTML));
+    const links=()=>page.locator('[data-project-choice],.rail-states > [data-state],.filter-tab,select[data-language-picker] option').evaluateAll(nodes=>nodes.map(node=>node.outerHTML));
     const priorLinks=await links(),previous=await observation.getAttribute('content');
     const changeLinks=html=>page.evaluate(({html,selector,mutation})=>{
      const response=new DOMParser().parseFromString(html,'text/html');
@@ -211,6 +214,17 @@ const {bounded,browserRunIdentity,pinBrowserExecutables,runtimeRows,startViewer,
      if(mutation==='duplicate')links[0].after(links[0].cloneNode(true));
      else if(mutation==='redirect')links[0].setAttribute('href',response.querySelector('.rail-states > [data-state=completed]').getAttribute('href'));
      else if(mutation==='append-state')links[0].setAttribute('href',links[0].getAttribute('href')+'&state=completed');
+     else if(['empty-page','wrong-view','wrong-locale'].includes(mutation)){
+      const attribute=selector.includes('option')?'value':'href';
+      const url=new URL(links[0].getAttribute(attribute),location.href);
+      if(mutation==='empty-page')url.searchParams.set('page','');
+      if(mutation==='wrong-view'){
+       url.searchParams.set('view','overview');
+       for(const field of ['q','page','sort','state','basis'])url.searchParams.delete(field);
+      }
+      if(mutation==='wrong-locale')url.searchParams.set('locale',url.searchParams.get('locale')==='ko'?'en':'ko');
+      links[0].setAttribute(attribute,url.pathname+url.search);
+     }
      else links.forEach(link=>link.remove());
      return '<!doctype html>'+response.documentElement.outerHTML;
     },{html,selector,mutation});

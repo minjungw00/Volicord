@@ -9,7 +9,7 @@ function matchReaderControls(current,fresh,key){
 }
 
 // Partial catalogue reads also carry authoritative Project navigation.
-function prepareReaderShellUpdate(parsed){
+function prepareReaderShellUpdate(parsed,languageRoute){
   function reconcileLinks(current,fresh,selector,key,update,fallbackFocus){
     const focused=current.contains(document.activeElement)?document.activeElement:null;
     const existing=new Map([...current.querySelectorAll(':scope > '+selector)].map(link=>[key(link),link]));
@@ -48,12 +48,7 @@ function prepareReaderShellUpdate(parsed){
         if(!identity||identities.has(identity)||!link.matches('a[href]')||!link.querySelector(labelSelector)){
           throw Error('invalid reader navigation link: '+attribute);
         }
-        const url=new URL(link.getAttribute('href'),location.href);
-        const target=destinationFor(identity);
-        const params=[...url.searchParams.keys()];
-        const allowed=['project','locale','language','view',...(target.query?catalogueQueryFields:[])];
-        if(url.hash||url.username||url.password||new Set(params).size!==params.length||
-          params.some(name=>!allowed.includes(name))||!matchesReaderDestination(url.href,target)){
+        if(!matchesCatalogueControlDestination(link.getAttribute('href'),destinationFor(identity))){
           throw Error('unexpected reader navigation destination: '+attribute);
         }
         identities.add(identity);
@@ -99,6 +94,14 @@ function prepareReaderShellUpdate(parsed){
     language.fresh.querySelectorAll('option[value]'),
     optionKey,
   );
+  for(const [,updated] of options){
+    const option=readerDestination(new URL(updated.value,location.href));
+    if(!matchesCatalogueControlDestination(updated.value,{
+      ...languageRoute,locale:option.locale,language:option.language,query:{...languageRoute.query,basis:null}
+    })){
+      throw Error('unexpected catalogue language destination');
+    }
+  }
   return ()=>{
     refreshProjectChoices(choices,picker);
     for(const field of ['name','mark','revision']){

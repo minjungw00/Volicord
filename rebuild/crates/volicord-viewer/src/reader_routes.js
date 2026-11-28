@@ -47,6 +47,17 @@ function matchesReaderDestination(href, requested) {
   return !!delivered && (!requested.query || catalogueQueryFields.every(name => delivered.query[name] === requested.query[name]));
 }
 
+// Catalogue controls are independent destinations carried by the accepted page.
+function matchesCatalogueControlDestination(href, expected) {
+  const url = new URL(href, location.href);
+  const keys = [...url.searchParams.keys()];
+  const allowed = ['project', 'view', 'locale', 'language', ...(expected.query ? catalogueQueryFields : [])];
+  const page = url.searchParams.get('page');
+  return !url.hash && !url.username && !url.password && new Set(keys).size === keys.length &&
+    keys.every(key => allowed.includes(key)) && (page === null || /^[0-9]+$/.test(page)) &&
+    matchesReaderDestination(url.href, expected);
+}
+
 function matchesAppliedCatalogue(catalogue, requested) {
   const applied = readMatchingScope(catalogue?.list.dataset.catalogueRoute, requested)?.query;
   if (!applied || !['q','sort','state'].every(name => applied[name] === requested.query[name])) return false;

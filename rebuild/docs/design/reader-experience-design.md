@@ -760,8 +760,10 @@ revision, and language destinations refresh from the same authoritative response
 The Project picker, state navigation, Work count and language picker are
 required in catalogue partial responses. Project choices must be present and
 uniquely identified, and the state list must retain every always-visible state.
-Project and state links must lead to their declared destination in the current
-interface and content languages. If required markup or link bindings are invalid,
+Project choices, state links and inline filters must lead to their declared
+destinations in the current interface and content languages. A language option
+must preserve the Project and Work catalogue and its selected query, with the
+existing distinction between applied query and rejected draft. If required markup or link bindings are invalid,
 the result shows recovery controls and keeps the previously applied Project
 labels and read-observation metadata.
 Enhanced navigation checks the rendered request route before replacing the

@@ -79,13 +79,20 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
     if(!retainedResults||!form||!total||!nextTotal||!filters.length){
       throw Error('incomplete catalogue response');
     }
+    const applied=readerDestination(new URL(next.dataset.catalogueRoute,location.href));
+    const languageRoute=page.outcome.kind==='search-rejected'
+      ?readerDestination(new URL(parsed.head.querySelector(routeMarker).content,location.href))
+      :applied;
     const filterKey=link=>new URL(link.getAttribute('href'),location.href).searchParams.get('state');
     const counts=matchReaderControls(filters,next.querySelectorAll(filterSelector),filterKey).map(([link,updated])=>{
       const count=link.querySelector('span'),value=updated.querySelector('span');
-      if(!count||!value)throw Error('incomplete catalogue filter');
+      const state=filterKey(link);
+      if(!count||!value||!matchesCatalogueControlDestination(updated.getAttribute('href'),{
+        ...applied,query:{...applied.query,state,page:0,basis:null}
+      }))throw Error('invalid catalogue filter destination');
       return {link,count,value,href:updated.href};
     });
-    const updateShell=prepareReaderShellUpdate(parsed);
+    const updateShell=prepareReaderShellUpdate(parsed,languageRoute);
     // Update warnings within the detached results so a malformed badge cannot
     // interrupt attachment. The retained controls still own edits and focus.
     refreshFailureReviews(results);
