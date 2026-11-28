@@ -1600,10 +1600,11 @@ The driver also substitutes actual responses for other Works and queries, and
 checks that the missing Work screen preserves its address on language changes
 while its separate Work list link restores the submitted query.
 
-Initial loading, page navigation, catalogue loading and citation reading record
-the same candidate, reconstruction diff, Viewer, driver, configuration and
-navigation support hashes. Citation reading also records its fixture, CLI and
-reading controls hashes.
+Initial loading, page navigation, catalogue loading, citation reading, document
+navigation, article reading and Work history record the same candidate,
+reconstruction diff, Viewer, driver, configuration and navigation support hashes.
+Individual drivers also record their relevant fixture, CLI, browser and helper
+hashes.
 
 `end-to-end/multi-repository/initial_navigation_browser.cjs CONFIG` uses the same
 absolute browser/runtime configuration plus an exact `work` ID and a fresh output

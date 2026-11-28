@@ -1,17 +1,13 @@
 // Read-only exact Product article review. No generation or semantic/human verdict.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
-const {spawnSync, execFileSync} = require('node:child_process');
-const {runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
-const {pathToFileURL} = require('node:url'), crypto = require('node:crypto');
+const {spawnSync} = require('node:child_process');
+const {browserRunIdentity,runtimeDumpArgs,startViewer}=require('./navigation_test_support.cjs');
+const {pathToFileURL} = require('node:url');
 const {sourceTasks,criticalLink,criticalPoint,citationResponse,criticalBytes,citationPoint,nativeEvidenceContext}=require('../../viewer-design/product_review_controls.cjs');
 const config = JSON.parse(fs.readFileSync(process.argv[2]));
 const {chromium} = require(config.playwright);
-const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 fs.mkdirSync(config.output, {recursive:false});
-const result = {candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
-  diff_sha256:digest(execFileSync('git',['diff','HEAD','--','rebuild'])),
-  viewer_sha256:digest(fs.readFileSync(config.viewer)),driver_sha256:digest(fs.readFileSync(__filename)),
-  navigation_support_sha256:digest(fs.readFileSync(require.resolve('./navigation_test_support.cjs'))),
+const result = {...browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}),
   semantic_approval:'not_established',human_acceptance:'pending',checks:[],processes:[]};
 function command(label, binary, args) {
   const p = spawnSync(binary,args,{encoding:'utf8',timeout:60000,maxBuffer:16 * 1024 * 1024});
