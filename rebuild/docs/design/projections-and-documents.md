@@ -3306,6 +3306,9 @@ claim/range hashes and use. Internally consistent response coordinates alone are
 insufficient. Remaining-byte and continuation fields must exactly account for the
 selected page. A mismatch displays no fetched code; server-side revalidation and
 publication-wide typed failure handling retain their existing responsibility.
+The browser validates the response against the selected citation before the reader
+updates the publication state or displays Source bytes. The reader owns selection,
+cancellation, and display state.
 The publication-wide unavailable notice preserves the localized typed cause after
 removing dependent content; a deleted/expired/changed cause must not disappear with
 the removed citation control. Native opaque return positions remain usable.

@@ -127,40 +127,17 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     try {
       const codePane=codeWindow(point,true);if(!codePane)throw Error('code window scope');
       codePane.dataset.open='true';codePane.querySelectorAll('pre.code-region,.code-caption').forEach(n=>n.hidden=true);
-      const url = new URL(control.dataset.citationUrl, location.href);
-      const project = url.searchParams.get('project');
-      if (url.origin !== location.origin || url.pathname !== '/citation' || project !== document.body.dataset.projectId) throw Error('scope');
-      url.searchParams.set('offset', String(offset));
-      const response = await fetch(url, {credentials:'same-origin', cache:'no-store', redirect:'error', signal:controller.signal});
-      const raw = await response.text();
-      if (new TextEncoder().encode(raw).length > 32768) throw Error('bound');
-      const result = JSON.parse(raw);
-      if (!response.ok) { const error = Error('unavailable'); error.reason = result.reason; error.publicationReadable = result.publication_readable === true; throw error; }
-      const chunk = result.chunk;
-      const expectedCitation = JSON.parse(point.dataset.citationBinding);
-      // Identity at the publication/unit level cannot stand in for the exact
-      // Source revision, snapshot, range, claim and use selected on this page.
-      const boundCitation = chunk?.citation &&
-        Object.keys(chunk.citation).length === Object.keys(expectedCitation).length &&
-        Object.entries(expectedCitation).every(([key,value]) => chunk.citation[key] === value);
-      const textBytes = typeof chunk?.text === 'string' ? new TextEncoder().encode(chunk.text).length : 0;
-      const subjectIdentity = Array.isArray(result.subject?.identity)
-        ? result.subject.identity.map(b => Number.isInteger(b) && b >= 0 && b <= 255 ? b.toString(16).padStart(2,'0') : '?').join('')
-        : result.subject?.identity;
-      if (!boundCitation || result.project_id !== project || result.publication_id !== control.dataset.publicationId ||
-          result.realization_fingerprint !== control.dataset.realization ||
-          String(result.unit_index) !== control.dataset.unit || String(result.citation_index) !== control.dataset.citation ||
-          `${result.subject?.kind}:${subjectIdentity}` !== url.searchParams.get('subject') ||
-          result.language !== url.searchParams.get('language') || chunk.citation?.source_id !== point.dataset.sourceId ||
-          result.claim !== point.querySelector('.claim-quote').textContent ||
-          !textBytes || textBytes > 4096 || chunk.omitted_before_utf8_bytes !== offset ||
-          chunk.displayed_start_byte !== chunk.citation.start_byte + offset ||
-          chunk.displayed_end_byte !== chunk.displayed_start_byte + textBytes ||
-          chunk.displayed_end_byte > chunk.citation.end_byte ||
-          chunk.omitted_after_utf8_bytes !== chunk.citation.end_byte - chunk.displayed_end_byte ||
-          chunk.next_offset !== (chunk.omitted_after_utf8_bytes === 0 ? null : offset + textBytes) ||
-          !Number.isSafeInteger(chunk.displayed_start_line) || chunk.displayed_start_line < 1 ||
-          chunk.displayed_end_line - chunk.displayed_start_line + 1 !== chunk.text.split('\n').length - Number(chunk.text.endsWith('\n'))) throw Error('binding');
+      const url = scopedCitationUrl(control.dataset.citationUrl, document.body.dataset.projectId, offset);
+      const result = await fetchCitationResponse(url, controller.signal);
+      const {chunk, textBytes} = validateCitationResponse(result, url, {
+        citation: JSON.parse(point.dataset.citationBinding),
+        publicationId: control.dataset.publicationId,
+        realization: control.dataset.realization,
+        unit: control.dataset.unit,
+        index: control.dataset.citation,
+        sourceId: point.dataset.sourceId,
+        claim: point.querySelector('.claim-quote').textContent,
+      }, offset);
       if (controller.signal.aborted || reads.get(control) !== controller || !isSelected(point) || !point.isConnected) return;
       if(!codePane.isConnected||codeWindow(point)!==codePane)throw Error('code window changed');
       updateComparison(control.dataset.publicationId,result.applicability);

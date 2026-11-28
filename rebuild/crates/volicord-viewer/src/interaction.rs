@@ -4,6 +4,8 @@ pub(crate) const SCRIPT: &str = concat!(
     "(() => {\nif (typeof AbortController !== 'function' || typeof ResizeObserver !== 'function' || typeof matchMedia !== 'function' || !document.fonts) return;\n",
     include_str!("reader_runtime.js"),
     "\n",
+    include_str!("reader_citation_response.js"),
+    "\n",
     include_str!("reader_citations.js"),
     "\n",
     include_str!("reader_publication_state.js"),
