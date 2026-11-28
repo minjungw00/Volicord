@@ -124,15 +124,5 @@ function createCatalogueResults({getSurface,appendLoading,announce,destination})
     });
     return true;
   }
-  function languageDestination(value){
-    const requested=new URL(location.href);
-    const results=forDestination(requested)?.querySelector('[data-catalogue-results]');
-    if(results?.getAttribute('aria-busy')!=='true'&&!results?.querySelector('[data-navigation-error]'))return value;
-    // The picker still carries the last completed result's links during a read.
-    const target=new URL(value,location.href);
-    writeCatalogueQuery(target.searchParams,{...readCatalogueQuery(requested.searchParams),basis:null});
-    return target.href;
-  }
-
-  return {forDestination,begin,prepareMount,prepareFilter,languageDestination};
+  return {forDestination,begin,prepareMount,prepareFilter};
 }

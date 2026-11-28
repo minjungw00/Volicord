@@ -25,6 +25,19 @@ function createReaderRoutes(defaults) {
     };
   }
 
+  function requestedLanguageDestination(requested, option) {
+    const translated = new URL(requested);
+    const selected = destination(translated);
+    const language = new URL(option, requested).searchParams;
+    for (const name of ['project', 'view']) {
+      if (selected[name]) translated.searchParams.set(name, selected[name]);
+    }
+    for (const name of ['locale', 'language']) translated.searchParams.set(name, language.get(name));
+    translated.searchParams.delete('basis');
+    translated.hash = '';
+    return translated.href;
+  }
+
   function documentReturn(url, trigger) {
     const target = destination(url);
     const fromList = target.work && url.searchParams.get('from') === 'list';
@@ -57,5 +70,5 @@ function createReaderRoutes(defaults) {
     return back.href;
   }
 
-  return {destination, documentReturn};
+  return {destination, documentReturn, requestedLanguageDestination};
 }

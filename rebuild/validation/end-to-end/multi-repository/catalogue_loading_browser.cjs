@@ -369,6 +369,45 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
      check('copied-work-list-return-'+scenario);
     }finally{await entry.close();}
    }
+   const ids=await page.locator('#works a.work-row').evaluateAll(rows=>rows.slice(0,2).map(row=>row.id));
+   assert.equal(ids.length,2);
+   for(const id of [...ids,ids[0]]){
+    ordered.hash=id;
+    await page.goto(ordered.href);
+    await page.waitForFunction(id=>[...document.querySelectorAll('.work-row[data-return-selected=true]')]
+     .map(row=>row.id).join(' ')===id,id);
+   }
+   check('fragment-history-keeps-one-selected-row');
+   const languageList=new URL(url);languageList.searchParams.set('q','needle');
+   for(const failed of [false,true]){
+    const entry=await browser.newContext({viewport:{width:1440,height:900}});
+    let finish;
+    try{
+     const detail=await entry.newPage();
+     await detail.goto(languageList.href);
+     await detail.locator('body[data-reader-enhanced=true]').waitFor({state:'attached'});
+     const workRow=detail.locator('#works a.work-row').first();
+     const work=await workRow.getAttribute('data-work-id');
+     const firstLanguage=new URL(await workRow.evaluate(link=>link.href)).searchParams.get('language');
+     const held=new Promise(resolve=>finish=resolve);
+     await entry.route(u=>u.searchParams.get('work')===work&&u.searchParams.get('locale')===locale&&u.searchParams.get('language')===firstLanguage,async route=>{
+      if(failed)await route.abort();
+      else{await held;await route.continue().catch(()=>{});}
+     },{times:1});
+     await workRow.press('Enter');
+     await detail.locator(failed?'.page-navigation-error':'main[aria-busy=true]').waitFor();
+     const nextLocale=locale==='en'?'ko':'en';
+     await detail.locator('[data-language-picker]').selectOption({label:nextLocale==='ko'?'한국어':'English'});
+     await detail.locator(`.doc[data-work-id="${work}"]`).waitFor();
+     const translated=new URL(detail.url()).searchParams;
+     assert.equal(translated.get('locale'),nextLocale);
+     assert.equal(translated.get('work'),work);
+     assert.equal(translated.get('from'),'list');
+     assert.equal(translated.get('q'),'needle');
+     assert(!translated.has('basis'));
+     check(failed?'language-keeps-failed-work':'language-keeps-pending-work');
+    }finally{finish?.();await entry.close();}
+   }
   }
   assert.deepEqual(errors,[]);await context.close();
  }

@@ -1021,9 +1021,9 @@ The sidebar footer selects the available reading/UI languages with one labeled
 native dropdown. Live selection preserves the Project, route, selected Work and
 catalogue query while dropping the previous language's catalogue basis. A
 completed catalogue uses the server's applied page, including a return to the
-first page after a basis change or an out-of-range request. While a catalogue
-query is pending or has failed, the language selection preserves the submitted
-query. Unsubmitted search edits stay in their current editor. Without
+first page after a basis change or an out-of-range request. When a page or
+catalogue read is pending or has failed, language selection uses the current
+requested destination and submitted query. Unsubmitted search edits stay in their current editor. Without
 script, explicit language links remain available; an export truthfully identifies
 its one published language. Related Decision titles retain their heading semantics
 but inherit the smaller child-disclosure typography used by original/evidence
@@ -1160,7 +1160,8 @@ languages, query, state, ordering, page, selected row, focus and its visible
 position. Typed native URLs carry logical return intent. Stored UI coordinates
 apply to the exact rendered list basis. Without matching coordinates, the
 explicit row fragment still scrolls and focuses the exact row in the fresh
-results. When the row is absent, focus goes to the available results status.
+results. The current row has a single selection marker across fragment history.
+When the row is absent, focus goes to the available results status.
 Direct-entry detail without list context offers the Project list. Data
 refresh/deletion cannot select a similarly named or foreign Work.
 

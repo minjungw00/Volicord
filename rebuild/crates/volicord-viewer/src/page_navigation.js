@@ -6,9 +6,9 @@ function createPageNavigation({startReader}) {
   const bundleNode=document.querySelector('script[data-viewer-reading]');
   const bundle=bundleNode?.textContent;
   const defaults=document.head.querySelector('meta[name="volicord-navigation-defaults"]')?.dataset;
-  const {destination,documentReturn}=createReaderRoutes(defaults);
+  const {destination,documentReturn,requestedLanguageDestination}=createReaderRoutes(defaults);
   const route=url=>url.pathname+url.search;
-  let currentRoute=route(location),sequence=0,pending=null,disposeReader=null,loading=false;
+  let currentRoute=route(location),sequence=0,pending=null,disposeReader=null,readState='mounted';
   const state=()=>history.state&&typeof history.state==='object'?history.state:{};
   function eligible(url){return url.origin===location.origin&&url.pathname==='/'&&!url.searchParams.has('guarded');}
   function announce(text){
@@ -31,7 +31,7 @@ function createPageNavigation({startReader}) {
     return {ko,name:template.dataset.pageLabel,view,template};
   }
   function saveScroll(){
-    if(!loading&&route(location)===currentRoute)history.replaceState({...state(),viewerPageScroll:{x:scrollX,y:scrollY}},'');
+    if(readState!=='loading'&&route(location)===currentRoute)history.replaceState({...state(),viewerPageScroll:{x:scrollX,y:scrollY}},'');
   }
   function loadingContext(url,trigger){
     // During popstate the URL already names the destination, while the DOM
@@ -47,7 +47,7 @@ function createPageNavigation({startReader}) {
     const count=sameProject?document.querySelector('.project-navigation [data-destination=work] .nav-count')?.textContent:null;
     const {view:nextView,work}=target;
     let title=null;
-    if(!loading&&sameProject&&sameLanguage){
+    if(readState!=='loading'&&sameProject&&sameLanguage){
       const publishedTitle='[data-title-basis="generated-interpretation"]';
       if(nextView==='work'&&work&&trigger?.dataset.workLink===work){
         title=trigger.querySelector('h3'+publishedTitle)||
@@ -180,7 +180,7 @@ function createPageNavigation({startReader}) {
     if(!pop&&!retry)saveScroll();
     if(!catalogue){disposeReader?.();disposeReader=null;}
     if(!pop&&!retry)history.pushState({},'',url.href);
-    currentRoute=route(url);loading=true;
+    currentRoute=route(url);readState='loading';
     let pagingFocus=null;
     try {
       if(catalogue)pagingFocus=catalogueResults.begin(catalogue,url,{retry,trigger});else showLoading(url,context);
@@ -195,7 +195,7 @@ function createPageNavigation({startReader}) {
       if(token!==sequence||controller.signal.aborted)return;
       const applyCatalogue=catalogue?catalogueResults.prepareMount(catalogue,page,pagingFocus):null;
       attachPageDocument(page.parsed,bundleNode,applyCatalogue);
-      loading=false;pending=null;
+      readState='mounted';pending=null;
       if(!url.hash&&!catalogue)window.scrollTo(0,0);
       if(!catalogue)disposeReader=startReader(go);
       if(pop&&saved&&Number.isFinite(saved.x)&&Number.isFinite(saved.y)&&saved.x>=0&&saved.y>=0&&saved.y<100000000)window.scrollTo(saved.x,saved.y);
@@ -205,7 +205,7 @@ function createPageNavigation({startReader}) {
       document.dispatchEvent(new CustomEvent('viewer:navigated',{detail:{url:url.href}}));
     } catch(error){
       if(token!==sequence||controller.signal.aborted)return;
-      loading=false;pending=null;
+      readState='failed';pending=null;
       showError(url,{surface:catalogue?.querySelector('[data-catalogue-results]'),focusRetry:pagingFocus&&document.activeElement===pagingFocus});
     }
   }
@@ -264,7 +264,9 @@ function createPageNavigation({startReader}) {
   });
   lifetime.on(document,'change',event=>{
     const select=event.target.closest('select[data-language-picker]');
-    if(select?.value)go(catalogueResults.languageDestination(select.value));
+    if(!select?.value)return;
+    const address=readState==='mounted'?select.value:requestedLanguageDestination(location.href,select.value);
+    go(address);
   });
   lifetime.on(window,'popstate',()=>{if(route(location)!==currentRoute)go(location.href,{pop:true});});
   let scrollFrame=null;

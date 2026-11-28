@@ -6,7 +6,7 @@
  const storageKey='volicord:work-list-positions';
  const state=()=>history.state&&typeof history.state==='object'?history.state:{};
  const main=catalogue.closest('main');
- let restoreSequence=0,focusRevision=0;
+ let restoreSequence=0,focusRevision=0,markedRow=null;
  lifetime.on(document,'focusin',event=>{
   if(event.target!==main&&event.target!==document.body)focusRevision++;
  });
@@ -36,17 +36,20 @@
   const sequence=++restoreSequence,href=location.href,revision=focusRevision,appliedRoute=route();
   const own=state().workListPosition;
   const target=location.hash.slice(1);
-  if(target&&!rowId.test(target))return;
+  const exactTarget=rowId.test(target)?target:null;
   const valid=value=>shape(value)&&value.route===appliedRoute;
-  const saved=valid(own)&&(!target||target===own.id)?own:positions().find(p=>valid(p)&&p.id===target);
-  const id=target||saved?.id;
-  if(!id)return;
+  const saved=valid(own)&&(!target||target===own.id)?own:positions().find(p=>valid(p)&&p.id===exactTarget);
+  const id=exactTarget||saved?.id;
   const results=catalogue.querySelector('[data-catalogue-results]');
   const apply=()=>{
    if(sequence!==restoreSequence||location.href!==href||route()!==appliedRoute||!results?.isConnected||
       results.getAttribute('aria-busy')!=='false')return;
-   const candidate=document.getElementById(id);
+   const candidate=id&&document.getElementById(id);
    const row=candidate?.matches('a.work-row')&&results.contains(candidate)?candidate:null;
+   if(markedRow&&markedRow!==row)delete markedRow.dataset.returnSelected;
+   markedRow=row;
+   if(row)row.dataset.returnSelected='true';
+   if(!id)return;
    const active=document.activeElement;
    if(active!==row&&(revision!==focusRevision||active!==document.body&&active!==main))return;
    if(!row){
@@ -58,7 +61,7 @@
     window.scrollTo(0,saved.y);
     window.scrollBy(0,row.getBoundingClientRect().top-saved.top);
    }else if(active!==row)row.scrollIntoView({block:'start'});
-   row.focus({preventScroll:true});row.dataset.returnSelected='true';
+   row.focus({preventScroll:true});
   };
   Promise.resolve(document.fonts?.ready).then(()=>lifetime.frame(()=>lifetime.frame(apply)));
  }
@@ -70,5 +73,6 @@
  });
  // Fragment history within a restored list keeps its scoped selected row.
  lifetime.on(window,'popstate',restore);
+ lifetime.on(window,'hashchange',restore);
  lifetime.on(document,'viewer:catalogue-results',restore);
 })(readerLifetime);
