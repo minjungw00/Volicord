@@ -508,6 +508,11 @@ inventory, local structural result, canonical judgment와 prior historical annot
 삭제하지 않는다. Partial result를 complete로 표시하거나 transmission이 없었는데
 있었던 것으로, 전송 후 실패했는데 전송이 없었던 것으로 표시하지 않는다.
 
+The response's local annotations and terminal request state use one storage
+transaction. Validate the complete response before inserting annotations. If the
+response or local publication fails, record the terminal failure with the
+observed transmission manifest whenever the request store is writable.
+
 Cross-subsystem retry, process cleanup과 repair matrix는 active
 [Failure와 Recovery 계약](failure-and-recovery.md)이 소유한다.
 

@@ -338,11 +338,6 @@ impl PrivacyStore {
             return Ok(record);
         }
 
-        let transmitted_ids = prepared
-            .sources
-            .iter()
-            .map(|source| source.source.identity())
-            .collect::<BTreeSet<_>>();
         let transmitted_lengths = prepared
             .sources
             .iter()
@@ -437,40 +432,39 @@ impl PrivacyStore {
                 ManagedDerivedState::Invalidated,
             ),
         };
-        let invalid_annotation = annotations.iter().find_map(|annotation| {
-            annotation
-                .included_sources
-                .iter()
-                .find(|source| !transmitted_ids.contains(source))
-                .copied()
-        });
-        if let Some(source) = invalid_annotation {
-            record.outcome = ProviderRequestOutcome::ProviderFailed;
-            record.diagnostic = Some(format!(
-                "provider response referenced non-transmitted Source {source}"
-            ));
-        } else {
-            let current_policy = current.ok_or_else(|| {
-                Error::new(ErrorKind::CorruptState, "dispatch policy disappeared")
-            })?;
-            let by_id = prepared
-                .sources
-                .iter()
-                .map(|source| (source.source.identity(), source.source.clone()))
-                .collect::<BTreeMap<_, _>>();
-            for annotation in annotations {
+        let current_policy = current
+            .ok_or_else(|| Error::new(ErrorKind::CorruptState, "dispatch policy disappeared"))?;
+        let by_id = prepared
+            .sources
+            .iter()
+            .map(|source| (source.source.identity(), &source.source))
+            .collect::<BTreeMap<_, _>>();
+        let derived = annotations
+            .into_iter()
+            .map(|annotation| {
                 let included_sources = annotation
                     .included_sources
                     .iter()
-                    .filter_map(|source| by_id.get(source).cloned())
-                    .collect::<Vec<_>>();
-                let links = annotation
+                    .map(|source| {
+                        by_id
+                            .get(source)
+                            .map(|reference| (*reference).clone())
+                            .ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::InvalidInput,
+                                    format!(
+                            "provider response referenced non-transmitted Source {source}"
+                        ),
+                                )
+                            })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                let canonical_links = annotation
                     .included_sources
-                    .iter()
-                    .copied()
+                    .into_iter()
                     .map(ManagedCanonicalLink::Source)
                     .collect();
-                self.record_derived_with_state(
+                self.prepare_derived_record(
                     ManagedDerivedDraft {
                         project_id: record.project_id,
                         kind: ManagedDerivedKind::SemanticAnnotation,
@@ -479,7 +473,7 @@ impl PrivacyStore {
                         purpose: record.purpose.clone(),
                         analysis_snapshot: Some(record.analysis_snapshot),
                         included_sources,
-                        canonical_links: links,
+                        canonical_links,
                         content: annotation.text,
                         uncertainty: Some(annotation.uncertainty),
                         retained_until: current_policy
@@ -490,13 +484,42 @@ impl PrivacyStore {
                     },
                     derived_state,
                     None,
-                )?;
+                )
+            })
+            .collect::<Result<Vec<_>, Error>>();
+
+        record.outcome = outcome;
+        record.diagnostic = diagnostic;
+        let completion = self.clock.now().map_err(clock_error);
+        let persisted = derived.and_then(|derived| {
+            record.completed_at = Some(completion?);
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(write_error)?;
+            for annotation in &derived {
+                insert_derived(&transaction, annotation)?;
             }
-            record.outcome = outcome;
-            record.diagnostic = diagnostic;
+            update_provider_request(&transaction, &record)?;
+            transaction.commit().map_err(write_error)
+        });
+        if let Err(error) = persisted {
+            record.outcome = ProviderRequestOutcome::ProviderFailed;
+            record.diagnostic = Some(error.to_string());
+            if record.completed_at.is_none() {
+                record.completed_at = self.clock.now().ok();
+            }
+            // The storage transaction has either committed everything or rolled
+            // back the annotations. Preserve the observed transmission even if
+            // the provider response or its local publication failed.
+            self.update_request(&record).map_err(|write| {
+                Error::with_source(
+                    write.kind(),
+                    format!("cannot record provider completion after {error}: {write}"),
+                    write,
+                )
+            })?;
         }
-        record.completed_at = Some(self.clock.now().map_err(clock_error)?);
-        self.update_request(&record)?;
         Ok(record)
     }
 
@@ -1052,27 +1075,21 @@ impl PrivacyStore {
     }
 
     fn update_request(&self, record: &ProviderRequestRecord) -> Result<(), Error> {
-        let count = self
-            .connection
-            .execute(
-                "UPDATE provider_requests SET record_json = ?3 WHERE id = ?1 AND project_id = ?2",
-                params![
-                    record.id.as_bytes().as_slice(),
-                    record.project_id.as_bytes().as_slice(),
-                    encode(record)?,
-                ],
-            )
-            .map_err(write_error)?;
-        if count != 1 {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                "prepared provider request no longer exists",
-            ));
-        }
-        Ok(())
+        update_provider_request(&self.connection, record)
     }
 
     fn record_derived_with_state(
+        &mut self,
+        draft: ManagedDerivedDraft,
+        state: ManagedDerivedState,
+        observed_at: Option<TimestampMicros>,
+    ) -> Result<ManagedDerivedRecord, Error> {
+        let record = self.prepare_derived_record(draft, state, observed_at)?;
+        insert_derived(&self.connection, &record)?;
+        Ok(record)
+    }
+
+    fn prepare_derived_record(
         &mut self,
         draft: ManagedDerivedDraft,
         state: ManagedDerivedState,
@@ -1082,7 +1099,7 @@ impl PrivacyStore {
         let id = ManagedDerivedId::from_bytes(self.ids.next_id().map_err(id_error)?);
         let created_at = self.clock.now().map_err(clock_error)?;
         let created_at = observed_at.map_or(created_at, |observed| created_at.max(observed));
-        let record = ManagedDerivedRecord {
+        Ok(ManagedDerivedRecord {
             id,
             project_id: draft.project_id,
             kind: draft.kind,
@@ -1100,20 +1117,7 @@ impl PrivacyStore {
             state,
             local_deletion: None,
             provider_deletion: ProviderDeletionOutcome::NotRequested,
-        };
-        self.connection
-            .execute(
-                "INSERT INTO managed_derived(id, project_id, created_at, record_json)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    id.as_bytes().as_slice(),
-                    record.project_id.as_bytes().as_slice(),
-                    created_at.as_unix_micros(),
-                    encode(&record)?,
-                ],
-            )
-            .map_err(write_error)?;
-        Ok(record)
+        })
     }
 
     fn update_derived(&self, record: &ManagedDerivedRecord) -> Result<(), Error> {
@@ -1314,6 +1318,45 @@ fn scope_matches(scope: &ManagedDeletionScope, record: &ManagedDerivedRecord) ->
                 .included_sources
                 .iter()
                 .any(|source| scope.source_ids.contains(&source.identity())))
+}
+
+fn update_provider_request(
+    connection: &Connection,
+    record: &ProviderRequestRecord,
+) -> Result<(), Error> {
+    let count = connection
+        .execute(
+            "UPDATE provider_requests SET record_json = ?3 WHERE id = ?1 AND project_id = ?2",
+            params![
+                record.id.as_bytes().as_slice(),
+                record.project_id.as_bytes().as_slice(),
+                encode(record)?,
+            ],
+        )
+        .map_err(write_error)?;
+    if count != 1 {
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            "prepared provider request no longer exists",
+        ));
+    }
+    Ok(())
+}
+
+fn insert_derived(connection: &Connection, record: &ManagedDerivedRecord) -> Result<(), Error> {
+    connection
+        .execute(
+            "INSERT INTO managed_derived(id, project_id, created_at, record_json)
+                 VALUES (?1, ?2, ?3, ?4)",
+            params![
+                record.id.as_bytes().as_slice(),
+                record.project_id.as_bytes().as_slice(),
+                record.created_at.as_unix_micros(),
+                encode(record)?,
+            ],
+        )
+        .map_err(write_error)?;
+    Ok(())
 }
 
 fn validate_request(request: &BackgroundSemanticRequest) -> Result<(), Error> {

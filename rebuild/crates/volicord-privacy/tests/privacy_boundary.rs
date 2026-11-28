@@ -264,6 +264,78 @@ impl BackgroundSemanticProvider for TestProvider {
 }
 
 #[test]
+fn provider_validation_and_storage_failure_both_preserve_atomic_completion(
+) -> Result<(), Box<dyn Error>> {
+    for failure in ["invalid annotation", "storage write"] {
+        let fixture = canonical_fixture()?;
+        let privacy_root = tempdir()?;
+        let mut privacy = privacy_store(&privacy_root)?;
+        let canonical = fixture
+            .store
+            .read_canonical_basis(fixture.project.id, CanonicalReadOptions::default())?;
+        privacy.enable(
+            &canonical,
+            policy(fixture.project.id),
+            intent(fixture.user_source, "local fixture consent"),
+        )?;
+        let prepared = match privacy.prepare_background_request(request(
+            &fixture,
+            ["fixture one", "excluded", "fixture three"],
+        )?)? {
+            PreparationOutcome::Ready(prepared) => prepared,
+            PreparationOutcome::Rejected(_) => return Err("fixture request rejected".into()),
+        };
+        let initial = privacy.inspect_project(fixture.project.id)?;
+        assert!(initial.managed_derived.is_empty());
+        let annotation = |text: &str| ProviderGeneratedAnnotation {
+            included_sources: vec![fixture.source_ids[0]],
+            text: text.into(),
+            uncertainty: Uncertainty::none(),
+        };
+        if failure == "storage write" {
+            let db = rusqlite::Connection::open(privacy_root.path().join("privacy.sqlite3"))?;
+            db.execute_batch(
+                "CREATE TRIGGER reject_second_annotation BEFORE INSERT ON managed_derived
+             WHEN (SELECT COUNT(*) FROM managed_derived) > 0
+             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
+            )?;
+        }
+        let mut provider = TestProvider::new([ProviderExecution::Completed {
+            annotations: vec![
+                annotation("first valid synthetic annotation"),
+                annotation(if failure == "invalid annotation" {
+                    ""
+                } else {
+                    "second valid synthetic annotation"
+                }),
+            ],
+            diagnostic: None,
+        }]);
+        let completed = privacy.dispatch_background(prepared, &mut provider)?;
+        assert_eq!(provider.invocations.len(), 1);
+        assert_eq!(completed.outcome, ProviderRequestOutcome::ProviderFailed);
+        assert!(completed.completed_at.is_some());
+        assert!(completed
+            .diagnostic
+            .as_deref()
+            .is_some_and(|d| match failure {
+                "invalid annotation" => d.contains("must be nonempty text"),
+                _ => d.contains("privacy store write failed"),
+            }));
+        assert!(completed
+            .manifest
+            .iter()
+            .any(|entry| entry.transmission_outcome == TransmissionOutcome::Transmitted));
+
+        drop(privacy);
+        let reopened = privacy_store(&privacy_root)?.inspect_project(fixture.project.id)?;
+        assert_eq!(reopened.requests, vec![completed]);
+        assert!(reopened.managed_derived.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn shared_source_locators_keep_exact_transmission_audit_after_reopen() -> Result<(), Box<dyn Error>>
 {
     let fixture = canonical_fixture()?;
