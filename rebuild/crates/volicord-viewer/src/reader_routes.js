@@ -13,17 +13,40 @@ function writeCatalogueQuery(params, query) {
   }
 }
 
-function createReaderRoutes(defaults) {
-  function destination(url) {
-    const param = name => url.searchParams.get(name) ?? defaults?.[name];
-    return {
-      project: param('project')?.toLowerCase(),
-      locale: param('locale'),
-      language: param('language'),
-      view: param('view'),
-      work: url.searchParams.get('work')?.toLowerCase()
-    };
+function readerDestination(url, defaults) {
+  const param = name => url.searchParams.get(name) ?? defaults?.[name];
+  const view = param('view');
+  const query = view === 'work' ? readCatalogueQuery(url.searchParams) : null;
+  if (query) {
+    query.q ??= '';
+    query.page = Number(query.page ?? 0);
+    query.sort ??= 'recent';
   }
+  return {
+    project: param('project')?.toLowerCase(),
+    locale: param('locale'),
+    language: param('language'),
+    view,
+    work: url.searchParams.get('work')?.toLowerCase(),
+    from: url.searchParams.get('from'),
+    query
+  };
+}
+
+function matchesReaderDestination(href, requested, {appliedCatalogue = false} = {}) {
+  if (!href) return false;
+  const url = new URL(href, location.href);
+  if (url.origin !== location.origin || url.pathname !== '/') return false;
+  const delivered = readerDestination(url);
+  const scope = ['project', 'locale', 'language', 'view', 'work', 'from'];
+  if (!scope.every(name => delivered[name] === requested[name])) return false;
+  if (!requested.query) return true;
+  const fields = appliedCatalogue ? ['q', 'sort', 'state'] : catalogueQueryFields;
+  return fields.every(name => delivered.query[name] === requested.query[name]);
+}
+
+function createReaderRoutes(defaults) {
+  const destination = url => readerDestination(url, defaults);
 
   function requestedLanguageDestination(requested, option) {
     const translated = new URL(requested);

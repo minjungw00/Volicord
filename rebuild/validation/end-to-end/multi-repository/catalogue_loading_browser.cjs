@@ -430,6 +430,65 @@ const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_
     }finally{finish?.();await entry.close();}
    }
   }
+  if(width===1440){
+   await page.goto(url.href);
+   await ready();
+   const prior=await observation.getAttribute('content');
+   await context.route(matcher,async route=>{
+    const other=new URL(route.request().url());other.searchParams.set('q','no matching Work in this fixture');
+    const response=await route.fetch({url:other.href});assert.equal(response.status(),200);
+    await route.fulfill({response});
+   },{times:1});
+   await search.fill('needle');await search.press('Enter');
+   await results.locator('.page-navigation-error').waitFor();
+   assert.equal(await observation.getAttribute('content'),prior);
+   assert.equal(await search.inputValue(),'needle');
+   assert.equal(await results.locator('.work-row,[data-result-count]').count(),0);
+   await page.locator('[data-retry-page]').click();await ready();
+   assert.equal(await results.locator('[data-result-count]').getAttribute('data-result-count'),'17');
+   check('same-project-response-with-a-different-query-is-refused');
+
+   const pair=await page.locator('a.work-row').evaluateAll(rows=>rows.slice(0,2).map(row=>({id:row.dataset.workId,href:row.href})));
+   assert.equal(pair.length,2);
+   await context.route(u=>u.searchParams.get('work')===pair[0].id,async route=>{
+    const response=await route.fetch({url:pair[1].href});assert.equal(response.status(),200);
+    await route.fulfill({response});
+   },{times:1});
+   await page.locator('a.work-row').first().press('Enter');
+   await page.locator('main .page-navigation-error').waitFor();
+   assert.equal(new URL(page.url()).searchParams.get('work'),pair[0].id);
+   assert.equal(await page.locator('.doc').count(),0);
+   await page.locator('[data-retry-page]').click();
+   await page.locator('.doc[data-work-id="'+pair[0].id+'"]').waitFor();
+   check('same-project-response-for-a-different-work-is-refused');
+
+   const missing=new URL(pair[0].href),absent='ffffffffffffffffffffffffffffffff';
+   missing.searchParams.set('work',absent);
+   const nextLocale=locale==='en'?'ko':'en';
+   for(const scripted of [true,false]){
+    const native=scripted?null:await browser.newContext({javaScriptEnabled:false});
+    try{
+     const detail=scripted?page:await native.newPage();
+     await detail.goto(missing.href);
+     assert.equal(await detail.locator('[data-unavailable-work]').getAttribute('data-unavailable-work'),absent);
+     if(scripted){
+      await detail.locator('body[data-reader-enhanced=true]').waitFor({state:'attached'});
+      await detail.locator('[data-language-picker]').selectOption({label:nextLocale==='ko'?'한국어':'English'});
+     }else await detail.locator('.rail-language a[hreflang="'+nextLocale+'"]').click();
+     await detail.locator('html[lang="'+nextLocale+'"] [data-unavailable-work]').waitFor();
+     const translated=new URL(detail.url()).searchParams;
+     assert.equal(translated.get('work'),absent);
+     assert.equal(translated.get('from'),'list');
+     assert.equal(translated.get('q'),'needle');
+     assert(!translated.has('basis'));
+     await detail.locator('a.catalogue-return').click();
+     await detail.locator('#works [data-catalogue-results][aria-busy=false]').waitFor();
+     assert.equal(new URL(detail.url()).searchParams.get('q'),'needle');
+     assert(!new URL(detail.url()).searchParams.has('work'));
+     check(scripted?'enhanced-language-keeps-the-missing-work':'native-language-keeps-the-missing-work');
+    }finally{await native?.close();}
+   }
+  }
   assert.deepEqual(errors,[]);await context.close();
  }
  assert.equal(runtimeRows(config.runtime),before);result.database_rows_unchanged=true;result.outcome='passed';

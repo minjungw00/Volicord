@@ -1,9 +1,16 @@
 // Decode the authoritative document before handing any of it to the live reader.
-const observationHead='meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"]';
-const readerHead='style,'+observationHead;
+const routeMarker='meta[name="volicord-reader-route"]';
+const navigationHead='meta[name="volicord-observation"],meta[name="volicord-observation-unavailable"],'+routeMarker;
+const readerHead='style,'+navigationHead;
 
-function readPageOutcome(main,head,status,requested){
-  if(status>=200&&status<300)return {kind:'loaded'};
+function readPageOutcome(main,head,status,requested,catalogue){
+  if(!matchesReaderDestination(head?.querySelector(routeMarker)?.content,requested))return null;
+  if(status>=200&&status<300){
+    if(requested.work&&main.querySelector('.doc[data-work-id]')?.dataset.workId!==requested.work)return null;
+    if(requested.view==='work'&&!requested.work&&
+        !matchesReaderDestination(catalogue?.list.dataset.catalogueRoute,requested,{appliedCatalogue:true}))return null;
+    return {kind:'loaded'};
+  }
   if(status===404&&requested.work){
     const missing=main.querySelector('[data-unavailable-work]');
     const marker=head?.querySelector('meta[name="volicord-observation-unavailable"]');
@@ -18,21 +25,25 @@ function readPageOutcome(main,head,status,requested){
   return null;
 }
 
+function readCatalogue(main){
+  const list=main?.querySelector('#works[data-catalogue-route]');
+  const results=list?.querySelector(':scope > [data-catalogue-results]');
+  return results?{list,results}:null;
+}
+
 function readPageDocument(html,response,requested,bundle){
   const parsed=new DOMParser().parseFromString(html,'text/html');
   const script=parsed.querySelector('script[data-viewer-reading]');
   // The server may have changed builds. Let a native load install that bundle.
   if(script&&script.textContent!==bundle)return null;
-  const list=parsed.querySelector('#works[data-catalogue-route]');
-  const results=list?.querySelector(':scope > [data-catalogue-results]');
-  const catalogue=results?{list,results}:null;
-  const project=parsed.body.dataset.projectId;
+  const {projectId,viewerMode,view,requestedLanguage}=parsed.body.dataset;
   const main=parsed.querySelector('main#viewer-content');
-  if(!main||parsed.body.dataset.viewerMode!=='live'||!script||
-      !/^[0-9a-f]{32}$/.test(project||'')||(requested.project!==undefined&&project!==requested.project)){
+  if(!main||viewerMode!=='live'||!script||projectId!==requested.project||view!==requested.view||
+      requestedLanguage!==requested.language||parsed.documentElement.lang!==requested.locale){
     throw Error('unavailable reader response');
   }
-  const outcome=readPageOutcome(main,parsed.head,response.status,requested);
+  const catalogue=readCatalogue(main);
+  const outcome=readPageOutcome(main,parsed.head,response.status,requested,catalogue);
   if(!outcome)throw Error('unavailable reader response');
   parsed.querySelectorAll('script').forEach(node=>node.remove());
   return {parsed,catalogue,outcome};
@@ -72,13 +83,13 @@ function attachInitialDocument(bundleNode,requested){
   const recovery=main?.querySelector('[data-navigation-error]');
   const outcome=main&&(recovery&&status>=400&&status<600
     ?{kind:'failed',message:recovery.querySelector('h1')?.textContent}
-    :readPageOutcome(main,head?.content,status,requested));
+    :readPageOutcome(main,head?.content,status,requested,readCatalogue(main)));
   if(!outcome){
     payload?.remove();
     return null;
   }
   if(head){
-    replaceReaderHead(observationHead,head.content.childNodes);
+    replaceReaderHead(navigationHead,head.content.childNodes);
     head.remove();
   }
   // The existing live region can announce the result across the swap.

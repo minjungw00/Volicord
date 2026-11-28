@@ -1,5 +1,5 @@
 //! HTML document framing for live reads, streaming and static exports.
-use super::presentation::{escape, locale_key, STYLE};
+use super::presentation::{escape, locale_key, reader_url, STYLE};
 use super::{navigation_error, navigation_loading, reading, ViewerLocale, ViewerRequest};
 use crate::interaction::SCRIPT;
 use volicord_context::ProjectId;
@@ -41,18 +41,33 @@ impl ReaderFrame<'_> {
     }
 
     pub(super) fn open(self, html: &mut String, request: &ViewerRequest, observation: &str) {
+        let route = if matches!(self, Self::LiveDocument(_) | Self::InitialContent) {
+            format!(
+                "<meta name=\"volicord-reader-route\" content=\"{}\">",
+                escape(&reader_url(request, &request.view))
+            )
+        } else {
+            String::new()
+        };
         let (snapshot, pending, defaults) = match self {
             Self::LiveDocument(defaults) => (false, false, defaults),
             Self::InitialShell(defaults) => (false, true, Some(defaults)),
             Self::Snapshot => (true, false, None),
             Self::InitialContent => {
                 html.push_str(&format!(
-                    "<template data-initial-head>{observation}</template>"
+                    "<template data-initial-head>{observation}{route}</template>"
                 ));
                 return;
             }
         };
-        reader_opening(html, request, observation, snapshot, pending, defaults);
+        reader_opening(
+            html,
+            request,
+            &format!("{observation}{route}"),
+            snapshot,
+            pending,
+            defaults,
+        );
     }
 
     pub(super) fn finish(self, html: &mut String, locale: ViewerLocale) {

@@ -176,6 +176,7 @@ pub(super) fn start(
     choices: &[Project],
     snapshot: bool,
     applied_query: Option<&WorkCatalogueQuery>,
+    language_view: Option<&ViewerView>,
 ) {
     let location = if snapshot {
         destinations(r.locale)
@@ -298,7 +299,9 @@ pub(super) fn start(
             let mut selected = r.clone();
             selected.locale = locale;
             selected.requested_language = language.into();
-            if r.view.key() == "work" && r.view.exact_work().is_none() {
+            if let Some(view) = language_view {
+                selected.view = view.clone();
+            } else if r.view.key() == "work" && r.view.exact_work().is_none() {
                 if let Some(query) = applied_query {
                     selected.view = ViewerView::WorkQuery {
                         query: query.clone(),

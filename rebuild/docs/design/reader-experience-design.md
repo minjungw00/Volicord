@@ -759,6 +759,11 @@ The Project picker, state navigation, Work count and language picker are
 required in catalogue partial responses. If required markup is incomplete,
 the result shows recovery controls and keeps the previously applied Project
 labels and read-observation metadata.
+Enhanced navigation checks the rendered request route before replacing the
+document or mounting catalogue results. A response must identify the requested
+Project, page, interface/content languages, and selected Work or submitted query.
+The applied catalogue route may carry a different page and result-set basis
+after the server adjusts the result set.
 State links follow the server's order while retaining focus on a link that
 remains available. Keyboard paging keeps focus in the result region while
 waiting and restores it to the selected page, or to the retry control on
@@ -1027,7 +1032,9 @@ catalogue query while dropping the previous language's catalogue basis. A
 completed catalogue uses the server's applied page, including a return to the
 first page after a basis change or an out-of-range request. When a page or
 catalogue read is pending or has failed, language selection uses the current
-requested destination and submitted query. Unsubmitted search edits stay in their current editor. Without
+requested destination and submitted query. The unavailable Work screen keeps the
+exact Work in its language links, and its Work list link retains the parent
+catalogue query. Unsubmitted search edits stay in their current editor. Without
 script, explicit language links remain available; an export truthfully identifies
 its one published language. Related Decision titles retain their heading semantics
 but inherit the smaller child-disclosure typography used by original/evidence

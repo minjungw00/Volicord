@@ -399,6 +399,7 @@ impl ViewerAdapter {
             &navigation.choices,
             false,
             None,
+            Some(&request.view),
         );
         render_missing_work(&mut html, &parent, work);
         frame.finish(&mut html, request.locale);
@@ -415,14 +416,20 @@ impl ViewerAdapter {
         else {
             return Err(ViewerError::new("Work catalogue query unavailable"));
         };
+        let mut submitted = request.clone();
+        query.term = draft.into();
+        submitted.view = ViewerView::WorkQuery {
+            query: query.clone(),
+        };
         // An invalid term has no applied page or result-set basis.
+        query.term.clear();
         query.page = 0;
         query.expected_basis = None;
         let navigation = viewer_read::NavigationRead::read(&self.operations, request.project_id)?;
         let project = navigation.chrome();
         let mut html = String::new();
         let frame = ReaderFrame::LiveDocument(Some(defaults));
-        frame.open(&mut html, request, "");
+        frame.open(&mut html, &submitted, "");
         shell::start(
             &mut html,
             request,
@@ -430,6 +437,7 @@ impl ViewerAdapter {
             &navigation.choices,
             false,
             None,
+            Some(&submitted.view),
         );
         catalogue::rejected_search(&mut html, request, &project, &query, draft);
         frame.finish(&mut html, request.locale);
@@ -491,6 +499,7 @@ fn render_project_html(
             .work_catalogue
             .as_ref()
             .map(|catalogue| &catalogue.query),
+        None,
     );
     match mode {
         ViewerRenderMode::Snapshot { generated_at } => {
