@@ -7,32 +7,12 @@ function createPageNavigation({startReader,initialDrawer=null}) {
   const bundle=bundleNode?.textContent;
   const defaults=document.head.querySelector('meta[name="volicord-navigation-defaults"]')?.dataset;
   const {destination,documentReturn,requestedLanguageDestination}=createReaderRoutes(defaults);
+  const {mainSurface,appendLoading,showLoading,showError,enableNativeReload,enableRecovery,announce,announceOutcome}=
+    createPageNavigationSurface(destination);
   const route=url=>url.pathname+url.search;
   let currentRoute=route(location),sequence=0,pending=null,disposeReader=null,readState='mounted';
   const state=()=>history.state&&typeof history.state==='object'?history.state:{};
   function eligible(url){return url.origin===location.origin&&url.pathname==='/'&&!url.searchParams.has('guarded');}
-  function announce(text){
-    let node=document.getElementById('page-navigation-status');
-    if(!node){node=document.createElement('p');node.id='page-navigation-status';node.className='sr-only';node.setAttribute('role','status');node.setAttribute('aria-live','polite');document.body.append(node);}
-    node.textContent=text;
-  }
-  function announceOutcome(url,outcome){
-    const {name,ko}=labels(url);
-    announce(outcome.message?.trim()||(outcome.kind==='loaded'
-      ?name+' · '+(ko?'불러왔습니다':'Loaded')
-      :ko?'요청을 완료하지 못했습니다':'Could not complete the request'));
-  }
-  function labels(url){
-    const target=destination(url);
-    const ko=(target.locale||document.documentElement.lang)==='ko';
-    const view=target.view||document.body.dataset.view||'overview';
-    const page=view==='overview'?'overview':view==='work'?(target.work?'work':'catalogue'):'repository';
-    const template=document.head.querySelector(`template[data-navigation-page-template="${page}"][lang="${ko?'ko':'en'}"]`);
-    return {ko,name:template.dataset.pageLabel,view,template};
-  }
-  function saveScroll(){
-    if(readState!=='loading'&&route(location)===currentRoute)history.replaceState({...state(),viewerPageScroll:{x:scrollX,y:scrollY}},'');
-  }
   function loadingContext(url,trigger){
     // During popstate the URL already names the destination, while the DOM
     // still belongs to the last delivered document.
@@ -63,57 +43,7 @@ function createPageNavigation({startReader,initialDrawer=null}) {
     const returnUrl=initialReturn||((work||nextView==='repository')?documentReturn(url,trigger):null);
     return {project,count,title,returnUrl};
   }
-  function fillLoadingHeader(section,url,context){
-    const title=section.querySelector('[data-loading-title]');
-    const mark=section.querySelector('[data-loading-project-mark]');
-    const project=section.querySelector('[data-loading-project-name]');
-    const count=section.querySelector('[data-loading-work-count]');
-    if(project)project.textContent=context.project||'';
-    if(count){if(context.count)count.textContent=context.count;else count.remove();}
-    if(mark)mark.textContent=context.project?Array.from(context.project)[0]:'';
-    const label=mark?context.project:context.title?.textContent;
-    if(title&&label){
-      title.textContent=label;
-      title.removeAttribute('aria-label');
-      if(context.title?.hasAttribute('lang'))title.setAttribute('lang',context.title.lang);
-    }
-    const back=section.querySelector('[data-loading-return]');
-    if(back){
-      const work=url.searchParams.get('work');
-      if(work)section.querySelector('[data-loading-work-id]').textContent=work;
-      if(context.returnUrl)back.href=context.returnUrl;
-    }
-    return section.querySelector('[data-loading-content]')||section;
-  }
-  const mainSurface=()=>document.getElementById(document.body.dataset.initialRead==='pending'?'viewer-pending-content':'viewer-content');
   const catalogueResults=createCatalogueResults({getSurface:mainSurface,appendLoading,announce,destination});
-  function appendLoading(content,kind,ko){
-    const language=ko?'ko':'en';
-    const template=document.head.querySelector(`template[data-navigation-loading-template="${kind}"][lang="${language}"]`);
-    content.append(template.content.cloneNode(true));
-  }
-  function showLoading(url,context,focus=true){
-    const {ko,name,view,template}=labels(url),main=mainSurface();
-    if(!main)throw Error('missing reader surface');
-    document.body.dataset.pageLoading='true';document.body.dataset.view=view;
-    document.querySelectorAll('.project-navigation a').forEach(a=>{if(a.dataset.destination===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
-    const mobile=document.querySelector('.mobile-location');if(mobile)mobile.textContent=name;
-    main.replaceChildren();main.setAttribute('aria-busy','true');main.tabIndex=-1;
-    const section=template.content.firstElementChild.cloneNode(true);
-    const content=fillLoadingHeader(section,url,context);
-    appendLoading(content,'page',ko);main.append(section);window.scrollTo(0,0);
-    if(focus)main.focus({preventScroll:true});
-    document.title=name+' · Volicord';announce(name+' · '+(ko?'불러오는 중':'Loading'));
-  }
-  function enableNativeReload(container,url){
-    container.querySelector('[data-native-navigation]').href=url.href;
-    const note=container.querySelector('[data-native-reload-note]');
-    if(note)note.hidden=true;
-  }
-  function enableRecovery(section,url){
-    section.querySelector('[data-retry-page]').hidden=false;
-    enableNativeReload(section,url);
-  }
   lifetime.on(document,'click',event=>{
     if(event.defaultPrevented||!isUnmodifiedPrimaryInput(event))return;
     const reload=event.target.closest('a[data-native-navigation][href]');
@@ -122,51 +52,6 @@ function createPageNavigation({startReader,initialDrawer=null}) {
       location.reload();
     }
   });
-  function showError(url,{surface=null,focusRetry=false,focusPage=true}={}){
-    const main=surface||mainSurface(),{ko}=labels(url);if(!main)return;
-    main.replaceChildren();main.setAttribute('aria-busy','false');delete document.body.dataset.pageLoading;
-    const kind=surface?'results':'page',language=ko?'ko':'en';
-    const template=document.head.querySelector(`template[data-navigation-error-template="${kind}"][lang="${language}"]`);
-    const section=template.content.firstElementChild.cloneNode(true);
-    enableRecovery(section,url);
-    document.getElementById('page-navigation-status')?.remove();
-    main.append(section);
-    if(focusRetry)section.querySelector('[data-retry-page]').focus({preventScroll:true});
-    else if(!surface&&focusPage)main.focus({preventScroll:true});
-  }
-  function initialFocus(){
-    const active=document.activeElement;
-    if(mainSurface()?.contains(active)){
-      if(active.matches('[data-native-navigation]'))return {kind:'reload'};
-      if(active.matches('[data-loading-return]'))return {kind:'breadcrumb'};
-      return {kind:'main'};
-    }
-    if(active?.matches('.project-shell > summary'))return {kind:'chrome',selector:'.project-shell > summary'};
-    if(active?.matches('.project-picker > summary'))return {kind:'chrome',selector:'.project-picker > summary'};
-    if(active?.matches('.project-shell .brand'))return {kind:'chrome',selector:'.project-shell .brand'};
-    if(active?.matches('.project-navigation a[data-destination]'))return {kind:'chrome',destination:active.dataset.destination};
-    return null;
-  }
-  function initialChromeControl(focus){
-    if(focus?.kind!=='chrome')return null;
-    return focus.selector?document.querySelector(focus.selector):
-      [...document.querySelectorAll('.project-navigation a[data-destination]')]
-        .find(link=>link.dataset.destination===focus.destination);
-  }
-  function restoreInitialFocus(focus){
-    if(!focus||document.activeElement!==document.body)return;
-    const main=mainSurface();
-    const visible=node=>node?.getClientRects().length;
-    if(focus.kind==='chrome'){
-      const target=initialChromeControl(focus);
-      const fallback=[...document.querySelectorAll('.project-shell > summary,.project-shell .brand')].find(visible);
-      (visible(target)?target:fallback)?.focus({preventScroll:true});
-      return;
-    }
-    const target=focus.kind==='reload'?main?.querySelector('[data-retry-page]'):
-      focus.kind==='breadcrumb'?main?.querySelector('.breadcrumb a'):null;
-    (target||main)?.focus({preventScroll:true});
-  }
   function paintLoadingFrame(){
     // Let the pending frame paint before expensive DOM parsing/mounting. Motion
     // uses compositor transforms so it does not require a JS animation loop.
@@ -195,12 +80,13 @@ function createPageNavigation({startReader,initialDrawer=null}) {
       await paintLoadingFrame();
       if(token!==sequence||controller.signal.aborted)return;
       const applyCatalogue=catalogue?catalogueResults.prepareMount(catalogue,page,pagingFocus):null;
+      const handoff=catalogue?null:captureNavigationFocus(mainSurface());
       attachPageDocument(page.parsed,bundleNode,applyCatalogue);
       readState='mounted';pending=null;
       if(!url.hash&&!catalogue)window.scrollTo(0,0);
-      if(!catalogue)disposeReader=startReader(go);
+      if(!catalogue)disposeReader=startReader(go,restoreNavigationDrawer(handoff));
       if(pop&&saved&&Number.isFinite(saved.x)&&Number.isFinite(saved.y)&&saved.x>=0&&saved.y>=0&&saved.y<100000000)window.scrollTo(saved.x,saved.y);
-      if(!url.hash&&!catalogue){const main=mainSurface();main.focus({preventScroll:true});}
+      if(!catalogue)restoreNavigationFocus(handoff,mainSurface(),!url.hash);
       announceOutcome(url,page.outcome);
       if(catalogue)document.dispatchEvent(new Event('viewer:catalogue-results'));
       document.dispatchEvent(new CustomEvent('viewer:navigated',{detail:{url:url.href}}));
@@ -213,15 +99,14 @@ function createPageNavigation({startReader,initialDrawer=null}) {
   if(document.body.dataset.initialRead==='pending'){
     const url=new URL(location.href),title=document.title;
     const recovery=mainSurface()?.querySelector('.initial-recovery');
-    showLoading(url,loadingContext(url,null),initialFocus()?.kind!=='chrome');
+    showLoading(url,loadingContext(url,null),!captureNavigationFocus(mainSurface()).chrome);
     if(recovery){
       enableNativeReload(recovery,url);
       mainSurface().append(recovery);
     }
     document.body.dataset.initialEnhanced='true';
     const finish=()=>{
-      const focus=initialFocus();
-      const drawerOpen=matchMedia('(max-width:980px)').matches&&document.querySelector('.project-shell')?.open;
+      const handoff=captureNavigationFocus(mainSurface());
       const outcome=attachInitialDocument(bundleNode,destination(url));
       if(outcome){
         const recovery=document.getElementById('viewer-content')?.querySelector('[data-navigation-error]');
@@ -236,11 +121,10 @@ function createPageNavigation({startReader,initialDrawer=null}) {
         document.body.append(bundleNode);
       }
       delete document.body.dataset.initialRead;delete document.body.dataset.initialEnhanced;delete document.body.dataset.pageLoading;
-      if(!outcome)showError(url,{focusRetry:focus?.kind==='reload',focusPage:focus?.kind!=='chrome'});
+      if(!outcome)showError(url,{focusRetry:handoff.focus?.kind==='reload',focusPage:!handoff.chrome});
       document.getElementById('viewer-content')?.removeAttribute('aria-busy');document.title=title;lifetime.dispose();
-      const initialDrawer=drawerOpen?{focus:initialChromeControl(focus)}:null;
-      createPageNavigation({startReader,initialDrawer});
-      restoreInitialFocus(focus);
+      createPageNavigation({startReader,initialDrawer:restoreNavigationDrawer(handoff)});
+      restoreNavigationFocus(handoff,mainSurface());
     };
     if(document.readyState==='loading')lifetime.on(document,'DOMContentLoaded',finish,{once:true});
     else finish();

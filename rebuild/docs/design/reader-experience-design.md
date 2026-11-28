@@ -780,7 +780,9 @@ Project, view and language selectors with the listener defaults and restores the
 other destinations, Project/language changes and native navigation retain the
 full-document path. New navigation aborts superseded page and citation reads
 so late responses cannot replace the selected page. Full page mounts get fresh
-reader handlers, buffers and observers. Partial catalogue updates retain the
+reader handlers, buffers and observers. A mobile Project drawer reopened while
+an enhanced page read is pending keeps its state and matching focus when the
+document is replaced. Partial catalogue updates retain the
 mounted controls and refresh the scoped row-return behavior. Back/Forward
 re-read the destination and restore scoped list position when focus has not
 moved to another control;

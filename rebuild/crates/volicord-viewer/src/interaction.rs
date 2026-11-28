@@ -36,6 +36,8 @@ pub(crate) const SCRIPT: &str = concat!(
     "\nmountFailureReviews(readerLifetime);\nreturn () => readerLifetime.dispose();\n}\n",
     include_str!("page_document.js"),
     "\n",
+    include_str!("page_navigation_surface.js"),
+    "\n",
     include_str!("page_navigation.js"),
     "\ncreatePageNavigation({startReader});\n})();"
 );

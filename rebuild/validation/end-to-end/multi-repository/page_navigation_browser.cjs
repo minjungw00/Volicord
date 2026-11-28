@@ -110,7 +110,22 @@ async function main(){
    await page.screenshot({path:path.join(config.output,`loading-${locale}-${width}.png`)});
    await page.emulateMedia({reducedMotion:null});
    assert.equal(await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),result.native_motion_environment.reduced_motion,'controlled motion override is cleared');
+   const opener=page.locator('.mobile-header');
+   const drawerLink=page.locator('.project-navigation a[data-destination=overview]');
+   if(width===390){
+    await opener.press('Enter');
+    await page.locator('.project-shell[open]').waitFor({state:'attached'});
+    await drawerLink.focus();
+   }
    release();await ready('repository',locale);await context.unroute(matcher);
+   if(width===390){
+    assert.equal(await page.locator('.project-shell[open] .project-rail[aria-modal=true]').count(),1);
+    assert(await drawerLink.evaluate(link=>link===document.activeElement));
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.project-shell[open]').count(),0);
+    assert(await opener.evaluate(node=>node===document.activeElement));
+    check('mobile-drawer-reopened-during-navigation-'+locale);
+   }
    const actual=await frame(page);sameFrame(loadingGeometry,actual);
    for(const field of ['x','width'])assert(Math.abs(overviewFrame[field]-actual[field])<1,'Overview and document share the same horizontal measure');
    assert.equal(await page.locator('.source-scope-icon,[data-source-scope-action]').count(),0);
