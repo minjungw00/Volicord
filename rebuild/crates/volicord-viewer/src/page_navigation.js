@@ -146,7 +146,8 @@ function createPageNavigation({startReader}) {
     }
     if(active?.matches('.project-shell > summary'))return {kind:'chrome',selector:'.project-shell > summary'};
     if(active?.matches('.project-picker > summary'))return {kind:'chrome',selector:'.project-picker > summary'};
-    if(active?.matches('.project-shell a[href]'))return {kind:'chrome',href:active.href};
+    if(active?.matches('.project-shell .brand'))return {kind:'chrome',selector:'.project-shell .brand'};
+    if(active?.matches('.project-navigation a[data-destination]'))return {kind:'chrome',destination:active.dataset.destination};
     return null;
   }
   function restoreInitialFocus(focus){
@@ -155,7 +156,8 @@ function createPageNavigation({startReader}) {
     const visible=node=>node?.getClientRects().length;
     if(focus.kind==='chrome'){
       const target=focus.selector?document.querySelector(focus.selector):
-        [...document.querySelectorAll('.project-shell a[href]')].find(link=>link.href===focus.href);
+        [...document.querySelectorAll('.project-navigation a[data-destination]')]
+          .find(link=>link.dataset.destination===focus.destination);
       const fallback=[...document.querySelectorAll('.project-shell > summary,.project-shell .brand')].find(visible);
       (visible(target)?target:fallback)?.focus({preventScroll:true});
       return;

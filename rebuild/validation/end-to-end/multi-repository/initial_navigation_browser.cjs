@@ -218,6 +218,13 @@ async function main(){
   ]){
    const item=await journey(name,{view:'work',work:config.work,locale:'en',width:390,pendingFocus,deliveredFocus,lateFailure});await item.context.close();
   }
+  // The desktop brand and Overview link lead to the same URL. Keep focus on
+  // the exact navigation control used while the document was pending.
+  const overviewLink='.project-navigation a[data-destination=overview]';
+  const navigationFocus=await journey('desktop-navigation-focus-to-same-control',{
+   view:'work',work:config.work,locale:'en',pendingFocus:overviewLink,deliveredFocus:overviewLink
+  });
+  await navigationFocus.context.close();
   const repository=await journey('native-repository',{view:'repository',locale:'en',scripted:false});await repository.context.close();
   const reduced=await journey('reduced-motion',{view:'overview',reduce:true});await reduced.context.close();
   const incomplete=await journey('incomplete-response-retry',{view:'work',work:config.work,truncate:true});await incomplete.context.close();
