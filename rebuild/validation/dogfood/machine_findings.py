@@ -250,12 +250,15 @@ def validate_run(value, *, require_current_policy=True):
         or not re.fullmatch(r"[0-9a-f]{40}", str(value.get("evaluator_revision", "")))
         or not re.fullmatch(r"[0-9a-f]{32}", str(value.get("run_nonce", "")))):
         raise ValueError("invalid evaluation evidence/candidate binding")
-    from evaluation_runs import policy_identity
+    from evaluation_runs import POLICY_REVISION, evaluator_files, policy_identity
+    current_files = evaluator_files() if require_current_policy else None
+    current_policy = policy_identity(current_files) if require_current_policy else None
     recorded_policy = value.get("policy")
     if (not isinstance(recorded_policy, dict) or set(recorded_policy) != {"revision", "sha256"}
-        or recorded_policy["revision"] != policy_identity()["revision"]
+        or recorded_policy["revision"] != POLICY_REVISION
         or not re.fullmatch(r"[0-9a-f]{64}", str(recorded_policy["sha256"]))
-        or (require_current_policy and recorded_policy != policy_identity())
+        or (require_current_policy and (recorded_policy != current_policy
+            or value.get("evaluator_files") != current_files))
         or value.get("qualitative_review_runs") != []
         or not isinstance(value.get("evaluator_files"), dict)):
         raise ValueError("evaluation policy or review identity mismatch")

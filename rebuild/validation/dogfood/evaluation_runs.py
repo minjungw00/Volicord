@@ -5,25 +5,39 @@ from pathlib import Path
 import machine_findings as machine
 
 
-def policy_identity():
+# The recorded file map and current policy binding use one inventory.
+POLICY_REVISION = "evidence-evaluation-18"
+EVALUATOR_FILES = (
+    "answer_observations.py", "answer_projection.py", "authority_obligations.py",
+    "campaign.py", "cli_observations.py", "codex_events.py", "collection_runs.py",
+    "collector_provenance.py", "delivery_checks.py", "document_realization.py",
+    "evaluation.json", "evaluation_runs.py", "evidence_purpose.py",
+    "explanation_evidence.py", "harness.py", "identity_provenance.py",
+    "interaction_diagnostics.py", "machine_findings.py", "machine-policy.json",
+    "qualitative_review.py", "repository_state.py", "resource_observer.py",
+    "review_captures.py", "review_explanations.py", "review_operations.py",
+    "support_evidence.py", "verification_reconciliation.py", "workload_intents.py",
+    "../shared/recorded_action_evidence.py",
+)
+
+
+def evaluator_files():
+    from harness import sha256
+
+    root = Path(__file__).parent
+    return {name: sha256(root / name) for name in EVALUATOR_FILES}
+
+
+def policy_identity(files=None):
     import qualitative_review
-    import harness
-    policy = {"collection_runs_sha256": harness.sha256(Path(__file__).with_name("collection_runs.py")), "purpose_sha256": harness.sha256(Path(__file__).with_name("evidence_purpose.py")), "machine_version": machine.POLICY_VERSION, "authority": machine.POLICY,
-        "machine_policy_sha256": harness.sha256(Path(machine.__file__)),
-        "interaction_diagnostics_sha256": harness.sha256(Path(__file__).with_name("interaction_diagnostics.py")),
-        "answer_projection_sha256": harness.sha256(Path(__file__).with_name("answer_projection.py")),
-        "review_captures_sha256": harness.sha256(Path(__file__).with_name("review_captures.py")),
-        "review_explanations_sha256": harness.sha256(Path(__file__).with_name("review_explanations.py")),
-        "review_operations_sha256": harness.sha256(Path(__file__).with_name("review_operations.py")),
-        "collector_provenance_sha256": harness.sha256(Path(__file__).with_name("collector_provenance.py")),
-        "explanation_evidence_sha256": harness.sha256(Path(__file__).with_name("explanation_evidence.py")),
-        "codex_events_sha256": harness.sha256(Path(__file__).with_name("codex_events.py")),
-        "verification_reconciliation_sha256": harness.sha256(Path(__file__).with_name("verification_reconciliation.py")),
-        "answer_observations_sha256": harness.sha256(Path(__file__).with_name("answer_observations.py")),
-        "recorded_action_evidence_sha256": harness.sha256(harness.ROOT / "rebuild/validation/shared/recorded_action_evidence.py"),
-        "workload_intents_sha256": harness.sha256(Path(__file__).with_name("workload_intents.py")),
-        "rubric": qualitative_review.rubric(harness.load_definition())}
-    return {"revision": "evidence-evaluation-18", "sha256": machine.digest(policy)}
+    from harness import load_definition
+
+    return {"revision": POLICY_REVISION, "sha256": machine.digest({
+        "files": evaluator_files() if files is None else files,
+        "machine_version": machine.POLICY_VERSION,
+        "authority": machine.POLICY,
+        "rubric": qualitative_review.rubric(load_definition()),
+    })}
 
 
 def historical_reference(path, candidate, evidence):

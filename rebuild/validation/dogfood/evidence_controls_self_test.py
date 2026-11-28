@@ -211,6 +211,34 @@ class EvidenceControlTests(unittest.TestCase):
             self.assertFalse((self.root / "batch-publication.json").exists())
             (self.repository / name).write_bytes(original)
 
+    def test_second_batch_publisher_cannot_overwrite_a_newer_baseline(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first, second = root / "first-stage", root / "second-stage"
+            for path, state in ((root, "before"), (first, "first"), (second, "second")):
+                path.mkdir(exist_ok=True)
+                c.write_json(path / "campaign.json", {"candidate_head": "a" * 40, "state": state})
+                c.write_json(c.inventory_path(path), c.load_inventory(path))
+            baseline = {name: (root / name).read_bytes()
+                        for name in ("campaign.json", "evidence-inventory.json")}
+            real_open = Path.open
+            journal = root / "batch-publication.json"
+            first_published = False
+
+            def schedule_writer(path, mode="r", *args, **kwargs):
+                nonlocal first_published
+                if path == journal and mode == "x" and not first_published:
+                    first_published = True
+                    c.publish_batch(root, first, baseline)
+                return real_open(path, mode, *args, **kwargs)
+
+            with patch.object(c, "require_current_candidate"), patch.object(c, "verify_candidate_artifacts"), \
+                    patch.object(c, "verify_final_repository_states_for_publication"), patch.object(Path, "open", schedule_writer):
+                with self.assertRaisesRegex(c.CampaignError, "changed during batch evaluation"):
+                    c.publish_batch(root, second, baseline)
+            self.assertEqual(c.read_json(root / "campaign.json")["state"], "first")
+            self.assertFalse(journal.exists())
+
     def test_non_descendant_target_rejected_before_any_publication(self):
         before = self.snapshot_campaign()
         self.git(self.repository, "checkout", "--orphan", "unrelated")

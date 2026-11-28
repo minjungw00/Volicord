@@ -16,6 +16,19 @@ from support_evidence_self_test import SupportEvidenceTests
 
 
 class MachineFindingTests(unittest.TestCase):
+    def test_effective_evaluation_sources_change_the_policy_identity(self):
+        from evaluation_runs import evaluator_files, policy_identity
+
+        files = evaluator_files()
+        baseline = policy_identity(files)
+        original = harness.sha256
+        for name in ("harness.py", "campaign.py", "authority_obligations.py", "machine_findings.py"):
+            changed = lambda path: "0" * 64 if path.name == name else original(path)
+            with self.subTest(name=name), patch.object(harness, "sha256", side_effect=changed):
+                observed = evaluator_files()
+                self.assertEqual(set(observed), set(files))
+                self.assertNotEqual(policy_identity(observed), baseline)
+
     def test_git_history_never_invents_admission_or_task_commit_policy(self):
         for status in m.Status:
             finding = m.finding("git_history_observation", status,

@@ -2447,6 +2447,11 @@ transactional batch summaries preserve the exact finite basis and remediation do
 truncated Recall is evidence failure; an observed failed product Recall is product_integration.
 No text-message classification or blanket behavior attribution is used.
 
+A campaign publisher acquires the exclusive publication barrier before checking
+its saved baseline and taking rollback copies. Machine evaluation records the
+same evaluator source inventory that binds its policy identity, and rechecks the
+inventory before publishing a new evaluation.
+
 Verification is evaluated after the last observed material mutation, including repeat writes to the
 same path. Later demonstrably read-only inspection/report commands do not replace numeric verification;
 static shell wrappers and Git -C inspection are supported, while write flags/compound mutations cannot

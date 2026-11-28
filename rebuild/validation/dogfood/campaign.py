@@ -2533,33 +2533,39 @@ def publish_batch(root: Path, stage: Path, baseline: dict[str, bytes]) -> None:
     require_current_candidate(staged_campaign["candidate_head"])
     verify_candidate_artifacts(staged_campaign)
     integrity_check("project_binding", verify_final_repository_states_for_publication, stage)
-    verify_inventory(root)
-    if any((root / name).read_bytes() != data for name, data in baseline.items()):
-        raise CampaignError("campaign changed during batch evaluation")
-    names = sorted(load_inventory(stage)["artifacts"])
-    names += ["evidence-inventory.json", "campaign.json"]
-    known = set(load_inventory(root)["artifacts"]) | {"evidence-inventory.json", "campaign.json"}
-    if any((root / name).exists() and name not in known for name in names):
-        raise IntegrityError("destination_collision", CampaignError("evidence destination collision during publication"))
-    changed = [name for name in names if not (root / name).is_file()
-               or harness.sha256(root / name) != harness.sha256(stage / name)]
-    backup = stage / "publication-backup"
-    originals: set[str] = set()
-    for name in changed:
-        if (root / name).exists():
-            copy_exact(root / name, backup / name)
-            originals.add(name)
     journal = root / "batch-publication.json"
-    marker = {"kind": "phase8_dogfood_batch_publication", "state": "publishing",
-              "candidate_head": read_json(stage / "campaign.json")["candidate_head"],
-              "qualification_state": "not_run", "stage_directory": relative(root, stage),
-              "artifacts": [{"path": name, "before_sha256": harness.sha256(backup / name) if name in originals else None,
-                             "after_sha256": harness.sha256(stage / name)} for name in changed]}
-    # Exclusive marker also rejects concurrent publication; readers fail closed.
+    # Acquire the exclusive barrier before checking the live baseline or
+    # taking rollback copies. A completed concurrent writer cannot be missed.
     with journal.open("x", encoding="utf-8") as output:
-        output.write(json.dumps(marker))
-        output.flush()
-        os.fsync(output.fileno())
+        try:
+            verify_inventory(root)
+            if any((root / name).read_bytes() != data for name, data in baseline.items()):
+                raise CampaignError("campaign changed during batch evaluation")
+            names = sorted(load_inventory(stage)["artifacts"])
+            names += ["evidence-inventory.json", "campaign.json"]
+            known = set(load_inventory(root)["artifacts"]) | {"evidence-inventory.json", "campaign.json"}
+            if any((root / name).exists() and name not in known for name in names):
+                raise IntegrityError("destination_collision", CampaignError("evidence destination collision during publication"))
+            changed = [name for name in names if not (root / name).is_file()
+                       or harness.sha256(root / name) != harness.sha256(stage / name)]
+            backup = stage / "publication-backup"
+            originals: set[str] = set()
+            for name in changed:
+                if (root / name).exists():
+                    copy_exact(root / name, backup / name)
+                    originals.add(name)
+            marker = {"kind": "phase8_dogfood_batch_publication", "state": "publishing",
+                      "candidate_head": read_json(stage / "campaign.json")["candidate_head"],
+                      "qualification_state": "not_run", "stage_directory": relative(root, stage),
+                      "artifacts": [{"path": name, "before_sha256": harness.sha256(backup / name) if name in originals else None,
+                                     "after_sha256": harness.sha256(stage / name)} for name in changed]}
+            output.write(json.dumps(marker))
+            output.flush()
+            os.fsync(output.fileno())
+        except BaseException:
+            # No target file has been written by this publication yet.
+            journal.unlink()
+            raise
     written: list[str] = []
     try:
         for name in changed:
@@ -3115,7 +3121,8 @@ def evaluate_campaign(root: Path, output: Path | None = None, previous: Path | N
     """Append a machine run over frozen evidence; no export, replay or qualification."""
     campaign = load_campaign(root)
     manifest = load_evidence_set(root)
-    from evaluation_runs import policy_identity, historical_reference
+    from evaluation_runs import evaluator_files, policy_identity, historical_reference
+    files = evaluator_files()
     prior = historical_reference(previous, manifest["candidate_head"], campaign["evidence_set"]) if previous else None
     works = evaluate_works(root, manifest)
     journeys = evaluate_journeys(manifest)
@@ -3123,12 +3130,8 @@ def evaluate_campaign(root: Path, output: Path | None = None, previous: Path | N
         "candidate_head": manifest["candidate_head"], "evidence_set": campaign["evidence_set"],
         "evidence_purpose": manifest["evidence_purpose"],
         "evaluator_revision": harness.git_head(ROOT), "policy_version": machine_findings.POLICY_VERSION,
-        "evaluator_files": {name: harness.sha256(Path(__file__).parent / name)
-            for name in ("harness.py", "codex_events.py", "verification_reconciliation.py", "machine_findings.py", "machine-policy.json", "campaign.py",
-                "authority_obligations.py", "document_realization.py", "identity_provenance.py", "evaluation_runs.py", "answer_observations.py", "explanation_evidence.py", "answer_projection.py", "review_captures.py", "review_explanations.py", "review_operations.py",
-                "../shared/recorded_action_evidence.py", "collector_provenance.py",
-                "evaluation.json", "collection_runs.py", "interaction_diagnostics.py", "workload_intents.py", "support_evidence.py", "evidence_purpose.py")},
-        "policy": policy_identity(), "qualitative_review_runs": [], "previous_evaluation": prior,
+        "evaluator_files": files,
+        "policy": policy_identity(files), "qualitative_review_runs": [], "previous_evaluation": prior,
         "run_nonce": secrets.token_hex(16), "collection_state": "collected",
         "evaluation_state": "produced", "qualification_state": "not_run", "works": works,
         "journeys": journeys,
@@ -3141,8 +3144,10 @@ def evaluate_campaign(root: Path, output: Path | None = None, previous: Path | N
             [f for item in works + journeys for f in item["findings"]])}
     result["run_id"] = machine_findings.digest(result)
     machine_findings.validate_run(result)
-    # Recheck input hashes after evaluation and before the controlled publication.
+    # Recheck input and evaluator hashes before controlled publication.
     load_evidence_set(root)
+    if evaluator_files() != files:
+        raise CampaignError("evaluator changed during evaluation")
     if previous and historical_reference(previous, manifest["candidate_head"], campaign["evidence_set"]) != prior:
         raise CampaignError("previous evaluation changed during replay")
     destination = output or root.parent / (root.name + "-evaluations") / result["run_id"]
