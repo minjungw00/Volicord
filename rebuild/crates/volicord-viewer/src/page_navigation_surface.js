@@ -19,9 +19,6 @@ function createPageNavigationSurface(destination) {
     const template=document.head.querySelector(`template[data-navigation-page-template="${page}"][lang="${ko?'ko':'en'}"]`);
     return {ko,name:template.dataset.pageLabel,view,template};
   }
-  function saveScroll(){
-    if(readState!=='loading'&&route(location)===currentRoute)history.replaceState({...state(),viewerPageScroll:{x:scrollX,y:scrollY}},'');
-  }
   function fillLoadingHeader(section,url,context){
     const title=section.querySelector('[data-loading-title]');
     const mark=section.querySelector('[data-loading-project-mark]');

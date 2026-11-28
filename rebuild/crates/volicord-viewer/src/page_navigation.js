@@ -13,6 +13,9 @@ function createPageNavigation({startReader,initialDrawer=null}) {
   let currentRoute=route(location),sequence=0,pending=null,disposeReader=null,readState='mounted';
   const state=()=>history.state&&typeof history.state==='object'?history.state:{};
   function eligible(url){return url.origin===location.origin&&url.pathname==='/'&&!url.searchParams.has('guarded');}
+  function saveScroll(){
+    if(readState!=='loading'&&route(location)===currentRoute)history.replaceState({...state(),viewerPageScroll:{x:scrollX,y:scrollY}},'');
+  }
   function loadingContext(url,trigger){
     // During popstate the URL already names the destination, while the DOM
     // still belongs to the last delivered document.
