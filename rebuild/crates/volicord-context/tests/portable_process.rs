@@ -256,7 +256,7 @@ fn export_preserves_unrelated_files_and_accepts_long_destination_names(
         .value;
     let unrelated = root.path().join(".context.json.volicord-context.tmp");
     fs::write(&unrelated, b"unrelated data")?;
-    store.export_bundle(project.id, &root.path().join("context.json"))?;
+    store.export_bundle(project.id, root.path().join("context.json"))?;
     assert_eq!(fs::read(&unrelated)?, b"unrelated data");
     let long = root.path().join("a".repeat(248));
     store.export_bundle(project.id, &long)?;

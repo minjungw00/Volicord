@@ -1362,12 +1362,12 @@ fn merge_selected_forgetting_requires_and_recovers_managed_sanitation(
         |row| row.get(0),
     )?;
     assert_eq!(complete, "complete");
+    assert_eq!(fs::read_dir(&local_directory)?.count(), 1);
     for path in [
         local_database.clone(),
         root.path().join("local.sqlite3-wal"),
         root.path().join("local.sqlite3-shm"),
         local_bundle.clone(),
-        local_temporary.clone(),
     ] {
         if path.is_file() {
             let bytes = fs::read(&path)?;
