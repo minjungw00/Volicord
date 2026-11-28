@@ -6305,6 +6305,10 @@ bytes checked by their loaders. Bound raw artifacts are verified while copying.
 Ancestor synchronization also covers an existing prefix left by an interrupted
 publication. Test-only conversation generators live outside the evaluator's
 policy file inventory so fixture edits do not change policy identity.
+Copied lineage verification checks metadata and semantic input bytes against the
+receipt as the consumers read them. Directory staging, installation and final
+synchronization share the same opened parent. A moved destination after install
+reports the published effect with an unconfirmed requested path.
 
 `retain-collector-provenance` may publish a separate corrected lineage after
 verifying all original payload hashes and fully checking the new package. It must

@@ -113,9 +113,27 @@ def publish_directory(destination, files):
     """Publish bytes or staged files at a new immutable destination."""
     destination = destination.absolute()
     ensure_directory(destination.parent)
-    if destination.exists() or destination.is_symlink():
+    descriptor = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        _publish_pinned_directory(descriptor, destination, files)
+    finally:
+        os.close(descriptor)
+
+
+def _require_named_directory(descriptor, path):
+    if not os.path.samestat(os.fstat(descriptor), path.stat()):
+        raise OSError(errno.ESTALE, 'publication parent moved', path)
+
+
+def _publish_pinned_directory(descriptor, destination, files):
+    # Path-based staging helpers are anchored in the open directory, including
+    # cleanup after the directory is renamed. Publication uses Linux renameat2.
+    parent = Path('/proc/self/fd') / str(descriptor)
+    pinned_destination = parent / destination.name
+    _require_named_directory(descriptor, destination.parent)
+    if pinned_destination.exists() or pinned_destination.is_symlink():
         raise ValueError("review destination is immutable and already exists")
-    stage = Path(tempfile.mkdtemp(prefix=".qualitative-review-", dir=destination.parent))
+    stage = Path(tempfile.mkdtemp(prefix=".qualitative-review-", dir=parent))
     try:
         for name, data in sorted(files.items()):
             path = safe_path(stage, name)
@@ -137,14 +155,20 @@ def publish_directory(destination, files):
         for directory, _, _ in os.walk(stage, topdown=False):
             sync_directory(Path(directory))
         try:
-            rename_directory_no_replace(stage, destination)
+            _require_named_directory(descriptor, destination.parent)
+            rename_directory_no_replace(stage, pinned_destination)
         except FileExistsError as error:
             raise ValueError("review destination is immutable and already exists") from error
         stage = None
         try:
-            sync_directory(destination.parent)
+            _confirm_publication_directory(descriptor, destination.parent)
         except OSError as error:
             raise PublicationDurabilityError(destination, error) from error
     finally:
         if stage is not None:
             shutil.rmtree(stage)
+
+
+def _confirm_publication_directory(descriptor, path):
+    os.fsync(descriptor)
+    _require_named_directory(descriptor, path)

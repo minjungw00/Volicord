@@ -47,6 +47,30 @@ def verify_member(root, name, binding):
     verify_file_binding(member.path, member.binding, member.maximum)
 
 
+class LineageMembers:
+    """Admit exactly the bytes named in an immutable lineage receipt."""
+
+    def __init__(self, root, inventory):
+        self.root = root
+        self.inventory = inventory
+
+    def require_binding(self, name, data):
+        review.require(self.inventory.get(name) == _binding(data),
+                       f'result lineage artifact changed: {name}')
+
+    def read(self, path, maximum=None):
+        name = path.relative_to(self.root).as_posix()
+        limit = lineage_artifact_limit(name)
+        if maximum is not None:
+            limit = min(limit, maximum)
+        bound = self.inventory.get(name)
+        review.require(isinstance(bound, dict) and type(bound.get('bytes')) is int,
+                       f'result lineage member is unbound: {name}')
+        data = operations.bounded_read(operations.safe_path(self.root, name), min(limit, bound['bytes']))
+        self.require_binding(name, data)
+        return data
+
+
 def _evaluation_specs(evaluation):
     """Reconstruct current naturalistic scope without campaign/source access.
 
@@ -291,7 +315,8 @@ def _verify(root):
     root = root.resolve()
     index_data = operations.bounded_read(root / "index.json")
     index = decode_json_object(index_data, 'lineage index')
-    receipt = decode_json_object(operations.bounded_read(root / "receipt.json"), 'lineage receipt')
+    receipt_data = operations.bounded_read(root / "receipt.json")
+    receipt = decode_json_object(receipt_data, 'lineage receipt')
     review.require(isinstance(index, dict) and index.get("kind") == "dogfood_result_lineage"
         and index.get("schema_version") == SCHEMA_VERSION
         and re.fullmatch(r"[0-9a-f]{64}", str(index.get("lineage_id", ""))),
@@ -313,8 +338,9 @@ def _verify(root):
             verify_member(root, name, binding)
         except (ValueError, OSError) as error:
             raise ValueError(f"result lineage artifact changed: {name}") from error
+    members = LineageMembers(root, inventory)
 
-    evidence_data = operations.bounded_read(operations.safe_path(
+    evidence_data = members.read(operations.safe_path(
         root, index["campaign"]["evidence_set_path"]))
     review.require(operations.digest(evidence_data) == index["campaign"]["evidence_set_sha256"],
         "result lineage evidence-set binding changed")
@@ -327,24 +353,24 @@ def _verify(root):
     import campaign
     try:
         source_inventory = root / 'source/evidence-inventory.json'
-        verify_inventory(root / 'source', decode_json_object(operations.bounded_read(source_inventory), source_inventory))
+        verify_inventory(root / 'source', decode_json_object(members.read(source_inventory), source_inventory))
     except (ValueError, OSError) as error:
         raise ValueError(f'copied source inventory binding changed: {error}') from error
     proof_binding = index.get('collector_revision_proof')
     review.require(isinstance(proof_binding, dict) and set(proof_binding) == {'path', 'sha256'}
         and proof_binding['path'] == 'provenance/collector-revision-proof.json',
         'copied collector revision proof missing; retain a proof in a separate new lineage')
-    proof_data = operations.bounded_read(operations.safe_path(root, proof_binding['path']))
+    proof_data = members.read(operations.safe_path(root, proof_binding['path']))
     review.require(operations.digest(proof_data) == proof_binding['sha256'],
         'copied collector revision proof changed')
     collection = collection_runs.verify(root / 'source', evidence_set,
-        revision_proof=decode_json_object(proof_data, 'collector revision proof'))
+        revision_proof=decode_json_object(proof_data, 'collector revision proof'), read_member=members.read)
     import explanation_evidence
     from types import SimpleNamespace
     def copied_capture(slot):
         name = 'slots/' + evidence_set['works'][campaign.work_key(*slot[:2])]['work_slot_id'] \
             + '/evidence/' + slot[2] + '.rollout.jsonl'
-        data = read_lineage_artifact(root, 'source/' + name)
+        data = members.read(root / 'source' / name)
         review.require(evidence_set['artifacts'].get(name) == _binding(data),
             'copied raw observation source binding changed')
         from codex_events import parse_codex_capture
@@ -353,10 +379,11 @@ def _verify(root):
     current_explanations = explanation_evidence.verify_collection_index(root / 'source', mapped,
         evidence_set['explanation_evidence'], collection['producers'])
     evaluation_path = operations.safe_path(root, index["evaluation"]["path"])
-    evaluation, evaluation_data, _ = evaluation_runs.read_publication(evaluation_path, for_review=True)
+    evaluation, evaluation_data, _ = evaluation_runs.read_publication(
+        evaluation_path, for_review=True, read_member=members.read)
     previous_path = root / 'evaluation/previous-evaluation.json'
     if evaluation['previous_evaluation'] is not None:
-        review.require(evaluation_runs.historical_reference(previous_path,
+        review.require(evaluation_runs.historical_reference_bytes(members.read(previous_path), previous_path,
             evaluation['candidate_head'], evaluation['evidence_set']) == evaluation['previous_evaluation'],
             'copied historical evaluation reference changed')
     else:
@@ -376,12 +403,14 @@ def _verify(root):
     review_refs, review_values = [], []
     for item in index["qualitative_reviews"]:
         review_root = operations.safe_path(root, item["root"] + "/package.json").parent
-        preparation, sha, package = operations.load_package(review_root)
+        preparation, sha, package, contents = operations.verified_package_bytes(review_root)
+        for name, data in contents.items():
+            members.require_binding(f'{item["root"]}/{name}', data)
         operations.verify_campaign_work_scope(preparation["index"], evidence_set)
         import review_explanations
         import review_captures
         for entry in preparation['index']['evidence'].values():
-            content = operations.bounded_read(operations.safe_path(review_root, entry['path']))
+            content = contents[entry['path']]
             if entry['surface'] == 'live_viewer_observation':
                 import viewer_observation
                 observed = json.loads(content)
@@ -396,7 +425,7 @@ def _verify(root):
                 review.require(evidence_set['artifacts'].get(origin['path']) == {
                     'bytes': origin['raw_bytes'], 'sha256': origin['raw_sha256']},
                     'copied returned answer source binding changed')
-                raw = operations.bounded_read(operations.safe_path(root / 'source', origin['path']),
+                raw = members.read(operations.safe_path(root / 'source', origin['path']),
                     maximum=review_captures.LIMITS['source_bytes'])
                 expected, _ = review_captures.project(raw, origin=origin,
                     role=capture['role'], session_id=capture['session_id'],
@@ -420,6 +449,8 @@ def _verify(root):
                         'copied returned meaning differs from observed source index')
         recorded = operations.recorded_files(review_root, preparation, sha)
         review.require(recorded, "result lineage requires recorded review evidence")
+        for name, data in recorded.items():
+            members.require_binding(f'{item["root"]}/{name}', data)
         value = json.loads(recorded["recorded/review.json"])
         binding = value["binding"]
         evidence_purpose.require_same(index, binding)
@@ -453,7 +484,7 @@ def _verify(root):
             "result lineage human resolution references an unconsumed review run")
 
     qualification_path = operations.safe_path(root, index["qualification"]["path"])
-    qualification_data = operations.bounded_read(qualification_path)
+    qualification_data = members.read(qualification_path)
     qualification = decode_json_object(qualification_data, qualification_path)
     qualification_policy.validate_result(qualification, for_archive=True)
     evidence_purpose.require_same(index, evidence_set, evaluation, qualification)
@@ -490,7 +521,7 @@ def _verify(root):
 
     approval = index["approval"]
     if approval is not None:
-        approval_data = operations.bounded_read(operations.safe_path(root, approval["path"]))
+        approval_data = members.read(operations.safe_path(root, approval["path"]))
         value = decode_json_object(approval_data, 'lineage approval')
         expected = qualification_policy.approval_value(qualification, qualification_data,
             value.get("operator", {}).get("identity"), "approve-phase-9")
@@ -500,17 +531,20 @@ def _verify(root):
             "path": "approval/approval.json", "sha256": operations.digest(approval_data),
             "qualification_run_id": value["qualification_run_id"],
             "operator_approval": value["operator_approval"]}
-            and operations.bounded_read(operations.safe_path(root, "approval/qualification.json")) == qualification_data,
+            and members.read(root / "approval/qualification.json") == qualification_data,
             "result lineage approval binding changed")
     # Recompute with the same observation engine, never outer verdict labels.
     # No Product execution, provider, Runtime or mutable staging path is used.
     for name, binding in evidence_set['artifacts'].items():
         verify_member(root, 'source/' + name, binding)
-    review.require(operations.encoded(campaign.evaluate_works(root / 'source', evidence_set))
+    review.require(operations.encoded(campaign.evaluate_works(root / 'source', evidence_set, read_member=members.read))
             == operations.encoded(evaluation['works'])
         and operations.encoded(campaign.evaluate_journeys(evidence_set))
             == operations.encoded(evaluation['journeys']),
         'copied evaluation differs from recomputed immutable observations')
+    review.require(operations.bounded_read(root / 'index.json') == index_data
+        and operations.bounded_read(root / 'receipt.json') == receipt_data,
+        'result lineage index or receipt changed during verification')
     return {"state": "verified", "lineage_id": index["lineage_id"],
         "candidate_head": index["candidate_head"], "evaluation_run_id": evaluation["run_id"],
         "review_run_ids": [item["run_id"] for item in review_refs],

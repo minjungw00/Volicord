@@ -348,11 +348,34 @@ class EvidenceControlTests(unittest.TestCase):
         import publication
 
         output = self.parent / "new" / "nested" / "result"
-        with patch.object(publication, "sync_directory", wraps=publication.sync_directory) as sync:
+        with patch.object(publication, "sync_directory", wraps=publication.sync_directory) as sync, \
+             patch.object(publication, "_confirm_publication_directory",
+                          wraps=publication._confirm_publication_directory) as confirm:
             publication.publish_directory(output, {"file": b"complete evidence"})
         self.assertEqual([call.args[0] for call in sync.call_args_list[:2]],
                          [self.parent, self.parent / "new"])
-        self.assertEqual(sync.call_args.args[0], output.parent)
+        self.assertEqual(confirm.call_args.args[1], output.parent)
+
+    def test_nested_publication_reports_parent_moved_after_installation(self):
+        import publication
+
+        parent = self.parent / 'destination'
+        moved = self.parent / 'moved'
+        parent.mkdir()
+        output = parent / 'result'
+        rename = publication.rename_directory_no_replace
+
+        def install_then_move(source, destination):
+            rename(source, destination)
+            parent.rename(moved)
+            parent.mkdir()
+
+        with patch.object(publication, 'rename_directory_no_replace', side_effect=install_then_move):
+            with self.assertRaises(publication.PublicationDurabilityError) as raised:
+                publication.publish_directory(output, {'file': b'complete evidence'})
+        self.assertEqual(raised.exception.publication['effect'], 'published')
+        self.assertFalse(output.exists())
+        self.assertEqual((moved / 'result/file').read_bytes(), b'complete evidence')
 
     def test_nested_publication_retries_the_first_ancestor_sync(self):
         import publication
@@ -366,6 +389,32 @@ class EvidenceControlTests(unittest.TestCase):
         with patch.object(publication, 'sync_directory', wraps=publication.sync_directory) as sync:
             publication.publish_directory(output, {'file': b'complete evidence'})
         self.assertIn(self.parent, [call.args[0] for call in sync.call_args_list])
+
+    def test_lineage_binds_source_inventory_when_semantic_verification_reads_it(self):
+        import qualification_policy
+        import result_lineage
+
+        self.collect()
+        manifest = c.load_evidence_set(self.root)
+        evaluation = self.root / c.evaluate_campaign(self.root)['evaluation']
+        qualified = self.parent / 'qualified'
+        qualification_policy.qualify(self.root, evaluation, qualified, candidate=manifest['candidate_head'])
+        target = self.parent / 'lineage'
+        result_lineage.publish(self.root, evaluation, (), qualified / 'qualification.json', target)
+
+        inventory = target / 'source/evidence-inventory.json'
+        data = c.read_json(inventory)
+        self.assertTrue(data['artifacts'])
+        read = review_operations.bounded_read
+        def replace_at_read(path, *args, **kwargs):
+            if path == inventory:
+                inventory.chmod(0o600)
+                c.write_json(inventory, {**data, 'artifacts': {}})
+            return read(path, *args, **kwargs)
+
+        with patch.object(review_operations, 'bounded_read', side_effect=replace_at_read):
+            with self.assertRaisesRegex(ValueError, 'copied source inventory binding changed'):
+                result_lineage.verify(target)
 
     def test_lineage_checks_the_exact_evaluation_receipt_and_malformed_package(self):
         import qualification_policy

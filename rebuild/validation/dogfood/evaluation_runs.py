@@ -79,14 +79,15 @@ class EvaluationPublication(NamedTuple):
     receipt: bytes
 
 
-def read_publication(path, *, for_review=False):
+def read_publication(path, *, for_review=False, read_member=None):
     if path.name != "evaluation.json":
         raise ValueError("evaluation is not a completed immutable run")
-    data = bounded_read(path)
+    read = bounded_read if read_member is None else read_member
+    data = read(path)
     value = decode_json_object(data, path)
     machine.validate_run(value, require_current_policy=not for_review)
     receipt_path = path.with_name("receipt.json")
-    receipt_data = bounded_read(receipt_path)
+    receipt_data = read(receipt_path)
     receipt = decode_json_object(receipt_data, receipt_path)
     if receipt != {"kind": "dogfood_evaluation_receipt", "run_id": value["run_id"],
         "evaluation_sha256": digest(data)}:

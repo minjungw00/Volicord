@@ -2212,14 +2212,14 @@ class WorkflowTests(unittest.TestCase):
 
     def test_directory_sync_error_reports_an_already_published_review(self):
         target = self.target()
-        sync = publication.sync_directory
+        sync = publication._confirm_publication_directory
 
-        def fail_destination_parent(path):
+        def fail_destination_parent(descriptor, path):
             if path == target.parent:
                 raise OSError("fixture synchronization failure")
-            sync(path)
+            sync(descriptor, path)
 
-        with patch.object(publication, "sync_directory", side_effect=fail_destination_parent):
+        with patch.object(publication, "_confirm_publication_directory", side_effect=fail_destination_parent):
             with self.assertRaises(publication.PublicationDurabilityError) as raised:
                 ops.prepare(self.root, target, reviewer_kind="human")
         self.assertEqual(raised.exception.publication, {

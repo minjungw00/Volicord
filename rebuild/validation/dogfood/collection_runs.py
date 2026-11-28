@@ -115,11 +115,12 @@ def binding(path):
     return {"bytes": path.stat().st_size, "sha256": evidence_paths.sha256(path)}
 
 
-def rejected_reference(path):
+def rejected_reference(path, read_member=evidence_paths.bounded_read):
     if path.stat().st_size > evidence_paths.MAX_FILE_BYTES:
         return False
+    data = read_member(path)
     try:
-        value = json.loads(path.read_bytes())
+        value = json.loads(data)
     except (ValueError, UnicodeError):
         return False
     def contains(item):
@@ -138,7 +139,7 @@ def producer_paths():
     return {path.relative_to(ROOT).as_posix(): path for path in sorted(set(paths))}
 
 
-def recorded_producer_names(root):
+def recorded_producer_names(root, read_member=evidence_paths.bounded_read):
     """Read static producer declarations, never execute historical code.
 
     An append-only consumer verifies the producer's actual dependency inventory;
@@ -147,7 +148,7 @@ def recorded_producer_names(root):
     prefix = root / 'collection/producers'
     def declaration(name, variable):
         try:
-            tree = ast.parse(evidence_paths.bounded_read(prefix / name).decode('utf-8'))
+            tree = ast.parse(read_member(prefix / name).decode('utf-8'))
         except (SyntaxError, UnicodeError) as error:
             raise CampaignError('recorded producer declaration malformed') from error
         matches = [node.value for node in tree.body if isinstance(node, ast.Assign)
@@ -234,9 +235,12 @@ def unchanged(value, files, producers):
         raise CampaignError("collection source or collector changed during processing")
 
 
-def verify(root, manifest, *, publication_output=True, revision_proof=None):
+def verify(root, manifest, *, publication_output=True, revision_proof=None, read_member=None):
     """Verify retained provenance without the source campaign or staging Runtime."""
-    value = read_json_object(root / "collection/run.json")
+    read = evidence_paths.bounded_read if read_member is None else read_member
+    run_path = root / 'collection/run.json'
+    run_data = read(run_path)
+    value = evidence_paths.decode_json_object(run_data, run_path)
     fields = {'kind', 'schema_version', 'contract', 'mode', 'source_campaign', 'candidate_head',
         'candidate_artifacts', 'collector_revision', 'run_nonce', 'started_at', 'inputs',
         'rejected_attempts', 'producers', 'policy', 'run_id'}
@@ -245,7 +249,7 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
         or value.get("contract") != CONTRACT or value.get("mode") not in {"live", "reprocess"}
         or value.get("run_id") != machine.digest({k: v for k, v in value.items() if k != "run_id"})
         or manifest.get("collection_run") != {"path": "collection/run.json", "run_id": value["run_id"],
-            "sha256": evidence_paths.sha256(root / "collection/run.json")}
+            "sha256": evidence_paths.digest(run_data)}
         or re.fullmatch(r"[0-9a-f]{40}", str(value.get("collector_revision"))) is None
         or re.fullmatch(r"[0-9a-f]{32}", str(value.get("run_nonce"))) is None):
         raise CampaignError("invalid collection run identity")
@@ -256,14 +260,21 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
                 or type(expected['bytes']) is not int or expected['bytes'] < 0
                 or path.is_symlink() or binding(path) != expected):
                 raise CampaignError("collection retained input/producer changed")
-    if set(value["producers"]) != recorded_producer_names(root):
+    if set(value["producers"]) != recorded_producer_names(root, read):
         raise CampaignError("collection producer dependency inventory changed")
     if revision_proof is not None:
         import collector_provenance
         collector_provenance.verify(root, value, revision_proof)
     elif value["mode"] == "reprocess":
         verify_collector_revision(value)
-    original = read_json_object(root / "collection/inputs/source/campaign.json")
+    def read_original(name):
+        path = root / 'collection/inputs' / name
+        data = read(path)
+        if value['inputs'].get(name) != {'bytes': len(data), 'sha256': evidence_paths.digest(data)}:
+            raise CampaignError('collection retained input changed while being read: ' + name)
+        return evidence_paths.decode_json_object(data, path)
+
+    original = read_original('source/campaign.json')
     if (value["source_campaign"] != {"campaign_id": original["campaign_id"], "root": original["campaign_root"],
             "sha256": value["inputs"]["source/campaign.json"]["sha256"]}
         or value["candidate_head"] != original["candidate_head"]
@@ -273,14 +284,14 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
         or original["campaign_id"] != manifest["campaign_id"]
         or original["naturalistic_memory_evidence"] != manifest["naturalistic_memory_evidence"]):
         raise CampaignError("collection source/Product candidate or resource binding changed")
-    original_inventory = read_json_object(root / 'collection/inputs/source/evidence-inventory.json')
+    original_inventory = read_original('source/evidence-inventory.json')
     if any(value['inputs'].get('source/' + name) != expected
             for name, expected in original_inventory['artifacts'].items()):
         raise CampaignError('collection omitted an inventoried source artifact')
     if value['mode'] == 'live' and value['candidate_head'] != value['collector_revision']:
         raise CampaignError('live collection must be candidate-owned')
     rejected = sorted(name for name in value["inputs"] if name.startswith("rejected/")
-        or rejected_reference(root / 'collection/inputs' / name))
+        or rejected_reference(root / 'collection/inputs' / name, read))
     if sorted(value["rejected_attempts"]) != rejected:
         raise CampaignError("historical rejected attempt omitted")
     owners = {name: value["producers"][name] for name in OWNER_FILES}
@@ -291,8 +302,8 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
         raise CampaignError("collection raw input binding changed")
     publication_path = root / "collection/publication.json"
     if publication_output and publication_path.is_file():
-        validate_collected_publication(read_json_object(publication_path), value,
-                                       evidence_paths.sha256(root / "evidence-set.json"))
+        publication = evidence_paths.decode_json_object(read(publication_path), publication_path)
+        validate_collected_publication(publication, value, evidence_paths.digest(read(root / 'evidence-set.json')))
     return value
 
 

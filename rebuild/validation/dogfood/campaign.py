@@ -2955,8 +2955,10 @@ def read_evidence_set(root: Path, *, inventory=None) -> tuple[dict[str, Any], by
     return manifest, data
 
 
-def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+def evaluate_works(root: Path, manifest: dict[str, Any], *, read_member=None) -> list[dict[str, Any]]:
     """One observation engine for intact evidence and incomplete historical diagnostics."""
+    from evidence_paths import bounded_read, decode_json_object, digest
+    read = bounded_read if read_member is None else read_member
     works = []
     for kind in CLASSES:
         descriptors = {}
@@ -2965,15 +2967,16 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
         for work in work_labels(kind):
             state = manifest["works"][work_key(kind, work)]
             descriptor_path = root / "tasks/descriptors" / f"{state['work_slot_id']}.json"
-            descriptor = read_json(descriptor_path)
-            descriptors[work] = state, descriptor_path, descriptor
+            descriptor_data = read(descriptor_path)
+            descriptor = decode_json_object(descriptor_data, descriptor_path)
+            descriptors[work] = state, digest(descriptor_data), descriptor
             evidence = descriptor.get("evidence")
             captures = evidence.get("captures") if isinstance(evidence, dict) else None
             if isinstance(captures, dict) and isinstance(captures.get("work"), dict):
                 work_captures[work] = captures["work"]
                 journey_captures[work] = tuple(reference for role in ("work", "resume")
                     if isinstance(reference := captures.get(role), dict))
-        for work, (state, descriptor_path, descriptor) in descriptors.items():
+        for work, (state, descriptor_sha, descriptor) in descriptors.items():
             projection_context = {
                 "candidate_head": manifest["candidate_head"],
                 "journey": manifest["journeys"][journey_id(kind)],
@@ -2985,7 +2988,7 @@ def evaluate_works(root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]
                     if label != work for reference in captures],
             }
             descriptor["_evidence_directory"] = str(root)
-            descriptor["_evidence_file_sha256"] = harness.sha256(descriptor_path)
+            descriptor["_evidence_file_sha256"] = descriptor_sha
             observation = harness.real_session_evidence(descriptor, kind=kind, cycle=work,
                 repository_revision=state["repository_revision"], candidate_revision=manifest["candidate_head"],
                 target_repository=Path(state["repository_path"]), journey_projection_context=projection_context)
