@@ -1,5 +1,19 @@
 const {execFileSync,spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
+const {createHash}=require('node:crypto');
+
+function browserRunIdentity({driver,config,viewer}) {
+  const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+  const digest=file=>hash(fs.readFileSync(file));
+  return {
+    candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
+    diff_sha256:hash(execFileSync('git',['diff','HEAD','--','rebuild'])),
+    viewer_sha256:digest(viewer),
+    driver_sha256:digest(driver),
+    config_sha256:digest(config),
+    navigation_support_sha256:digest(__filename),
+  };
+}
 
 async function bounded(promise,message,timeout=30000) {
   let timer;
@@ -71,4 +85,4 @@ for path in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
 print(json.dumps(result,sort_keys=True))`,runtime];
 }
 
-module.exports={bounded,runtimeRows,runtimeDumpArgs,startViewer,finishViewer};
+module.exports={bounded,browserRunIdentity,runtimeRows,runtimeDumpArgs,startViewer,finishViewer};

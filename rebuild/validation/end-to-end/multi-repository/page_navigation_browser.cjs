@@ -1,14 +1,12 @@
 // Real live GET navigation with held responses, not simulated page content.
 // No authoring, mutations, provider calls or human acceptance are supplied.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {execFileSync}=require('node:child_process'),crypto=require('node:crypto');
 const {createOutput,citationPoint,citationInspection,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
-const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};
 let viewer,browser,page,startupFailure;
 const check=name=>{result.checks.push(name);console.log(name);};
-const {bounded,startViewer,finishViewer}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 const firstParagraphEvidence=page=>page.locator('.doc a.paragraph-evidence-action[data-citation-targets]').first();
 async function requireReadableCitation(page,repositoryUrl){
  const response=await page.goto(repositoryUrl,{timeout:10000});
@@ -51,10 +49,7 @@ function sameFrame(pending,actual){
 }
 async function main(){
  try{
-  result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-  result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));
-  result.driver_sha256=hash(fs.readFileSync(__filename));result.navigation_support_sha256=hash(fs.readFileSync(require.resolve('./navigation_test_support.cjs')));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
-  result.viewer_sha256=hash(fs.readFileSync(config.viewer));
+  Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}));
   viewer=await startViewer(config.viewer,config);
   const base=viewer.address;
   const chromium=require(config.playwright).chromium;

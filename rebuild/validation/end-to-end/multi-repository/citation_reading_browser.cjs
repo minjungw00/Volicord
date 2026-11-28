@@ -3,6 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawn,spawnSync,execFileSync}=require('node:child_process'),{pathToFileURL}=require('node:url');
 const crypto=require('node:crypto');
+const {browserRunIdentity}=require('./navigation_test_support.cjs');
 const {createOutput,embeddedCode,openEmbeddedCode,citationInspection,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex'),write=(n,v)=>fs.writeFileSync(path.join(config.output,n),JSON.stringify(v,null,2),{flag:'wx'});
@@ -64,7 +65,11 @@ async function main(){
  let child,browser,logs='',stdout='',activePage,exit;const responses=[];
  const fail=error=>{if(!result.error){result.outcome='failed';result.error=error.stack||String(error);}else(result.teardown_errors??=[]).push(error.stack||String(error));};
  try{
- result.config_sha256=hash(fs.readFileSync(process.argv[2]));result.controls_sha256=hash(fs.readFileSync(require.resolve('../../viewer-design/product_review_controls.cjs')));result.driver_sha256=hash(fs.readFileSync(__filename));result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.worktree_diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.executable_sha256=hash(fs.readFileSync(config.viewer));result.cli_sha256=hash(fs.readFileSync(config.cli));result.fixture_sha256=hash(fs.readFileSync(path.join(config.fixture,'fixture.json')));
+ Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}),{
+  controls_sha256:hash(fs.readFileSync(require.resolve('../../viewer-design/product_review_controls.cjs'))),
+  cli_sha256:hash(fs.readFileSync(config.cli)),
+  fixture_sha256:hash(fs.readFileSync(path.join(config.fixture,'fixture.json'))),
+ });
  fixture=JSON.parse(fs.readFileSync(path.join(config.fixture,'fixture.json')));tasks=(fixture.answers.prose||[]).flatMap((u,unit)=>u.citations.map((citation,index)=>({unit,index,citation})));
  if(config.fontconfig)assert(fs.existsSync(config.fontconfig),'fontconfig file must exist');
  const fonts=spawnSync('fc-list',[':lang=ko'],{encoding:'utf8',env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});result.font_check={argv:['fc-list',':lang=ko'],exit:fonts.status,signal:fonts.signal,error:fonts.error?.message};fs.writeFileSync(path.join(config.output,'korean-fonts.stdout'),fonts.stdout||'');fs.writeFileSync(path.join(config.output,'korean-fonts.stderr'),fonts.stderr||'');if(fonts.error)throw fonts.error;assert.equal(fonts.status,0);assert(fonts.stdout.trim());

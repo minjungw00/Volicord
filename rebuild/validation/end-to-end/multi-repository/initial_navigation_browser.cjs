@@ -1,13 +1,11 @@
 // Real Viewer response chunks through a local transport gate. The shell is
 // forwarded immediately; only later bytes are held. No generated page fixture.
-const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict'),crypto=require('node:crypto');
-const {execFileSync}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict');
 const {createOutput}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
-const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',conditions:[],requests:[],human_acceptance:'unobserved'};
 let viewer,browser,proxy,active,gate=null,startupFailure;
-const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 function newGate(){
  let arrive;const g={released:false,buffer:[],started:performance.now(),arrival:new Promise(r=>arrive=r),arrive};
  g.completed=new Promise(resolve=>g.complete=resolve);
@@ -25,7 +23,7 @@ async function capturePendingFrame(context,page,destination){
 }
 async function main(){
  try{
-  result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.navigation_support_sha256=hash(fs.readFileSync(require.resolve('./navigation_test_support.cjs')));result.viewer_sha256=hash(fs.readFileSync(config.viewer));result.config_sha256=hash(fs.readFileSync(process.argv[2]));
+  Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}));
   const before=runtimeRows(config.runtime);
   viewer=await startViewer(config.viewer,config,{args:['--view','work','--locale','ko','--language','ko'],startupTimeout:30000});
   const upstream=new URL(viewer.address);

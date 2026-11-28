@@ -1562,6 +1562,7 @@ evidence fails this preflight, and the journey always checks Source reading agai
 after remount. Held authoritative GET
 responses verify immediate URL/loading presentation in en/ko at 390/768/1440,
 reduced motion, superseded requests, errors/retry, malformed-response refusal,
+mobile drawer focus across full reads, stable Source modal attributes,
 matched page/header geometry and known titles, actual spinner/skeleton transform
 and pixel changes, full unheld-navigation frame gaps/long tasks, mounted
 search/sort/language controls, Source navigation, list-history restoration,
@@ -1595,6 +1596,14 @@ focus after keyboard retry. Database row hashes must remain unchanged.
 Controlled copies of real responses check refreshed Project metadata and
 authoritative state-link order while retaining existing control nodes and focus. This supports
 technical navigation evidence, not semantic/human approval.
+The driver also substitutes actual responses for other Works and queries, and
+checks that the missing Work screen preserves its address on language changes
+while its separate Work list link restores the submitted query.
+
+Initial loading, page navigation, catalogue loading and citation reading record
+the same candidate, reconstruction diff, Viewer, driver, configuration and
+navigation support hashes. Citation reading also records its fixture, CLI and
+reading controls hashes.
 
 `end-to-end/multi-repository/initial_navigation_browser.cjs CONFIG` uses the same
 absolute browser/runtime configuration plus an exact `work` ID and a fresh output

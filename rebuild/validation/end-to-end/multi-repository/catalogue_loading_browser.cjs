@@ -1,12 +1,12 @@
 // Real authoritative list GETs with held delivery; no replacement catalogue data.
-const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
-const {execFileSync}=require('node:child_process');const {createOutput}=require('../../viewer-design/product_review_controls.cjs');
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {createOutput}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
-const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};let viewer,browser,active,startupFailure;const releases=[];
-const {bounded,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 (async()=>{try{
- result.candidate=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();result.diff_sha256=hash(execFileSync('git',['diff','HEAD','--','rebuild']));result.driver_sha256=hash(fs.readFileSync(__filename));result.navigation_support_sha256=hash(fs.readFileSync(require.resolve('./navigation_test_support.cjs')));result.viewer_sha256=hash(fs.readFileSync(config.viewer));const before=runtimeRows(config.runtime);
+ Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}));
+ const before=runtimeRows(config.runtime);
  viewer=await startViewer(config.viewer,config,{startupTimeout:30000});
  const base=viewer.address;
  browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
