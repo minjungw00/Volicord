@@ -1,4 +1,5 @@
 """Current-host response provenance keeps raw identities and a narrow comparison."""
+from harness_test_fixtures import real_session_fixture
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
@@ -56,7 +57,7 @@ class DecisionTransportTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        descriptor = h.real_session_fixture("volicord", 1, "0" * 40, root)
+        descriptor = real_session_fixture("volicord", 1, "0" * 40, root)
         capture = h.load_codex_capture(root / descriptor["evidence"]["captures"]["work"]["file"])
         bundle = h.load_canonical_bundle(root / descriptor["evidence"]["canonical_bundle"]["file"])
         return capture, bundle
@@ -66,7 +67,7 @@ class DecisionTransportTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        descriptor = h.real_session_fixture("volicord", 1, "0" * 40, root)
+        descriptor = real_session_fixture("volicord", 1, "0" * 40, root)
         path = root / descriptor["evidence"]["captures"]["work"]["file"]
         events = [json.loads(line) for line in path.read_text().splitlines()]
         task = next(e["payload"]["turn_id"] for e in events
@@ -692,7 +693,7 @@ class DecisionTransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for suffix, semantic_change, expected in ((" \t\r\n", False, True), ("", True, False)):
-                descriptor = h.real_session_fixture("volicord", 1, "0" * 40, root)
+                descriptor = real_session_fixture("volicord", 1, "0" * 40, root)
                 path = root / descriptor["evidence"]["captures"]["work"]["file"]
                 capture = h.load_codex_capture(path)
                 decision = capture.successful_calls("decision_record")[0]

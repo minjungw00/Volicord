@@ -1,3 +1,4 @@
+from harness_test_fixtures import real_session_fixture
 import hashlib
 import json
 import sqlite3
@@ -17,7 +18,7 @@ class FirstPublicationTests(unittest.TestCase):
     def test_first_successful_turn_keeps_original_prefix_and_prior_error(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            descriptor = campaign.harness.real_session_fixture(
+            descriptor = real_session_fixture(
                 "volicord", 1, "0" * 40, root, materiality_obligations="research_or_no_question",
             )
             raw = (root / descriptor["evidence"]["captures"]["work"]["file"]).read_bytes()

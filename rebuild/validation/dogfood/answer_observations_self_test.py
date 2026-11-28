@@ -1,4 +1,5 @@
 """Actual Naturalistic consumer controls for identity and shared answer substitution."""
+from harness_test_fixtures import real_session_fixture
 import copy
 from dataclasses import replace
 import json
@@ -16,7 +17,7 @@ class AnswerTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.descriptor = h.real_session_fixture('volicord', 1, '0' * 40, self.root)
+        self.descriptor = real_session_fixture('volicord', 1, '0' * 40, self.root)
         self.reference = self.descriptor['evidence']['captures']['resume']
         self.path = self.root / self.reference['file']
         self.events = [json.loads(line) for line in self.path.read_text().splitlines()]

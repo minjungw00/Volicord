@@ -4,6 +4,7 @@
 Transport captures are authored support, not measured Product/human observations.
 The expected table comes from selection.rs and projections-and-documents.md.
 """
+from harness_test_fixtures import real_session_fixture
 import copy
 from dataclasses import replace
 import json
@@ -25,7 +26,7 @@ class LatestWorkTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = self.root = Path(temporary.name)
-        descriptor = h.real_session_fixture('volicord', 1, '0' * 40, root)
+        descriptor = real_session_fixture('volicord', 1, '0' * 40, root)
         self.descriptor = descriptor
         evidence = descriptor['evidence']
         self.work = h.load_codex_capture(root / evidence['captures']['work']['file'])

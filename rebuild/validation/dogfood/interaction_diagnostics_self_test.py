@@ -1,4 +1,5 @@
 """Raw-derived interaction facts; synthetic fixtures never qualify replacement."""
+from harness_test_fixtures import real_session_fixture
 import copy
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,7 @@ import machine_findings as machine
 
 class InteractionDiagnosticTests(unittest.TestCase):
     def observed(self, path, behavior, intent, label="A"):
-        descriptor = h.real_session_fixture("volicord", label, "ab" * 20, path,
+        descriptor = real_session_fixture("volicord", label, "ab" * 20, path,
             materiality_obligations=behavior)
         descriptor["workload_intent"] = intent
         descriptor["learning_collaboration_statement"] = descriptor["work_user_task"] if intent == "learning_collaborative" else None

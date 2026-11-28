@@ -1,6 +1,19 @@
 """Local behavioural controls for the Dogfood evaluator."""
 from __future__ import annotations
 
+from harness_test_fixtures import (
+    CURRENT_EXECUTION_FIXTURE,
+    CURRENT_MCP_FIXTURE,
+    assert_file_change_normalizer_regressions,
+    assert_mcp_tool_call_normalizer_regressions,
+    assert_user_turn_normalizer_regressions,
+    convert_fixture_capture_to_current_transport,
+    fixture_coupled_artifact_review,
+    fixture_evaluation_basis,
+    fixture_work_user_task,
+    real_session_fixture,
+)
+
 import copy
 import hashlib
 import json
@@ -13,8 +26,6 @@ from pathlib import Path
 from harness import (
     __file__ as HARNESS_FILE,
     CLASSES,
-    CURRENT_EXECUTION_FIXTURE,
-    CURRENT_MCP_FIXTURE,
     DEFINITION,
     EvidenceError,
     HERE,
@@ -30,19 +41,12 @@ from harness import (
     WORK_BLOCKER_CHECKS,
     WorkCaptureContractError,
     aggregate_machine_accessibility,
-    assert_file_change_normalizer_regressions,
     assert_linux_process_tree_peak_rss_regressions,
-    assert_mcp_tool_call_normalizer_regressions,
-    assert_user_turn_normalizer_regressions,
     build_work_observation,
     codex_user_turn_transport_identity_matches,
     command_is_repository_inspection,
     compare_frozen_task_transport,
-    convert_fixture_capture_to_current_transport,
     executable_scope_chronology,
-    fixture_coupled_artifact_review,
-    fixture_evaluation_basis,
-    fixture_work_user_task,
     git_head,
     goal_facts,
     is_user_owned_behavior,
@@ -58,7 +62,6 @@ from harness import (
     parse_custom_call,
     parse_mcp_wrapper,
     real_session_evidence,
-    real_session_fixture,
     repeated_resource_conclusion,
     repeated_resource_rehearsal,
     require_completed_work,

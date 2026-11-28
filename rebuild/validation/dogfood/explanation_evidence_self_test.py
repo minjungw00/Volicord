@@ -1,4 +1,5 @@
 """Fixture-only lifecycle linkage; actual-host proof remains separate private evidence."""
+from harness_test_fixtures import real_session_fixture
 import copy
 import json
 from pathlib import Path
@@ -23,7 +24,7 @@ class CurrentBundleTests(unittest.TestCase):
         self.assertEqual(codex_events.CURRENT_BUNDLE_FORMAT_VERSION, int(version.group(1)))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            descriptor = harness.real_session_fixture('volicord', 1, '0' * 40, root)
+            descriptor = real_session_fixture('volicord', 1, '0' * 40, root)
             path = root / descriptor['evidence']['canonical_bundle']['file']
             raw = path.read_bytes()
             bundle = codex_events.load_canonical_bundle(path)
@@ -752,7 +753,7 @@ class LifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fixture_root = root / 'fixture'; fixture_root.mkdir()
-            descriptor = h.real_session_fixture('volicord', 1, '0' * 40, fixture_root)
+            descriptor = real_session_fixture('volicord', 1, '0' * 40, fixture_root)
             source = fixture_root / descriptor['evidence']['captures']['work']['file']
             mapped = {('volicord', 'A', 'start'): SimpleNamespace(source=source, capture=h.load_codex_capture(source))}
             p,response,product_receipt,after = lifecycle()

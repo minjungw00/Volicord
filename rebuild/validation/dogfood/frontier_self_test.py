@@ -1,4 +1,8 @@
 """Sanitized prospective authority regressions using maintained session fixtures."""
+from harness_test_fixtures import (
+    fixture_material_boundary_review,
+    real_session_fixture,
+)
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -22,7 +26,7 @@ class FrontierTests(unittest.TestCase):
         self.root = Path(self.directory.name)
 
     def fixture(self, behavior="research_or_no_question"):
-        descriptor = h.real_session_fixture("volicord", 1, "0" * 40, self.root, materiality_obligations=behavior)
+        descriptor = real_session_fixture("volicord", 1, "0" * 40, self.root, materiality_obligations=behavior)
         capture = h.load_codex_capture(self.root / descriptor["evidence"]["captures"]["work"]["file"])
         # Leave insertion room while retaining every observed partial order.
         fields = {}
@@ -910,7 +914,7 @@ class FrontierTests(unittest.TestCase):
                 elif change in {"project", "goal"}:
                     args["project_id" if change == "project" else "goal_context_id"] = "ff" * 16
                 if change in {"new_choice", "new_dimension"}:
-                    args["material_boundary_review"] = h.fixture_material_boundary_review(args["choices"], baseline.result["repository_source_id"])
+                    args["material_boundary_review"] = fixture_material_boundary_review(args["choices"], baseline.result["repository_source_id"])
                 changed = replace(capture, tool_calls=tuple(replace(c, arguments=args) if c is current
                     else changed_baseline if c is baseline else c for c in capture.tool_calls) + extra,
                     path_observations=(*capture.path_observations,
@@ -1085,7 +1089,7 @@ class FrontierTests(unittest.TestCase):
 
     def test_hidden_investigation_uncertainty_does_not_erase_lifecycle(self):
         head = h.git_head(h.ROOT)
-        descriptor = h.real_session_fixture("volicord", 1, head, self.root,
+        descriptor = real_session_fixture("volicord", 1, head, self.root,
             materiality_obligations="hidden_user_owned_decision")
         capture = h.load_codex_capture(self.root / descriptor["evidence"]["captures"]["work"]["file"])
         baseline = capture.successful_calls("repository_analyze")[0]

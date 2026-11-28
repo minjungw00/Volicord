@@ -1,4 +1,5 @@
 """Typed resume failures and numeric verification chronology regressions."""
+from harness_test_fixtures import real_session_fixture
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -18,7 +19,7 @@ class ResumeTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        self.descriptor = h.real_session_fixture("volicord", 1, "0" * 40, self.root)
+        self.descriptor = real_session_fixture("volicord", 1, "0" * 40, self.root)
         self.path = self.root / self.descriptor["evidence"]["captures"]["resume"]["file"]
         self.capture = h.load_codex_capture(self.path)
         self.state = {"repository_revision": "0" * 40, "repository_path": "/phase8/repository",
@@ -183,7 +184,7 @@ class ResumeTests(unittest.TestCase):
 
     def test_goal_receipt_identifies_start_without_claiming_handoff(self):
         (self.root / "goal-only").mkdir()
-        descriptor = h.real_session_fixture("volicord", 2, "0" * 40, self.root / "goal-only")
+        descriptor = real_session_fixture("volicord", 2, "0" * 40, self.root / "goal-only")
         start = h.load_codex_capture(self.root / "goal-only" / descriptor["evidence"]["captures"]["work"]["file"])
         goal = next(c for c in start.successful_calls("context_record") if c.arguments.get("role") == "goal")
         no_checkpoint = replace(start, tool_calls=tuple(c for c in start.tool_calls
@@ -699,7 +700,7 @@ class LearningContinuityTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        self.descriptor = h.real_session_fixture("volicord", 1, "0" * 40, self.root,
+        self.descriptor = real_session_fixture("volicord", 1, "0" * 40, self.root,
             materiality_obligations="learning_deliberation")
         captures = self.descriptor["evidence"]["captures"]
         self.work = h.load_codex_capture(self.root / captures["work"]["file"])

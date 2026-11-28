@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Disposable end-to-end checks for the private dogfood campaign helper."""
-
 from __future__ import annotations
+
+from harness_test_fixtures import real_session_fixture
 
 import copy
 import hashlib
@@ -283,7 +284,7 @@ def prepare(
             revision = harness.git_head(campaign.ROOT) if kind == "volicord" else REVISION
             fixture_directory = root.parent / f"{root.name}-task-fixtures" / f"{kind}-{label}"
             fixture_directory.mkdir(parents=True, exist_ok=True)
-            fixture = harness.real_session_fixture(kind, label, revision,
+            fixture = real_session_fixture(kind, label, revision,
                 fixture_directory, materiality_obligations=obligation)
             statement = ("I want to learn as we work: explain important alternatives and trade-offs, and make important choices with me. Handle routine implementation details without interrupting me."
                 if (kind, label) == ("volicord", "A") else None)
@@ -341,7 +342,7 @@ def fixture_for(
     )
     obligations = next(value[2] for value in FIXTURE_BEHAVIOR_CASES
         if value[:2] == (kind, cycle))
-    descriptor = harness.real_session_fixture(
+    descriptor = real_session_fixture(
         kind,
         cycle,
         revision,
