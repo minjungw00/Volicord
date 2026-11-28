@@ -314,6 +314,20 @@ fn scan_directory(absolute: &Path, relative: &Path, state: &mut ScanState) {
 }
 
 fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
+    if relative.to_str().is_none() {
+        // Do not give distinct native paths the same replacement-character
+        // locator or allow analysis to reopen a different file at that locator.
+        state.diagnostic(
+            "entry_path_not_portable",
+            format!(
+                "entry {:?} has a non-UTF-8 name and is outside analysis coverage",
+                relative.file_name()
+            ),
+            directory_area(relative.parent().unwrap_or(Path::new(""))),
+            DiagnosticSeverity::Warning,
+        );
+        return;
+    }
     let locator = portable_locator(&relative);
     let metadata = match fs::symlink_metadata(&absolute) {
         Ok(metadata) => metadata,

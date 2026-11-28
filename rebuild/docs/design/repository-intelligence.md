@@ -20,6 +20,13 @@ canonical identity, provenance와 lifecycle 의미를 구체화할 뿐 재정의
 아래 표와 envelope는 semantic obligation이며 serialized field나 Rust type layout이
 아니다.
 
+A native filename that cannot be represented as a repository-relative UTF-8
+locator contributes its original bytes to the Git worktree fingerprint. Inventory
+reports the individual unavailable path at its portable parent scope and keeps
+the rest of the repository usable. Native names are never converted to lossy
+locators that could address a different file.
+
+
 ## 1. Authority와 information class
 
 Repository Intelligence는 repository-wide 이해를 위한 first-party subsystem이다.

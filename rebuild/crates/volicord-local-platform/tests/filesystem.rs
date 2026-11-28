@@ -777,3 +777,14 @@ fn streaming_excerpt_checks_full_utf8_and_chunk_boundaries_with_bounded_retentio
         .is_err());
     Ok(())
 }
+
+#[test]
+fn non_utf8_git_names_contribute_to_the_fingerprint_without_lossy_aliases() {
+    let first = DirtyObservation::from_porcelain_v2(b"? source_\xfe.py\0? hello.py\0")
+        .expect("valid Git record");
+    let second = DirtyObservation::from_porcelain_v2(b"? source_\xff.py\0? hello.py\0")
+        .expect("valid Git record");
+    assert_eq!(first.dirty_paths(), ["hello.py"]);
+    assert_eq!(first.dirty_paths(), second.dirty_paths());
+    assert_ne!(first.fingerprint(), second.fingerprint());
+}

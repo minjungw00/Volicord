@@ -715,7 +715,7 @@ impl DirtyObservation {
             }
             match record.first().copied() {
                 Some(b'1') => {
-                    dirty_paths.push(porcelain_path_field(record, 8)?);
+                    dirty_paths.extend(porcelain_path_field(record, 8)?);
                 }
                 Some(b'2') => {
                     let destination = porcelain_path_field(record, 9)?;
@@ -726,16 +726,16 @@ impl DirtyObservation {
                         )
                     })?;
                     let origin = normalize_porcelain_path(origin)?;
-                    dirty_paths.push(destination);
+                    dirty_paths.extend(destination);
                     if score.first() == Some(&b'R') {
-                        dirty_paths.push(origin);
+                        dirty_paths.extend(origin);
                     }
                 }
                 Some(b'u') => {
-                    dirty_paths.push(porcelain_path_field(record, 10)?);
+                    dirty_paths.extend(porcelain_path_field(record, 10)?);
                 }
                 Some(b'?') if record.get(1) == Some(&b' ') => {
-                    dirty_paths.push(normalize_porcelain_path(&record[2..])?);
+                    dirty_paths.extend(normalize_porcelain_path(&record[2..])?);
                 }
                 Some(b'!') if record.get(1) == Some(&b' ') => {}
                 Some(b'#') if record.get(1) == Some(&b' ') => {}
@@ -789,7 +789,7 @@ fn porcelain_field(
 fn porcelain_path_field(
     record: &[u8],
     path_field_index: usize,
-) -> Result<String, RepositoryPathError> {
+) -> Result<Option<String>, RepositoryPathError> {
     let path = record
         .splitn(path_field_index + 1, |byte| *byte == b' ')
         .nth(path_field_index)
@@ -797,20 +797,20 @@ fn porcelain_path_field(
     normalize_porcelain_path(path)
 }
 
-fn normalize_porcelain_path(path: &[u8]) -> Result<String, RepositoryPathError> {
-    let path = std::str::from_utf8(path)
-        .map_err(|_| RepositoryPathError("Git dirty path is not portable UTF-8".to_owned()))?;
+fn normalize_porcelain_path(path: &[u8]) -> Result<Option<String>, RepositoryPathError> {
     if path.is_empty()
-        || path.starts_with('/')
+        || path.starts_with(b"/")
         || path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
+            .split(|byte| *byte == b'/')
+            .any(|part| part.is_empty() || part == b"." || part == b"..")
     {
         return Err(RepositoryPathError(
             "Git dirty path escapes or does not identify a repository-relative path".to_owned(),
         ));
     }
-    Ok(path.to_owned())
+    // The raw record still contributes to the worktree fingerprint. A
+    // non-UTF-8 path cannot be an address in the durable analysis model.
+    Ok(std::str::from_utf8(path).ok().map(str::to_owned))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

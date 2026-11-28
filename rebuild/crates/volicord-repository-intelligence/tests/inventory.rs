@@ -758,3 +758,40 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 mod support;
+
+#[cfg(unix)]
+#[test]
+fn unsupported_native_names_do_not_hide_a_real_utf8_source() -> Result<(), Box<dyn Error>> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join(OsStr::from_bytes(b"source_\xfe.py")),
+        "WRONG = 1\n",
+    )?;
+    fs::write(
+        root.path().join(OsStr::from_bytes(b"source_\xff.py")),
+        "WRONG = 2\n",
+    )?;
+    fs::write(root.path().join("source_�.py"), "VALUE = 3\n")?;
+    let (_, examined) = inventory_repository(request(root.path())?)?;
+    assert_eq!(
+        examined
+            .inventory
+            .entries
+            .iter()
+            .filter(|entry| entry.area.path == "source_�.py")
+            .count(),
+        1
+    );
+    assert_eq!(
+        examined
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "entry_path_not_portable")
+            .count(),
+        2
+    );
+    Ok(())
+}
