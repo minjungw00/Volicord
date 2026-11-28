@@ -151,7 +151,10 @@ canonical mutation. Temporary export candidates are rejected at that boundary.
 Final input validation follows the resolved destination and admits an opened
 regular file within the 64 MiB bundle limit. Parsing and identity checks enforce
 the limit through the opened file. A publication uses one locked directory for
-staging, installation and synchronization. Its intent reserves the snapshot
+installation and synchronization. It exclusively creates a short staging name
+independent of the destination. Each lock has a 500 ms wait budget. Contention
+that exceeds the budget returns a storage failure. Forgetting continues with independent
+destinations when a directory remains locked. Its intent reserves the snapshot
 before installation. Confirmation verifies the installed identity and records
 the published version and first common base. A retry after installation can
 recognize the pending digest and confirm it. Automatic forgetting refreshes

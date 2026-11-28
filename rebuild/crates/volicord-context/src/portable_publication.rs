@@ -1,7 +1,7 @@
 //! Local bundle I/O, publication ownership and crash recovery.
 use super::{
-    bundle_bytes, sha256_hex, storage_read, storage_write, validate_envelope, BundleExport,
-    ValidatedBundle,
+    bundle_bytes, hex_encode, sha256_hex, storage_read, storage_write, validate_envelope,
+    BundleExport, ValidatedBundle,
 };
 use crate::{Error, ErrorKind, ProjectId, Store};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
@@ -10,8 +10,11 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const MAX_BUNDLE_BYTES: u64 = 64 << 20;
+const PUBLICATION_LOCK_WAIT: Duration = Duration::from_millis(500);
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(20);
 
 pub(super) fn export_bundle(
     store: &Store,
@@ -289,8 +292,7 @@ impl BundleDestination {
             Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Ok(None),
             Err(error) => return Err(bundle_file_error(error.into())),
         };
-        rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|error| bundle_file_error(error.into()))?;
+        acquire_publication_lock(&directory, &parent)?;
         let destination = Self { path, directory };
         destination.check_path()?;
         Ok(Some(destination))
@@ -364,9 +366,34 @@ fn lock_bundle_publications(store: &Store) -> Result<File, Error> {
         &fs::canonicalize(store.path()).map_err(bundle_file_error)?,
     )
     .map_err(bundle_file_error)?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-        .map_err(|error| bundle_file_error(error.into()))?;
+    acquire_publication_lock(&file, store.path())?;
     Ok(file)
+}
+
+fn acquire_publication_lock(file: &File, scope: &Path) -> Result<(), Error> {
+    use rustix::fs::{flock, FlockOperation};
+    use rustix::io::Errno;
+    let deadline = Instant::now() + PUBLICATION_LOCK_WAIT;
+    loop {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(()),
+            Err(Errno::WOULDBLOCK | Errno::INTR) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(Error::new(
+                        ErrorKind::StorageUnavailable,
+                        format!(
+                            "bundle publication lock is busy at {} (waited {} ms)",
+                            scope.display(),
+                            PUBLICATION_LOCK_WAIT.as_millis()
+                        ),
+                    ));
+                }
+                std::thread::sleep(remaining.min(LOCK_RETRY_INTERVAL));
+            }
+            Err(error) => return Err(bundle_file_error(error.into())),
+        }
+    }
 }
 
 fn bundle_file_error(error: io::Error) -> Error {
@@ -722,24 +749,18 @@ fn finish_bundle_publication(
 }
 
 fn publish_atomic(destination: &BundleDestination, bytes: &[u8]) -> Result<(), Error> {
-    use rustix::fs::{openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags};
+    use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags};
     let directory = &destination.directory;
     let name = destination.name();
-    let temporary = format!(".{}.volicord-context.tmp", name.to_string_lossy());
-    match statat(directory, &temporary, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
-            unlinkat(directory, &temporary, AtFlags::empty())
-                .map_err(|error| bundle_file_error(error.into()))?;
-        }
-        Ok(_) => {
-            return Err(Error::new(
-                ErrorKind::StorageUnavailable,
-                "bundle temporary candidate is not a removable file",
-            ))
-        }
-        Err(rustix::io::Errno::NOENT) => {}
-        Err(error) => return Err(bundle_file_error(error.into())),
-    }
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|error| {
+        Error::with_source(
+            ErrorKind::StorageUnavailable,
+            "cannot allocate a bundle staging name",
+            error,
+        )
+    })?;
+    let temporary = format!(".{}.volicord-context.tmp", hex_encode(&nonce));
     let mut file = File::from(
         openat(
             directory,
@@ -753,14 +774,28 @@ fn publish_atomic(destination: &BundleDestination, bytes: &[u8]) -> Result<(), E
         file.write_all(bytes).map_err(bundle_file_error)?;
         file.sync_all().map_err(bundle_file_error)?;
         destination.check_path()?;
+        if !stage_is_owned(&file, directory, &temporary) {
+            return Err(Error::new(
+                ErrorKind::StorageUnavailable,
+                "bundle staging entry changed",
+            ));
+        }
         renameat(directory, &temporary, directory, name)
             .map_err(|error| bundle_file_error(error.into()))
     };
     let result = write_and_install();
-    if result.is_err() {
+    if result.is_err() && stage_is_owned(&file, directory, &temporary) {
         let _ = unlinkat(directory, &temporary, AtFlags::empty());
     }
     result
+}
+
+fn stage_is_owned(file: &File, directory: &File, name: &str) -> bool {
+    use rustix::fs::{statat, AtFlags};
+    file.metadata().is_ok_and(|opened| {
+        statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|named| opened.dev() == named.st_dev && opened.ino() == named.st_ino)
+    })
 }
 
 fn path_text(path: &Path) -> Result<&str, Error> {

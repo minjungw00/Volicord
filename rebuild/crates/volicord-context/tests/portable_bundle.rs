@@ -591,7 +591,9 @@ fn publication_interruption_keeps_previous_file_and_forgetting_refreshes_managed
         &[1, 2, 3, 4, 5, 6, 7, 8, 9],
     )?;
     let fixture = populate(&mut store, &clone, SECRET)?;
-    let bundle = root.path().join("context.json");
+    let blocked = root.path().join("blocked");
+    fs::create_dir(&blocked)?;
+    let bundle = blocked.join("context.json");
     store.export_bundle(fixture.project.id, &bundle)?;
     let second_bundle = root.path().join("second.json");
     store.export_bundle(fixture.project.id, &second_bundle)?;
@@ -599,8 +601,8 @@ fn publication_interruption_keeps_previous_file_and_forgetting_refreshes_managed
     assert!(previous
         .windows(SECRET.len())
         .any(|window| window == SECRET.as_bytes()));
-    let temporary = root.path().join(".context.json.volicord-context.tmp");
-    fs::create_dir(&temporary)?;
+    let publication_lock = fs::File::open(&blocked)?;
+    rustix::fs::flock(&publication_lock, rustix::fs::FlockOperation::LockExclusive)?;
     assert_eq!(
         store
             .export_bundle(fixture.project.id, &bundle)
@@ -633,7 +635,7 @@ fn publication_interruption_keeps_previous_file_and_forgetting_refreshes_managed
     );
     assert_eq!(fs::read(&bundle)?, previous);
     assert!(!String::from_utf8(fs::read(second_bundle)?)?.contains(SECRET));
-    fs::remove_dir(&temporary)?;
+    drop(publication_lock);
     assert!(
         store
             .forget_context_item(

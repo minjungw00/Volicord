@@ -24,19 +24,28 @@ fn failed_first_export_does_not_establish_a_base_or_create_a_managed_file(
     let project = store
         .create_project(operation(44), "First confirmed export")?
         .value;
-    let missing = root.path().join("never-installed.json");
-    let temporary = root
-        .path()
-        .join(".never-installed.json.volicord-context.tmp");
-    fs::create_dir(&temporary)?;
+    let parent = root.path().join("destination");
+    let moved = root.path().join("moved");
+    fs::create_dir(&parent)?;
+    let missing = parent.join("never-installed.json");
+    let checks = std::cell::Cell::new(0);
     assert_eq!(
         store
-            .export_bundle(project.id, &missing)
+            .export_bundle_with_destination_check(project.id, &missing, |_| {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    fs::rename(&parent, &moved)?;
+                    fs::create_dir(&parent)?;
+                }
+                Ok(())
+            })
             .unwrap_err()
             .kind(),
         ErrorKind::StorageUnavailable
     );
-    fs::remove_dir(temporary)?;
+    assert_eq!(checks.get(), 2);
+    assert_eq!(fs::read_dir(&parent)?.count(), 0);
+    assert_eq!(fs::read_dir(&moved)?.count(), 0);
     assert!(!missing.exists());
     let connection = Connection::open(store.path())?;
     let outstanding: u64 = connection.query_row(
@@ -197,12 +206,12 @@ fn process_faults_preserve_published_bundle_and_prior_import_state(
         .value;
     source.export_bundle(project.id, &bundle_path)?;
     let published = fs::read(&bundle_path)?;
-    let temporary = root.path().join(".context.json.volicord-context.tmp");
-    fs::create_dir(&temporary)?;
     drop(source);
+    let publication_lock = fs::File::open(root.path())?;
+    rustix::fs::flock(&publication_lock, rustix::fs::FlockOperation::LockExclusive)?;
     run_helper("publication", &source_path, &bundle_path)?;
     assert_eq!(fs::read(&bundle_path)?, published);
-    fs::remove_dir(&temporary)?;
+    drop(publication_lock);
 
     let destination_path = root.path().join("destination.sqlite3");
     let mut destination = Store::open_with(
@@ -234,6 +243,24 @@ fn process_faults_preserve_published_bundle_and_prior_import_state(
         destination.get_project(prior.id)?.display_name,
         "Prior process state"
     );
+    Ok(())
+}
+
+#[test]
+fn export_preserves_unrelated_files_and_accepts_long_destination_names(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let mut store = Store::open(root.path().join("context.sqlite3"))?;
+    let project = store
+        .create_project(operation(19), "Publication names")?
+        .value;
+    let unrelated = root.path().join(".context.json.volicord-context.tmp");
+    fs::write(&unrelated, b"unrelated data")?;
+    store.export_bundle(project.id, &root.path().join("context.json"))?;
+    assert_eq!(fs::read(&unrelated)?, b"unrelated data");
+    let long = root.path().join("a".repeat(248));
+    store.export_bundle(project.id, &long)?;
+    assert!(long.is_file());
     Ok(())
 }
 
