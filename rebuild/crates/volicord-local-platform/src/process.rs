@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Write},
     os::{fd::AsFd, unix::process::CommandExt},
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, ExitStatus, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -25,6 +25,7 @@ use rustix::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 const READ_CHUNK: usize = 16 * 1024;
+const READS_PER_POLL: usize = 4;
 const MAX_STDIN_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
@@ -300,16 +301,6 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
     let mut child = command
         .spawn()
         .map_err(|error| start_error(started, format!("cannot spawn child process: {error}")))?;
-    let stdin_writer = match request.stdin {
-        Some(input) => {
-            let Some(stdin) = child.stdin.take() else {
-                abort_started_child(&mut child, None);
-                return Err(start_error(started, "child stdin pipe is unavailable"));
-            };
-            Some(spawn_stdin_writer(stdin, input))
-        }
-        None => None,
-    };
     let raw_pid = match i32::try_from(child.id()) {
         Ok(pid) => pid,
         Err(_) => {
@@ -327,6 +318,30 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
             return Err(start_error(started, "child process ID is unavailable"));
         }
     };
+    let mut stdin = match request.stdin.as_ref().filter(|input| !input.is_empty()) {
+        Some(_) => match child.stdin.take() {
+            Some(stdin) => {
+                if let Err(error) = configure_nonblocking(&stdin) {
+                    abort_started_child(&mut child, Some(pid));
+                    return Err(start_error(
+                        started,
+                        format!("cannot configure stdin pipe: {error}"),
+                    ));
+                }
+                Some(stdin)
+            }
+            None => {
+                abort_started_child(&mut child, Some(pid));
+                return Err(start_error(started, "child stdin pipe is unavailable"));
+            }
+        },
+        None => {
+            drop(child.stdin.take());
+            None
+        }
+    };
+    let input = request.stdin.as_deref().unwrap_or_default();
+    let mut input_written = 0;
     let mut stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
@@ -369,6 +384,7 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
     let mut observation_issue = None;
 
     loop {
+        let before = (input_written, stdout_bytes, stderr_bytes);
         if let Err(error) = drain_pipe(
             &mut stdout,
             &mut stdout_file,
@@ -412,8 +428,30 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
                 );
             }
         }
+        if stop_trigger.is_none() && status.is_none() {
+            if let Some(pipe) = stdin.as_mut() {
+                let end = (input_written + READ_CHUNK).min(input.len());
+                match pipe.write(&input[input_written..end]) {
+                    Ok(count) => input_written += count,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(error) => {
+                        observation_issue
+                            .get_or_insert_with(|| format!("stdin delivery failed: {error}"));
+                        stdin = None;
+                    }
+                }
+                if input_written == input.len() {
+                    stdin = None;
+                }
+            }
+        }
         if (stop_trigger.is_some() || status.is_some()) && !cleanup_requested {
             cleanup_requested = true;
+            stdin = None;
             cleanup_deadline.get_or_insert_with(|| {
                 Instant::now()
                     .checked_add(request.cleanup_timeout)
@@ -434,27 +472,21 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
                 break;
             }
         }
-        thread::sleep(POLL_INTERVAL);
+        if before == (input_written, stdout_bytes, stderr_bytes) {
+            thread::sleep(POLL_INTERVAL);
+        }
     }
 
     if status.is_none() {
         status = child.try_wait().ok().flatten();
     }
-    if let Some(writer) = stdin_writer {
-        match writer.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) if stop_trigger.is_some() => {
-                observation_issue.get_or_insert_with(|| {
-                    format!("stdin delivery ended during forced process stop: {error}")
-                });
-            }
-            Ok(Err(error)) => {
-                observation_issue.get_or_insert_with(|| format!("stdin delivery failed: {error}"));
-            }
-            Err(_) => {
-                observation_issue.get_or_insert_with(|| "stdin writer panicked".to_owned());
-            }
-        }
+    if input_written != input.len() {
+        observation_issue.get_or_insert_with(|| {
+            format!(
+                "stdin delivery ended after {input_written} of {} bytes",
+                input.len()
+            )
+        });
     }
     let group_absent = matches!(kill_process_group(pid, Signal::KILL), Err(Errno::SRCH));
     for (name, file) in [("stdout", &mut stdout_file), ("stderr", &mut stderr_file)] {
@@ -511,14 +543,6 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
 }
 
 #[cfg(target_os = "linux")]
-fn spawn_stdin_writer(mut stdin: ChildStdin, input: Vec<u8>) -> thread::JoinHandle<io::Result<()>> {
-    thread::spawn(move || {
-        stdin.write_all(&input)?;
-        stdin.flush()
-    })
-}
-
-#[cfg(target_os = "linux")]
 fn abort_started_child(child: &mut std::process::Child, pid: Option<Pid>) {
     if let Some(pid) = pid {
         let _ = kill_process_group(pid, Signal::KILL);
@@ -544,14 +568,17 @@ fn drain_pipe<R: Read>(
         return Ok(());
     }
     let mut buffer = [0_u8; READ_CHUNK];
-    loop {
+    for _ in 0..READS_PER_POLL {
         match reader.read(&mut buffer) {
             Ok(0) => {
                 *open = false;
                 return Ok(());
             }
             Ok(count) => {
-                file.write_all(&buffer[..count])?;
+                if let Err(error) = file.write_all(&buffer[..count]) {
+                    *open = false;
+                    return Err(error);
+                }
                 *bytes = bytes.saturating_add(count as u64);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -562,6 +589,7 @@ fn drain_pipe<R: Read>(
             }
         }
     }
+    Ok(())
 }
 
 fn termination(status: ExitStatus) -> ProcessTermination {

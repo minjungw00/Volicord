@@ -43,6 +43,24 @@ fn bounded_stdin_is_delivered_without_argv_or_input_artifact() {
 }
 
 #[test]
+fn timeout_with_unread_stdin_keeps_termination_inspectable() {
+    let temporary = tempdir().expect("temporary directory");
+    let result = request(temporary.path(), "sleep 5", Duration::from_millis(40))
+        .stdin_bytes(vec![b'a'; 1024 * 1024])
+        .run()
+        .expect("process observation");
+    assert_eq!(result.stop_trigger(), Some(ProcessStopTrigger::Timeout));
+    assert!(matches!(
+        result.completion(),
+        ProcessCompletion::ObservationFailed {
+            termination: ProcessTermination::Signal(9),
+            ..
+        }
+    ));
+    assert!(result.duration() < Duration::from_secs(3));
+}
+
+#[test]
 fn complete_streams_nonzero_exit_and_duration_are_preserved() {
     let temporary = tempdir().expect("temporary directory");
     let result = request(
