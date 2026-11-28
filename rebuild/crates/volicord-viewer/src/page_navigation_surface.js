@@ -1,15 +1,16 @@
 // Presentation shared by the first streamed frame and enhanced page reads.
 function createPageNavigationSurface(destination) {
-  function announce(text){
+  function announce(text,language=document.documentElement.lang){
     let node=document.getElementById('page-navigation-status');
     if(!node){node=document.createElement('p');node.id='page-navigation-status';node.className='sr-only';node.setAttribute('role','status');node.setAttribute('aria-live','polite');document.body.append(node);}
+    node.lang=language;
     node.textContent=text;
   }
   function announceOutcome(url,outcome){
-    const {name,ko}=labels(url);
+    const {name,ko,language}=labels(url);
     announce(outcome.message?.trim()||(outcome.kind==='loaded'
       ?name+' · '+(ko?'불러왔습니다':'Loaded')
-      :ko?'요청을 완료하지 못했습니다':'Could not complete the request'));
+      :ko?'요청을 완료하지 못했습니다':'Could not complete the request'),language);
   }
   function labels(url){
     const target=destination(url);
@@ -17,7 +18,7 @@ function createPageNavigationSurface(destination) {
     const view=target.view||document.body.dataset.view||'overview';
     const page=view==='overview'?'overview':view==='work'?(target.work?'work':'catalogue'):'repository';
     const template=document.head.querySelector(`template[data-navigation-page-template="${page}"][lang="${ko?'ko':'en'}"]`);
-    return {ko,name:template.dataset.pageLabel,view,template};
+    return {ko,language:template.lang,name:template.dataset.pageLabel,view,template};
   }
   function fillLoadingHeader(section,url,context){
     const title=section.querySelector('[data-loading-title]');
@@ -48,17 +49,17 @@ function createPageNavigationSurface(destination) {
     content.append(template.content.cloneNode(true));
   }
   function showLoading(url,context,focus=true){
-    const {ko,name,view,template}=labels(url),main=mainSurface();
+    const {ko,language,name,view,template}=labels(url),main=mainSurface();
     if(!main)throw Error('missing reader surface');
     document.body.dataset.pageLoading='true';document.body.dataset.view=view;
     document.querySelectorAll('.project-navigation a').forEach(a=>{if(a.dataset.destination===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
-    const mobile=document.querySelector('.mobile-location');if(mobile)mobile.textContent=name;
+    const mobile=document.querySelector('.mobile-location');if(mobile){mobile.lang=language;mobile.textContent=name;}
     main.replaceChildren();main.setAttribute('aria-busy','true');main.tabIndex=-1;
     const section=template.content.firstElementChild.cloneNode(true);
     const content=fillLoadingHeader(section,url,context);
     appendLoading(content,'page',ko);main.append(section);window.scrollTo(0,0);
     if(focus)main.focus({preventScroll:true});
-    document.title=name+' · Volicord';announce(name+' · '+(ko?'불러오는 중':'Loading'));
+    document.title=name+' · Volicord';announce(name+' · '+(ko?'불러오는 중':'Loading'),language);
   }
   function enableNativeReload(container,url){
     container.querySelector('[data-native-navigation]').href=url.href;

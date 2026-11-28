@@ -5,6 +5,7 @@ const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.ou
 const result={outcome:'failed',checks:[],human_acceptance:'unobserved'};let viewer,browser,active,startupFailure;const releases=[];
 const {bounded,browserRunIdentity,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 (async()=>{try{
+ Object.assign(config(config));
  Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}));
  const before=runtimeRows(config.runtime);
  viewer=await startViewer(config.viewer,config,{startupTimeout:30000});
@@ -193,21 +194,26 @@ const {bounded,browserRunIdentity,runtimeRows,startViewer,finishViewer}=require(
     assert.equal(await results.locator('[data-result-count]').getAttribute('data-result-count'),'17');
     check('incomplete-catalogue-rejects-missing-'+region);
    }
-   for(const [region,selector,duplicate] of [
-    ['empty-project-choices','[data-project-choices] > [data-project-choice]',false],
-    ['missing-required-state','.rail-states > [data-state=paused]',false],
-    ['duplicate-project-choice','[data-project-choices] > [data-project-choice]',true],
-    ['duplicate-work-state','.rail-states > [data-state=completed]',true]
+   for(const [region,selector,mutation] of [
+    ['empty-project-choices','[data-project-choices] > [data-project-choice]','remove'],
+    ['missing-required-state','.rail-states > [data-state=paused]','remove'],
+    ['duplicate-project-choice','[data-project-choices] > [data-project-choice]','duplicate'],
+    ['duplicate-work-state','.rail-states > [data-state=completed]','duplicate'],
+    ['wrong-work-state-destination','.rail-states > [data-state=paused]','redirect'],
+    ['ambiguous-work-state-destination','.rail-states > [data-state=paused]','append-state']
    ]){
     const links=()=>page.locator('[data-project-choice],.rail-states > [data-state]').evaluateAll(nodes=>nodes.map(node=>node.outerHTML));
     const priorLinks=await links(),previous=await observation.getAttribute('content');
-    const changeLinks=html=>page.evaluate(({html,selector,duplicate})=>{
+    const changeLinks=html=>page.evaluate(({html,selector,mutation})=>{
      const response=new DOMParser().parseFromString(html,'text/html');
      const links=[...response.querySelectorAll(selector)];
      if(!links.length)throw Error('test requires an existing navigation link');
-     if(duplicate)links[0].after(links[0].cloneNode(true));else links.forEach(link=>link.remove());
+     if(mutation==='duplicate')links[0].after(links[0].cloneNode(true));
+     else if(mutation==='redirect')links[0].setAttribute('href',response.querySelector('.rail-states > [data-state=completed]').getAttribute('href'));
+     else if(mutation==='append-state')links[0].setAttribute('href',links[0].getAttribute('href')+'&state=completed');
+     else links.forEach(link=>link.remove());
      return '<!doctype html>'+response.documentElement.outerHTML;
-    },{html,selector,duplicate});
+    },{html,selector,mutation});
     release=await hold(()=>search.press('Enter'),changeLinks);await pending();release();
     await results.locator('.page-navigation-error').waitFor();
     assert.deepEqual(await links(),priorLinks);

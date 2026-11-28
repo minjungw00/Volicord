@@ -1,14 +1,34 @@
 // Progressive live-page navigation over the existing authoritative GET reader.
 // Content is never cached or generated here; native links remain the fallback.
-function createPageNavigation({startReader,initialDrawer=null}) {
-  if(document.body.dataset.viewerMode!=='live'||typeof fetch!=='function'||typeof DOMParser!=='function'){startReader(null,initialDrawer);return;}
-  const lifetime=createReaderLifetime();
+function handleNativeReload(event){
+  if(event.defaultPrevented||!isUnmodifiedPrimaryInput(event))return;
+  const reload=event.target.closest('a[data-native-navigation][href]');
+  if(reload?.href===location.href){
+    event.preventDefault();
+    location.reload();
+  }
+}
+
+function startPageNavigation(startReader){
+  if(document.body.dataset.viewerMode!=='live'||typeof fetch!=='function'||typeof DOMParser!=='function'){
+    startReader(null);
+    return;
+  }
   const bundleNode=document.querySelector('script[data-viewer-reading]');
-  const bundle=bundleNode?.textContent;
   const defaults=document.head.querySelector('meta[name="volicord-navigation-defaults"]')?.dataset;
-  const {destination,documentReturn,requestedLanguageDestination}=createReaderRoutes(defaults);
-  const {mainSurface,appendLoading,showLoading,showError,enableNativeReload,enableRecovery,announce,announceOutcome}=
-    createPageNavigationSurface(destination);
+  const routes=createReaderRoutes(defaults);
+  const surface=createPageNavigationSurface(routes.destination);
+  const mount=initialDrawer=>createPageNavigation({startReader,initialDrawer,bundleNode,routes,surface});
+  if(document.body.dataset.initialRead==='pending'){
+    prepareInitialNavigation({bundleNode,destination:routes.destination,surface,mount});
+  }else mount(null);
+}
+
+function createPageNavigation({startReader,initialDrawer,bundleNode,routes,surface}){
+  const lifetime=createReaderLifetime();
+  const bundle=bundleNode?.textContent;
+  const {destination,documentReturn,requestedLanguageDestination}=routes;
+  const {mainSurface,appendLoading,showLoading,showError,announce,announceOutcome}=surface;
   const route=url=>url.pathname+url.search;
   let currentRoute=route(location),sequence=0,pending=null,reader=null,readState='mounted';
   const state=()=>history.state&&typeof history.state==='object'?history.state:{};
@@ -19,14 +39,14 @@ function createPageNavigation({startReader,initialDrawer=null}) {
   function loadingContext(url,trigger){
     // During popstate the URL already names the destination, while the DOM
     // still belongs to the last delivered document.
-    const {projectId,requestedLanguage,view,initialRead}=document.body.dataset;
+    const {projectId,requestedLanguage,view}=document.body.dataset;
     const target=destination(url);
     const sameProject=target.project===projectId;
     const sameLanguage=target.language===requestedLanguage&&target.locale===document.documentElement.lang;
     const picker=document.querySelector('.project-picker > :is(summary,.identity-project) [data-project-name]');
     const projectLink=trigger?.closest('.project-picker nav a');
     const project=(projectLink?.querySelector('[data-project-choice-name]')||
-      (sameProject||initialRead==='pending'?picker:null))?.textContent.trim()||null;
+      (sameProject?picker:null))?.textContent.trim()||null;
     const count=sameProject?document.querySelector('.project-navigation [data-destination=work] .nav-count')?.textContent:null;
     const {view:nextView,work}=target;
     let title=null;
@@ -41,20 +61,11 @@ function createPageNavigation({startReader,initialDrawer=null}) {
         title=article?.querySelector('.doc-head h1'+publishedTitle)||title;
       }
     }
-    const initialReturn=initialRead==='pending'
-      ?document.querySelector('[data-initial-return]')?.dataset.initialReturn:null;
-    const returnUrl=initialReturn||((work||nextView==='repository')?documentReturn(url,trigger):null);
+    const returnUrl=(work||nextView==='repository')?documentReturn(url,trigger):null;
     return {project,count,title,returnUrl};
   }
   const catalogueResults=createCatalogueResults({getSurface:mainSurface,appendLoading,announce,destination});
-  lifetime.on(document,'click',event=>{
-    if(event.defaultPrevented||!isUnmodifiedPrimaryInput(event))return;
-    const reload=event.target.closest('a[data-native-navigation][href]');
-    if(reload?.href===location.href){
-      event.preventDefault();
-      location.reload();
-    }
-  });
+  lifetime.on(document,'click',handleNativeReload);
   function paintLoadingFrame(){
     // Let the pending frame paint before expensive DOM parsing/mounting. Motion
     // uses compositor transforms so it does not require a JS animation loop.
@@ -103,40 +114,6 @@ function createPageNavigation({startReader,initialDrawer=null}) {
         focusPage:!captureNavigationFocus(mainSurface()).chrome
       });
     }
-  }
-  if(document.body.dataset.initialRead==='pending'){
-    const url=new URL(location.href),title=document.title;
-    const recovery=mainSurface()?.querySelector('.initial-recovery');
-    showLoading(url,loadingContext(url,null),!captureNavigationFocus(mainSurface()).chrome);
-    if(recovery){
-      enableNativeReload(recovery,url);
-      mainSurface().append(recovery);
-    }
-    document.body.dataset.initialEnhanced='true';
-    const finish=()=>{
-      const handoff=captureNavigationFocus(mainSurface());
-      const outcome=attachInitialDocument(bundleNode,destination(url));
-      if(outcome){
-        const recovery=document.getElementById('viewer-content')?.querySelector('[data-navigation-error]');
-        if(recovery){
-          enableRecovery(recovery,url);
-          // The existing live region announces the same error heading.
-          recovery.removeAttribute('role');
-        }
-        announceOutcome(url,outcome);
-      }else{
-        const pending=mainSurface();if(pending)pending.id='viewer-content';
-        document.body.append(bundleNode);
-      }
-      delete document.body.dataset.initialRead;delete document.body.dataset.initialEnhanced;delete document.body.dataset.pageLoading;
-      if(!outcome)showError(url,{focusRetry:handoff.focus?.kind==='reload',focusPage:!handoff.chrome});
-      document.getElementById('viewer-content')?.removeAttribute('aria-busy');document.title=title;lifetime.dispose();
-      createPageNavigation({startReader,initialDrawer:restoreNavigationDrawer(handoff)});
-      restoreNavigationFocus(handoff,mainSurface());
-    };
-    if(document.readyState==='loading')lifetime.on(document,'DOMContentLoaded',finish,{once:true});
-    else finish();
-    return;
   }
   lifetime.on(document,'click',event=>{
     if(event.defaultPrevented||!isUnmodifiedPrimaryInput(event))return;

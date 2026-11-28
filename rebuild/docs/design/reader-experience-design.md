@@ -746,7 +746,9 @@ long tasks through response parsing/body replacement separately from held-respon
 controls, after clearing any emulated motion preference. Controlled allow-motion
 results do not establish native/manual-browser behavior. Native reduced-motion
 settings remain respected. These observations establish no universal frame-rate guarantee.
-Destination and language changes share that full-page lifecycle. Within an already
+Destination and language changes share that full-page lifecycle. While delivery
+is pending, the mobile location and live announcement use the destination
+interface language. Within an already
 rendered catalogue of the same Project and language, search, state filters, ordering
 and paging replace only the result region. The original heading, search form,
 filter controls and input focus remain usable while a labelled result loader replaces
@@ -758,7 +760,8 @@ revision, and language destinations refresh from the same authoritative response
 The Project picker, state navigation, Work count and language picker are
 required in catalogue partial responses. Project choices must be present and
 uniquely identified, and the state list must retain every always-visible state.
-If required markup is incomplete,
+Project and state links must lead to their declared destination in the current
+interface and content languages. If required markup or link bindings are invalid,
 the result shows recovery controls and keeps the previously applied Project
 labels and read-observation metadata.
 Enhanced navigation checks the rendered request route before replacing the
@@ -1281,8 +1284,10 @@ separate regions linked by the same original fragment identities.
 comparison updates across the document, including associated return memories.
 `reader_figures.js` owns responsive figure geometry and expansion;
 `reader_outline.js` owns the contents disclosure and section cues; `shell.js`
-owns the project drawer and applies refreshed project navigation after partial
-reads. It requests contents closure through the outline. `catalogue_results.js`
+owns the project drawer and requests contents closure through the outline.
+`reader_navigation_controls.js` validates and reconciles refreshed Project
+navigation after partial reads. `initial_navigation.js` adopts the streamed
+document before `page_navigation.js` starts enhanced navigation. `catalogue_results.js`
 owns the catalogue editor, result regions and paging focus.
 `reader_runtime.js` owns the common lifetime and modal coordinator: controllers
 request modal ownership rather than independently resetting inert state, trapping

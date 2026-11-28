@@ -49,6 +49,7 @@ function sameFrame(pending,actual){
 }
 async function main(){
  try{
+ Object.assign(config(config));
   Object.assign(result,browserRunIdentity({driver:__filename,config:process.argv[2],viewer:config.viewer}));
   viewer=await startViewer(config.viewer,config);
   const base=viewer.address;
@@ -191,6 +192,23 @@ async function main(){
   // Keep the drawer interactive while a full read is pending and after it fails.
   await page.setViewportSize({width:390,height:900});await page.goto(url('overview','en'));
   await ready('overview','en');
+  let releaseLanguage,languageArrived;
+  const languageDelivery=new Promise(resolve=>releaseLanguage=resolve),languageArrival=new Promise(resolve=>languageArrived=resolve);
+  await context.route(u=>u.pathname==='/'&&u.searchParams.get('locale')==='ko',async route=>{
+   const response=await route.fetch();languageArrived();await languageDelivery;await route.fulfill({response}).catch(()=>{});
+  },{times:1});
+  await page.locator('.project-shell > summary').click();
+  try{
+   await page.locator('select[data-language-picker]').selectOption({label:'한국어'});await bounded(languageArrival,'Korean locale response');
+   await page.waitForFunction(()=>document.documentElement.lang==='en'&&
+    ['#page-navigation-status','.mobile-location','.page-loading'].every(selector=>document.querySelector(selector)?.matches(':lang(ko)')));
+   assert.match(await page.locator('#page-navigation-status').textContent(),/불러오는 중/);
+   assert.match(await page.locator('.mobile-location').textContent(),/개요/);
+  }finally{releaseLanguage();}
+  await ready('overview','ko');
+  assert.equal(await page.locator('#page-navigation-status').getAttribute('lang'),'ko');
+  check('pending-language-labels-match-the-destination');
+  await page.goto(url('overview','en'));await ready('overview','en');
   let failRead,readArrived;
   const failDelivery=new Promise(resolve=>failRead=resolve),readArrival=new Promise(resolve=>readArrived=resolve);
   await context.route(repository,async route=>{readArrived();await failDelivery;await route.abort();},{times:1});
