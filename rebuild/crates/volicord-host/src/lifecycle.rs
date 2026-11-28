@@ -2,8 +2,8 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File},
-    io::{self, Read, Write},
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -14,19 +14,6 @@ pub struct McpLifecycle {
     started: Instant,
 }
 
-fn digest_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut chunk = [0_u8; 65536];
-    loop {
-        let count = file.read(&mut chunk)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&chunk[..count]);
-    }
-    Ok(format!("{:x}", hash.finalize()))
-}
 fn path_hash(path: &Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
@@ -52,24 +39,7 @@ impl McpLifecycle {
     /// Missing /proc or registration failure cannot block the stdio Product.
     pub fn register(runtime: &Path, host_session: &str) -> io::Result<Self> {
         let started = Instant::now();
-        let pid = std::process::id();
-        let stat = fs::read_to_string("/proc/self/stat")?;
-        let fields: Vec<_> = stat
-            .rsplit_once(") ")
-            .ok_or_else(|| io::Error::other("invalid process stat"))?
-            .1
-            .split_whitespace()
-            .collect();
-        let start_ticks: u64 = fields
-            .get(19)
-            .ok_or_else(|| io::Error::other("missing process start identity"))?
-            .parse()
-            .map_err(io::Error::other)?;
-        let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
-            .trim()
-            .to_owned();
-        let executable = fs::read_link("/proc/self/exe")?;
-        let executable_sha256 = digest_file(Path::new("/proc/self/exe"))?;
+        let process = volicord_local_platform::LinuxProcessIdentity::current()?;
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let instance_id = random
@@ -90,8 +60,8 @@ impl McpLifecycle {
         }
         let path = directory.join(format!("{instance_id}.json"));
         let value = json!({"kind":"volicord_mcp_lifecycle", "schema_version":1,
-            "instance_id":instance_id, "pid":pid, "boot_id":boot_id, "start_ticks":start_ticks,
-            "executable_sha256":executable_sha256, "executable_path":executable,
+            "instance_id":instance_id, "pid":process.pid, "boot_id":process.boot_id, "start_ticks":process.start_ticks,
+            "executable_sha256":process.executable_sha256, "executable_path":process.executable_path,
             "runtime_binding":runtime_binding, "cwd_binding":cwd_binding,
             "host_session":host_session, "host_session_authority":"server_generated_correlation_only",
             "state":"running", "registration_duration_ns":started.elapsed().as_nanos() as u64,

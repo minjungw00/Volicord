@@ -4,6 +4,10 @@
 
 mod filesystem;
 mod process;
+#[cfg(target_os = "linux")]
+mod process_identity;
+#[cfg(target_os = "linux")]
+pub use process_identity::LinuxProcessIdentity;
 mod runtime;
 
 pub use filesystem::{

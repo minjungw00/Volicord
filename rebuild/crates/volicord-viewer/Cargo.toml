@@ -13,6 +13,7 @@ name = "volicord-viewer"
 path = "src/main.rs"
 
 [dependencies]
+volicord-local-platform = { path = "../volicord-local-platform" }
 rquickjs = "=0.11.0"
 rustix = { version = "1.1.4", features = ["event", "fs", "process"] }
 serde = { version = "1.0", features = ["derive"] }

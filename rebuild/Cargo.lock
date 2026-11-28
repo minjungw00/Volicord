@@ -1053,6 +1053,7 @@ dependencies = [
  "volicord-context",
  "volicord-host",
  "volicord-inquiry",
+ "volicord-local-platform",
  "volicord-operations",
  "volicord-privacy",
  "volicord-projections",

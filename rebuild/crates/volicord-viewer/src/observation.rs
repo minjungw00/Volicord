@@ -2,7 +2,7 @@
 use crate::{projected_readings, ViewerError, ViewerRequest};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::Path, sync::OnceLock};
+use std::{fs, path::Path, sync::OnceLock};
 use volicord_projections::{ExplanationReading, ExplanationSubject, ProjectProjection};
 
 fn digest(data: &[u8]) -> String {
@@ -12,32 +12,18 @@ static PROCESS: OnceLock<Result<Value, String>> = OnceLock::new();
 pub(crate) fn prime_process_binding() {
     let _ = PROCESS.get_or_init(process_binding);
 }
+#[cfg(target_os = "linux")]
 fn process_binding() -> Result<Value, String> {
-    let executable = std::env::current_exe().map_err(|_| "executable identity unavailable")?;
-    let mut file = fs::File::open("/proc/self/exe").map_err(|_| "executable bytes unavailable")?;
-    let mut hash = Sha256::new();
-    let mut chunk = [0_u8; 65536];
-    loop {
-        let count = file
-            .read(&mut chunk)
-            .map_err(|_| "executable read failed")?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&chunk[..count]);
-    }
-    let stat = fs::read_to_string("/proc/self/stat").map_err(|_| "process identity unavailable")?;
-    let start_ticks = stat
-        .rsplit_once(") ")
-        .and_then(|(_, s)| s.split_whitespace().nth(19))
-        .and_then(|s| s.parse::<u64>().ok())
-        .ok_or("process start identity unavailable")?;
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .map_err(|_| "boot identity unavailable")?;
+    let process = volicord_local_platform::LinuxProcessIdentity::current()
+        .map_err(|error| format!("process identity unavailable: {error}"))?;
     Ok(
-        json!({"pid":std::process::id(),"start_ticks":start_ticks,"boot_id":boot.trim(),
-        "executable_path":executable,"executable_sha256":format!("{:x}",hash.finalize())}),
+        json!({"pid":process.pid,"start_ticks":process.start_ticks,"boot_id":process.boot_id,
+        "executable_path":process.executable_path,"executable_sha256":process.executable_sha256}),
     )
+}
+#[cfg(not(target_os = "linux"))]
+fn process_binding() -> Result<Value, String> {
+    Err("process observation is supported only on Linux".to_owned())
 }
 fn explanation(subject: ExplanationSubject, reading: Option<&ExplanationReading>) -> Value {
     let (kind, identity) = match subject {
