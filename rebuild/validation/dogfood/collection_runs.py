@@ -17,7 +17,7 @@ import subprocess
 import machine_findings as machine
 import evidence_paths
 from campaign_artifacts import (
-    CampaignError, ROOT, copy_exact, load_inventory, read_json, register_artifact,
+    CampaignError, ROOT, copy_exact, load_inventory, read_json_object, register_artifact,
     verify_inventory, write_json,
 )
 
@@ -57,7 +57,7 @@ def record_product_read(meta, stdout, stderr):
 def require_publication(root):
     path = root / "collection/publication.json"
     if path.is_file():
-        value = read_json(path)
+        value = read_json_object(path)
         if value.get("collection_state") != "collected":
             raise CampaignError("evidence-set prerequisite not published", diagnostic={
                 "kind": "dogfood_prerequisite_not_run", "status": "not_run", "invocation_count": 0,
@@ -67,8 +67,8 @@ def require_publication(root):
 
 def verify_publication(root):
     """Copied publications verify using bounded retained files, never live state."""
-    publication = read_json(root / 'collection/publication.json')
-    run = read_json(root / 'collection/run.json')
+    publication = read_json_object(root / 'collection/publication.json')
+    run = read_json_object(root / 'collection/run.json')
     common = {'kind', 'schema_version', 'collection_run_id', 'candidate_head', 'collector_revision',
         'blocker', 'collection_state', 'completed_at', 'evidence_set', 'publication_id'}
     expected_fields = common | ({'dependent_stages'} if publication.get('collection_state') == 'incomplete' else set())
@@ -80,16 +80,16 @@ def verify_publication(root):
         raise CampaignError('collection publication hash changed')
     verify_inventory(root)
     if publication['collection_state'] == 'collected':
-        manifest = read_json(root / 'evidence-set.json')
+        manifest = read_json_object(root / 'evidence-set.json')
         if manifest.get('schema_version') != 9:
             raise CampaignError('unsupported collection evidence-set schema')
         verify(root, manifest)
         from repository_state import verify_final_repository_states
         verify_final_repository_states(root, manifest, live=False)
     elif publication['collection_state'] == 'incomplete':
-        run = read_json(root / 'collection/run.json')
-        original = read_json(root / 'collection/inputs/source/campaign.json')
-        normalized = read_json(root / 'collection/normalization.json')
+        run = read_json_object(root / 'collection/run.json')
+        original = read_json_object(root / 'collection/inputs/source/campaign.json')
+        normalized = read_json_object(root / 'collection/normalization.json')
         # Verify run provenance against retained source metadata; this ephemeral
         # comparison supplies no evidence-set publication or evaluation authority.
         verify(root, {**original, 'raw_inputs': normalized['raw_inputs'],
@@ -236,7 +236,7 @@ def unchanged(value, files, producers):
 
 def verify(root, manifest, *, publication_output=True, revision_proof=None):
     """Verify retained provenance without the source campaign or staging Runtime."""
-    value = read_json(root / "collection/run.json")
+    value = read_json_object(root / "collection/run.json")
     fields = {'kind', 'schema_version', 'contract', 'mode', 'source_campaign', 'candidate_head',
         'candidate_artifacts', 'collector_revision', 'run_nonce', 'started_at', 'inputs',
         'rejected_attempts', 'producers', 'policy', 'run_id'}
@@ -263,7 +263,7 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
         collector_provenance.verify(root, value, revision_proof)
     elif value["mode"] == "reprocess":
         verify_collector_revision(value)
-    original = read_json(root / "collection/inputs/source/campaign.json")
+    original = read_json_object(root / "collection/inputs/source/campaign.json")
     if (value["source_campaign"] != {"campaign_id": original["campaign_id"], "root": original["campaign_root"],
             "sha256": value["inputs"]["source/campaign.json"]["sha256"]}
         or value["candidate_head"] != original["candidate_head"]
@@ -273,7 +273,7 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
         or original["campaign_id"] != manifest["campaign_id"]
         or original["naturalistic_memory_evidence"] != manifest["naturalistic_memory_evidence"]):
         raise CampaignError("collection source/Product candidate or resource binding changed")
-    original_inventory = read_json(root / 'collection/inputs/source/evidence-inventory.json')
+    original_inventory = read_json_object(root / 'collection/inputs/source/evidence-inventory.json')
     if any(value['inputs'].get('source/' + name) != expected
             for name, expected in original_inventory['artifacts'].items()):
         raise CampaignError('collection omitted an inventoried source artifact')
@@ -291,7 +291,7 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None):
         raise CampaignError("collection raw input binding changed")
     publication_path = root / "collection/publication.json"
     if publication_output and publication_path.is_file():
-        publication = read_json(publication_path)
+        publication = read_json_object(publication_path)
         if (publication.get("publication_id") != machine.digest({k: v for k, v in publication.items() if k != "publication_id"})
             or publication.get("collection_run_id") != value["run_id"]
             or publication.get("candidate_head") != value["candidate_head"]

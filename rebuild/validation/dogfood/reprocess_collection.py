@@ -10,7 +10,7 @@ import collection_runs as runs
 import evidence_paths
 import machine_findings as machine
 from campaign_artifacts import (
-    CampaignError, ROOT, copy_exact, load_inventory, read_json, register_artifact,
+    CampaignError, ROOT, copy_exact, load_inventory, read_json_object, register_artifact,
     verify_inventory, write_json,
 )
 from publication import publish_directory
@@ -26,13 +26,13 @@ def reprocessing_basis(source, campaign, raw_paths):
     if campaign['collection_state'] != 'collected':
         raise CampaignError('reprocessing requires a pending or collected source')
     previous = c.load_evidence_set(source)
-    run = read_json(source / 'collection/run.json')
+    run = read_json_object(source / 'collection/run.json')
     if run['mode'] != 'live':
         raise CampaignError('use the original live campaign for a later collection')
     if sorted(evidence_paths.sha256(p) for p in raw_paths) != sorted(x['sha256'] for x in previous['raw_inputs']):
         raise CampaignError('reprocessing requires the same collected raw inputs')
     inputs = source / 'collection/inputs/source'
-    frozen = read_json(inputs / 'campaign.json')
+    frozen = read_json_object(inputs / 'campaign.json')
     if (frozen.get('collection_state') != 'pending' or frozen.get('terminal_outcome') is not None
             or any(frozen.get(key) != campaign.get(key) for key in (
                 'campaign_id', 'campaign_root', 'candidate_head', 'candidate_artifacts', 'candidate_binary'))):

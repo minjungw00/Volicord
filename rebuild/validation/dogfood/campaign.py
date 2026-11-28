@@ -173,19 +173,27 @@ def require_publication_clear(root: Path) -> None:
             "batch publication is incomplete; preserve its journal and create a new campaign identity")
 
 
-def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any]:
-    require_publication_clear(root)
-    value = read_json_object(campaign_file(root))
+def read_campaign_metadata(path: Path, root: Path, *, schemas: range) -> dict[str, Any]:
+    value = read_json_object(path)
+    schema_version = value.get("schema_version")
     if (value.get("kind") != "phase8_dogfood_campaign"
-            or value.get("schema_version") != 9):
+            or type(schema_version) is not int or schema_version not in schemas):
         raise CampaignError("unexpected dogfood campaign metadata")
-    fields = {"candidate_artifacts": dict, "naturalistic_memory_evidence": dict,
-              "live_evidence_obligations": dict, "journeys": dict, "works": dict,
-              "candidate_head": str, "campaign_id": str, "campaign_root": str}
-    if any(not isinstance(value.get(field), kind) for field, kind in fields.items()):
+    if not isinstance(value.get("campaign_root"), str) or not value["campaign_root"]:
         raise CampaignError("missing or invalid required campaign metadata fields")
     if Path(value["campaign_root"]).resolve() != root.resolve():
         raise CampaignError("campaign metadata is bound to a different root")
+    return value
+
+
+def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any]:
+    require_publication_clear(root)
+    value = read_campaign_metadata(campaign_file(root), root, schemas=range(9, 10))
+    fields = {"candidate_artifacts": dict, "naturalistic_memory_evidence": dict,
+              "live_evidence_obligations": dict, "journeys": dict, "works": dict,
+              "candidate_head": str, "campaign_id": str}
+    if any(not isinstance(value.get(field), kind) for field, kind in fields.items()):
+        raise CampaignError("missing or invalid required campaign metadata fields")
     evidence_purpose.validate(value.get("evidence_purpose"))
     evidence_purpose.require_same(value, value["naturalistic_memory_evidence"])
     try:
@@ -2468,7 +2476,7 @@ def publish_batch(root: Path, stage: Path, baseline: dict[str, bytes]) -> None:
     Raw captures and derived process logs retain their exact observed bytes.
     Only relative artifact references and campaign metadata name published files.
     """
-    staged_campaign = read_json(stage / "campaign.json")
+    staged_campaign = read_json_object(campaign_file(stage))
     require_current_candidate(staged_campaign["candidate_head"])
     verify_candidate_artifacts(staged_campaign)
     integrity_check("project_binding", verify_final_repository_states_for_publication, stage)
@@ -3141,11 +3149,7 @@ def evaluate_campaign(root: Path, output: Path | None = None, previous: Path | N
 
 def diagnose_campaign(root: Path, output: Path) -> dict[str, Any]:
     """Inspect a historical inventory without replay, repair, or qualification."""
-    campaign = read_json(campaign_file(root))
-    if (campaign.get("kind") != "phase8_dogfood_campaign"
-            or campaign.get("schema_version") not in {1, 2, 3, 4, 5, 6, 7, 8, 9}
-            or Path(campaign.get("campaign_root", "")).resolve() != root.resolve()):
-        raise CampaignError("unexpected dogfood campaign metadata")
+    campaign = read_campaign_metadata(campaign_file(root), root, schemas=range(1, 10))
     verify_inventory(root)
     names = set(load_inventory(root)["artifacts"]) | {"campaign.json", "evidence-inventory.json"}
     names.update(relative(root, path) for path in (root / "raw-rollouts").glob("*.jsonl"))

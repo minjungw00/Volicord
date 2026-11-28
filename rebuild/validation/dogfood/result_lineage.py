@@ -14,7 +14,7 @@ import qualitative_review as review
 import review_operations as operations
 from evidence_paths import MAX_CAPTURE_BYTES, MAX_FILE_BYTES, bounded_read, verify_file_binding
 from publication import SealedFile, ensure_directory, publish_directory
-from campaign_artifacts import ROOT, read_json, verify_inventory
+from campaign_artifacts import ROOT, read_json_object, verify_inventory
 
 
 SCHEMA_VERSION = 2
@@ -102,7 +102,7 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
     import collector_provenance
     collector_proof_path = 'provenance/collector-revision-proof.json'
     collector_proof = operations.encoded(collector_provenance.create(campaign_root,
-        read_json(campaign_root / 'collection/run.json'), collector_repository))
+        read_json_object(campaign_root / 'collection/run.json'), collector_repository))
     files[collector_proof_path] = collector_proof
     # Retain exact immutable replay inputs, including raw conversations. This is
     # the private lineage, never the reviewer-safe package or technical archive.
