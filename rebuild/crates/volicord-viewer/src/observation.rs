@@ -3,7 +3,7 @@ use crate::{projected_readings, ViewerError, ViewerRequest};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path, sync::OnceLock};
-use volicord_projections::{ExplanationReading, ProjectProjection};
+use volicord_projections::{ExplanationReading, ExplanationSubject, ProjectProjection};
 
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -39,13 +39,14 @@ fn process_binding() -> Result<Value, String> {
         "executable_path":executable,"executable_sha256":format!("{:x}",hash.finalize())}),
     )
 }
-fn explanation(
-    kind: &str,
-    identity: String,
-    readings: &[ExplanationReading],
-    language: &str,
-) -> Value {
-    let reading = readings.iter().find(|r| r.language == language);
+fn explanation(subject: ExplanationSubject, reading: Option<&ExplanationReading>) -> Value {
+    let (kind, identity) = match subject {
+        ExplanationSubject::Work(id) => ("work", id.to_string()),
+        ExplanationSubject::WorkName(id) => ("work_name", id.to_string()),
+        ExplanationSubject::WorkSummary(id) => ("work_summary", id.to_string()),
+        ExplanationSubject::Decision(id) => ("decision", id.to_string()),
+        ExplanationSubject::Repository(id) => ("repository", id.to_string()),
+    };
     let content = reading.and_then(|r| r.content.as_ref());
     json!({"kind":kind,"identity":identity,
         "state":reading.map(|r| json!(r.state)).unwrap_or(json!("unavailable")),
@@ -69,51 +70,20 @@ pub(crate) fn context(
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     let mut subjects = std::collections::BTreeMap::new();
-    for w in projected_readings::works(projection, &projection.work_overview) {
-        for (kind, readings) in projected_readings::work_explanations(w) {
-            subjects.insert(
-                format!("{kind}:{}", w.work_item_id),
-                explanation(
-                    kind,
-                    w.work_item_id.to_string(),
-                    readings,
-                    &request.requested_language,
-                ),
-            );
+    let scope = projected_readings::ReadingScope::LiveObservation(&request.view);
+    for group in projected_readings::subject_readings(projection, scope) {
+        if let Some(subject) = group.subject {
+            let reading = group.in_language(&request.requested_language).next();
+            subjects.insert(subject.key(), explanation(subject, reading));
         }
     }
-    for card in projected_readings::catalogue_entries(projection) {
-        for p in &card.publications {
-            subjects.insert(p.subject.key(), json!({"kind":match p.subject { volicord_projections::ExplanationSubject::WorkName(_)=>"work_name",_=>"work_summary" },"identity":card.id.to_string(),"state":"current","plan_fingerprint":p.fingerprint,"generated_at_unix_micros":p.generated_at_unix_micros,"realization_sha256":p.realization_fingerprint.strip_prefix("sha256:").unwrap_or(&p.realization_fingerprint)}));
-        }
-    }
-    for d in projection
-        .selected_work_decisions
-        .iter()
-        .filter(|_| request.view.exact_work().is_some())
-    {
-        subjects.insert(
-            format!("decision:{}", d.decision.decision_id),
-            explanation(
-                "decision",
-                d.decision.decision_id.to_string(),
-                &d.decision.explanations,
-                &request.requested_language,
-            ),
-        );
-    }
-    if matches!(request.view, crate::ViewerView::RepositoryExplanation) {
-        if let Some(snapshot) = projection.repository_analysis.analysis_snapshot {
-            subjects.insert(
-                format!("repository:{snapshot}"),
-                explanation(
-                    "repository",
-                    snapshot.to_string(),
-                    &projection.repository_explanations,
-                    &request.requested_language,
-                ),
-            );
-        }
+    for (work, provenance) in projected_readings::catalogue_publications(projection) {
+        subjects.insert(provenance.subject.key(), json!({
+            "kind": if matches!(provenance.subject, ExplanationSubject::WorkName(_)) { "work_name" } else { "work_summary" },
+            "identity":work.to_string(),"state":"current","plan_fingerprint":provenance.fingerprint,
+            "generated_at_unix_micros":provenance.generated_at_unix_micros,
+            "realization_sha256":provenance.realization_fingerprint.strip_prefix("sha256:").unwrap_or(&provenance.realization_fingerprint)
+        }));
     }
     let sources=projection.source_catalog.iter().map(|s| json!({"identity":s.source.id.to_string(),
         "availability":format!("{:?}",s.availability).to_lowercase(),"freshness":format!("{:?}",s.freshness).to_lowercase(),

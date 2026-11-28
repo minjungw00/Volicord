@@ -1716,6 +1716,9 @@ all those subjects are visibly displayed. A missing Work response carries the un
 unavailable marker. Its navigation to the Work list carries no list observation.
 Snapshot export keeps its existing self-contained deterministic contract and has
 no live process/render context.
+Live observations and export receipts share selection of projected publication
+subjects. Live observations describe the materialized scope and its states.
+Export receipts use current publication provenance for the snapshot read.
 
 The maintained [browser display capture](../../validation/dogfood/viewer-observation.md)
 combines this renderer basis with actual stable DOM, URL, geometry and screenshot

@@ -156,34 +156,14 @@ pub(super) fn page_with_receipt(
     ViewerPage {
         verification_basis: volicord_projections::work_verification_publication_basis(projection),
         canonical_read_fingerprint: projection.canonical_read_fingerprint.clone(),
-        explanations: projected_readings::works(projection, &projection.work_overview)
-            .flat_map(projected_readings::work_explanations)
-            .flat_map(|(_, readings)| readings)
-            .chain(&projection.repository_explanations)
-            .chain(
-                projection
-                    .decision_catalog
-                    .iter()
-                    .chain(projection.selected_work_decisions.iter())
-                    .filter(|d| {
-                        projection
-                            .work_history
-                            .iter()
-                            .chain(projection.selected_work.iter())
-                            .any(|w| w.decision_ids.contains(&d.decision.decision_id))
-                    })
-                    .flat_map(|d| &d.decision.explanations),
-            )
-            .filter(|e| {
-                e.language == request.requested_language
-                    && e.state == volicord_projections::ExplanationState::Current
-            })
-            .filter_map(volicord_projections::ExplanationReading::provenance)
-            .chain(
-                projected_readings::catalogue_entries(projection)
-                    .flat_map(|e| e.publications.iter().cloned()),
-            )
-            .collect(),
+        explanations: projected_readings::subject_readings(
+            projection,
+            projected_readings::ReadingScope::Receipt,
+        )
+        .flat_map(|group| group.in_language(&request.requested_language))
+        .filter_map(volicord_projections::ExplanationReading::provenance)
+        .chain(projected_readings::catalogue_publications(projection).map(|(_, p)| p.clone()))
+        .collect(),
         project_id: request.project_id,
         html,
     }

@@ -179,3 +179,64 @@ fn rendered_context_preserves_absent_current_stale_regenerated_and_both_locales(
     );
     Ok(())
 }
+
+#[test]
+fn work_observation_and_snapshot_receipt_share_publication_identity_in_their_own_scopes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let f = reading_fixture::fixture()?;
+    let selected = ExplanationSubject::Decision(f.decisions["explicit"]);
+    let other = ExplanationSubject::Decision(f.decisions["other_work"]);
+    record(&f, selected, "en")?;
+    record(&f, other, "en")?;
+
+    let work = ViewerView::Work {
+        work: Some(f.goals["older"]),
+    };
+    let observed = read(&f, ViewerLocale::English, work.clone())?;
+    let decisions: Vec<_> = observed["explanations"]
+        .as_array()
+        .ok_or("work observations")?
+        .iter()
+        .filter(|item| item["kind"] == "decision" && item["state"] == "current")
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(
+        decisions[0]["identity"],
+        f.decisions["explicit"].to_string()
+    );
+
+    let overview = read(&f, ViewerLocale::English, ViewerView::Overview)?;
+    assert!(overview["explanations"]
+        .as_array()
+        .ok_or("overview observations")?
+        .iter()
+        .all(|item| item["kind"] != "decision"));
+
+    let page = ViewerAdapter::new(volicord_operations::LocalOperations::new(
+        f.operations.layout().clone(),
+    ))
+    .render_snapshot(
+        &ViewerRequest {
+            project_id: f.project,
+            locale: ViewerLocale::English,
+            view: work,
+            requested_language: "en".into(),
+            guarded_request: None,
+        },
+        TimestampMicros::from_unix_micros(1),
+    )?;
+    assert!(!page.html.contains("<meta name=\"volicord-observation\""));
+    assert!(page.explanations.iter().any(|item| item.subject == other));
+    let published = page
+        .explanations
+        .iter()
+        .find(|item| item.subject == selected)
+        .ok_or("selected decision receipt")?;
+    assert_eq!(
+        decisions[0]["realization_sha256"],
+        published
+            .realization_fingerprint
+            .trim_start_matches("sha256:")
+    );
+    Ok(())
+}
