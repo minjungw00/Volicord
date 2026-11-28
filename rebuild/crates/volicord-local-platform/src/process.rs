@@ -280,9 +280,9 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
             "stdout and stderr artifact paths must differ",
         ));
     }
-    let mut stdout_file = create_artifact(&request.stdout_path)
+    let stdout_file = create_artifact(&request.stdout_path)
         .map_err(|error| start_error(started, format!("cannot create stdout artifact: {error}")))?;
-    let mut stderr_file = create_artifact(&request.stderr_path)
+    let stderr_file = create_artifact(&request.stderr_path)
         .map_err(|error| start_error(started, format!("cannot create stderr artifact: {error}")))?;
     let mut command = Command::new(&request.program);
     command
@@ -342,14 +342,14 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
     };
     let input = request.stdin.as_deref().unwrap_or_default();
     let mut input_written = 0;
-    let mut stdout = match child.stdout.take() {
+    let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
             abort_started_child(&mut child, Some(pid));
             return Err(start_error(started, "child stdout pipe is unavailable"));
         }
     };
-    let mut stderr = match child.stderr.take() {
+    let stderr = match child.stderr.take() {
         Some(stderr) => stderr,
         None => {
             abort_started_child(&mut child, Some(pid));
@@ -375,30 +375,18 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
     let mut cleanup_deadline = None;
     let mut stop_trigger = None;
     let mut status = None;
-    let mut stdout_open = true;
-    let mut stderr_open = true;
-    let mut stdout_bytes = 0_u64;
-    let mut stderr_bytes = 0_u64;
+    let mut stdout = StreamCapture::new(stdout, stdout_file, request.stdout_path);
+    let mut stderr = StreamCapture::new(stderr, stderr_file, request.stderr_path);
     let mut cleanup_requested = false;
     let mut cleanup_issue = None;
     let mut observation_issue = None;
 
     loop {
-        let before = (input_written, stdout_bytes, stderr_bytes);
-        if let Err(error) = drain_pipe(
-            &mut stdout,
-            &mut stdout_file,
-            &mut stdout_bytes,
-            &mut stdout_open,
-        ) {
+        let before = (input_written, stdout.bytes, stderr.bytes);
+        if let Err(error) = stdout.drain() {
             observation_issue.get_or_insert_with(|| format!("stdout observation failed: {error}"));
         }
-        if let Err(error) = drain_pipe(
-            &mut stderr,
-            &mut stderr_file,
-            &mut stderr_bytes,
-            &mut stderr_open,
-        ) {
+        if let Err(error) = stderr.drain() {
             observation_issue.get_or_insert_with(|| format!("stderr observation failed: {error}"));
         }
         if status.is_none() {
@@ -464,7 +452,7 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
                 }
             }
         }
-        if status.is_some() && !stdout_open && !stderr_open {
+        if status.is_some() && !stdout.is_open() && !stderr.is_open() {
             break;
         }
         if let Some(deadline) = cleanup_deadline {
@@ -472,7 +460,7 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
                 break;
             }
         }
-        if before == (input_written, stdout_bytes, stderr_bytes) {
+        if before == (input_written, stdout.bytes, stderr.bytes) {
             thread::sleep(POLL_INTERVAL);
         }
     }
@@ -489,18 +477,14 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
         });
     }
     let group_absent = matches!(kill_process_group(pid, Signal::KILL), Err(Errno::SRCH));
-    for (name, file) in [("stdout", &mut stdout_file), ("stderr", &mut stderr_file)] {
-        if let Err(error) = file.flush().and_then(|()| file.sync_all()) {
-            observation_issue
-                .get_or_insert_with(|| format!("{name} artifact synchronization failed: {error}"));
-        }
+    if let Err(error) = stdout.sync() {
+        observation_issue
+            .get_or_insert_with(|| format!("stdout artifact synchronization failed: {error}"));
     }
-    let complete = status.is_some() && !stdout_open && !stderr_open && observation_issue.is_none();
-    let completeness = if complete {
-        ProcessStreamCompleteness::Complete
-    } else {
-        ProcessStreamCompleteness::Incomplete
-    };
+    if let Err(error) = stderr.sync() {
+        observation_issue
+            .get_or_insert_with(|| format!("stderr artifact synchronization failed: {error}"));
+    }
     let termination = status
         .map(termination)
         .unwrap_or(ProcessTermination::Unknown);
@@ -528,16 +512,8 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
         completion,
         stop_trigger,
         cleanup,
-        stdout: ProcessStreamArtifact {
-            path: request.stdout_path,
-            bytes: stdout_bytes,
-            completeness,
-        },
-        stderr: ProcessStreamArtifact {
-            path: request.stderr_path,
-            bytes: stderr_bytes,
-            completeness,
-        },
+        stdout: stdout.into_artifact(),
+        stderr: stderr.into_artifact(),
         duration: started.elapsed(),
     })
 }
@@ -558,38 +534,89 @@ fn configure_nonblocking(pipe: impl AsFd) -> io::Result<()> {
     fcntl_setfl(pipe, flags | OFlags::NONBLOCK).map_err(io::Error::from)
 }
 
-fn drain_pipe<R: Read>(
-    reader: &mut R,
-    file: &mut File,
-    bytes: &mut u64,
-    open: &mut bool,
-) -> io::Result<()> {
-    if !*open {
-        return Ok(());
-    }
-    let mut buffer = [0_u8; READ_CHUNK];
-    for _ in 0..READS_PER_POLL {
-        match reader.read(&mut buffer) {
-            Ok(0) => {
-                *open = false;
-                return Ok(());
-            }
-            Ok(count) => {
-                if let Err(error) = file.write_all(&buffer[..count]) {
-                    *open = false;
-                    return Err(error);
-                }
-                *bytes = bytes.saturating_add(count as u64);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-            Err(error) => {
-                *open = false;
-                return Err(error);
-            }
+#[derive(PartialEq, Eq)]
+enum StreamState {
+    Reading,
+    Eof,
+    Failed,
+}
+
+struct StreamCapture<R> {
+    reader: Option<R>,
+    file: File,
+    path: PathBuf,
+    bytes: u64,
+    state: StreamState,
+}
+
+impl<R: Read> StreamCapture<R> {
+    fn new(reader: R, file: File, path: PathBuf) -> Self {
+        Self {
+            reader: Some(reader),
+            file,
+            path,
+            bytes: 0,
+            state: StreamState::Reading,
         }
     }
-    Ok(())
+
+    fn is_open(&self) -> bool {
+        self.state == StreamState::Reading
+    }
+
+    fn drain(&mut self) -> io::Result<()> {
+        let Some(reader) = self.reader.as_mut() else {
+            return Ok(());
+        };
+        let mut buffer = [0_u8; READ_CHUNK];
+        for _ in 0..READS_PER_POLL {
+            match reader.read(&mut buffer) {
+                Ok(0) => {
+                    self.state = StreamState::Eof;
+                    self.reader = None;
+                    return Ok(());
+                }
+                Ok(count) => {
+                    if let Err(error) = self.file.write_all(&buffer[..count]) {
+                        if let Ok(metadata) = self.file.metadata() {
+                            self.bytes = metadata.len();
+                        }
+                        return self.fail(error);
+                    }
+                    self.bytes = self.bytes.saturating_add(count as u64);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return self.fail(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, error: io::Error) -> io::Result<()> {
+        self.state = StreamState::Failed;
+        self.reader = None;
+        Err(error)
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        if let Err(error) = self.file.flush().and_then(|()| self.file.sync_all()) {
+            return self.fail(error);
+        }
+        Ok(())
+    }
+
+    fn into_artifact(self) -> ProcessStreamArtifact {
+        ProcessStreamArtifact {
+            path: self.path,
+            bytes: self.bytes,
+            completeness: if self.state == StreamState::Eof {
+                ProcessStreamCompleteness::Complete
+            } else {
+                ProcessStreamCompleteness::Incomplete
+            },
+        }
+    }
 }
 
 fn termination(status: ExitStatus) -> ProcessTermination {

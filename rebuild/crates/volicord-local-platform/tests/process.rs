@@ -45,10 +45,14 @@ fn bounded_stdin_is_delivered_without_argv_or_input_artifact() {
 #[test]
 fn timeout_with_unread_stdin_keeps_termination_inspectable() {
     let temporary = tempdir().expect("temporary directory");
-    let result = request(temporary.path(), "sleep 5", Duration::from_millis(40))
-        .stdin_bytes(vec![b'a'; 1024 * 1024])
-        .run()
-        .expect("process observation");
+    let result = request(
+        temporary.path(),
+        "printf 'stdout'; printf 'stderr' >&2; exec 1>&- 2>&-; exec sleep 5",
+        Duration::from_millis(100),
+    )
+    .stdin_bytes(vec![b'a'; 1024 * 1024])
+    .run()
+    .expect("process observation");
     assert_eq!(result.stop_trigger(), Some(ProcessStopTrigger::Timeout));
     assert!(matches!(
         result.completion(),
@@ -57,6 +61,16 @@ fn timeout_with_unread_stdin_keeps_termination_inspectable() {
             ..
         }
     ));
+    assert_eq!(
+        result.stdout().completeness(),
+        ProcessStreamCompleteness::Complete
+    );
+    assert_eq!(
+        result.stderr().completeness(),
+        ProcessStreamCompleteness::Complete
+    );
+    assert_eq!(fs::read(result.stdout().path()).expect("stdout"), b"stdout");
+    assert_eq!(fs::read(result.stderr().path()).expect("stderr"), b"stderr");
     assert!(result.duration() < Duration::from_secs(3));
 }
 
