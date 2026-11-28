@@ -1193,8 +1193,9 @@ fn merge_selected_forgetting_requires_and_recovers_managed_sanitation(
     origin.export_bundle(base.project.id, &base_bundle)?;
 
     let local_database = root.path().join("local.sqlite3");
-    let local_bundle = root.path().join("local-managed.json");
-    let local_temporary = root.path().join(".local-managed.json.volicord-context.tmp");
+    let local_directory = root.path().join("local-bundle");
+    fs::create_dir(&local_directory)?;
+    let local_bundle = local_directory.join("local-managed.json");
     let mut local = clone_from(&local_database, &base_bundle, &[], 40)?;
     local.correct_decision(
         operation(41),
@@ -1279,7 +1280,8 @@ fn merge_selected_forgetting_requires_and_recovers_managed_sanitation(
         )
         .is_err());
 
-    fs::create_dir(&local_temporary)?;
+    let publication_lock = fs::File::open(&local_directory)?;
+    rustix::fs::flock(&publication_lock, rustix::fs::FlockOperation::LockExclusive)?;
     let error = local
         .merge_bundle(
             operation(44),
@@ -1329,7 +1331,7 @@ fn merge_selected_forgetting_requires_and_recovers_managed_sanitation(
         .windows(SECRET.len())
         .any(|window| window == SECRET.as_bytes()));
 
-    fs::remove_dir(&local_temporary)?;
+    drop(publication_lock);
     let replay_error = local
         .merge_bundle(
             operation(44),
