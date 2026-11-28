@@ -151,6 +151,7 @@ fn analyze_repository_inner(
     let mut parsed = Vec::new();
     let mut reused_paths = BTreeSet::new();
     let mut refresh = StructuralRefresh::default();
+    let mut build_contexts = BTreeMap::new();
 
     for entry in &current_files {
         let language = entry
@@ -159,7 +160,10 @@ fn analyze_repository_inner(
             .ok_or_else(|| StructuralAnalysisError::new("structural source has no language"))?;
         let adapter = adapter_identity(&language);
         let analyzer = analyzer_identity(&language);
-        let current_build = build_context_fingerprint(&analysis.inventory.entries, &language);
+        let current_build = build_contexts
+            .entry(language.clone())
+            .or_insert_with(|| build_context_fingerprint(&analysis.inventory.entries, &language))
+            .clone();
         let previous_basis = previous_bases.get(&entry.area.path).copied();
         let decision = refresh_decision(
             entry,
@@ -287,8 +291,12 @@ fn analyze_repository_inner(
         for basis in &previous_snapshot.structural_bases {
             if reused_paths.contains(&basis.area.path) {
                 let mut reused = basis.clone();
-                reused.build_context_sha256 =
-                    build_context_fingerprint(&analysis.inventory.entries, &reused.language);
+                reused.build_context_sha256 = build_contexts
+                    .entry(reused.language.clone())
+                    .or_insert_with(|| {
+                        build_context_fingerprint(&analysis.inventory.entries, &reused.language)
+                    })
+                    .clone();
                 bases.push(reused);
             }
         }
