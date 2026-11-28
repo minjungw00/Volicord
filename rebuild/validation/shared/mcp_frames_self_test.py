@@ -34,6 +34,15 @@ class FrameTests(unittest.TestCase):
     def test_open_silent_child_times_out(self):
         self.exchange("import sys,time; sys.stdin.readline(); time.sleep(10)", False)
 
+    def test_response_requires_exact_version_identity_and_envelope(self):
+        valid = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        self.assertEqual(mcp_frames.successful_response(valid, 1, time.monotonic() + 1)["result"], {})
+        for invalid in (valid.replace(b'2.0', b'1.0'), valid.replace(b'"id":1', b'"id":true'),
+                        valid.replace(b'"id":1', b'"id":1,"id":1'),
+                        valid.replace(b'"result":{}', b'"result":{},"error":{}')):
+            with self.subTest(frame=invalid), self.assertRaises(RuntimeError):
+                mcp_frames.successful_response(invalid, 1, time.monotonic() + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

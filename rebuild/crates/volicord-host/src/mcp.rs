@@ -171,9 +171,28 @@ impl HostAdapter {
     }
 
     pub fn handle(&mut self, message: Value) -> Option<Value> {
+        let id = message
+            .get("id")
+            .filter(|id| id.is_string() || id.is_i64() || id.is_u64() || id.is_null());
+        let valid_id = message.get("id").is_none() || id.is_some();
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .filter(|method| !method.is_empty());
+        let valid_params = message
+            .get("params")
+            .is_none_or(|params| params.is_object() || params.is_array());
+        let Some(method) =
+            method.filter(|_| valid_id && valid_params && message["jsonrpc"] == "2.0")
+        else {
+            return Some(rpc_error(
+                id.cloned().unwrap_or(Value::Null),
+                -32600,
+                "Invalid Request",
+            ));
+        };
         self.cleanup_expired_provider_operations();
-        let method = message.get("method").and_then(Value::as_str)?;
-        let id = message.get("id").cloned();
+        let id = id.cloned();
         if id.is_none() {
             if method == "notifications/initialized" {
                 self.initialized = true;

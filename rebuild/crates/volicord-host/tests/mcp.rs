@@ -5312,7 +5312,7 @@ fn malformed_stdio_frame_reports_an_error_and_keeps_later_requests() {
     )
     .as_bytes()
     .to_vec();
-    input.extend_from_slice(b"\xff\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+    input.extend_from_slice(b"\xff\n{\"jsonrpc\":\"2.0\",\"id\":3}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
     let mut output = Vec::new();
     run_stdio(&mut adapter, input.as_slice(), &mut output).expect("stdio completes");
     let lines = String::from_utf8(output).expect("UTF-8");
@@ -5320,12 +5320,14 @@ fn malformed_stdio_frame_reports_an_error_and_keeps_later_requests() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).expect("JSON"))
         .collect::<Vec<_>>();
-    assert_eq!(responses.len(), 4);
+    assert_eq!(responses.len(), 5);
     assert_eq!(responses[0]["id"], 1);
     assert_eq!(responses[1]["id"], Value::Null);
     assert_eq!(responses[1]["error"]["code"], -32700);
     assert_eq!(responses[2]["error"]["code"], -32700);
-    assert_eq!(responses[3]["id"], 2);
+    assert_eq!(responses[3]["id"], 3);
+    assert_eq!(responses[3]["error"]["code"], -32600);
+    assert_eq!(responses[4]["id"], 2);
 }
 
 #[test]

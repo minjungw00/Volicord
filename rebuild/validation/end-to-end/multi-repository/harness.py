@@ -763,15 +763,6 @@ class Mcp:
             self.close()
             raise
 
-    @staticmethod
-    def _unique_object(pairs):
-        value = {}
-        for key, item in pairs:
-            if key in value:
-                raise ValueError("duplicate JSON member")
-            value[key] = item
-        return value
-
     def _rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self.request_id += 1
         deadline = time.monotonic() + self.rpc_timeout_seconds
@@ -780,26 +771,7 @@ class Mcp:
             self.process.stdin, self.process.stdout, message, deadline, self.buffer,
             self.stdout_sink.write,
         )
-        try:
-            response = json.loads(line, object_pairs_hook=self._unique_object,
-                                  parse_constant=lambda _value: (_ for _ in ()).throw(ValueError()))
-        except (ValueError, UnicodeError):
-            raise RuntimeError("MCP response is malformed JSON") from None
-        if (not isinstance(response, dict) or response.get("jsonrpc") != "2.0"
-                or type(response.get("id")) is not int or response["id"] != self.request_id
-                or ("result" in response) == ("error" in response)):
-            raise RuntimeError("MCP response identity or result/error framing is invalid")
-        if "error" in response:
-            error = response["error"]
-            if (not isinstance(error, dict) or type(error.get("code")) is not int
-                    or not isinstance(error.get("message"), str)):
-                raise RuntimeError("MCP RPC error framing is invalid")
-            raise RuntimeError("MCP returned an explicit RPC error")
-        if time.monotonic() >= deadline:
-            raise TimeoutError("MCP RPC deadline expired during response validation")
-        if not isinstance(response["result"], dict):
-            raise RuntimeError("MCP result shape is invalid")
-        return response
+        return mcp_frames.successful_response(line, self.request_id, deadline)
 
     def initialize(self) -> list[dict[str, Any]]:
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})

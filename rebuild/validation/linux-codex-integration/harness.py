@@ -173,10 +173,8 @@ def rpc(
     if buffer is None:
         buffer = process._volicord_rpc_buffer = bytearray()
     deadline = time.monotonic() + MCP_RESPONSE_TIMEOUT
-    response = json.loads(mcp_frames.exchange(process.stdin, process.stdout, message, deadline, buffer))
-    require(response.get("id") == request_id, f"MCP response identity mismatch for {method}")
-    require("error" not in response, f"MCP protocol error for {method}: {response}")
-    return response
+    line = mcp_frames.exchange(process.stdin, process.stdout, message, deadline, buffer)
+    return mcp_frames.successful_response(line, request_id, deadline)
 
 
 def tool(
@@ -380,11 +378,11 @@ def arguments_from_schema(
     return value
 
 
-HOST_PROCESSES = []
+HOST_PROCESSES = {}
 
 
 def cleanup_hosts():
-    for process in HOST_PROCESSES:
+    for process, stderr in HOST_PROCESSES.items():
         if process.poll() is None:
             if process.stdin is not None and not process.stdin.closed:
                 process.stdin.close()
@@ -393,23 +391,28 @@ def cleanup_hosts():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+        stderr.close()
 
 
 atexit.register(cleanup_hosts)
 
 
 def start_host(binary: Path, env: dict[str, str]) -> subprocess.Popen[str]:
-    process = subprocess.Popen(
-        [str(binary)],
-        cwd=ROOT,
-        env=env,
-        text=True,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-    HOST_PROCESSES.append(process)
+    stderr = tempfile.TemporaryFile()
+    try:
+        process = subprocess.Popen(
+            [str(binary)],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+        )
+    except BaseException:
+        stderr.close()
+        raise
+    HOST_PROCESSES[process] = stderr
     return process
 
 
@@ -417,7 +420,9 @@ def stop_host(process: subprocess.Popen[str]) -> None:
     require(process.stdin is not None, "MCP stdin unavailable")
     process.stdin.close()
     return_code = process.wait(timeout=10)
-    stderr = process.stderr.read() if process.stderr is not None else ""
+    with HOST_PROCESSES.pop(process) as stderr_file:
+        stderr_file.seek(0)
+        stderr = stderr_file.read(65536).decode(errors="replace")
     require(return_code == 0, f"MCP host did not clean up at EOF: {return_code}: {stderr}")
     require(process.poll() == 0, "MCP host remains live after EOF")
 
