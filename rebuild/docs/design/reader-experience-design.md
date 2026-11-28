@@ -1266,8 +1266,11 @@ The selected implementation is scoped native modules. `reading.js` coordinates
 fragment navigation, history and exact return memories. `reader_fragment.js`
 resolves the link, `reader_source_selection.js` applies the Source panel selection,
 and `reader_returns.js` restores the exact focus and figure position.
-`reader_citations.js` owns code DOM,
-bounded buffers, request cancellation, binding checks and original-body expiry.
+`reader_citations.js` owns cancellation, availability and original-body expiry.
+`reader_citation_response.js` checks the response against the selected Source
+and `reader_citation_display.js` assembles admitted pages in the code window.
+The server renders claim controls, shared code and observation metadata as
+separate regions linked by the same original fragment identities.
 `reader_publication_state.js` applies exact-publication denial and repository
 comparison updates across the document, including associated return memories.
 `reader_figures.js` owns responsive figure geometry and expansion;

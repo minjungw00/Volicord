@@ -1,69 +1,22 @@
-// Owns original-code DOM/buffers, bounded requests, expiry and cancellation.
+// Coordinates admitted requests, Source availability and cancellation.
 function createCitationReader({lifetime, isSelected, selectedSource, withholdPublication, updateComparison}) {
   let pendingRead = null;
-  const reads = new WeakMap(), codeBuffers = new WeakMap();
+  const reads = new WeakMap();
   // Weak keys preserve native visibility without retaining detached denied code.
   const nativeVisibility = new WeakMap([...document.querySelectorAll('pre.code-region,.code-caption,.code-origin,.initial-range-omission,.source-code-reference')].map(node=>[node,node.hidden]));
   const ko = document.documentElement.lang === 'ko';
-  const syntaxNames = {javascript:'JavaScript', typescript:'TypeScript', rust:'Rust', python:'Python', shell:'Shell', json:'JSON'};
-  const tokenKinds = new Set(['keyword','comment','string','type','function','number','variable']);
+  const codeDisplay=createCitationCodeDisplay(ko);
   function inspection(point) {
     const metadata=document.getElementById(point.dataset.sourceMetadata);
     if(metadata?.closest('.appendix')!==point.closest('.appendix')||metadata?.dataset.sourceContext!==point.id||metadata.dataset.readerPublication!==point.dataset.readerPublication||metadata.dataset.sourceId!==point.dataset.sourceId)return null;
     const control=metadata.querySelector('.citation-inspection');
     return control?.dataset.publicationId===point.dataset.readerPublication&&control.dataset.unit===point.dataset.unitIndex&&control.dataset.citation===point.dataset.citationIndex?control:null;
   }
-  function codeWindow(point,create=false) {
-    const id=point.dataset.citedCode;if(!id)return null;
-    let code=document.getElementById(id);
-    if(code && (code.closest('.appendix')!==point.closest('.appendix')||code.dataset.sourceId!==point.dataset.sourceId||code.dataset.rangeSha256!==point.dataset.rangeSha256||code.dataset.readerPublication!==point.dataset.readerPublication))return null;
-    if(code?.matches('span[data-code-placeholder]')&&create){code.remove();code=null;}
-    if(code&&!code.matches('.cited-code'))return null;
-    if(!code&&create){
-      code=document.createElement('details');code.id=id;code.className='cited-code evidence-disclosure';code.open=true;
-      code.dataset.sourceId=point.dataset.sourceId;code.dataset.rangeSha256=point.dataset.rangeSha256;code.dataset.readerPublication=point.dataset.readerPublication;code.dataset.defaultPoint=point.id;
-      code.dataset.codeKey=point.dataset.codeKey;
-      const summary=document.createElement('summary');summary.textContent=ko?'인용된 전체 코드':'Complete cited code';code.append(summary);
-      const appendix=point.closest('.appendix');appendix.insertBefore(code,appendix.querySelector(':scope > .source-metadata'));
-    }
-    return code;
-  }
-  function validatedHighlight(source, highlight) {
-    const tokens = highlight?.tokens, language = highlight?.language;
-    if (!Object.hasOwn(syntaxNames, language) || !Array.isArray(tokens) || tokens.length > 1024) return null;
-    const boundary = i => i === 0 || i === source.length ||
-      !(source[i-1]==='\r'&&source[i]==='\n')&&!(source.charCodeAt(i) >= 0xdc00 && source.charCodeAt(i) <= 0xdfff && source.charCodeAt(i-1) >= 0xd800 && source.charCodeAt(i-1) <= 0xdbff);
-    let end = 0;
-    const valid = tokens.every(run => {
-      if (!Array.isArray(run) || run.length !== 3) return false;
-      const [start, stop, kind] = run;
-      if (!Number.isInteger(start) || !Number.isInteger(stop) || start < end || stop <= start || stop > source.length ||
-          !tokenKinds.has(kind) || !boundary(start) || !boundary(stop)) return false;
-      end = stop; return true;
-    });
-    return valid ? {language,tokens} : null;
-  }
-  function paintCode(code, source, highlight) {
-    // Check again after joining chunks so tokens also respect the final text's
-    // CRLF and Unicode boundaries. Decoration never owns access to Source text.
-    const decoration = validatedHighlight(source, highlight);
-    const language = decoration?.language ?? 'plain';
-    const fragment = document.createDocumentFragment();
-    let end = 0;
-    for (const [start, stop, kind] of decoration?.tokens ?? []) {
-      if (start > end) fragment.append(document.createTextNode(source.slice(end,start)));
-      const span = document.createElement('span'); span.className = 'syn-' + kind;
-      span.textContent = source.slice(start,stop); fragment.append(span); end = stop;
-    }
-    fragment.append(document.createTextNode(source.slice(end)));
-    code.replaceChildren(fragment); code.dataset.syntax = language;
-    return syntaxNames[language] || (ko ? '일반 텍스트' : 'Plain text');
-  }
   function purgeBody(source,reason='expired') {
     if(selectedSource()===source)pendingRead?.abort();
     for(const point of document.querySelectorAll('.source-point')){
       if(point.dataset.sourceId!==source)continue;
-      codeBuffers.delete(point);
+      codeDisplay.forget(point);
       point.querySelectorAll('pre.code-region,.code-caption,.code-origin,.initial-range-omission,.source-code-reference').forEach(n=>n.remove());
       point.dataset.rangeState=reason;
       let notice=point.querySelector('.range-unavailable');
@@ -114,7 +67,7 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     const control = inspection(point);
     if (!control) {purgeBody(point.dataset.sourceId,'unavailable');return;}
     pendingRead?.abort();
-    if(offset===0)codeBuffers.delete(point);
+    if(offset===0)codeDisplay.forget(point);
     const controller = new AbortController();
     pendingRead = controller;
     reads.set(control, controller);
@@ -125,7 +78,7 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     point.querySelectorAll('pre.code-region,.code-caption').forEach(n => n.hidden = true);
     status.textContent = ko ? '현재 허용된 인용 바이트 확인 중…' : 'Checking current permitted cited bytes…';
     try {
-      const codePane=codeWindow(point,true);if(!codePane)throw Error('code window scope');
+      const codePane=codeDisplay.codeWindow(point,true);if(!codePane)throw Error('code window scope');
       codePane.dataset.open='true';codePane.querySelectorAll('pre.code-region,.code-caption').forEach(n=>n.hidden=true);
       const url = scopedCitationUrl(control.dataset.citationUrl, document.body.dataset.projectId, offset);
       const result = await fetchCitationResponse(url, controller.signal);
@@ -139,59 +92,17 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
         claim: point.querySelector('.claim-quote').textContent,
       }, offset);
       if (controller.signal.aborted || reads.get(control) !== controller || !isSelected(point) || !point.isConnected) return;
-      if(!codePane.isConnected||codeWindow(point)!==codePane)throw Error('code window changed');
+      if(!codePane.isConnected||codeDisplay.codeWindow(point)!==codePane)throw Error('code window changed');
       updateComparison(control.dataset.publicationId,result.applicability);
       updateAvailability(control.dataset.publicationId,result.applicability);
-      if(!codePane.isConnected||codeWindow(point)!==codePane)throw Error('availability removed code window');
+      if(!codePane.isConnected||codeDisplay.codeWindow(point)!==codePane)throw Error('availability removed code window');
       const originalDeadline=point.querySelector('.source-deadline');
       if(point.dataset.rangeState==='expired'||(originalDeadline&&Number(originalDeadline.dataset.expiresAt)/1000<=Date.now())){
         const error=Error('body expired during read');error.reason='expired';error.publicationReadable=true;throw error;
       }
       point.querySelectorAll('pre.code-region,.code-caption,.initial-range-omission').forEach(n => n.hidden = true);
-      let region = codePane.querySelector('pre.code-region');
-      if (!region) {
-        region = document.createElement('pre'); region.className = 'code-region'; region.dataset.fetchedCode='true';
-        region.tabIndex = 0; region.setAttribute('role','region');
-        const numbers = document.createElement('span'); numbers.className = 'source-line-numbers'; numbers.setAttribute('aria-hidden','true');
-        const code = document.createElement('code'); code.lang = '';
-        region.append(numbers, code);
-        codePane.append(region);
-      }
-      let caption=codePane.querySelector('.code-caption');
-      if(!caption){caption=document.createElement('p');caption.className='code-caption';caption.dataset.fetchedCode='true';region.before(caption);}
-      region.hidden = false;
-      let buffer=codeBuffers.get(point);
-      const decoration = validatedHighlight(chunk.text, result.highlight);
-      if(offset===0)buffer={text:'',tokens:[],startLine:chunk.displayed_start_line,language:decoration?.language ?? 'plain'};
-      if(!buffer || new TextEncoder().encode(buffer.text).length!==offset || offset+textBytes>16384)throw Error('contiguous range');
-      const previousLength=buffer.text.length;
-      buffer.text+=chunk.text;
-      if (buffer.language !== 'plain' && result.highlight != null) {
-        if (decoration?.language === buffer.language) {
-          for (const [start, stop, kind] of decoration.tokens) buffer.tokens.push([start+previousLength,stop+previousLength,kind]);
-        } else {
-          buffer.language = 'plain';
-          buffer.tokens = [];
-        }
-      }
-      codeBuffers.set(point,buffer);
-      const syntaxName = paintCode(region.querySelector('code'), buffer.text, {language:buffer.language,tokens:buffer.tokens});
-      caption.textContent = `${syntaxName} · ${ko ? '관측된 인용 범위 · 구문 색상은 읽기 보조 표시' : 'Observed cited range · syntax colors are a reading aid'}`;
-      caption.hidden = false;
-      let originNote=codePane.querySelector('.code-origin');
-      if(chunk.code_origin){
-        if(!originNote){originNote=document.createElement('p');originNote.className='source-note code-origin';originNote.dataset.fetchedCode='true';caption.before(originNote);}
-        const o=chunk.code_origin;
-        originNote.textContent=`${ko?'검증된 코드 원본':'Verified code origin'}: ${o.path}:${o.start_line}–${o.end_line} · ${ko?'리비전':'revision'} ${o.revision} · ${ko?'원본 파일 바이트':'Original file bytes'} ${o.start_byte}–${o.end_byte} · ${ko?'바이트 일치만 확인했습니다. 명령 출력 좌표와 관측 시각은 별개이며, 현재 코드 대응이나 실험 재실행을 뜻하지 않습니다.':'Byte equality only; command coordinates and observation time remain separate. No current-code correspondence or experiment rerun is established.'}`;
-        originNote.hidden=false;
-      }else originNote?.remove();
-      codePane.querySelectorAll('.initial-range-omission').forEach(n=>n.hidden=true);
-      const numbers = region.querySelector('.source-line-numbers'); numbers.replaceChildren();
-      for (let line = buffer.startLine; line <= chunk.displayed_end_line; line++) {
-        const marker = document.createElement('span'); marker.dataset.line = line; numbers.append(marker);
-      }
-      region.setAttribute('aria-label', `${chunk.citation.locator}:${buffer.startLine}–${chunk.displayed_end_line}`);
-      status.textContent = `${ko ? '표시 범위' : 'Displayed'}: ${buffer.startLine}–${chunk.displayed_end_line} · bytes ${chunk.citation.start_byte}–${chunk.displayed_end_byte} · ${ko ? '생략된 UTF-8 바이트 (앞/뒤)' : 'omitted UTF-8 bytes (before/after)'}: 0/${chunk.omitted_after_utf8_bytes}`;
+      const startLine=codeDisplay.render(point,codePane,chunk,textBytes,offset,result.highlight);
+      status.textContent = `${ko ? '표시 범위' : 'Displayed'}: ${startLine}–${chunk.displayed_end_line} · bytes ${chunk.citation.start_byte}–${chunk.displayed_end_byte} · ${ko ? '생략된 UTF-8 바이트 (앞/뒤)' : 'omitted UTF-8 bytes (before/after)'}: 0/${chunk.omitted_after_utf8_bytes}`;
       button.dataset.nextOffset = chunk.next_offset ?? 0;
       button.textContent = chunk.next_offset === null
         ? (ko ? '인용 범위 처음부터 다시 읽기' : 'Read cited range again from start')
@@ -227,13 +138,13 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
   function forgetPublication(publication) {
     pendingRead?.abort();
     for (const point of document.querySelectorAll('.source-point')) {
-      if (point.dataset.readerPublication === publication) codeBuffers.delete(point);
+      if (point.dataset.readerPublication === publication) codeDisplay.forget(point);
     }
   }
   const cancel = () => { pendingRead?.abort(); pendingRead=null; };
   lifetime.cleanup(() => {
     cancel(); clearTimeout(expiryTimer);
-    document.querySelectorAll('.source-point').forEach(point=>codeBuffers.delete(point));
+    document.querySelectorAll('.source-point').forEach(point=>codeDisplay.forget(point));
     document.querySelectorAll('[data-fetched-code]').forEach(node=>node.remove());
     for(const node of document.querySelectorAll('pre.code-region,.code-caption,.code-origin,.initial-range-omission,.source-code-reference')){
       if(nativeVisibility.has(node))node.hidden=nativeVisibility.get(node);

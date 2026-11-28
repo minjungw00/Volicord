@@ -6,7 +6,10 @@ use super::{
     publication_scope, reader_claim_anchor, source_point_anchor, text, timestamp_label,
     ReaderAnswers, TimestampMicros, ViewerLocale, ViewerRequest,
 };
-use volicord_projections::ArticleLayer;
+use volicord_projections::{
+    ArticleLayer, ExplanationCitation, ExplanationProvenance, ExplanationSourceExcerpt,
+    QuestionAnswer,
+};
 
 pub(super) fn reader_citations(
     html: &mut String,
@@ -295,6 +298,329 @@ fn citation_use_label(
     }
 }
 
+#[derive(Clone, Copy)]
+struct SourcePoint<'a> {
+    r: &'a ViewerRequest,
+    answers: &'a ReaderAnswers<'a>,
+    provenance: &'a ExplanationProvenance,
+    answer: &'a QuestionAnswer,
+    c: &'a ExplanationCitation,
+    excerpt: Option<&'a ExplanationSourceExcerpt>,
+    index: usize,
+    n: usize,
+    anchor: &'a str,
+    range: &'a str,
+    point_key: &'a str,
+    code_key: usize,
+    snapshot: bool,
+}
+
+impl SourcePoint<'_> {
+    fn render_claim(self, html: &mut String) {
+        let Self {
+            r,
+            answers,
+            provenance,
+            answer,
+            c,
+            excerpt,
+            index,
+            n,
+            anchor,
+            range,
+            point_key,
+            code_key,
+            snapshot,
+        } = self;
+        let claim = answer
+            .text
+            .get(c.claim_start_byte..c.claim_end_byte)
+            .unwrap_or("");
+        let selected_claim = if matches!(
+            answer.role,
+            volicord_projections::AnswerRole::GeneratedInterpretation
+        ) {
+            crate::authored_text::selected(
+                &answer.text,
+                c.claim_start_byte,
+                c.claim_end_byte,
+                answers.references.without_decisions().for_request(r),
+            )
+        } else {
+            escape(claim)
+        };
+        let selected_question = evidence_question(r, answers);
+        html.push_str(&format!("<section class=\"source-point\" id=\"{}\" data-point-key=\"{point_key}\" data-code-key=\"{code_key}\" data-origin=\"{}\" data-source-id=\"{}\" data-range-sha256=\"{}\" data-citation-binding=\"{}\" data-cited-code=\"{range}\" data-source-metadata=\"{anchor}-observation-data\" data-unit-index=\"{index}\" data-citation-index=\"{n}\" tabindex=\"-1\"{}><div class=\"point-bar reading-panel-header\"><strong>{}</strong><a class=\"return panel-close\" href=\"#{}\" aria-label=\"{}\">×</a><span class=\"point-counter\">{} · {} {}/{}</span></div><p class=\"point-title\">{}</p><p class=\"evidence-context-label\">{}</p><div class=\"evidence-claim\" lang=\"{}\">{}</div><p class=\"evidence-selection-context\" hidden></p>",anchor,reader_claim_anchor(answers,index),escape(&c.source_id),escape(&c.range_sha256),escape(&serde_json::to_string(c).unwrap_or_default()),publication_scope(answers),text(r.locale,"Evidence","근거"),reader_claim_anchor(answers,index),text(r.locale,"Return to explanation","설명으로 돌아가기"),answer_title(&answer.question,r.locale),text(r.locale,"Source","근거"),n+1,answer.citations.len(),selected_question,text(r.locale,"Selected explanation","선택한 설명"),escape(&content_language_tag(&provenance.language)),selected_claim));
+        if selected_claim != escape(claim) {
+            html.push_str(&format!(
+                "<template class=\"claim-format\">{selected_claim}</template>"
+            ));
+        }
+        diagram_source_origins(html, answers, index, n);
+        if !answer.citations.is_empty() {
+            html.push_str(&format!("<details class=\"range-selector\"><summary>{} · {}</summary><nav class=\"point-others\">",text(r.locale,"Choose evidence range","근거 범위 선택"),answer.citations.len()));
+            for (other, other_c) in answer.citations.iter().enumerate() {
+                html.push_str(&format!(
+                    "<a href=\"#{}\"{}>{} {} · {}:{}–{}</a>",
+                    source_point_anchor(answers, index, other),
+                    if other == n {
+                        " aria-current=\"true\""
+                    } else {
+                        ""
+                    },
+                    text(r.locale, "Source", "근거"),
+                    other + 1,
+                    escape(&other_c.locator),
+                    other_c.start_line,
+                    other_c.end_line
+                ));
+            }
+            html.push_str("</nav></details>");
+        }
+        html.push_str(&format!(
+            "<h3 class=\"source-path\">{}:{}–{}</h3>",
+            escape(&c.locator),
+            c.start_line,
+            c.end_line
+        ));
+        if c.use_kind == volicord_projections::ExplanationSourceUse::ObservedExecution {
+            let observed = excerpt
+                .map(|e| {
+                    timestamp_label(
+                        TimestampMicros::from_unix_micros(e.observed_at_unix_micros),
+                        r.locale,
+                    )
+                })
+                .unwrap_or_else(|| text(r.locale, "Date unavailable", "날짜 확인 불가").into());
+            html.push_str(&format!(
+                "<p class=\"source-note source-stream\">{} · {} {}–{} · bytes {}–{} · {}: {}</p>",
+                escape(&c.field),
+                text(r.locale, "Command output lines", "명령 출력 행"),
+                c.start_line,
+                c.end_line,
+                c.start_byte,
+                c.end_byte,
+                text(r.locale, "Source observed at", "근거 관측 시각"),
+                escape(&observed)
+            ));
+        }
+        html.push_str(&format!(
+            "<p class=\"evidence-correspondence\" data-evidence-comparison>{}</p>",
+            comparison_label(
+                r.locale,
+                snapshot,
+                answers.applicability.repository_comparison
+            )
+        ));
+        if !snapshot {
+            if let Some(deadline) = answers
+                .applicability
+                .source_ranges
+                .iter()
+                .find(|a| a.unit_index == index && a.citation_index == n && a.available)
+                .and_then(|a| a.expires_at_unix_micros)
+            {
+                html.push_str(&format!(
+                    "<span class=\"source-deadline\" hidden data-expires-at=\"{deadline}\"></span>"
+                ));
+            }
+        }
+        html.push_str(&format!("<div data-statement-role=\"generated-interpretation\" data-question=\"{}\" data-paragraph=\"{}\" data-claim-start=\"{}\" data-claim-end=\"{}\"></div>",escape(&answer.question),index+1,c.claim_start_byte,c.claim_end_byte));
+
+        html.push_str(&format!("<span class=\"claim-quote\" hidden>{}</span><details class=\"evidence-original evidence-connected-context evidence-disclosure\"><summary>{}</summary><blockquote lang=\"{}\">{}</blockquote></details>",escape(claim),text(r.locale,"Connected body passage","연결된 본문 문장"),escape(&content_language_tag(&provenance.language)),selected_claim));
+        if excerpt.is_none() {
+            if let Some(status) = answers
+                .applicability
+                .source_ranges
+                .iter()
+                .find(|a| a.citation.same_source_range(c) && !a.available)
+            {
+                html.push_str(&format!(
+                    "<p class=\"source-note range-unavailable\" data-range-state=\"{}\">{}</p>",
+                    escape(
+                        serde_json::to_value(status.limitation)
+                            .unwrap_or_default()
+                            .as_str()
+                            .unwrap_or("unavailable")
+                    ),
+                    range_limitation_label(r.locale, status.limitation)
+                ));
+            } else {
+                html.push_str(&format!(
+                    "<p class=\"source-note initial-range-omission\">{}</p>",
+                    text(
+                        r.locale,
+                        "This cited range was omitted by the shared code-reading bound.",
+                        "이 인용 범위는 공통 코드 읽기 한도로 생략되었습니다."
+                    )
+                ));
+            }
+        }
+        html.push_str("</section>");
+    }
+
+    fn render_payload(self, payloads: &mut String, selected_styles: &mut String, pane: &str) {
+        let Self {
+            r,
+            answers,
+            c,
+            excerpt,
+            anchor,
+            range,
+            point_key,
+            code_key,
+            ..
+        } = self;
+        let Some(e) = excerpt else { return };
+        selected_styles.push_str(&format!("#{pane}:has(>.cited-code[data-code-key=\"{code_key}\"]:target,>.cited-code[data-code-key=\"{code_key}\"] :target)>[data-point-key=\"{point_key}\"]{{display:block}}"));
+        payloads.push_str(&format!("<details class=\"cited-code evidence-disclosure\" id=\"{range}\" data-code-key=\"{code_key}\" data-source-id=\"{}\" data-range-sha256=\"{}\" data-default-point=\"{anchor}\" open{}><summary>{}</summary>",escape(&c.source_id),escape(&c.range_sha256),publication_scope(answers),text(r.locale,"Complete cited code","인용된 전체 코드")));
+        if let Some(origin) = &e.code_origin {
+            payloads.push_str(&format!("<p class=\"source-note code-origin\">{}: {}:{}–{} · {} {} · {} · {} {}–{}</p>",
+                    text(r.locale,"Verified code origin","검증된 코드 원본"),escape(&origin.path),origin.start_line,origin.end_line,
+                    text(r.locale,"revision","리비전"),escape(&origin.revision),
+                    text(r.locale,"Byte equality only; command coordinates and observation time remain separate. No current-code correspondence or experiment rerun is established.","바이트 일치만 확인했습니다. 명령 출력 좌표와 관측 시각은 별개이며, 현재 코드 대응이나 실험 재실행을 뜻하지 않습니다."),
+                    text(r.locale,"Original file bytes","원본 파일 바이트"),origin.start_byte,origin.end_byte));
+        }
+        let syntax =
+            crate::source_highlight::origin_language(e.code_origin.as_ref()).or_else(|| {
+                crate::source_highlight::language(
+                    c,
+                    e.source_representation.as_deref(),
+                    e.execution.is_some(),
+                )
+            });
+        if e.text.contains('\0') {
+            payloads.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,"This excerpt contains NUL characters. HTML parsing displays replacement characters for NUL; exact NUL text is available only in the permitted live citation response.","이 발췌에는 NUL 문자가 있습니다. HTML 파서는 NUL을 대체 문자로 표시합니다. 정확한 NUL 텍스트는 허용된 실시간 인용 응답에서만 읽을 수 있습니다.")));
+        }
+        payloads.push_str(&format!(
+            "<p class=\"code-caption\">{} · {}</p>",
+            syntax
+                .map(|s| s.label())
+                .unwrap_or(text(r.locale, "Plain text", "일반 텍스트")),
+            text(
+                r.locale,
+                "Observed cited range · syntax colors are a reading aid",
+                "관측된 인용 범위 · 구문 색상은 읽기 보조 표시"
+            )
+        ));
+        payloads.push_str(&format!("<pre class=\"code-region\" tabindex=\"0\" role=\"region\" aria-label=\"{}: {}:{}–{}\"><span class=\"source-line-numbers\" aria-hidden=\"true\">{}</span><code lang=\"\" data-syntax=\"{}\">{}</code></pre>",text(r.locale,"Original Source","Source 원문"),escape(&c.locator),c.start_line,e.displayed_end_line,e.text.split_inclusive('\n').enumerate().map(|(line,_)|format!("<span data-line=\"{}\"></span>",c.start_line+line)).collect::<String>(),syntax.map(|s|s.key()).unwrap_or("plain"),crate::source_highlight::html(&e.text,syntax)));
+        if e.omitted_utf8_bytes > 0 {
+            payloads.push_str(&format!(
+                "<p class=\"source-note initial-range-omission\">{}: {} · {}–{} · bytes {}–{}</p>",
+                text(
+                    r.locale,
+                    "Omitted UTF-8 bytes in this cited range",
+                    "이 인용 범위에서 생략된 UTF-8 바이트"
+                ),
+                e.omitted_utf8_bytes,
+                c.start_line,
+                e.displayed_end_line,
+                c.start_byte,
+                e.displayed_end_byte
+            ));
+        }
+        payloads.push_str("</details>");
+    }
+
+    fn render_metadata(self, html: &mut String) {
+        let Self {
+            r,
+            answers,
+            provenance,
+            answer,
+            c,
+            excerpt,
+            index,
+            n,
+            anchor,
+            point_key,
+            snapshot,
+            ..
+        } = self;
+        let mut context = String::new();
+        html.push_str(&format!("<details class=\"source-metadata evidence-disclosure\" id=\"{anchor}-observation-data\" data-point-key=\"{point_key}\" data-source-context=\"{anchor}\" data-source-id=\"{}\"{}><summary>{}</summary>",escape(&c.source_id),publication_scope(answers),text(r.locale,"Observation information and limits","관측 정보와 한계")));
+        context.push_str(&format!(
+            "<p class=\"source-note\">{}</p>",
+            citation_use_label(r.locale, c.use_kind)
+        ));
+        if let Some(e) = excerpt {
+            if c.use_kind == volicord_projections::ExplanationSourceUse::CurrentCode {
+                let comparison=match e.comparison.as_deref() {
+                Some("changed")=>text(r.locale,"The explicit before/after file observations differ. Selected ranges are not a diff.","명시적 이전/이후 파일 관측이 다릅니다. 선택된 범위는 diff가 아닙니다."),
+                Some("no_change")=>text(r.locale,"The paired file observations have identical bytes. No change is shown.","짝지어진 파일 관측의 바이트가 동일합니다. 변경이 표시되지 않습니다."),
+                _=>text(r.locale,"Before-state was not retained. A before/after comparison is unavailable.","이전 상태가 보존되지 않았습니다. 이전/이후 비교를 이용할 수 없습니다."),
+            };
+                context.push_str(&format!("<p class=\"source-note\">{}</p>", comparison));
+                if let Some(before_index) = e.before_source_id.as_ref().and_then(|id| {
+                    answer.citations.iter().position(|b| {
+                        &b.source_id == id
+                            && b.use_kind == volicord_projections::ExplanationSourceUse::BeforeCode
+                    })
+                }) {
+                    context.push_str(&format!(
+                        "<p><a href=\"#{}\">{}</a></p>",
+                        source_point_anchor(answers, index, before_index),
+                        text(
+                            r.locale,
+                            "Read the retained before observation",
+                            "보존된 이전 관측 읽기"
+                        )
+                    ));
+                }
+            }
+            if e.source_representation.as_deref() == Some("bounded_excerpt") {
+                context.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,"Bounded file observation: surrounding code was not retained. Coordinates refer to the repository file; missing context remains unobserved.","제한된 파일 관측: 주변 코드는 보존되지 않았습니다. 좌표는 저장소 파일 기준이며 누락된 맥락은 관측되지 않았습니다.")));
+            }
+            if let Some(execution) = &e.execution {
+                html.push_str(&format!(
+                    "<p class=\"source-note\">{}: {} · {}: {}</p>",
+                    text(r.locale, "Observed exit", "관측 종료 코드"),
+                    escape(&execution["exit_code"].to_string()),
+                    text(r.locale, "Termination", "종료 상태"),
+                    escape(&execution["termination"].to_string())
+                ));
+            }
+        }
+        context.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,
+        "This is the author's cited claim span. Range binding does not verify that each statement follows from this code.",
+        "이것은 작성자가 인용한 주장 범위입니다. 범위 연결만으로 각 문장이 이 코드에서 성립하는지 검증되지는 않습니다.")));
+        if !snapshot {
+            let endpoint = format!(
+            "/citation?project={}&subject={}&language={}&publication={}&realization={}&unit={}&citation={}&offset=0",
+            r.project_id,
+            percent_encode(&provenance.subject.key()),
+            percent_encode(&provenance.language),
+            percent_encode(provenance.publication_id.as_deref().unwrap_or("")),
+            percent_encode(&provenance.realization_fingerprint),
+            index,
+            n
+        );
+            html.push_str(&format!("<div class=\"citation-inspection\" data-citation-url=\"{}\" data-publication-id=\"{}\" data-realization=\"{}\" data-unit=\"{}\" data-citation=\"{}\"><p class=\"source-note citation-status\" role=\"status\"></p><button type=\"button\" class=\"citation-read\">{}</button></div>",
+            escape(&endpoint),escape(provenance.publication_id.as_deref().unwrap_or("")),escape(&provenance.realization_fingerprint),index,n,
+            text(r.locale,"Read permitted cited bytes (up to 4,096)","허용된 인용 바이트 읽기 (최대 4,096)")));
+        } else {
+            html.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,
+            "Offline: only the displayed bytes are included. Additional omitted evidence cannot be retrieved from this document.",
+            "오프라인: 표시된 바이트만 포함됩니다. 이 문서에서는 추가 생략 근거를 가져올 수 없습니다.")));
+        }
+
+        html.push_str(&format!("<details class=\"source-context\"><summary>{}</summary>{context}<p class=\"source-note\">{}: {} / {} UTF-8 bytes · {}</p></details>",
+        text(r.locale,"Observation scope and limits", "관측 범위와 한계"),text(r.locale,"Included unique cited text", "포함된 고유 인용 텍스트"),
+        answers.source_excerpts.iter().map(|e|e.text.len()).sum::<usize>(),volicord_projections::EXPLANATION_SOURCE_EXCERPT_BYTE_LIMIT,if snapshot {text(r.locale,"Offline: embedded windows only", "오프라인: 포함된 범위만 제공")} else {text(r.locale,"Live citation pages: up to 4,096 bytes", "실시간 인용 페이지: 최대 4,096바이트")}));
+        diagram_source_returns(html, r, answers, index, n);
+        let observed = excerpt
+            .map(|e| {
+                timestamp_label(
+                    TimestampMicros::from_unix_micros(e.observed_at_unix_micros),
+                    r.locale,
+                )
+            })
+            .unwrap_or_else(|| text(r.locale, "Date unavailable", "날짜 확인 불가").into());
+        html.push_str(&format!("<details><summary>{}</summary><p>{}: {}</p><pre>{}</pre></details>",text(r.locale,"Source identity · observed scope","Source identity · 관측 범위"),text(r.locale,"Source observed at","근거 관측 시각"),escape(&observed),escape(&format!("output: {}\nsubject: {:?}\ncitation: {c:#?}\nCanonical Work revision: {:?}\nobserved at (Unix microseconds): {:?}",provenance.realization_fingerprint,provenance.subject,excerpt.map(|e|e.work_revision),excerpt.map(|e|e.observed_at_unix_micros)))));
+        html.push_str("</details>");
+    }
+}
+
 pub(super) fn render_source_excerpts(
     html: &mut String,
     r: &ViewerRequest,
@@ -321,266 +647,31 @@ pub(super) fn render_source_excerpts(
                 .source_excerpts
                 .iter()
                 .find(|e| e.citation.same_source_range(c));
-            let claim = answer
-                .text
-                .get(c.claim_start_byte..c.claim_end_byte)
-                .unwrap_or("");
-            let selected_claim = if matches!(
-                answer.role,
-                volicord_projections::AnswerRole::GeneratedInterpretation
-            ) {
-                crate::authored_text::selected(
-                    &answer.text,
-                    c.claim_start_byte,
-                    c.claim_end_byte,
-                    answers.references.without_decisions().for_request(r),
-                )
-            } else {
-                escape(claim)
-            };
-            let selected_question = evidence_question(r, answers);
             let range = source_excerpt_anchor(answers, c);
             let next_key = seen.len();
             let first_payload = !seen.contains_key(&range);
             let code_key = *seen.entry(range.clone()).or_insert(next_key);
             let point_key = format!("{index}-{n}");
-            html.push_str(&format!("<section class=\"source-point\" id=\"{}\" data-point-key=\"{point_key}\" data-code-key=\"{code_key}\" data-origin=\"{}\" data-source-id=\"{}\" data-range-sha256=\"{}\" data-citation-binding=\"{}\" data-cited-code=\"{range}\" data-source-metadata=\"{anchor}-observation-data\" data-unit-index=\"{index}\" data-citation-index=\"{n}\" tabindex=\"-1\"{}><div class=\"point-bar reading-panel-header\"><strong>{}</strong><a class=\"return panel-close\" href=\"#{}\" aria-label=\"{}\">×</a><span class=\"point-counter\">{} · {} {}/{}</span></div><p class=\"point-title\">{}</p><p class=\"evidence-context-label\">{}</p><div class=\"evidence-claim\" lang=\"{}\">{}</div><p class=\"evidence-selection-context\" hidden></p>",anchor,reader_claim_anchor(answers,index),escape(&c.source_id),escape(&c.range_sha256),escape(&serde_json::to_string(c).unwrap_or_default()),publication_scope(answers),text(r.locale,"Evidence","근거"),reader_claim_anchor(answers,index),text(r.locale,"Return to explanation","설명으로 돌아가기"),answer_title(&answer.question,r.locale),text(r.locale,"Source","근거"),n+1,answer.citations.len(),selected_question,text(r.locale,"Selected explanation","선택한 설명"),escape(&content_language_tag(&provenance.language)),selected_claim));
-            if selected_claim != escape(claim) {
-                html.push_str(&format!(
-                    "<template class=\"claim-format\">{selected_claim}</template>"
-                ));
+            let point = SourcePoint {
+                r,
+                answers,
+                provenance,
+                answer,
+                c,
+                excerpt,
+                index,
+                n,
+                anchor: &anchor,
+                range: &range,
+                point_key: &point_key,
+                code_key,
+                snapshot,
+            };
+            point.render_claim(html);
+            if first_payload {
+                point.render_payload(&mut payloads, &mut selected_styles, &pane);
             }
-            diagram_source_origins(html, answers, index, n);
-            let mut context = String::new();
-            if !answer.citations.is_empty() {
-                html.push_str(&format!("<details class=\"range-selector\"><summary>{} · {}</summary><nav class=\"point-others\">",text(r.locale,"Choose evidence range","근거 범위 선택"),answer.citations.len()));
-                for (other, other_c) in answer.citations.iter().enumerate() {
-                    html.push_str(&format!(
-                        "<a href=\"#{}\"{}>{} {} · {}:{}–{}</a>",
-                        source_point_anchor(answers, index, other),
-                        if other == n {
-                            " aria-current=\"true\""
-                        } else {
-                            ""
-                        },
-                        text(r.locale, "Source", "근거"),
-                        other + 1,
-                        escape(&other_c.locator),
-                        other_c.start_line,
-                        other_c.end_line
-                    ));
-                }
-                html.push_str("</nav></details>");
-            }
-            html.push_str(&format!(
-                "<h3 class=\"source-path\">{}:{}–{}</h3>",
-                escape(&c.locator),
-                c.start_line,
-                c.end_line
-            ));
-            if c.use_kind == volicord_projections::ExplanationSourceUse::ObservedExecution {
-                let observed = excerpt
-                    .map(|e| {
-                        timestamp_label(
-                            TimestampMicros::from_unix_micros(e.observed_at_unix_micros),
-                            r.locale,
-                        )
-                    })
-                    .unwrap_or_else(|| text(r.locale, "Date unavailable", "날짜 확인 불가").into());
-                html.push_str(&format!("<p class=\"source-note source-stream\">{} · {} {}–{} · bytes {}–{} · {}: {}</p>",
-                    escape(&c.field),text(r.locale,"Command output lines","명령 출력 행"),c.start_line,c.end_line,c.start_byte,c.end_byte,
-                    text(r.locale,"Source observed at","근거 관측 시각"),escape(&observed)));
-            }
-            html.push_str(&format!(
-                "<p class=\"evidence-correspondence\" data-evidence-comparison>{}</p>",
-                comparison_label(
-                    r.locale,
-                    snapshot,
-                    answers.applicability.repository_comparison
-                )
-            ));
-            if !snapshot {
-                if let Some(deadline) = answers
-                    .applicability
-                    .source_ranges
-                    .iter()
-                    .find(|a| a.unit_index == index && a.citation_index == n && a.available)
-                    .and_then(|a| a.expires_at_unix_micros)
-                {
-                    html.push_str(&format!("<span class=\"source-deadline\" hidden data-expires-at=\"{deadline}\"></span>"));
-                }
-            }
-            html.push_str(&format!("<div data-statement-role=\"generated-interpretation\" data-question=\"{}\" data-paragraph=\"{}\" data-claim-start=\"{}\" data-claim-end=\"{}\"></div>",escape(&answer.question),index+1,c.claim_start_byte,c.claim_end_byte));
-
-            context.push_str(&format!(
-                "<p class=\"source-note\">{}</p>",
-                citation_use_label(r.locale, c.use_kind)
-            ));
-            html.push_str(&format!("<span class=\"claim-quote\" hidden>{}</span><details class=\"evidence-original evidence-connected-context evidence-disclosure\"><summary>{}</summary><blockquote lang=\"{}\">{}</blockquote></details>",escape(claim),text(r.locale,"Connected body passage","연결된 본문 문장"),escape(&content_language_tag(&provenance.language)),selected_claim));
-            if excerpt.is_none() {
-                if let Some(status) = answers
-                    .applicability
-                    .source_ranges
-                    .iter()
-                    .find(|a| a.citation.same_source_range(c) && !a.available)
-                {
-                    html.push_str(&format!(
-                        "<p class=\"source-note range-unavailable\" data-range-state=\"{}\">{}</p>",
-                        escape(
-                            serde_json::to_value(status.limitation)
-                                .unwrap_or_default()
-                                .as_str()
-                                .unwrap_or("unavailable")
-                        ),
-                        range_limitation_label(r.locale, status.limitation)
-                    ));
-                } else {
-                    html.push_str(&format!(
-                        "<p class=\"source-note initial-range-omission\">{}</p>",
-                        text(
-                            r.locale,
-                            "This cited range was omitted by the shared code-reading bound.",
-                            "이 인용 범위는 공통 코드 읽기 한도로 생략되었습니다."
-                        )
-                    ));
-                }
-            }
-            html.push_str("</section>");
-            let mut metadata = String::new();
-            {
-                let html = &mut metadata;
-                if let Some(e) = excerpt {
-                    if c.use_kind == volicord_projections::ExplanationSourceUse::CurrentCode {
-                        let comparison=match e.comparison.as_deref() {
-                        Some("changed")=>text(r.locale,"The explicit before/after file observations differ. Selected ranges are not a diff.","명시적 이전/이후 파일 관측이 다릅니다. 선택된 범위는 diff가 아닙니다."),
-                        Some("no_change")=>text(r.locale,"The paired file observations have identical bytes. No change is shown.","짝지어진 파일 관측의 바이트가 동일합니다. 변경이 표시되지 않습니다."),
-                        _=>text(r.locale,"Before-state was not retained. A before/after comparison is unavailable.","이전 상태가 보존되지 않았습니다. 이전/이후 비교를 이용할 수 없습니다."),
-                    };
-                        context.push_str(&format!("<p class=\"source-note\">{}</p>", comparison));
-                        if let Some(before_index) = e.before_source_id.as_ref().and_then(|id| {
-                            answer.citations.iter().position(|b| {
-                                &b.source_id == id
-                                    && b.use_kind
-                                        == volicord_projections::ExplanationSourceUse::BeforeCode
-                            })
-                        }) {
-                            context.push_str(&format!(
-                                "<p><a href=\"#{}\">{}</a></p>",
-                                source_point_anchor(answers, index, before_index),
-                                text(
-                                    r.locale,
-                                    "Read the retained before observation",
-                                    "보존된 이전 관측 읽기"
-                                )
-                            ));
-                        }
-                    }
-                    if e.source_representation.as_deref() == Some("bounded_excerpt") {
-                        context.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,"Bounded file observation: surrounding code was not retained. Coordinates refer to the repository file; missing context remains unobserved.","제한된 파일 관측: 주변 코드는 보존되지 않았습니다. 좌표는 저장소 파일 기준이며 누락된 맥락은 관측되지 않았습니다.")));
-                    }
-                    if first_payload {
-                        selected_styles.push_str(&format!("#{pane}:has(>.cited-code[data-code-key=\"{code_key}\"]:target,>.cited-code[data-code-key=\"{code_key}\"] :target)>[data-point-key=\"{point_key}\"]{{display:block}}"));
-                        payloads.push_str(&format!("<details class=\"cited-code evidence-disclosure\" id=\"{range}\" data-code-key=\"{code_key}\" data-source-id=\"{}\" data-range-sha256=\"{}\" data-default-point=\"{anchor}\" open{}><summary>{}</summary>",escape(&c.source_id),escape(&c.range_sha256),publication_scope(answers),text(r.locale,"Complete cited code","인용된 전체 코드")));
-                        if let Some(origin) = &e.code_origin {
-                            payloads.push_str(&format!("<p class=\"source-note code-origin\">{}: {}:{}–{} · {} {} · {} · {} {}–{}</p>",
-                                text(r.locale,"Verified code origin","검증된 코드 원본"),escape(&origin.path),origin.start_line,origin.end_line,
-                                text(r.locale,"revision","리비전"),escape(&origin.revision),
-                                text(r.locale,"Byte equality only; command coordinates and observation time remain separate. No current-code correspondence or experiment rerun is established.","바이트 일치만 확인했습니다. 명령 출력 좌표와 관측 시각은 별개이며, 현재 코드 대응이나 실험 재실행을 뜻하지 않습니다."),
-                                text(r.locale,"Original file bytes","원본 파일 바이트"),origin.start_byte,origin.end_byte));
-                        }
-                        let syntax =
-                            crate::source_highlight::origin_language(e.code_origin.as_ref())
-                                .or_else(|| {
-                                    crate::source_highlight::language(
-                                        c,
-                                        e.source_representation.as_deref(),
-                                        e.execution.is_some(),
-                                    )
-                                });
-                        if e.text.contains('\0') {
-                            payloads.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,"This excerpt contains NUL characters. HTML parsing displays replacement characters for NUL; exact NUL text is available only in the permitted live citation response.","이 발췌에는 NUL 문자가 있습니다. HTML 파서는 NUL을 대체 문자로 표시합니다. 정확한 NUL 텍스트는 허용된 실시간 인용 응답에서만 읽을 수 있습니다.")));
-                        }
-                        payloads.push_str(&format!(
-                            "<p class=\"code-caption\">{} · {}</p>",
-                            syntax.map(|s| s.label()).unwrap_or(text(
-                                r.locale,
-                                "Plain text",
-                                "일반 텍스트"
-                            )),
-                            text(
-                                r.locale,
-                                "Observed cited range · syntax colors are a reading aid",
-                                "관측된 인용 범위 · 구문 색상은 읽기 보조 표시"
-                            )
-                        ));
-                        payloads.push_str(&format!("<pre class=\"code-region\" tabindex=\"0\" role=\"region\" aria-label=\"{}: {}:{}–{}\"><span class=\"source-line-numbers\" aria-hidden=\"true\">{}</span><code lang=\"\" data-syntax=\"{}\">{}</code></pre>",text(r.locale,"Original Source","Source 원문"),escape(&c.locator),c.start_line,e.displayed_end_line,e.text.split_inclusive('\n').enumerate().map(|(line,_)|format!("<span data-line=\"{}\"></span>",c.start_line+line)).collect::<String>(),syntax.map(|s|s.key()).unwrap_or("plain"),crate::source_highlight::html(&e.text,syntax)));
-                    }
-                    if first_payload && e.omitted_utf8_bytes > 0 {
-                        payloads.push_str(&format!(
-                        "<p class=\"source-note initial-range-omission\">{}: {} · {}–{} · bytes {}–{}</p>",
-                        text(
-                            r.locale,
-                            "Omitted UTF-8 bytes in this cited range",
-                            "이 인용 범위에서 생략된 UTF-8 바이트"
-                        ),
-                        e.omitted_utf8_bytes,
-                        c.start_line,
-                        e.displayed_end_line,
-                        c.start_byte,
-                        e.displayed_end_byte
-                    ));
-                    }
-                    if first_payload {
-                        payloads.push_str("</details>");
-                    }
-                    if let Some(execution) = &e.execution {
-                        html.push_str(&format!(
-                            "<p class=\"source-note\">{}: {} · {}: {}</p>",
-                            text(r.locale, "Observed exit", "관측 종료 코드"),
-                            escape(&execution["exit_code"].to_string()),
-                            text(r.locale, "Termination", "종료 상태"),
-                            escape(&execution["termination"].to_string())
-                        ));
-                    }
-                }
-                context.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,
-                "This is the author's cited claim span. Range binding does not verify that each statement follows from this code.",
-                "이것은 작성자가 인용한 주장 범위입니다. 범위 연결만으로 각 문장이 이 코드에서 성립하는지 검증되지는 않습니다.")));
-                if !snapshot {
-                    let endpoint = format!(
-                    "/citation?project={}&subject={}&language={}&publication={}&realization={}&unit={}&citation={}&offset=0",
-                    r.project_id,
-                    percent_encode(&provenance.subject.key()),
-                    percent_encode(&provenance.language),
-                    percent_encode(provenance.publication_id.as_deref().unwrap_or("")),
-                    percent_encode(&provenance.realization_fingerprint),
-                    index,
-                    n
-                );
-                    html.push_str(&format!("<div class=\"citation-inspection\" data-citation-url=\"{}\" data-publication-id=\"{}\" data-realization=\"{}\" data-unit=\"{}\" data-citation=\"{}\"><p class=\"source-note citation-status\" role=\"status\"></p><button type=\"button\" class=\"citation-read\">{}</button></div>",
-                    escape(&endpoint),escape(provenance.publication_id.as_deref().unwrap_or("")),escape(&provenance.realization_fingerprint),index,n,
-                    text(r.locale,"Read permitted cited bytes (up to 4,096)","허용된 인용 바이트 읽기 (최대 4,096)")));
-                } else {
-                    html.push_str(&format!("<p class=\"source-note\">{}</p>",text(r.locale,
-                    "Offline: only the displayed bytes are included. Additional omitted evidence cannot be retrieved from this document.",
-                    "오프라인: 표시된 바이트만 포함됩니다. 이 문서에서는 추가 생략 근거를 가져올 수 없습니다.")));
-                }
-
-                html.push_str(&format!("<details class=\"source-context\"><summary>{}</summary>{context}<p class=\"source-note\">{}: {} / {} UTF-8 bytes · {}</p></details>",
-                text(r.locale,"Observation scope and limits", "관측 범위와 한계"),text(r.locale,"Included unique cited text", "포함된 고유 인용 텍스트"),
-                answers.source_excerpts.iter().map(|e|e.text.len()).sum::<usize>(),volicord_projections::EXPLANATION_SOURCE_EXCERPT_BYTE_LIMIT,if snapshot {text(r.locale,"Offline: embedded windows only", "오프라인: 포함된 범위만 제공")} else {text(r.locale,"Live citation pages: up to 4,096 bytes", "실시간 인용 페이지: 최대 4,096바이트")}));
-                diagram_source_returns(html, r, answers, index, n);
-                let observed = excerpt
-                    .map(|e| {
-                        timestamp_label(
-                            TimestampMicros::from_unix_micros(e.observed_at_unix_micros),
-                            r.locale,
-                        )
-                    })
-                    .unwrap_or_else(|| text(r.locale, "Date unavailable", "날짜 확인 불가").into());
-                html.push_str(&format!("<details><summary>{}</summary><p>{}: {}</p><pre>{}</pre></details>",text(r.locale,"Source identity · observed scope","Source identity · 관측 범위"),text(r.locale,"Source observed at","근거 관측 시각"),escape(&observed),escape(&format!("output: {}\nsubject: {:?}\ncitation: {c:#?}\nCanonical Work revision: {:?}\nobserved at (Unix microseconds): {:?}",provenance.realization_fingerprint,provenance.subject,excerpt.map(|e|e.work_revision),excerpt.map(|e|e.observed_at_unix_micros)))));
-            }
-            metadata_blocks.push_str(&format!("<details class=\"source-metadata evidence-disclosure\" id=\"{anchor}-observation-data\" data-point-key=\"{point_key}\" data-source-context=\"{anchor}\" data-source-id=\"{}\"{}><summary>{}</summary>{metadata}</details>",escape(&c.source_id),publication_scope(answers),text(r.locale,"Observation information and limits","관측 정보와 한계")));
+            point.render_metadata(&mut metadata_blocks);
             selected_styles.push_str(&format!("#{pane}:has(>[data-point-key=\"{point_key}\"]:target,>[data-point-key=\"{point_key}\"] :target)>:is(.cited-code[data-code-key=\"{code_key}\"],[data-point-key=\"{point_key}\"]){{display:block}}"));
         }
     }
