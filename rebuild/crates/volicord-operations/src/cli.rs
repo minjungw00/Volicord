@@ -668,18 +668,27 @@ fn read_explanation_input(args: &ArgMatches) -> Result<Value, Error> {
     read_bounded_input(required_path(args, "input")?)
 }
 fn read_bounded_input(path: &std::path::Path) -> Result<Value, Error> {
-    let file =
-        std::fs::File::open(path).map_err(|e| Error::with_source("cannot open host input", e))?;
+    let bytes = read_input_bytes(path, "host input", |_| {
+        "host input exceeds 65536 UTF-8 bytes; reduce the draft and preserve grounding".into()
+    })?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::new("invalid host input JSON"))
+}
+
+fn read_input_bytes(
+    path: &Path,
+    label: &str,
+    oversized: impl FnOnce(usize) -> String,
+) -> Result<Vec<u8>, Error> {
+    let file = volicord_local_platform::open_regular_file(path)
+        .map_err(|e| Error::with_source(format!("cannot open {label}"), e))?;
     let mut bytes = Vec::new();
     file.take(volicord_projections::EXPLANATION_INPUT_BYTE_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| Error::with_source("cannot read host input", e))?;
+        .map_err(|e| Error::with_source(format!("cannot read {label}"), e))?;
     if bytes.len() > volicord_projections::EXPLANATION_INPUT_BYTE_LIMIT {
-        return Err(Error::new(
-            "host input exceeds 65536 UTF-8 bytes; reduce the draft and preserve grounding",
-        ));
+        return Err(Error::new(oversized(bytes.len())));
     }
-    serde_json::from_slice(&bytes).map_err(|_| Error::new("invalid host input JSON"))
+    Ok(bytes)
 }
 fn dispatch_repository(
     operations: &LocalOperations,
@@ -1407,16 +1416,14 @@ fn dispatch_explanation_action(
             Ok(json!({"operation":"explanation_prepare", "plan":plan,"source_inventory":inventory}))
         }
         "record" => {
-            let file = std::fs::File::open(required_path(args, "input")?)
-                .map_err(|e| Error::with_source("cannot open generated response", e))?;
-            let mut bytes = Vec::new();
-            file.take(volicord_projections::EXPLANATION_INPUT_BYTE_LIMIT as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|e| Error::with_source("cannot read generated response", e))?;
-            if bytes.len() > volicord_projections::EXPLANATION_INPUT_BYTE_LIMIT {
-                return Err(Error::new(format!("explanation input file exceeds {} UTF-8 bytes (read at least {}); remove formatting whitespace and retry; if compact JSON still exceeds the limit, preserve the complete explanation and grounding and seek Product support; compact realization limit remains {} bytes",
-                    volicord_projections::EXPLANATION_INPUT_BYTE_LIMIT, bytes.len(), volicord_projections::EXPLANATION_BYTE_LIMIT)));
-            }
+            let bytes = read_input_bytes(
+                required_path(args, "input")?,
+                "generated response",
+                |length| {
+                    format!("explanation input file exceeds {} UTF-8 bytes (read at least {}); remove formatting whitespace and retry; if compact JSON still exceeds the limit, preserve the complete explanation and grounding and seek Product support; compact realization limit remains {} bytes",
+                    volicord_projections::EXPLANATION_INPUT_BYTE_LIMIT, length, volicord_projections::EXPLANATION_BYTE_LIMIT)
+                },
+            )?;
             let header: Value = serde_json::from_slice(&bytes)
                 .map_err(|e| Error::with_source("invalid generated response JSON", e))?;
             if header["format_kind"] != volicord_projections::EXPLANATION_KIND

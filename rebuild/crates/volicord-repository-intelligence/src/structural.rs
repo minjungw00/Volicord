@@ -16,7 +16,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fmt;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use tree_sitter::{Language as ParserLanguage, Node, Parser};
 
@@ -194,7 +193,13 @@ fn analyze_repository_inner(
         let parse_result = if injected_failures.contains(&language) {
             Err(FileFailure::new("injected adapter failure"))
         } else {
-            fs::read(&source_path)
+            volicord_local_platform::open_regular_file(&source_path)
+                .and_then(|mut file| {
+                    use std::io::Read;
+                    let mut source = Vec::new();
+                    file.read_to_end(&mut source)?;
+                    Ok(source)
+                })
                 .map_err(|error| FileFailure::new(format!("source read failed: {error}")))
                 .and_then(|source| {
                     parse_observed_file(

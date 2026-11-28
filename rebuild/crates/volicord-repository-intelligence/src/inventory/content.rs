@@ -1,6 +1,5 @@
 //! One bounded observation of content size, digest and text classification.
 use sha2::{Digest, Sha256};
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -17,7 +16,7 @@ pub(super) struct Content {
 
 pub(super) fn observe(absolute: &Path, relative: &Path) -> io::Result<Content> {
     inspect(
-        File::open(absolute)?,
+        volicord_local_platform::open_regular_file(absolute)?,
         relative.file_name().and_then(|name| name.to_str()),
     )
 }

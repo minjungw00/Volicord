@@ -21,10 +21,13 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use volicord_context::SourceId;
-use volicord_local_platform::GitWorktreeLayout;
+use volicord_local_platform::{read_regular_file_bounded, GitWorktreeLayout};
 
 const INVENTORY_ADAPTER_NAME: &str = "volicord-filesystem-inventory";
 const INVENTORY_ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const GIT_REFERENCE_BYTE_LIMIT: u64 = 4096;
+const PACKED_REFERENCES_BYTE_LIMIT: u64 = 16 << 20;
+const IGNORE_RULES_BYTE_LIMIT: u64 = 1 << 20;
 
 #[derive(Clone, Debug)]
 pub struct InventoryRequest<'a> {
@@ -1285,7 +1288,8 @@ fn analysis_snapshot_identity(
 
 fn observe_git(root: &Path) -> Option<GitObservation> {
     let layout = GitWorktreeLayout::resolve(root).ok()??;
-    let head_text = fs::read_to_string(layout.git_dir().join("HEAD")).ok()?;
+    let head_text =
+        read_control_text(&layout.git_dir().join("HEAD"), GIT_REFERENCE_BYTE_LIMIT).ok()?;
     let head = head_text.trim();
     if let Some(reference) = head.strip_prefix("ref: ") {
         if !reference.starts_with("refs/")
@@ -1306,15 +1310,16 @@ fn observe_git(root: &Path) -> Option<GitObservation> {
         } else {
             layout.common_dir()
         };
-        let value = match fs::read_to_string(ref_directory.join(reference)) {
-            Ok(value) => git_object_id(value.trim()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                read_packed_reference(ref_directory, reference)
-            }
-            // A present but unreadable/incomplete loose ref is unknown, rather
-            // than evidence that an older packed ref is current.
-            Err(_) => None,
-        }?;
+        let value =
+            match read_control_text(&ref_directory.join(reference), GIT_REFERENCE_BYTE_LIMIT) {
+                Ok(value) => git_object_id(value.trim()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    read_packed_reference(ref_directory, reference)
+                }
+                // A present but unreadable/incomplete loose ref is unknown, rather
+                // than evidence that an older packed ref is current.
+                Err(_) => None,
+            }?;
         Some(GitObservation {
             head: value,
             reference: Some(reference.to_owned()),
@@ -1335,7 +1340,11 @@ fn git_object_id(value: &str) -> Option<String> {
 }
 
 fn read_packed_reference(git_directory: &Path, reference: &str) -> Option<String> {
-    let packed = fs::read_to_string(git_directory.join("packed-refs")).ok()?;
+    let packed = read_control_text(
+        &git_directory.join("packed-refs"),
+        PACKED_REFERENCES_BYTE_LIMIT,
+    )
+    .ok()?;
     let value = packed
         .lines()
         .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
@@ -1346,29 +1355,21 @@ fn read_packed_reference(git_directory: &Path, reference: &str) -> Option<String
     git_object_id(value)
 }
 
+fn read_control_text(path: &Path, limit: u64) -> io::Result<String> {
+    String::from_utf8(read_regular_file_bounded(path, limit)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 fn load_directory_ignores(absolute: &Path, relative: &Path, state: &mut ScanState) {
     let path = absolute.join(".gitignore");
     let area = file_area(portable_locator(&relative.join(".gitignore")));
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Ok(metadata) if metadata.is_file() => {}
-        _ => {
-            state.diagnostic(
-                "ignore_rules_unavailable",
-                "ignore rules are not a readable regular file; symbolic links are not followed"
-                    .into(),
-                area,
-                DiagnosticSeverity::Warning,
-            );
-            return;
-        }
-    }
-    let contents = match fs::read_to_string(path) {
+    let contents = match read_control_text(&path, IGNORE_RULES_BYTE_LIMIT) {
         Ok(contents) => contents,
-        Err(_) => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
             state.diagnostic(
                 "ignore_rules_unavailable",
-                "ignore rules could not be read as UTF-8".into(),
+                format!("ignore rules could not be read as a bounded UTF-8 regular file: {error}"),
                 area,
                 DiagnosticSeverity::Warning,
             );

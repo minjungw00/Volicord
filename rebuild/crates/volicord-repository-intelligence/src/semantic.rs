@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fmt;
-use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 const SEMANTIC_ANALYZER_NAME: &str = "volicord-source-semantic-index";
@@ -393,7 +393,9 @@ fn read_sources(
 ) -> BTreeMap<String, String> {
     let mut result = BTreeMap::new();
     for basis in bases {
-        match fs::read_to_string(root.join(&basis.area.path)) {
+        let mut text = String::new();
+        match volicord_local_platform::open_regular_file(&root.join(&basis.area.path))
+            .and_then(|mut file| file.read_to_string(&mut text).map(|_| text)) {
             Ok(text) if crate::inventory::matches_observed_content(Some(&basis.content_sha256), text.as_bytes()) => {
                 result.insert(basis.area.path.clone(), text);
             }
@@ -464,7 +466,12 @@ fn supported_import_context(root: &Path, analysis: &AnalysisSnapshot, language: 
         if !(name.starts_with("tsconfig") && name.ends_with(".json")) {
             continue;
         }
-        let Ok(bytes) = fs::read(root.join(&entry.area.path)) else {
+        let Some(size) = entry.size_bytes else {
+            return false;
+        };
+        let Ok(bytes) =
+            volicord_local_platform::read_regular_file_bounded(&root.join(&entry.area.path), size)
+        else {
             return false;
         };
         if !crate::inventory::matches_observed_content(entry.content_sha256.as_deref(), &bytes) {
