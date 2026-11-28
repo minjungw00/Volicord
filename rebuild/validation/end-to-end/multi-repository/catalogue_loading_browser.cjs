@@ -193,6 +193,28 @@ const {bounded,browserRunIdentity,runtimeRows,startViewer,finishViewer}=require(
     assert.equal(await results.locator('[data-result-count]').getAttribute('data-result-count'),'17');
     check('incomplete-catalogue-rejects-missing-'+region);
    }
+   for(const [region,selector,duplicate] of [
+    ['empty-project-choices','[data-project-choices] > [data-project-choice]',false],
+    ['missing-required-state','.rail-states > [data-state=paused]',false],
+    ['duplicate-project-choice','[data-project-choices] > [data-project-choice]',true],
+    ['duplicate-work-state','.rail-states > [data-state=completed]',true]
+   ]){
+    const links=()=>page.locator('[data-project-choice],.rail-states > [data-state]').evaluateAll(nodes=>nodes.map(node=>node.outerHTML));
+    const priorLinks=await links(),previous=await observation.getAttribute('content');
+    const changeLinks=html=>page.evaluate(({html,selector,duplicate})=>{
+     const response=new DOMParser().parseFromString(html,'text/html');
+     const links=[...response.querySelectorAll(selector)];
+     if(!links.length)throw Error('test requires an existing navigation link');
+     if(duplicate)links[0].after(links[0].cloneNode(true));else links.forEach(link=>link.remove());
+     return '<!doctype html>'+response.documentElement.outerHTML;
+    },{html,selector,duplicate});
+    release=await hold(()=>search.press('Enter'),changeLinks);await pending();release();
+    await results.locator('.page-navigation-error').waitFor();
+    assert.deepEqual(await links(),priorLinks);
+    assert.equal(await observation.getAttribute('content'),previous);
+    await page.locator('[data-retry-page]').click();await ready();
+    check('incomplete-catalogue-rejects-'+region);
+   }
   }
   await search.fill('other');
   const inProgress=page.locator('.filter-tab').filter({hasText:locale==='ko'?'진행 중':'In progress'});release=await hold(()=>inProgress.click());await pending();assert.equal(new URL(page.url()).searchParams.get('q'),'other');assert.equal(new URL(page.url()).searchParams.get('sort'),'oldest');assert.equal(await page.locator('.catalog-controls input[name=state]').inputValue(),'in_progress');release();await ready();assert.deepEqual(await ids(),Object.entries(config.ids).filter(([k])=>Number(k.slice(8))%2===1&&Number(k.slice(8))%3===0).sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v));check('filter-includes-edited-query-and-sort');

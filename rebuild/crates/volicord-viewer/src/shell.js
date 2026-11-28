@@ -86,10 +86,18 @@ function prepareReaderShellUpdate(parsed){
     const params=new URL(option.value,location.href).searchParams;
     return JSON.stringify([params.get('locale'),params.get('language')]);
   }
-  function requireLinkLabels(regions,linkSelector,labelSelector){
+  function requireNavigationLinks(regions,attribute,labelSelector,required=[]){
     for(const region of [regions.current,regions.fresh]){
-      for(const link of region.querySelectorAll(':scope > '+linkSelector)){
-        if(!link.querySelector(labelSelector))throw Error('incomplete reader navigation');
+      const identities=new Set();
+      for(const link of region.querySelectorAll(':scope > ['+attribute+']')){
+        const identity=link.getAttribute(attribute);
+        if(!identity||identities.has(identity)||!link.matches('a[href]')||!link.querySelector(labelSelector)){
+          throw Error('invalid reader navigation link: '+attribute);
+        }
+        identities.add(identity);
+      }
+      if(!identities.size||required.some(identity=>!identities.has(identity))){
+        throw Error('incomplete reader navigation links: '+attribute);
       }
     }
   }
@@ -113,10 +121,12 @@ function prepareReaderShellUpdate(parsed){
   const choices=requiredRegions('[data-project-choices]');
   const picker=choices.current.closest('.project-picker');
   if(!picker||!choices.fresh.closest('.project-picker'))throw Error('incomplete Project picker');
-  requireLinkLabels(choices,'[data-project-choice]','[data-project-choice-name]');
+  requireNavigationLinks(choices,'data-project-choice','[data-project-choice-name]');
   const states=requiredRegions('.rail-states');
-  requireLinkLabels(states,'[data-state]','.nav-count');
-  const navCount=requiredRegions('.project-navigation .nav-count');
+  const requiredStates=states.current.dataset.requiredStates;
+  if(!requiredStates||states.fresh.dataset.requiredStates!==requiredStates)throw Error('incomplete required Work states');
+  requireNavigationLinks(states,'data-state','.nav-count',requiredStates.split(' '));
+  const navCount=requiredRegions('.project-navigation [data-destination=work] .nav-count');
   const language=requiredRegions('select[data-language-picker]');
   const options=matchReaderControls(
     language.current.querySelectorAll('option[value]'),

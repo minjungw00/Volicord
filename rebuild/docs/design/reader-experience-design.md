@@ -756,7 +756,9 @@ State changes include the currently edited search and ordering. Applied query
 identity, result links/counts, list basis, the Project picker, Project name and
 revision, and language destinations refresh from the same authoritative response.
 The Project picker, state navigation, Work count and language picker are
-required in catalogue partial responses. If required markup is incomplete,
+required in catalogue partial responses. Project choices must be present and
+uniquely identified, and the state list must retain every always-visible state.
+If required markup is incomplete,
 the result shows recovery controls and keeps the previously applied Project
 labels and read-observation metadata.
 Enhanced navigation checks the rendered request route before replacing the

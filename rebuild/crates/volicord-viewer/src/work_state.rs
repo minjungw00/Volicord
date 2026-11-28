@@ -24,3 +24,10 @@ pub(crate) const fn key(state: UnderstandingWorkState) -> &'static str {
 pub(crate) fn from_key(value: &str) -> Option<UnderstandingWorkState> {
     ORDER.into_iter().find(|state| key(*state) == value)
 }
+
+pub(crate) fn visible_at_zero(state: UnderstandingWorkState) -> bool {
+    !matches!(
+        state,
+        UnderstandingWorkState::Open | UnderstandingWorkState::Superseded
+    )
+}

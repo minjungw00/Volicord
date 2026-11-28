@@ -243,19 +243,20 @@ pub(super) fn start(
     }
     html.push_str("</details>");
     navigation(html, r, snapshot, Some(project.work_count));
+    let required_states = crate::work_state::ORDER
+        .into_iter()
+        .filter(|state| crate::work_state::visible_at_zero(*state))
+        .map(work_state_key)
+        .collect::<Vec<_>>()
+        .join(" ");
     html.push_str(&format!(
-        "<div class=\"rail-states\"><p class=\"rail-heading\">{}</p>",
+        "<div class=\"rail-states\" data-required-states=\"{required_states}\"><p class=\"rail-heading\">{}</p>",
         text(r.locale, "Work by state", "상태별 작업")
     ));
     let selected_state = r.view.catalogue_state();
     for state in crate::work_state::ORDER {
         let count = project.state_counts.get(&state).copied().unwrap_or(0);
-        if count == 0
-            && matches!(
-                state,
-                UnderstandingWorkState::Open | UnderstandingWorkState::Superseded
-            )
-        {
+        if count == 0 && !crate::work_state::visible_at_zero(state) {
             continue;
         }
         let label = super::understanding_work_state_label(state, r.locale);
