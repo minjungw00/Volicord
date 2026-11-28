@@ -117,7 +117,7 @@ def publish_directory(destination, files):
                 if isinstance(data, SealedFile):
                     try:
                         verify_file_binding(data.path, data.binding, data.maximum, output=out)
-                    except (OSError, ValueError) as error:
+                    except ValueError as error:
                         raise ValueError(f"sealed publication input changed: {name}") from error
                 elif isinstance(data, Path):
                     with data.open("rb") as source:

@@ -1,5 +1,6 @@
 """Collector/publication/reviewer integration over a real disposable Git target."""
 import copy
+import errno
 import json
 import os
 from pathlib import Path
@@ -336,6 +337,12 @@ class EvidenceControlTests(unittest.TestCase):
                 result_lineage.publish(self.root, evaluation, (), qualification / "qualification.json", destination)
         self.assertFalse(destination.exists())
         self.assertEqual(c.load_evidence_set(self.root), manifest)
+
+        with patch.object(publication, "verify_file_binding", side_effect=OSError(errno.ENOSPC, "stage write failed")):
+            with self.assertRaises(OSError) as failure:
+                result_lineage.publish(self.root, evaluation, (), qualification / "qualification.json", destination)
+        self.assertEqual(failure.exception.errno, errno.ENOSPC)
+        self.assertFalse(destination.exists())
 
     def test_nested_publication_synchronizes_new_ancestor_entries(self):
         import publication
