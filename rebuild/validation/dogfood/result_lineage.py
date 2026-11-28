@@ -403,9 +403,8 @@ def _verify(root):
     review_refs, review_values = [], []
     for item in index["qualitative_reviews"]:
         review_root = operations.safe_path(root, item["root"] + "/package.json").parent
-        preparation, sha, package, contents = operations.verified_package_bytes(review_root)
-        for name, data in contents.items():
-            members.require_binding(f'{item["root"]}/{name}', data)
+        preparation, sha, package, contents = operations.verified_package_bytes(
+            review_root, read_member=members.read)
         operations.verify_campaign_work_scope(preparation["index"], evidence_set)
         import review_explanations
         import review_captures

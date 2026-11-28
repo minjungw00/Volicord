@@ -323,14 +323,15 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
         bundle_name = final["artifact_inventory"]["canonical_bundle"]["file"]
         bundle_id = source(journey_sample_id + "-bundle", bundle_name, "canonical_bundle", journey_sample_id,
             sample_ids=journey_scope)
-        if bundle_id is not None:
-            index_bundle = c.harness.load_canonical_bundle(safe_path(root, bundle_name))
-            evidence[bundle_id]["decision_ids"] = sorted(row["id"] for row in index_bundle.rows("decisions"))
-            evidence[bundle_id]["decision_scopes"] = canonical_decision_scopes(index_bundle)
-            evidence[bundle_id]["project_id"] = index_bundle.project_id
-            add(journey_sample_id + '-sources', encoded(review_captures.source_details(index_bundle)),
-                'source_details', journey_sample_id,
-                {'kind': 'canonical_source_selection', 'canonical_evidence_id': bundle_id}, sample_ids=journey_scope)
+        review.require(bundle_id is not None, "journey canonical bundle is not evidence-set-bound")
+        bundle_entry = evidence[bundle_id]
+        bundle = codex_events.parse_canonical_bundle(files[bundle_entry["path"]])
+        bundle_entry["decision_ids"] = sorted(row["id"] for row in bundle.rows("decisions"))
+        bundle_entry["decision_scopes"] = canonical_decision_scopes(bundle)
+        bundle_entry["project_id"] = bundle.project_id
+        add(journey_sample_id + '-sources', encoded(review_captures.source_details(bundle)),
+            'source_details', journey_sample_id,
+            {'kind': 'canonical_source_selection', 'canonical_evidence_id': bundle_id}, sample_ids=journey_scope)
         journey_samples.append({"sample_id": journey_sample_id, "journey_id": journey_sample_id,
             "repository_class": kind, "represented_work_sample_ids": work_sample_ids})
         for lifecycle in manifest['explanation_evidence']['steward_lifecycles']:
@@ -383,10 +384,9 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
                 capture_sources[role] = data
                 captures[role] = codex_events.parse_codex_capture(data)
                 review.require(captures[role].session_id == session["session_id"], "review source session mismatch")
-            bundle = c.harness.load_canonical_bundle(safe_path(root, bundle_name))
             diagnostics[sample_id] = interaction_diagnostics.work_summary(descriptor,
                 captures.get("start"), captures.get("resume"), bundle)
-            aliases = ({"canonical_bundle": bundle_id} if bundle_id else {})
+            aliases = {"canonical_bundle": bundle_id}
             entry = work_evidence[work_slot]
             for role, session in entry["sessions"].items():
                 if include_raw:
@@ -1144,17 +1144,18 @@ def load_package(root):
     return verified_package_bytes(root)[:3]
 
 
-def verified_package_bytes(root):
+def verified_package_bytes(root, *, read_member=None):
     """Verify current bytes every call and retain exactly those bytes for this request."""
     try:
-        return _load_package(root)
+        return _load_package(root, read_member=read_member)
     except (KeyError, TypeError, AttributeError, IndexError) as error:
         raise ValueError("malformed review package identity, index or binding") from error
 
 
-def _load_package(root):
-    root = root.resolve()
-    package_data = bounded_read(root / "package.json")
+def _load_package(root, *, read_member=None):
+    root = root.resolve() if read_member is None else root.absolute()
+    read_member = read_member or bounded_read
+    package_data = read_member(root / "package.json")
     package = json.loads(package_data)
     review.require(isinstance(package, dict) and set(package) == {"kind", "schema_version", "package_id", "preparation_sha256", "artifacts"}
         and package["kind"] == "dogfood_qualitative_review_package" and package["schema_version"] == 2,
@@ -1164,7 +1165,7 @@ def _load_package(root):
     contents, total = {}, 0
     for name, binding in artifacts.items():
         review.require(name not in {"draft.json", "package.json"} and not name.startswith("recorded/"), "mutable/recorded data cannot alter review preparation")
-        data = bounded_read(safe_path(root, name))
+        data = read_member(safe_path(root, name))
         require_review_artifact_safe(data)
         total += len(data)
         review.require(binding == {"bytes": len(data), "sha256": digest(data)}, "review package artifact hash mismatch")
@@ -1247,7 +1248,7 @@ def _load_package(root):
                     project=observed["binding"]["display"]["project_id"],locale=entry["locale"],
                     subjects=observed["scope"]["subjects"])
         if entry["surface"] == "canonical_bundle":
-            canonical = campaign_api().harness.load_canonical_bundle(safe_path(root, entry["path"]))
+            canonical = codex_events.parse_canonical_bundle(content)
             review.require(entry["sample_id"] not in canonical_bundles, "duplicate canonical journey scope")
             canonical_bundles[entry["sample_id"]] = canonical
             review.require(entry.get("decision_ids") == sorted(row["id"] for row in canonical.rows("decisions")),

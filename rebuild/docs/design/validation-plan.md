@@ -6308,7 +6308,10 @@ policy file inventory so fixture edits do not change policy identity.
 Copied lineage verification checks metadata and semantic input bytes against the
 receipt as the consumers read them. Work replay uses the same receipt-bound byte
 reader for rollouts, canonical bundles, support summaries and referenced artifacts.
-Parsers consume those bytes directly. Directory staging, installation and final
+Parsers consume those bytes directly. Review preparation derives all Work diagnostics
+from the canonical bundle bytes retained for that journey. Review verification parses
+the package member already checked by the receipt reader, including in copied lineages.
+Directory staging, installation and final
 synchronization share the same opened parent. A moved destination after install
 reports the published effect with an unconfirmed requested path.
 

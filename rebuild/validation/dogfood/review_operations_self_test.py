@@ -1044,14 +1044,30 @@ class WorkflowTests(unittest.TestCase):
         with patch.object(c, 'load_evidence_set', side_effect=AssertionError('original campaign forbidden')):
             self.assertEqual(ops.load_package(copied)[0]['index'], prep['index'])
 
+    def test_review_load_parses_only_bound_canonical_bytes(self):
+        target = self.target()
+        ops.prepare(self.root, target, reviewer_kind='agent', session_id='bound-bundle-review')
+        prep, _, _ = ops.load_package(target)
+        expected = [target / entry['path'] for entry in prep['index']['evidence'].values()
+            if entry['surface'] == 'canonical_bundle']
+        verified_inputs = [(path, path.read_bytes()) for path in expected]
+        parse = ops.codex_events.parse_canonical_bundle
+        with (
+            patch.object(harness, 'load_canonical_bundle', side_effect=AssertionError('canonical path reopened')),
+            patch.object(ops.codex_events, 'parse_canonical_bundle', wraps=parse) as parse_bytes,
+        ):
+            self.assertEqual(ops.load_package(target)[0], prep)
+        self.assertCountEqual([call.args[0] for call in parse_bytes.call_args_list],
+            [data for _, data in verified_inputs])
+
     def test_batch_inspection_shares_only_one_verified_byte_snapshot(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind='agent', session_id='batch-review')
         numbers = [1, 2, 3, 4]
         single_sizes = []
         original = ops._load_package
-        def measure(root):
-            result = original(root)
+        def measure(root, **options):
+            result = original(root, **options)
             single_sizes.append(sum(map(len, result[3].values())))
             return result
         with patch.object(ops, '_load_package', side_effect=measure) as verify:
