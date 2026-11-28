@@ -1,3 +1,4 @@
+use crate::analysis_io::{read_analysis_from_manifest, read_manifest, AnalysisManifest};
 use crate::{Error, LocalOperations};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -50,32 +51,41 @@ impl LocalOperations {
         &self,
         project_id: ProjectId,
     ) -> Result<AnalysisStorageFootprint, Error> {
-        let mut snapshots = Vec::new();
-        let mut decoded = Vec::new();
-        for path in self.analysis_paths(project_id)? {
-            let analysis = crate::analysis_io::read_analysis_durable(&path)?;
-            let manifest = crate::analysis_io::read_manifest(&path)?;
-            snapshots.push(measure_file(&path, &analysis)?);
-            decoded.push((analysis, manifest, path));
+        let mut manifests = self
+            .analysis_paths(project_id)?
+            .into_iter()
+            .map(|path| read_manifest(&path).map(|manifest| (path, manifest)))
+            .collect::<Result<Vec<_>, _>>()?;
+        manifests
+            .sort_by_key(|(_, manifest)| (manifest.generated_at_unix_micros, manifest.identity));
+        let mut snapshots = Vec::with_capacity(manifests.len());
+        let mut previous_entries: Option<Vec<InventoryEntry>> = None;
+        let mut reusable_content_overlap_millionths = None;
+        let mut last_unchanged = None;
+        for (index, (path, manifest)) in manifests.iter().enumerate() {
+            let analysis = read_analysis_from_manifest(path, manifest)?;
+            snapshots.push(measure_file(path, manifest, &analysis)?);
+            if let Some(previous) = previous_entries.as_ref() {
+                let overlap = inventory_overlap(previous, &analysis.inventory.entries);
+                reusable_content_overlap_millionths = Some(overlap);
+                if overlap == 1_000_000 {
+                    last_unchanged = Some(index);
+                }
+            }
+            previous_entries = Some(analysis.inventory.entries);
         }
         snapshots.sort_by_key(|value| value.analysis_snapshot);
-        decoded.sort_by_key(|value| (value.0.generated_at_unix_micros, value.0.identity));
         let (logical_bytes, physical_bytes, blob_count) =
             allocated_tree(&self.layout().analysis_project_dir(project_id))?;
-        let unchanged_repeat_delta_bytes = decoded
-            .windows(2)
-            .rfind(|pair| {
-                inventory_overlap(&pair[0].0.inventory.entries, &pair[1].0.inventory.entries)
-                    == 1_000_000
+        let unchanged_repeat_delta_bytes = last_unchanged
+            .map(|index| {
+                let (path, manifest) = &manifests[index];
+                incremental_bytes(&manifests[index - 1].1, manifest, path)
             })
-            .map(|pair| incremental_bytes(&pair[0].1, &pair[1].1, &pair[1].2))
             .transpose()?;
-        let reusable_content_overlap_millionths = decoded.windows(2).last().map(|pair| {
-            inventory_overlap(&pair[0].0.inventory.entries, &pair[1].0.inventory.entries)
-        });
-        let identities = decoded
+        let identities = manifests
             .iter()
-            .map(|value| value.0.identity)
+            .map(|(_, manifest)| manifest.identity)
             .collect::<Vec<_>>();
         let reachable_from = self.analysis_reachability(project_id, &identities)?;
         Ok(AnalysisStorageFootprint {
@@ -188,10 +198,13 @@ fn collect_named_references(
     }
 }
 
-fn measure_file(path: &Path, analysis: &AnalysisSnapshot) -> Result<AnalysisFileFootprint, Error> {
+fn measure_file(
+    path: &Path,
+    manifest: &AnalysisManifest,
+    analysis: &AnalysisSnapshot,
+) -> Result<AnalysisFileFootprint, Error> {
     let bytes = fs::read(path)
         .map_err(|error| Error::with_source("cannot measure Analysis Snapshot", error))?;
-    let manifest = crate::analysis_io::read_manifest(path)?;
     let blobs = crate::analysis_io::blob_dir(path)?;
     let mut paths = vec![
         path.to_path_buf(),

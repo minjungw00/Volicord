@@ -272,19 +272,19 @@ pub(crate) fn read_analysis(path: &Path) -> Result<AnalysisSnapshot, Error> {
     if let Some(snapshot) = read_cached_analysis(path, &manifest) {
         return Ok(snapshot);
     }
-    read_analysis_from_manifest(path, manifest)
+    read_analysis_from_manifest(path, &manifest)
 }
 
 pub(crate) fn read_analysis_durable(path: &Path) -> Result<AnalysisSnapshot, Error> {
     let manifest = read_manifest(path)?;
-    read_analysis_from_manifest(path, manifest)
+    read_analysis_from_manifest(path, &manifest)
 }
 
-fn read_analysis_from_manifest(
+pub(crate) fn read_analysis_from_manifest(
     path: &Path,
-    manifest: AnalysisManifest,
+    manifest: &AnalysisManifest,
 ) -> Result<AnalysisSnapshot, Error> {
-    let snapshot: AnalysisSnapshot = read_projection_payload(path, &manifest)?;
+    let snapshot: AnalysisSnapshot = read_projection_payload(path, manifest)?;
     if snapshot.identity != manifest.identity
         || snapshot.project != manifest.project
         || snapshot.generated_at_unix_micros != manifest.generated_at_unix_micros
