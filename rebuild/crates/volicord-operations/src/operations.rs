@@ -3,6 +3,10 @@ use crate::analysis_io::{
     read_analysis_durable, read_manifest, write_analysis_cache, AnalysisHeader,
 };
 use crate::forgetting::{ForgettingOperationRecord, ForgettingState, ForgettingStore};
+use crate::guarded::{
+    provider_completion_observation, provider_request_observation, provider_start_failure,
+    GuardedDispatchStart,
+};
 use crate::{
     AnalysisOutcome, BindingOutcome, CandidateRepositoryResearchDraft, CanonicalMutationOutcome,
     ChildProcessOutcome, CodexCliProviderConfig, CodexCliSemanticProvider,
@@ -17,8 +21,8 @@ use crate::{
     WorkflowDirective, WorkflowDisposition, WorkflowRequirement, WorkflowStage,
 };
 use crate::{
-    BackgroundProviderDispatcher, BackgroundProviderOperationDraft, ConfirmationDecision,
-    ConfirmationRequestId, ConfirmationResponse, DispatchExpectation, GuardedEffectCandidate,
+    BackgroundProviderOperationDraft, ConfirmationDecision, ConfirmationRequestId,
+    ConfirmationResponse, DispatchExpectation, DispatchObservation, GuardedEffectCandidate,
     GuardedEffectCategory, GuardedEffectDispatcher, GuardedEffectDraft, GuardedOperationId,
     GuardedOperationResult, GuardedProviderInspection, GuardedProviderPreparation,
     GuardedProviderPreparationOutcome, GuardedRisk, GuardedStore,
@@ -2595,21 +2599,88 @@ impl LocalOperations {
         effect_fingerprint: &str,
         provider: &mut dyn BackgroundSemanticProvider,
     ) -> Result<GuardedOperationResult, Error> {
+        use volicord_privacy::BackgroundDispatchStart;
+
         let mut expectation = DispatchExpectation::from(&preparation.candidate);
         expectation.effect_fingerprint = effect_fingerprint.to_owned();
-        let mut privacy = PrivacyStore::open(self.layout.privacy_store())
-            .map_err(|error| Error::with_source("cannot open privacy store", error))?;
-        let mut dispatcher = BackgroundProviderDispatcher::new(
-            &mut privacy,
-            &mut preparation.authorized,
-            &preparation.candidate,
-            provider,
+        let request_identity = preparation.candidate.confirmation_request_identity;
+        let (consumed, started) = {
+            let _mutation = self.layout.acquire_mutation_lock()?;
+            let request = self.guarded_request(request_identity)?;
+            let canonical = self.canonical_basis(request.project_id)?;
+            let mut privacy = PrivacyStore::open(self.layout.privacy_store())
+                .map_err(|error| Error::with_source("cannot open privacy store", error))?;
+            let mut guarded = GuardedStore::open(self.layout.guarded_store())?;
+            let consumed = match guarded.begin_dispatch(
+                request_identity,
+                request_revision,
+                &expectation,
+                &canonical,
+                now_micros()?,
+            )? {
+                GuardedDispatchStart::Rejected(record) => return Ok(record),
+                GuardedDispatchStart::Consumed(consumed) => consumed,
+            };
+            let authorized = (consumed.effect().effect_fingerprint
+                == preparation.candidate.effect_fingerprint)
+                .then(|| preparation.authorized.take())
+                .flatten();
+            let result = authorized.map(|authorized| {
+                let current = authorized.sources_available(&canonical);
+                privacy.begin_background_dispatch(authorized, provider, current)
+            });
+            match result {
+                Some(Ok(BackgroundDispatchStart::Started(started))) => (*consumed, started),
+                Some(Ok(BackgroundDispatchStart::Rejected(record))) => {
+                    return guarded.finish_dispatch(
+                        *consumed,
+                        provider_request_observation(&record),
+                        now_micros()?,
+                    )
+                }
+                Some(Err(error)) => {
+                    return guarded.finish_dispatch(
+                        *consumed,
+                        provider_start_failure(error),
+                        now_micros()?,
+                    )
+                }
+                None => {
+                    return guarded.finish_dispatch(
+                        *consumed,
+                        DispatchObservation::NotDispatched {
+                            diagnostic: "no live provider authorization bound to this exact effect"
+                                .into(),
+                        },
+                        now_micros()?,
+                    )
+                }
+            }
+        };
+        let observation = started.invoke(provider);
+        let completed_at = now_micros()?;
+        let _mutation = self.layout.acquire_mutation_lock()?;
+        let project = consumed.effect().project_id;
+        let authority_current = self
+            .canonical_basis(project)
+            .is_ok_and(|canonical| observation.sources_available(&canonical))
+            && self.select_analysis(project).is_ok_and(|selected| {
+                selected
+                    .is_some_and(|(header, _)| header.identity == observation.analysis_snapshot())
+            });
+        let mut privacy = PrivacyStore::open(self.layout.privacy_store()).map_err(|error| {
+            Error::with_source(
+                "cannot reopen privacy store after provider invocation",
+                error,
+            )
+        })?;
+        let outcome = provider_completion_observation(
+            privacy.complete_background_dispatch(observation, authority_current),
         );
-        self.dispatch_guarded(
-            preparation.candidate.confirmation_request_identity,
-            request_revision,
-            &expectation,
-            &mut dispatcher,
+        GuardedStore::open(self.layout.guarded_store())?.finish_dispatch(
+            consumed,
+            outcome,
+            completed_at,
         )
     }
 

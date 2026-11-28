@@ -517,10 +517,15 @@ establish `not_transmitted`.
 
 Before invoking an authorized provider, Privacy durably records
 `dispatch_unconfirmed` for the request and `unconfirmed` for its included
-Sources. Excluded Sources keep their existing observation. Failure to write this
-state prevents the invocation. A restart can inspect the pending observation
-without reconstructing the request payload or retrying the provider. CLI and
-MCP serialize the same recorded status.
+Sources. Excluded Sources keep their existing observation. A failure to write this
+state prevents the invocation and reports known non-dispatch to Guarded. Guarded
+consumes approval and establishes the durable start under the Runtime mutation
+lock, then releases the lock for provider execution. Completion uses the observed
+return time and rechecks Project authority, the analysis basis and Source
+availability before retaining annotations. The observed transmission survives
+discarding a response for local authority or freshness. A restart can inspect the
+pending observation without reconstructing the request payload or retrying the
+provider. CLI and MCP serialize the same recorded status.
 
 The response's local annotations and terminal request state use one storage
 transaction. Validate the complete response before inserting annotations. If the

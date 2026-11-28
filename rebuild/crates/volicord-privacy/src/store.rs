@@ -47,6 +47,115 @@ pub trait BackgroundSemanticProvider {
     fn delete(&mut self, request: ProviderDeletionRequest) -> ProviderDeletionOutcome;
 }
 
+pub enum BackgroundDispatchStart {
+    Rejected(Box<ProviderRequestRecord>),
+    Started(Box<StartedProviderDispatch>),
+}
+
+pub struct StartedProviderDispatch {
+    record: ProviderRequestRecord,
+    invocation: ProviderInvocation,
+}
+
+pub struct ObservedProviderDispatch {
+    record: ProviderRequestRecord,
+    sources: Vec<DispatchSource>,
+    result: ProviderExecution,
+    transmission: TransmissionOutcome,
+}
+
+struct DispatchSource {
+    source: volicord_repository_intelligence::CanonicalSourceRef,
+    locator: String,
+    bytes: u64,
+}
+
+impl StartedProviderDispatch {
+    pub fn invoke(self, provider: &mut dyn BackgroundSemanticProvider) -> ObservedProviderDispatch {
+        let sources = self
+            .invocation
+            .sources
+            .iter()
+            .map(|source| DispatchSource {
+                source: source.source.clone(),
+                locator: source.locator.clone(),
+                bytes: source.filtered_body.len() as u64,
+            })
+            .collect();
+        let result = provider.invoke(self.invocation);
+        let transmission = provider.transmission_observation(&result);
+        ObservedProviderDispatch {
+            record: self.record,
+            sources,
+            result,
+            transmission,
+        }
+    }
+}
+
+impl ObservedProviderDispatch {
+    pub fn analysis_snapshot(&self) -> volicord_repository_intelligence::AnalysisSnapshotId {
+        self.record.analysis_snapshot
+    }
+
+    pub fn sources_available(&self, canonical: &CanonicalReadBasis) -> bool {
+        sources_available(
+            canonical,
+            self.record.project_id,
+            self.sources.iter().map(|item| &item.source),
+        )
+    }
+}
+
+fn set_transmission(
+    record: &mut ProviderRequestRecord,
+    lengths: BTreeMap<(volicord_context::SourceId, &str), u64>,
+    transmission: TransmissionOutcome,
+) {
+    for entry in &mut record.manifest {
+        if let Some(length) = lengths.get(&(entry.source.identity(), entry.locator.as_str())) {
+            entry.transmission_outcome = transmission;
+            entry.transmitted_bytes = if transmission == TransmissionOutcome::Transmitted {
+                *length
+            } else {
+                0
+            };
+        }
+    }
+}
+
+fn sources_available<'a>(
+    canonical: &CanonicalReadBasis,
+    project_id: ProjectId,
+    sources: impl Iterator<Item = &'a volicord_repository_intelligence::CanonicalSourceRef>,
+) -> bool {
+    if canonical.project.id != project_id {
+        return false;
+    }
+    let mut required = sources
+        .map(|source| source.identity())
+        .collect::<BTreeSet<_>>();
+    for source in &canonical.sources {
+        if source.availability == volicord_context::Availability::Available {
+            required.remove(&source.source.id);
+        }
+        if required.is_empty() {
+            return true;
+        }
+    }
+    required.is_empty()
+}
+
+impl AuthorizedProviderDispatch {
+    pub fn sources_available(&self, canonical: &CanonicalReadBasis) -> bool {
+        sources_available(
+            canonical,
+            self.request.project_id,
+            self.sources.iter().map(|item| &item.source),
+        )
+    }
+}
+
 pub struct PrivacyStore {
     connection: Connection,
     ids: Box<dyn IdGenerator>,
@@ -304,14 +413,27 @@ impl PrivacyStore {
         }
     }
 
-    /// Dispatch is intentionally separate from preparation. A later Local
-    /// Operations layer can place this exact call behind Guarded confirmation.
-    /// Provider opt-in is revalidated here and is not itself dispatch approval.
+    /// Run the complete boundary for callers that already own the dispatch scope.
     pub fn dispatch_background(
         &mut self,
         prepared: AuthorizedProviderDispatch,
         provider: &mut dyn BackgroundSemanticProvider,
     ) -> Result<ProviderRequestRecord, Error> {
+        match self.begin_background_dispatch(prepared, provider, true)? {
+            BackgroundDispatchStart::Rejected(record) => Ok(*record),
+            BackgroundDispatchStart::Started(started) => {
+                self.complete_background_dispatch(started.invoke(provider), true)
+            }
+        }
+    }
+
+    /// Establish the invocation boundary while Local Operations owns its mutation lock.
+    pub fn begin_background_dispatch(
+        &mut self,
+        prepared: AuthorizedProviderDispatch,
+        provider: &dyn BackgroundSemanticProvider,
+        source_authority_current: bool,
+    ) -> Result<BackgroundDispatchStart, Error> {
         let mut record = prepared.request;
         let now = self.clock.now().map_err(clock_error)?;
         let current = self.current_opt_in(record.project_id)?;
@@ -324,15 +446,19 @@ impl PrivacyStore {
                 && event.policy.purpose == record.purpose
                 && event.policy.requested_capability == record.requested_capability
         });
-        if !still_authorized {
+        if !still_authorized || !source_authority_current {
             record.outcome = ProviderRequestOutcome::NotAuthorized;
-            record.diagnostic = Some(format!(
-                "Project opt-in changed before dispatch (prepared {:?}, current {:?})",
-                record.opt_in_revision, current_revision
-            ));
+            record.diagnostic = Some(if !source_authority_current {
+                "a prepared canonical Source became unavailable before dispatch".into()
+            } else {
+                format!(
+                    "Project opt-in changed before dispatch (prepared {:?}, current {:?})",
+                    record.opt_in_revision, current_revision
+                )
+            });
             record.completed_at = Some(now);
             self.update_request(&record)?;
-            return Ok(record);
+            return Ok(BackgroundDispatchStart::Rejected(Box::new(record)));
         }
 
         let identity = provider.identity();
@@ -341,26 +467,30 @@ impl PrivacyStore {
             record.diagnostic = Some("configured adapter identity does not match opt-in".into());
             record.completed_at = Some(now);
             self.update_request(&record)?;
-            return Ok(record);
+            return Ok(BackgroundDispatchStart::Rejected(Box::new(record)));
         }
         if let ProviderAvailability::Unavailable { diagnostic } = provider.availability() {
             record.outcome = ProviderRequestOutcome::ProviderUnavailable;
             record.diagnostic = Some(diagnostic);
             record.completed_at = Some(now);
             self.update_request(&record)?;
-            return Ok(record);
+            return Ok(BackgroundDispatchStart::Rejected(Box::new(record)));
         }
 
-        let prepared_lengths = prepared
-            .sources
-            .iter()
-            .map(|source| {
-                (
-                    (source.source.identity(), source.locator.as_str()),
-                    source.filtered_body.len() as u64,
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
+        set_transmission(
+            &mut record,
+            prepared
+                .sources
+                .iter()
+                .map(|source| {
+                    (
+                        (source.source.identity(), source.locator.as_str()),
+                        source.filtered_body.len() as u64,
+                    )
+                })
+                .collect(),
+            TransmissionOutcome::Unconfirmed,
+        );
         let invocation = ProviderInvocation {
             request_id: record.id,
             project_id: record.project_id,
@@ -372,38 +502,47 @@ impl PrivacyStore {
             requested_capability: record.requested_capability.clone(),
             sources: prepared
                 .sources
-                .iter()
+                .into_iter()
                 .map(|source| ProviderInvocationSource {
-                    source: source.source.clone(),
-                    locator: source.locator.clone(),
-                    filtered_body: source.filtered_body.clone(),
+                    source: source.source,
+                    locator: source.locator,
+                    filtered_body: source.filtered_body,
                 })
                 .collect(),
         };
-        let set_transmission = |record: &mut ProviderRequestRecord, transmission| {
-            for entry in &mut record.manifest {
-                if let Some(length) =
-                    prepared_lengths.get(&(entry.source.identity(), entry.locator.as_str()))
-                {
-                    entry.transmission_outcome = transmission;
-                    entry.transmitted_bytes = if transmission == TransmissionOutcome::Transmitted {
-                        *length
-                    } else {
-                        0
-                    };
-                }
-            }
-        };
-        // After this commit an interrupted invocation cannot establish non-transmission.
         record.outcome = ProviderRequestOutcome::DispatchUnconfirmed;
         record.diagnostic =
             Some("provider invocation outcome has not been durably observed".into());
-        set_transmission(&mut record, TransmissionOutcome::Unconfirmed);
         self.update_request(&record)?;
+        Ok(BackgroundDispatchStart::Started(Box::new(
+            StartedProviderDispatch { record, invocation },
+        )))
+    }
 
-        let result = provider.invoke(invocation);
-        let transmission = provider.transmission_observation(&result);
-        set_transmission(&mut record, transmission);
+    pub fn complete_background_dispatch(
+        &mut self,
+        observed: ObservedProviderDispatch,
+        source_authority_current: bool,
+    ) -> Result<ProviderRequestRecord, Error> {
+        let ObservedProviderDispatch {
+            mut record,
+            sources,
+            result,
+            transmission,
+        } = observed;
+        set_transmission(
+            &mut record,
+            sources
+                .iter()
+                .map(|source| {
+                    (
+                        (source.source.identity(), source.locator.as_str()),
+                        source.bytes,
+                    )
+                })
+                .collect(),
+            transmission,
+        );
         let (outcome, annotations, diagnostic, derived_state) = match result {
             ProviderExecution::Completed {
                 annotations,
@@ -457,16 +596,29 @@ impl PrivacyStore {
                 ManagedDerivedState::Invalidated,
             ),
         };
-        let current_policy = current
-            .ok_or_else(|| Error::new(ErrorKind::CorruptState, "dispatch policy disappeared"))?;
-        let by_id = prepared
-            .sources
+        let current_policy = self.current_opt_in(record.project_id);
+        let by_id = sources
             .iter()
             .map(|source| (source.source.identity(), &source.source))
             .collect::<BTreeMap<_, _>>();
         let derived = annotations
             .into_iter()
             .map(|annotation| {
+                let current_policy = current_policy
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .filter(|policy| {
+                        source_authority_current
+                            && policy.state == ProviderOptInState::Enabled
+                            && Some(policy.revision) == record.opt_in_revision
+                    })
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::InvalidInput,
+                            "provider annotation authority changed during execution",
+                        )
+                    })?;
                 if transmission != TransmissionOutcome::Transmitted {
                     return Err(Error::new(
                         ErrorKind::InvalidInput,

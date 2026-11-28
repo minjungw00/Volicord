@@ -752,3 +752,180 @@ fn generated_annotations_can_be_deleted_without_revocation_canonical_loss_or_rec
     );
     Ok(())
 }
+
+#[test]
+fn failed_dispatch_marker_reports_known_non_dispatch() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let mut preparation = fixture.prepare()?;
+    fixture.confirm(&preparation)?;
+    let connection = rusqlite::Connection::open(fixture.operations.layout().privacy_store())?;
+    connection.execute_batch(
+        "CREATE TRIGGER fail_start BEFORE UPDATE ON provider_requests
+         BEGIN SELECT RAISE(FAIL, 'fixture dispatch marker write refused'); END;",
+    )?;
+    let mut provider = FixtureProvider {
+        execution: ProviderExecution::Completed {
+            annotations: Vec::new(),
+            diagnostic: None,
+        },
+        calls: 0,
+        invocations: Vec::new(),
+        failed_transmission: TransmissionOutcome::Unconfirmed,
+    };
+    let revision = preparation.candidate.request_revision;
+    let fingerprint = preparation.candidate.effect_fingerprint.clone();
+    let result = fixture.operations.dispatch_guarded_provider(
+        &mut preparation,
+        revision,
+        &fingerprint,
+        &mut provider,
+    )?;
+    assert!(matches!(
+        result.outcome,
+        GuardedOperationOutcome::NotDispatched {
+            confirmation_consumed: true,
+            ..
+        }
+    ));
+    assert_eq!(provider.calls, 0);
+    let inspected = fixture.operations.inspect_guarded_provider_operation(
+        fixture.project,
+        result.operation_identity,
+        preparation.provider_request.id,
+    )?;
+    assert_eq!(
+        inspected.provider_request.manifest[0].transmission_outcome,
+        TransmissionOutcome::NotTransmitted
+    );
+    Ok(())
+}
+
+#[test]
+fn unrelated_writes_and_revocation_progress_while_provider_is_waiting(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{sync::mpsc, thread, time::Duration};
+    struct HeldProvider {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+    impl BackgroundSemanticProvider for HeldProvider {
+        fn identity(&self) -> ProviderIdentity {
+            ProviderIdentity {
+                provider: "fixture-provider".into(),
+                model: "fixture-model".into(),
+            }
+        }
+        fn availability(&self) -> ProviderAvailability {
+            ProviderAvailability::Available
+        }
+        fn invoke(&mut self, request: ProviderInvocation) -> ProviderExecution {
+            self.entered.send(()).expect("provider entered");
+            self.release
+                .recv_timeout(Duration::from_secs(8))
+                .expect("provider release");
+            ProviderExecution::Completed {
+                annotations: vec![volicord_privacy::ProviderGeneratedAnnotation {
+                    text: "late fixture annotation".into(),
+                    uncertainty: volicord_repository_intelligence::Uncertainty::none(),
+                    included_sources: vec![request.sources[0].source.identity()],
+                }],
+                diagnostic: None,
+            }
+        }
+        fn delete(&mut self, _: ProviderDeletionRequest) -> ProviderDeletionOutcome {
+            panic!("outside fixture scope")
+        }
+    }
+    let fixture = Fixture::new()?;
+    let mut preparation = fixture.prepare()?;
+    fixture.confirm(&preparation)?;
+    let other = fixture
+        .operations
+        .initialize_project("Unrelated Project", None)?
+        .project
+        .id;
+    let revoke = fixture.operations.record_user_source(
+        fixture.project,
+        "codex".into(),
+        "privacy-session".into(),
+        "revoke fixture provider".into(),
+    )?;
+    let revoke_intent = ProviderIntentProvenance {
+        actor: Principal {
+            kind: PrincipalKind::User,
+            identity: "current-host-user".into(),
+        },
+        host: "codex".into(),
+        session: "privacy-session".into(),
+        user_turn_source: source_id(&revoke.identity)?,
+        basis: "fixture authorization revoked".into(),
+    };
+    let (entered, active) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let (updated, updates) = mpsc::channel();
+    let revision = preparation.candidate.request_revision;
+    let fingerprint = preparation.candidate.effect_fingerprint.clone();
+    let id = preparation.provider_request.id;
+    let runtime = fixture.operations.layout().root().to_path_buf();
+    let (progress, result) = thread::scope(|scope| {
+        let dispatcher_runtime = runtime.clone();
+        let dispatcher = scope.spawn(move || {
+            let ops =
+                LocalOperations::new(RuntimeLayout::new(dispatcher_runtime).expect("same runtime"));
+            ops.dispatch_guarded_provider(
+                &mut preparation,
+                revision,
+                &fingerprint,
+                &mut HeldProvider {
+                    entered,
+                    release: released,
+                },
+            )
+        });
+        active
+            .recv_timeout(Duration::from_secs(5))
+            .expect("provider invoked");
+        let writer = scope.spawn(move || {
+            let ops = LocalOperations::new(RuntimeLayout::new(runtime).expect("same runtime"));
+            ops.record_user_source(
+                other,
+                "codex".into(),
+                "other".into(),
+                "ordinary local note".into(),
+            )
+            .expect("unrelated write");
+            ops.revoke_provider(fixture.project, revoke_intent)
+                .expect("revoke while waiting");
+            updated.send(()).expect("progress signal");
+        });
+        let progress = updates.recv_timeout(Duration::from_secs(3));
+        release
+            .send(())
+            .expect("release provider even if the writer stalled");
+        writer.join().expect("writer completed");
+        (progress, dispatcher.join().expect("dispatch completed"))
+    });
+    progress?;
+    let result = result?;
+    assert!(result.completed_at > result.started_at);
+    let inspection = fixture.operations.inspect_guarded_provider_operation(
+        fixture.project,
+        result.operation_identity,
+        id,
+    )?;
+    assert_eq!(
+        inspection.provider_request.manifest[0].transmission_outcome,
+        TransmissionOutcome::Transmitted
+    );
+    assert_eq!(
+        inspection.provider_request.outcome,
+        ProviderRequestOutcome::ProviderFailed
+    );
+    assert!(!fixture
+        .operations
+        .privacy_status(fixture.project)?
+        .managed_derived
+        .iter()
+        .any(|record| record.content.as_deref() == Some("late fixture annotation")));
+    Ok(())
+}

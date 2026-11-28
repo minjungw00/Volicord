@@ -8,8 +8,8 @@ use volicord_context::{
     TimestampMicros,
 };
 use volicord_privacy::{
-    AuthorizedProviderDispatch, BackgroundSemanticProvider, PrivacyStore, ProviderRequestOutcome,
-    ProviderRequestRecord, TransmissionOutcome,
+    AuthorizedProviderDispatch, BackgroundDispatchStart, BackgroundSemanticProvider, PrivacyStore,
+    ProviderRequestOutcome, ProviderRequestRecord, TransmissionOutcome,
 };
 
 const GUARDED_SCHEMA_KIND: &str = "volicord-guarded-operations";
@@ -237,6 +237,22 @@ pub enum GuardedOperationOutcome {
     },
 }
 
+pub(crate) enum GuardedDispatchStart {
+    Rejected(GuardedOperationResult),
+    Consumed(Box<ConsumedGuardedDispatch>),
+}
+
+pub(crate) struct ConsumedGuardedDispatch {
+    effect: GuardedEffectCandidate,
+    record: GuardedOperationResult,
+}
+
+impl ConsumedGuardedDispatch {
+    pub(crate) fn effect(&self) -> &GuardedEffectCandidate {
+        &self.effect
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GuardedOperationResult {
     pub operation_identity: GuardedOperationId,
@@ -447,100 +463,138 @@ impl GuardedStore {
         now: TimestampMicros,
         dispatcher: &mut dyn GuardedEffectDispatcher,
     ) -> Result<GuardedOperationResult, Error> {
+        match self.begin_dispatch(
+            request_identity,
+            request_revision,
+            expectation,
+            canonical,
+            now,
+        )? {
+            GuardedDispatchStart::Rejected(record) => Ok(record),
+            GuardedDispatchStart::Consumed(consumed) => {
+                let observation =
+                    dispatcher.dispatch(consumed.record.operation_identity, &consumed.effect);
+                self.finish_dispatch(*consumed, observation, crate::operations::now_micros()?)
+            }
+        }
+    }
+
+    pub(crate) fn begin_dispatch(
+        &mut self,
+        request_identity: ConfirmationRequestId,
+        request_revision: u64,
+        expectation: &DispatchExpectation,
+        canonical: &CanonicalReadBasis,
+        now: TimestampMicros,
+    ) -> Result<GuardedDispatchStart, Error> {
         let operation_identity = GuardedOperationId::from_bytes(random_identity()?);
         let current = self.current_request(request_identity)?;
         if current.request_revision != request_revision {
-            return self.not_dispatched(
-                operation_identity,
-                &current,
-                request_revision,
-                None,
-                ConfirmationRejection::Stale,
-                false,
-                "request revision is no longer current",
-                now,
-            );
-        }
-        if !expectation_matches(&current, expectation) {
-            return self.not_dispatched(operation_identity, &current, request_revision, None, ConfirmationRejection::Mismatched, false, "dispatch action, target, effect, risk, scope, or fingerprint does not exactly match", now);
-        }
-        if now >= current.expires_at {
-            return self.not_dispatched(
-                operation_identity,
-                &current,
-                request_revision,
-                None,
-                ConfirmationRejection::Expired,
-                false,
-                "confirmation request expired before dispatch",
-                now,
-            );
-        }
-        let response = match self.response(request_identity, request_revision)? {
-            Some(response) => response,
-            None => {
-                return self.not_dispatched(
+            return self
+                .not_dispatched(
                     operation_identity,
                     &current,
                     request_revision,
                     None,
-                    ConfirmationRejection::Missing,
+                    ConfirmationRejection::Stale,
                     false,
-                    "no explicit confirmation response exists",
+                    "request revision is no longer current",
                     now,
                 )
+                .map(GuardedDispatchStart::Rejected);
+        }
+        if !expectation_matches(&current, expectation) {
+            return self.not_dispatched(operation_identity, &current, request_revision, None, ConfirmationRejection::Mismatched, false, "dispatch action, target, effect, risk, scope, or fingerprint does not exactly match", now).map(GuardedDispatchStart::Rejected);
+        }
+        if now >= current.expires_at {
+            return self
+                .not_dispatched(
+                    operation_identity,
+                    &current,
+                    request_revision,
+                    None,
+                    ConfirmationRejection::Expired,
+                    false,
+                    "confirmation request expired before dispatch",
+                    now,
+                )
+                .map(GuardedDispatchStart::Rejected);
+        }
+        let response = match self.response(request_identity, request_revision)? {
+            Some(response) => response,
+            None => {
+                return self
+                    .not_dispatched(
+                        operation_identity,
+                        &current,
+                        request_revision,
+                        None,
+                        ConfirmationRejection::Missing,
+                        false,
+                        "no explicit confirmation response exists",
+                        now,
+                    )
+                    .map(GuardedDispatchStart::Rejected)
             }
         };
         if !response_matches(&current, &response) {
-            return self.not_dispatched(
-                operation_identity,
-                &current,
-                request_revision,
-                Some(response.user_response_source_id),
-                ConfirmationRejection::Mismatched,
-                false,
-                "confirmation response does not exactly match the request",
-                now,
-            );
+            return self
+                .not_dispatched(
+                    operation_identity,
+                    &current,
+                    request_revision,
+                    Some(response.user_response_source_id),
+                    ConfirmationRejection::Mismatched,
+                    false,
+                    "confirmation response does not exactly match the request",
+                    now,
+                )
+                .map(GuardedDispatchStart::Rejected);
         }
         if !valid_current_host_user_source(canonical, &current, &response) {
-            return self.not_dispatched(
-                operation_identity,
-                &current,
-                request_revision,
-                Some(response.user_response_source_id),
-                ConfirmationRejection::InvalidUserSource,
-                false,
-                "confirmation is not linked to an available current-host user-authored Source",
-                now,
-            );
+            return self
+                .not_dispatched(
+                    operation_identity,
+                    &current,
+                    request_revision,
+                    Some(response.user_response_source_id),
+                    ConfirmationRejection::InvalidUserSource,
+                    false,
+                    "confirmation is not linked to an available current-host user-authored Source",
+                    now,
+                )
+                .map(GuardedDispatchStart::Rejected);
         }
         if response.decision == ConfirmationDecision::Denied {
-            return self.not_dispatched(
-                operation_identity,
-                &current,
-                request_revision,
-                Some(response.user_response_source_id),
-                ConfirmationRejection::Denied,
-                false,
-                "current-host user explicitly denied the effect",
-                now,
-            );
+            return self
+                .not_dispatched(
+                    operation_identity,
+                    &current,
+                    request_revision,
+                    Some(response.user_response_source_id),
+                    ConfirmationRejection::Denied,
+                    false,
+                    "current-host user explicitly denied the effect",
+                    now,
+                )
+                .map(GuardedDispatchStart::Rejected);
         }
         if self
             .consumed_by(request_identity, request_revision)?
             .is_some()
         {
-            return self.not_dispatched(
-                operation_identity,
-                &current,
-                request_revision,
-                Some(response.user_response_source_id),
-                ConfirmationRejection::Reused,
-                false,
-                "confirmation was already consumed and is single-use",
-                now,
-            );
+            return self
+                .not_dispatched(
+                    operation_identity,
+                    &current,
+                    request_revision,
+                    Some(response.user_response_source_id),
+                    ConfirmationRejection::Reused,
+                    false,
+                    "confirmation was already consumed and is single-use",
+                    now,
+                )
+                .map(GuardedDispatchStart::Rejected);
         }
 
         let indeterminate = GuardedOperationResult {
@@ -564,24 +618,40 @@ impl GuardedStore {
             transaction.rollback().map_err(|error| {
                 Error::with_source("cannot roll back raced confirmation consumption", error)
             })?;
-            return self.not_dispatched(
-                operation_identity,
-                &current,
-                request_revision,
-                Some(response.user_response_source_id),
-                ConfirmationRejection::Reused,
-                false,
-                "confirmation was consumed concurrently",
-                now,
-            );
+            return self
+                .not_dispatched(
+                    operation_identity,
+                    &current,
+                    request_revision,
+                    Some(response.user_response_source_id),
+                    ConfirmationRejection::Reused,
+                    false,
+                    "confirmation was consumed concurrently",
+                    now,
+                )
+                .map(GuardedDispatchStart::Rejected);
         }
         insert_operation_transaction(&transaction, &indeterminate)?;
         transaction
             .commit()
             .map_err(|error| Error::with_source("cannot commit confirmation consumption", error))?;
 
-        let observation = dispatcher.dispatch(operation_identity, &current);
-        let completed_at = now;
+        Ok(GuardedDispatchStart::Consumed(Box::new(
+            ConsumedGuardedDispatch {
+                effect: current,
+                record: indeterminate,
+            },
+        )))
+    }
+
+    pub(crate) fn finish_dispatch(
+        &mut self,
+        consumed: ConsumedGuardedDispatch,
+        observation: DispatchObservation,
+        completed_at: TimestampMicros,
+    ) -> Result<GuardedOperationResult, Error> {
+        let indeterminate = consumed.record;
+        let completed_at = completed_at.max(indeterminate.started_at);
         let outcome = match observation {
             DispatchObservation::NotDispatched { diagnostic } => {
                 GuardedOperationOutcome::NotDispatched {
@@ -730,66 +800,89 @@ impl GuardedEffectDispatcher for BackgroundProviderDispatcher<'_> {
                 diagnostic: "provider dispatch adapter is single-use".into(),
             };
         };
-        match self.privacy.dispatch_background(prepared, self.provider) {
-            Ok(record) => {
-                let transmitted = record
-                    .manifest
-                    .iter()
-                    .any(|entry| entry.transmission_outcome == TransmissionOutcome::Transmitted);
-                if !transmitted
-                    && record
-                        .manifest
-                        .iter()
-                        .any(|entry| entry.transmission_outcome == TransmissionOutcome::Unconfirmed)
-                {
-                    return DispatchObservation::ExecutionOutcomeIndeterminate {
-                        diagnostic: format!(
-                            "external transmission is unconfirmed after {:?}: {}",
-                            record.outcome,
-                            record
-                                .diagnostic
-                                .as_deref()
-                                .unwrap_or("no further observation")
-                        ),
-                    };
-                }
-                let diagnostic = record.diagnostic.clone();
-                match (transmitted, record.outcome) {
-                    (false, _) => DispatchObservation::NotDispatched {
-                        diagnostic: diagnostic.unwrap_or_else(|| {
-                            format!(
-                                "provider request ended as {:?} before transmission",
-                                record.outcome
-                            )
-                        }),
-                    },
-                    (true, ProviderRequestOutcome::Completed | ProviderRequestOutcome::Partial) => {
-                        DispatchObservation::DispatchedAndCompleted { diagnostic }
-                    }
-                    (
-                        true,
-                        ProviderRequestOutcome::ProviderFailed
-                        | ProviderRequestOutcome::ProviderTimedOut
-                        | ProviderRequestOutcome::ProviderCancelled
-                        | ProviderRequestOutcome::Stale,
-                    ) => DispatchObservation::DispatchedAndFailed {
-                        diagnostic: diagnostic.unwrap_or_else(|| {
-                            format!("provider request ended as {:?}", record.outcome)
-                        }),
-                    },
-                    (true, outcome) => DispatchObservation::ExecutionOutcomeIndeterminate {
-                        diagnostic: diagnostic.unwrap_or_else(|| {
-                            format!("provider request transmitted source but ended as {outcome:?}")
-                        }),
-                    },
-                }
+        match self
+            .privacy
+            .begin_background_dispatch(prepared, self.provider, true)
+        {
+            Ok(BackgroundDispatchStart::Rejected(record)) => provider_request_observation(&record),
+            Ok(BackgroundDispatchStart::Started(started)) => {
+                let observation = started.invoke(self.provider);
+                provider_completion_observation(
+                    self.privacy.complete_background_dispatch(observation, true),
+                )
             }
-            Err(error) => DispatchObservation::ExecutionOutcomeIndeterminate {
-                diagnostic: format!(
-                    "provider boundary returned an error after dispatch began: {error}"
-                ),
-            },
+            Err(error) => provider_start_failure(error),
         }
+    }
+}
+
+pub(crate) fn provider_start_failure(error: volicord_privacy::Error) -> DispatchObservation {
+    DispatchObservation::NotDispatched {
+        diagnostic: format!("provider invocation was blocked before start: {error}"),
+    }
+}
+
+pub(crate) fn provider_completion_observation(
+    result: Result<ProviderRequestRecord, volicord_privacy::Error>,
+) -> DispatchObservation {
+    match result {
+        Ok(record) => provider_request_observation(&record),
+        Err(error) => DispatchObservation::ExecutionOutcomeIndeterminate {
+            diagnostic: format!("cannot durably record the provider invocation outcome: {error}"),
+        },
+    }
+}
+
+pub(crate) fn provider_request_observation(record: &ProviderRequestRecord) -> DispatchObservation {
+    let transmitted = record
+        .manifest
+        .iter()
+        .any(|entry| entry.transmission_outcome == TransmissionOutcome::Transmitted);
+    if !transmitted
+        && record
+            .manifest
+            .iter()
+            .any(|entry| entry.transmission_outcome == TransmissionOutcome::Unconfirmed)
+    {
+        return DispatchObservation::ExecutionOutcomeIndeterminate {
+            diagnostic: format!(
+                "external transmission is unconfirmed after {:?}: {}",
+                record.outcome,
+                record
+                    .diagnostic
+                    .as_deref()
+                    .unwrap_or("no further observation")
+            ),
+        };
+    }
+    let diagnostic = record.diagnostic.clone();
+    match (transmitted, record.outcome) {
+        (false, _) => DispatchObservation::NotDispatched {
+            diagnostic: diagnostic.unwrap_or_else(|| {
+                format!(
+                    "provider request ended as {:?} before transmission",
+                    record.outcome
+                )
+            }),
+        },
+        (true, ProviderRequestOutcome::Completed | ProviderRequestOutcome::Partial) => {
+            DispatchObservation::DispatchedAndCompleted { diagnostic }
+        }
+        (
+            true,
+            ProviderRequestOutcome::ProviderFailed
+            | ProviderRequestOutcome::ProviderTimedOut
+            | ProviderRequestOutcome::ProviderCancelled
+            | ProviderRequestOutcome::Stale,
+        ) => DispatchObservation::DispatchedAndFailed {
+            diagnostic: diagnostic
+                .unwrap_or_else(|| format!("provider request ended as {:?}", record.outcome)),
+        },
+        (true, outcome) => DispatchObservation::ExecutionOutcomeIndeterminate {
+            diagnostic: diagnostic.unwrap_or_else(|| {
+                format!("provider request transmitted source but ended as {outcome:?}")
+            }),
+        },
     }
 }
 
