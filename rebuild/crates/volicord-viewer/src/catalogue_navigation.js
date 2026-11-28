@@ -30,7 +30,7 @@
  }
  lifetime.on(catalogue,'click',event=>{
   const row=event.target.closest('a.work-row');
-  if(row&&event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey)save(row);
+  if(row&&isUnmodifiedPrimaryInput(event))save(row);
  });
  function restore(){
   const sequence=++restoreSequence,href=location.href,revision=focusRevision,appliedRoute=route();

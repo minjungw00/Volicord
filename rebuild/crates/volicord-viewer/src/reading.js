@@ -100,7 +100,7 @@
   lifetime.on(document,'click', event => {
     // Modified links belong to native navigation (new tab/window/download).
     // They must not select, close, focus or scroll this reading context.
-    const plainLink = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+    const plainLink = isUnmodifiedPrimaryInput(event);
     const diagramLink=event.target.closest('a.diagram-element,a.diagram-text-link');
     if (diagramLink) {
       const id=diagramLink.matches('.diagram-element')?diagramLink.id:diagramLink.dataset.element;

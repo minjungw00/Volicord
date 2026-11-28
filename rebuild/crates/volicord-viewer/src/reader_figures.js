@@ -177,7 +177,7 @@ function createReaderFigures({lifetime,modal}) {
   lifetime.on(document,'click',event=>{
     const close=event.target.closest('[data-figure-close]');if(close){closeExpansion(close.closest('.admitted-diagram'));return;}
     const start=event.target.closest('a[data-diagram-target]');
-    if(start&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey){
+    if(start&&isUnmodifiedPrimaryInput(event)){
       const scene=scenes.get(start.closest('.admitted-diagram'));if(!scene)return;
       const node=anchor(scene,start.dataset.diagramTarget);if(!node)return;event.preventDefault();scene.entry=false;
       reveal(scene);

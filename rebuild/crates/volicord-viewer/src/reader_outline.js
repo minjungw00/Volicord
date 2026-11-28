@@ -18,7 +18,7 @@ function createReaderOutline({lifetime,navigate,closeDrawer}) {
   }
   lifetime.on(document,'click',event=>{
     document.querySelectorAll('.document-nav[open]').forEach(toc=>{if(!toc.contains(event.target))toc.open=false;});
-    const plainLink=event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey;
+    const plainLink=isUnmodifiedPrimaryInput(event);
     const outlineTrigger = event.target.closest('.document-nav > summary');
     if (outlineTrigger) {
       const toc = outlineTrigger.parentElement;

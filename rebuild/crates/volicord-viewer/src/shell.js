@@ -3,7 +3,7 @@ function createReaderShell({lifetime,modal,contents,navigatePage,initialDrawer})
  const shell=document.querySelector('.project-shell');if(!shell)return;
  const rail=shell.querySelector('.project-rail'),trigger=shell.querySelector(':scope > summary');
  const backdrop=document.querySelector('.nav-backdrop');
- const mobile=matchMedia('(max-width:980px)'),ko=document.documentElement.lang==='ko';
+ const mobile=matchMedia('(max-width:980px)');
  let previousFocus=null,updating=false;
  const languagePicker=rail.querySelector('select[data-language-picker]');
  if(languagePicker){
@@ -40,17 +40,9 @@ function createReaderShell({lifetime,modal,contents,navigatePage,initialDrawer})
  lifetime.on(trigger,'click',e=>{if(!shell.open)previousFocus=trigger;});
  lifetime.on(rail.querySelector('.rail-close'),'click',()=>close());
  lifetime.on(backdrop,'click',()=>close());
- lifetime.on(shell,'click',e=>{const a=e.target.closest('a[href]');if(a&&e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&mobile.matches)close(false);});
+ lifetime.on(shell,'click',e=>{const a=e.target.closest('a[href]');if(a&&isUnmodifiedPrimaryInput(e)&&mobile.matches)close(false);});
  lifetime.on(mobile,'change',()=>close(true));
  lifetime.cleanup(()=>{shell.open=!mobile.matches;delete document.body.dataset.navOpen;backdrop.hidden=true;});
- if(document.body.dataset.viewerMode==='snapshot'){
-  const update=()=>{
-   const target=document.getElementById(location.hash.slice(1).split('!')[0]);
-   const section=target?.closest('.snapshot-page');
-   const destination=section?.id==='repository-explanation'?'repository':section?.id==='overview'?'overview':'work';
-   document.querySelectorAll('.project-navigation a').forEach(a=>{if(a.dataset.destination===destination)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
-  };lifetime.on(window,'hashchange',update);update();
- }
  return {closeForContents(){if(mobile.matches&&shell.open)close(false);}};
 }
 function matchReaderControls(current,fresh,key){

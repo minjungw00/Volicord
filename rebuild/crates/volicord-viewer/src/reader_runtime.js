@@ -1,5 +1,9 @@
 // One enhancement lifetime and one modal authority over server-owned native HTML.
 // Factories are local to the CSP-pinned bundle; they expose no browser globals.
+function isUnmodifiedPrimaryInput(event) {
+  return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+}
+
 function createReaderLifetime() {
   const controller = new AbortController(), cleanups = new Set(), frames = new Set();
   let disposed = false;

@@ -114,11 +114,8 @@ function createPageNavigation({startReader,initialDrawer=null}) {
     section.querySelector('[data-retry-page]').hidden=false;
     enableNativeReload(section,url);
   }
-  function plainClick(event){
-    return !event.defaultPrevented&&event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey;
-  }
   lifetime.on(document,'click',event=>{
-    if(!plainClick(event))return;
+    if(event.defaultPrevented||!isUnmodifiedPrimaryInput(event))return;
     const reload=event.target.closest('a[data-native-navigation][href]');
     if(reload?.href===location.href){
       event.preventDefault();
@@ -250,7 +247,7 @@ function createPageNavigation({startReader,initialDrawer=null}) {
     return;
   }
   lifetime.on(document,'click',event=>{
-    if(!plainClick(event))return;
+    if(event.defaultPrevented||!isUnmodifiedPrimaryInput(event))return;
     if(event.target.closest('button[data-retry-page]')){go(location.href,{retry:true});return;}
     const link=event.target.closest('a[href]');
     if(!link||link.hasAttribute('data-native-navigation')||link.hasAttribute('download')||link.target&&link.target!=='_self')return;
