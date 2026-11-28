@@ -305,6 +305,63 @@ class EvidenceControlTests(unittest.TestCase):
         self.assertFalse(journal.exists())
         self.assertEqual(len(list(self.root.glob(".batch-intake-*"))), 1)
 
+    def test_lineage_rejects_a_copy_that_does_not_match_its_manifest(self):
+        import publication
+        import qualification_policy
+        import result_lineage
+
+        self.collect()
+        manifest = c.load_evidence_set(self.root)
+        evaluation = self.root / c.evaluate_campaign(self.root)["evaluation"]
+        qualification = self.parent / "qualification"
+        qualification_policy.qualify(self.root, evaluation, qualification,
+                                     candidate=manifest["candidate_head"])
+        member = next(name for name in manifest["artifacts"] if name.endswith(".rollout.jsonl"))
+        source = self.root / member
+        original = source.read_bytes()
+        verify = publication.verify_file_binding
+
+        def changed_while_copying(path, binding, maximum, *, output=None):
+            if path != source:
+                return verify(path, binding, maximum, output=output)
+            try:
+                source.write_bytes(original + b"\n")
+                return verify(path, binding, maximum, output=output)
+            finally:
+                source.write_bytes(original)
+
+        destination = self.parent / "lineage"
+        with patch.object(publication, "verify_file_binding", side_effect=changed_while_copying):
+            with self.assertRaisesRegex(ValueError, "sealed publication input changed"):
+                result_lineage.publish(self.root, evaluation, (), qualification / "qualification.json", destination)
+        self.assertFalse(destination.exists())
+        self.assertEqual(c.load_evidence_set(self.root), manifest)
+
+    def test_nested_publication_synchronizes_new_ancestor_entries(self):
+        import publication
+
+        output = self.parent / "new" / "nested" / "result"
+        with patch.object(publication, "sync_directory", wraps=publication.sync_directory) as sync:
+            publication.publish_directory(output, {"file": b"complete evidence"})
+        self.assertEqual([call.args[0] for call in sync.call_args_list[:2]],
+                         [self.parent, self.parent / "new"])
+        self.assertEqual(sync.call_args.args[0], output.parent)
+
+    def test_campaign_diagnosis_returns_a_structured_error_for_non_object_metadata(self):
+        root = self.parent / "malformed"
+        root.mkdir()
+        for data, message in ((b"[]", "expected a JSON metadata object"),
+                              (b'{"kind":"phase8_dogfood_campaign","schema_version":9}', "required campaign metadata")):
+            (root / "campaign.json").write_bytes(data)
+            result = subprocess.run(
+                [str(c.ROOT / "rebuild/scripts/dogfood-campaign"), "diagnose", "--campaign-root",
+                 str(root), "--output", str(self.parent / "unused")], capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout)["status"], "failed")
+            self.assertIn(message, json.loads(result.stdout)["error"])
+            self.assertEqual(result.stderr, "")
+
     def test_oversized_resource_evidence_is_rejected_before_reading_payload(self):
         path = self.parent / "resource.json"
         with path.open("wb") as output:

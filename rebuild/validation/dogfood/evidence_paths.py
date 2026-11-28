@@ -66,8 +66,10 @@ def _open_artifact(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
-def verify_file_binding(path, expected, maximum=MAX_FILE_BYTES):
-    """Verify file size and identity without allocating the observed body."""
+def verify_file_binding(path, expected, maximum=MAX_FILE_BYTES, *, output=None):
+    """Verify file identity while optionally copying it to an unpublished file."""
+    _require_artifact(isinstance(expected, dict) and set(expected) >= {"bytes", "sha256"}
+                      and valid_capture_sha256(expected["sha256"]), "invalid artifact binding")
     size = expected['bytes']
     _require_artifact(type(size) is int and 0 <= size <= maximum, "invalid artifact byte bound")
     check_regular(path, size)
@@ -81,6 +83,8 @@ def verify_file_binding(path, expected, maximum=MAX_FILE_BYTES):
             chunk = source.read(min(remaining, 64 * 1024))
             _require_artifact(bool(chunk), "artifact size changed")
             digest.update(chunk)
+            if output is not None:
+                output.write(chunk)
             remaining -= len(chunk)
         _require_artifact(not source.read(1), "artifact size changed")
         _require_artifact(digest.hexdigest() == expected['sha256'], "artifact hash changed")

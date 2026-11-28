@@ -5,12 +5,13 @@ import ctypes
 import errno
 import fcntl
 from functools import wraps
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
 import tempfile
 
-from evidence_paths import safe_path
+from evidence_paths import safe_path, verify_file_binding
 
 _locked = ContextVar("locked_publication_directories", default=frozenset())
 
@@ -80,10 +81,31 @@ def serialized_mutation(function):
     return locked
 
 
+@dataclass(frozen=True)
+class SealedFile:
+    path: Path
+    binding: dict
+    maximum: int
+
+
+def ensure_directory(path):
+    """Create any missing ancestors with each new directory entry durable."""
+    missing = []
+    current = path
+    while not current.is_dir():
+        if current.exists() or current.is_symlink():
+            raise NotADirectoryError(current)
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True)
+        sync_directory(directory.parent)
+
+
 def publish_directory(destination, files):
     """Publish bytes or staged files at a new immutable destination."""
     destination = destination.absolute()
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(destination.parent)
     if destination.exists() or destination.is_symlink():
         raise ValueError("review destination is immutable and already exists")
     stage = Path(tempfile.mkdtemp(prefix=".qualitative-review-", dir=destination.parent))
@@ -92,7 +114,12 @@ def publish_directory(destination, files):
             path = safe_path(stage, name)
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as out:
-                if isinstance(data, Path):
+                if isinstance(data, SealedFile):
+                    try:
+                        verify_file_binding(data.path, data.binding, data.maximum, output=out)
+                    except (OSError, ValueError) as error:
+                        raise ValueError(f"sealed publication input changed: {name}") from error
+                elif isinstance(data, Path):
                     with data.open("rb") as source:
                         shutil.copyfileobj(source, out)
                 else:

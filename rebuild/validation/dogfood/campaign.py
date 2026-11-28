@@ -31,7 +31,7 @@ from typing import Any, BinaryIO, Callable
 import harness
 from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, inventory_path, json_bytes, load_inventory,
-    read_json, register_artifact, relative, verify_inventory, write_json,
+    read_json, read_json_object, register_artifact, relative, verify_inventory, write_json,
 )
 import evidence_purpose
 import workload_intents
@@ -175,18 +175,23 @@ def require_publication_clear(root: Path) -> None:
 
 def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any]:
     require_publication_clear(root)
-    value = read_json(campaign_file(root))
+    value = read_json_object(campaign_file(root))
     if (value.get("kind") != "phase8_dogfood_campaign"
             or value.get("schema_version") != 9):
         raise CampaignError("unexpected dogfood campaign metadata")
-    if Path(value.get("campaign_root", "")).resolve() != root.resolve():
+    fields = {"candidate_artifacts": dict, "naturalistic_memory_evidence": dict,
+              "live_evidence_obligations": dict, "journeys": dict, "works": dict,
+              "candidate_head": str, "campaign_id": str, "campaign_root": str}
+    if any(not isinstance(value.get(field), kind) for field, kind in fields.items()):
+        raise CampaignError("missing or invalid required campaign metadata fields")
+    if Path(value["campaign_root"]).resolve() != root.resolve():
         raise CampaignError("campaign metadata is bound to a different root")
     evidence_purpose.validate(value.get("evidence_purpose"))
     evidence_purpose.require_same(value, value["naturalistic_memory_evidence"])
     try:
         resource_observer.validate(value.get("naturalistic_memory_evidence", {}),
             value.get("candidate_artifacts", {}).get("volicord-mcp", {}).get("sha256"))
-    except (ValueError, TypeError, KeyError) as error:
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise CampaignError("invalid naturalistic MCP resource evidence") from error
     if value.get("live_evidence_obligations") != live_evidence_obligations(
             value.get("candidate_artifacts", {}), value["naturalistic_memory_evidence"]):

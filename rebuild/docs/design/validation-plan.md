@@ -1404,6 +1404,10 @@ MCP lifecycle registration and Viewer observations use the same Product-side
 Linux executable and process identity reader. Validation observes and verifies
 those bindings independently.
 
+Immutable lineage publication verifies streamed input copies against the sealed
+manifest before making the package visible. A source that differs while being
+copied produces no successful publication.
+
 Private result lineage uses the same 64 MiB limit as collection for retained
 capture inputs. Review metadata and screenshot bindings retain their separate
 32 MiB checks. Screenshot size and digest are verified against a stream before

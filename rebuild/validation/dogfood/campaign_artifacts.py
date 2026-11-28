@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from evidence_paths import sha256
+from evidence_paths import sha256, valid_capture_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -20,8 +20,15 @@ class CampaignError(ValueError):
 def read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise CampaignError(f"cannot read JSON: {path}") from error
+
+
+def read_json_object(path: Path) -> dict[str, Any]:
+    value = read_json(path)
+    if not isinstance(value, dict):
+        raise CampaignError(f"expected a JSON metadata object: {path}")
+    return value
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -48,8 +55,12 @@ def load_inventory(root: Path) -> dict[str, Any]:
     path = inventory_path(root)
     if not path.exists():
         return {"kind": "phase8_dogfood_evidence_inventory", "schema_version": 1, "artifacts": {}}
-    value = read_json(path)
-    if value.get("kind") != "phase8_dogfood_evidence_inventory":
+    value = read_json_object(path)
+    artifacts = value.get("artifacts")
+    if (value.get("kind") != "phase8_dogfood_evidence_inventory" or not isinstance(artifacts, dict)
+        or any(not isinstance(binding, dict) or type(binding.get("bytes")) is not int
+               or binding["bytes"] < 0 or not valid_capture_sha256(binding.get("sha256"))
+               for binding in artifacts.values())):
         raise CampaignError("unexpected evidence inventory")
     return value
 

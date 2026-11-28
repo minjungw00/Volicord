@@ -12,8 +12,8 @@ import machine_findings as machine
 import qualification_policy
 import qualitative_review as review
 import review_operations as operations
-from evidence_paths import MAX_CAPTURE_BYTES, MAX_FILE_BYTES, bounded_read
-from publication import publish_directory
+from evidence_paths import MAX_CAPTURE_BYTES, MAX_FILE_BYTES, bounded_read, verify_file_binding
+from publication import SealedFile, ensure_directory, publish_directory
 from campaign_artifacts import ROOT, read_json, verify_inventory
 
 
@@ -21,6 +21,8 @@ SCHEMA_VERSION = 2
 
 
 def _binding(data):
+    if isinstance(data, SealedFile):
+        return data.binding
     return {"bytes": len(data), "sha256": operations.digest(data)}
 
 
@@ -34,11 +36,14 @@ def read_lineage_artifact(root, name):
     return bounded_read(operations.safe_path(root, name), lineage_artifact_limit(name))
 
 
-def _relative_files(root, names):
-    result = {}
-    for name in names:
-        result[name] = read_lineage_artifact(root, name)
-    return result
+def sealed_member(root, name, binding, *, limit=None):
+    return SealedFile(operations.safe_path(root, name), binding,
+                      lineage_artifact_limit(name) if limit is None else limit)
+
+
+def verify_member(root, name, binding):
+    member = sealed_member(root, name, binding)
+    verify_file_binding(member.path, member.binding, member.maximum)
 
 
 def _evaluation_specs(evaluation):
@@ -101,9 +106,9 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
     files[collector_proof_path] = collector_proof
     # Retain exact immutable replay inputs, including raw conversations. This is
     # the private lineage, never the reviewer-safe package or technical archive.
-    for name in manifest['artifacts']:
+    for name, binding in manifest['artifacts'].items():
         member = 'source/' + name
-        files[member] = bounded_read(operations.safe_path(campaign_root, name), lineage_artifact_limit(member))
+        files[member] = sealed_member(campaign_root, name, binding, limit=lineage_artifact_limit(member))
     # Lifecycle preparation discovery is inventory-owned. Its absence must not
     # silently turn retained steward history into an empty list in a copy.
     files['source/evidence-inventory.json'] = operations.bounded_read(
@@ -233,10 +238,11 @@ def retain_collector_provenance(root, output, *, collector_repository=ROOT):
     review.require(isinstance(inventory, dict) and inventory, 'original lineage inventory empty')
     review.require({p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
         == {*inventory, 'index.json', 'receipt.json'}, 'original lineage inventory differs')
-    files = _relative_files(root, inventory)
-    review.require(all(inventory[name] == _binding(data) for name, data in files.items()),
-        'original lineage payload changed')
-    run = json.loads(files['source/collection/run.json'])
+    files = {name: sealed_member(root, name, binding) for name, binding in inventory.items()}
+    run_name = 'source/collection/run.json'
+    run_data = read_lineage_artifact(root, run_name)
+    review.require(_binding(run_data) == inventory[run_name], 'original lineage payload changed')
+    run = json.loads(run_data)
     proof_path = 'provenance/collector-revision-proof.json'
     review.require(proof_path not in files, 'unbound proof already present')
     proof_data = operations.encoded(collector_provenance.create(root / 'source', run, collector_repository))
@@ -252,6 +258,7 @@ def retain_collector_provenance(root, output, *, collector_repository=ROOT):
         'artifacts': {name: _binding(data) for name, data in files.items() if name != 'index.json'}})
     # Full current verification occurs before publication. A provenance witness
     # cannot repair a different source, review, evaluation or qualification defect.
+    ensure_directory(output.parent)
     with tempfile.TemporaryDirectory(prefix='volicord-lineage-provenance-', dir=output.parent) as temp:
         provisional = Path(temp) / 'lineage'
         publish_directory(provisional, files)
@@ -259,8 +266,6 @@ def retain_collector_provenance(root, output, *, collector_repository=ROOT):
     review.require(operations.bounded_read(root / 'index.json') == index_data
         and operations.bounded_read(root / 'receipt.json') == receipt_data,
         'original lineage changed during proof retention')
-    review.require(all(read_lineage_artifact(root, name) == data
-        for name, data in files.items() if name in inventory), 'original payload changed during proof retention')
     publish_directory(output, files)
     return {'state': 'published', 'lineage_root': str(output), 'lineage_id': revised['lineage_id'],
         'original_lineage_id': index['lineage_id'], 'original_receipt_sha256': operations.digest(receipt_data),
@@ -290,8 +295,10 @@ def verify(root):
     review.require(actual_names == {*inventory, "index.json", "receipt.json"},
         "result lineage contains missing or unindexed files")
     for name, binding in inventory.items():
-        data = read_lineage_artifact(root, name)
-        review.require(binding == _binding(data), "result lineage artifact changed")
+        try:
+            verify_member(root, name, binding)
+        except (ValueError, OSError) as error:
+            raise ValueError(f"result lineage artifact changed: {name}") from error
 
     evidence_data = operations.bounded_read(operations.safe_path(
         root, index["campaign"]["evidence_set_path"]))
@@ -323,11 +330,11 @@ def verify(root):
     def copied_capture(slot):
         name = 'slots/' + evidence_set['works'][campaign.work_key(*slot[:2])]['work_slot_id'] \
             + '/evidence/' + slot[2] + '.rollout.jsonl'
-        path = operations.safe_path(root / 'source', name)
         data = read_lineage_artifact(root, 'source/' + name)
         review.require(evidence_set['artifacts'].get(name) == _binding(data),
             'copied raw observation source binding changed')
-        return SimpleNamespace(capture=campaign.load_codex_capture(path))
+        from codex_events import parse_codex_capture
+        return SimpleNamespace(capture=parse_codex_capture(data))
     mapped = {slot: copied_capture(slot) for slot in campaign.harness.current_session_slots()}
     current_explanations = explanation_evidence.verify_collection_index(root / 'source', mapped,
         evidence_set['explanation_evidence'], collection['producers'])
@@ -484,8 +491,7 @@ def verify(root):
     # Recompute with the same observation engine, never outer verdict labels.
     # No Product execution, provider, Runtime or mutable staging path is used.
     for name, binding in evidence_set['artifacts'].items():
-        review.require(_binding(read_lineage_artifact(root, 'source/' + name)) == binding,
-            'copied evaluation source artifact changed')
+        verify_member(root, 'source/' + name, binding)
     review.require(operations.encoded(campaign.evaluate_works(root / 'source', evidence_set))
             == operations.encoded(evaluation['works'])
         and operations.encoded(campaign.evaluate_journeys(evidence_set))
