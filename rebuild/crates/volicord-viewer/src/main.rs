@@ -1,10 +1,11 @@
 use std::{
     env,
     ffi::OsString,
-    io::Write,
-    net::{SocketAddr, TcpListener, TcpStream},
+    io::{self, BufReader, Read, Write},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
-    time::Duration,
+    sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant},
 };
 use volicord_context::ProjectId;
 use volicord_operations::{LocalOperations, RuntimeLayout};
@@ -118,33 +119,156 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
         .map(|id| format!("/guarded/{id}"))
         .unwrap_or_else(|| "/".into());
     eprintln!("Volicord local viewer: http://{authority}{path}");
+    serve_listener(listener, server)
+}
+
+const CONNECTION_WORKERS: usize = 4;
+const WAITING_CONNECTIONS: usize = 8;
+const CONNECTION_DEADLINE: Duration = Duration::from_secs(30);
+const SOCKET_IDLE_LIMIT: Duration = Duration::from_secs(5);
+
+fn serve_listener(listener: TcpListener, server: ViewerServer) -> Result<(), String> {
+    let (queue, waiting) = mpsc::sync_channel::<(TcpStream, Instant)>(WAITING_CONNECTIONS);
+    let waiting = Arc::new(Mutex::new(waiting));
+    for index in 0..CONNECTION_WORKERS {
+        let server = server.worker();
+        let waiting = Arc::clone(&waiting);
+        std::thread::Builder::new()
+            .name(format!("viewer-connection-{index}"))
+            .spawn(move || loop {
+                let connection = match waiting.lock() {
+                    Ok(waiting) => waiting.recv(),
+                    Err(_) => return,
+                };
+                let Ok((stream, deadline)) = connection else {
+                    return;
+                };
+                if let Err(error) = serve_stream(&server, stream, deadline) {
+                    let _ = writeln!(std::io::stderr().lock(), "viewer request failed: {error}");
+                }
+            })
+            .map_err(|error| format!("cannot start Viewer connection worker: {error}"))?;
+    }
     for stream in listener.incoming() {
-        let mut stream = stream.map_err(|error| format!("viewer connection failed: {error}"))?;
-        if let Err(error) = serve_stream(&server, &mut stream) {
-            // Neither a disconnected client nor a closed diagnostic pipe owns the listener.
-            let _ = writeln!(std::io::stderr().lock(), "viewer request failed: {error}");
+        let stream = stream.map_err(|error| format!("viewer connection failed: {error}"))?;
+        match queue.try_send((stream, Instant::now() + CONNECTION_DEADLINE)) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                return Err("Viewer connection workers are unavailable".into());
+            }
         }
     }
     Ok(())
 }
 
-fn serve_stream(server: &ViewerServer, stream: &mut TcpStream) -> Result<(), String> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|error| format!("cannot bound viewer request read: {error}"))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .map_err(|error| format!("cannot bound viewer response write: {error}"))?;
-    let mut response_stream = stream
+struct DeadlineStream {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl DeadlineStream {
+    fn remaining(&self) -> io::Result<Option<Duration>> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Viewer connection deadline exceeded",
+            ));
+        }
+        Ok(Some(remaining.min(SOCKET_IDLE_LIMIT)))
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(self.remaining()?)?;
+        self.stream.read(bytes)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(self.remaining()?)?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.remaining()?;
+        self.stream.flush()
+    }
+}
+
+fn serve_stream(server: &ViewerServer, stream: TcpStream, deadline: Instant) -> Result<(), String> {
+    let response = stream
         .try_clone()
-        .map_err(|error| format!("cannot prepare viewer response stream: {error}"))?;
-    server
-        .serve_connection(stream, &mut response_stream)
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("cannot prepare Viewer response stream: {error}"))?;
+    let closer = stream
+        .try_clone()
+        .map_err(|error| format!("cannot track Viewer connection deadline: {error}"))?;
+    std::thread::scope(|scope| {
+        let (finished, completion) = mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if completion.recv_timeout(remaining) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    let _ = closer.shutdown(Shutdown::Both);
+                }
+            })
+            .map_err(|error| format!("cannot supervise Viewer connection deadline: {error}"))?;
+        let mut reader = BufReader::new(DeadlineStream { stream, deadline });
+        let mut writer = DeadlineStream {
+            stream: response,
+            deadline,
+        };
+        let result = server
+            .serve_connection(&mut reader, &mut writer)
+            .map_err(|error| error.to_string());
+        drop(finished);
+        result
+    })
 }
 
 fn parse_project(value: &str) -> Result<ProjectId, String> {
     volicord_context::decode_hex_identity(value)
         .map(ProjectId::from_bytes)
         .map_err(|error| format!("Project ID: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_budget_includes_time_waiting_for_request_data(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = tempfile::tempdir()?;
+        let layout = RuntimeLayout::new(home.path().join("runtime"))?;
+        let operations = LocalOperations::new(layout);
+        let project = operations
+            .initialize_project("Deadline test", None)?
+            .project
+            .id;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let authority = listener.local_addr()?;
+        let server = ViewerServer::new(
+            ViewerAdapter::new(operations),
+            project,
+            ViewerLocale::English,
+            ViewerView::Overview,
+            "en".into(),
+            authority,
+        )?;
+        let mut client = TcpStream::connect(authority)?;
+        client.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let (connection, _) = listener.accept()?;
+        let deadline = Instant::now() + Duration::from_millis(100);
+        std::thread::scope(|scope| -> io::Result<()> {
+            scope.spawn(move || serve_stream(&server, connection, deadline));
+            let mut response = String::new();
+            client.read_to_string(&mut response)?;
+            assert!(!response.contains("200 OK"));
+            Ok(())
+        })?;
+        Ok(())
+    }
 }

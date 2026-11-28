@@ -43,6 +43,11 @@ The earlier delivered Product UI was rejected by subsequent user feedback.
 remains an observation of its own candidate. Its pending manifest does not erase
 that rejection. New output is unassessed until actually reviewed.
 
+The local Viewer uses bounded connection workers so reading one request does
+not serialize other work. Workers share the same listener authority and form
+authenticity. The connection closes at the deadline measured from admission.
+An already-started local operation remains subject to its own completion rules.
+
 ## 2. 제품 목표와 보존할 경계
 
 ### 2.1 사람이 이해할 결과가 핵심 콘텐츠다

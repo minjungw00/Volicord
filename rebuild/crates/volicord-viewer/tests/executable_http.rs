@@ -574,3 +574,28 @@ fn direct_viewer_rejects_removed_levels_invalid_views_and_snapshot_selection() {
         assert!(!result.stderr.is_empty());
     }
 }
+
+#[test]
+fn a_connection_waiting_for_request_data_does_not_delay_another_reader() {
+    let temp = tempfile::tempdir().expect("isolated Runtime");
+    let layout = RuntimeLayout::new(temp.path().join("runtime")).expect("Runtime layout");
+    let project = LocalOperations::new(layout.clone())
+        .initialize_project("Concurrent Viewer", None)
+        .expect("initialize Viewer Project")
+        .project
+        .id;
+    let viewer = start_viewer(layout.root(), &project.to_string());
+
+    let pending = TcpStream::connect(&viewer.address).expect("first client");
+    let mut reader = TcpStream::connect(&viewer.address).expect("second client");
+    reader
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("bounded assertion");
+    write!(reader, "GET / HTTP/1.1\r\nHost: {}\r\n\r\n", viewer.address).expect("request");
+    let mut html = String::new();
+    reader
+        .read_to_string(&mut html)
+        .expect("independent reply with first client still connected");
+    assert!(html.starts_with("HTTP/1.1 200") && html.contains("Concurrent Viewer"));
+    drop(pending);
+}

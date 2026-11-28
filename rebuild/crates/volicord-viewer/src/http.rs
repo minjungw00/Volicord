@@ -55,6 +55,24 @@ impl ViewerServer {
         })
     }
 
+    /// Give each listener worker its own operations caches and the listener's
+    /// shared authority, so forms and subsequent requests can use any worker.
+    pub fn worker(&self) -> Self {
+        Self {
+            adapter: ViewerAdapter::new(volicord_operations::LocalOperations::new(
+                self.adapter.operations().layout().clone(),
+            )),
+            project_id: self.project_id,
+            default_locale: self.default_locale,
+            default_view: self.default_view.clone(),
+            requested_language: self.requested_language.clone(),
+            session: self.session.clone(),
+            authority: self.authority.clone(),
+            origin: self.origin.clone(),
+            request_authenticity: self.request_authenticity.clone(),
+        }
+    }
+
     pub fn adapter(&self) -> &ViewerAdapter {
         &self.adapter
     }
