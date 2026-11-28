@@ -638,6 +638,9 @@ value reconstruction은 packed input과 complete-base scratch를 JSON/typed grap
 token stream을 복원한 뒤 exact current Analysis Snapshot schema를 검사한다.
 Blob 재사용도 열린 일반 파일에서 확인한다. Shape는 32 KiB 조각과 해당 저장 헤더 크기로
 제한한다. 큰 value와 metadata는 고정 크기 버퍼로 해시를 검사한 뒤 검증된 내용을 해석한다.
+Git 상태 명령을 실행하기 전에 HEAD와 참조 파일을 검사한다. 이 파일을 읽을 수 없으면
+작업 트리 상태를 unavailable로 기록하고 파일 분석을 계속한다. 이 상태는 관측 동등성이나
+변경 귀속을 뒷받침할 수 없다.
 Pretty-printing과 physical blob partition은 durable domain meaning의 일부가 아니다.
 Metadata는 full graph/value보다 작은 별도 payload이며, normalization scratch를 해제한
 뒤 압축 수준 3과 bounded 8 MiB 긴 거리 매칭으로 전체 inventory/capability coverage의

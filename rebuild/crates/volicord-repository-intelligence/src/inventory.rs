@@ -1288,28 +1288,12 @@ fn analysis_snapshot_identity(
 
 fn observe_git(root: &Path) -> Option<GitObservation> {
     let layout = GitWorktreeLayout::resolve(root).ok()??;
-    let head_text =
-        read_control_text(&layout.git_dir().join("HEAD"), GIT_REFERENCE_BYTE_LIMIT).ok()?;
+    let head_text = layout.read_head().ok()?;
     let head = head_text.trim();
     if let Some(reference) = head.strip_prefix("ref: ") {
-        if !reference.starts_with("refs/")
-            || reference.chars().any(char::is_whitespace)
-            || Path::new(reference)
-                .components()
-                .any(|component| !matches!(component, Component::Normal(_)))
-        {
-            return None;
-        }
         // Git keeps these ref namespaces per worktree; ordinary branch refs
         // and their packed representation belong to the shared common directory.
-        let ref_directory = if ["refs/bisect/", "refs/worktree/", "refs/rewritten/"]
-            .iter()
-            .any(|prefix| reference.starts_with(prefix))
-        {
-            layout.git_dir()
-        } else {
-            layout.common_dir()
-        };
+        let ref_directory = layout.reference_directory(reference).ok()?;
         let value =
             match read_control_text(&ref_directory.join(reference), GIT_REFERENCE_BYTE_LIMIT) {
                 Ok(value) => git_object_id(value.trim()),

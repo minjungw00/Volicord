@@ -13,6 +13,7 @@ impl RepositorySnapshot {
             || self.project != analysis.project
             || self.repository_source != analysis.repository_source
             || !self.unavailable_areas.is_empty()
+            || !analysis.repository_worktree.is_available()
             || !analysis
                 .capabilities
                 .iter()

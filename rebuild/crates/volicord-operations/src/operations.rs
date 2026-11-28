@@ -549,11 +549,14 @@ impl LocalOperations {
         &self,
         root: &Path,
     ) -> Result<RepositoryWorktreeObservation, Error> {
-        if GitWorktreeLayout::resolve(root)
-            .map_err(|error| Error::with_source("cannot resolve Git worktree for analysis", error))?
-            .is_none()
-        {
+        let Some(layout) = GitWorktreeLayout::resolve(root).map_err(|error| {
+            Error::with_source("cannot resolve Git worktree for analysis", error)
+        })?
+        else {
             return Ok(RepositoryWorktreeObservation::NonGit);
+        };
+        if layout.check_status_controls().is_err() {
+            return Ok(RepositoryWorktreeObservation::Unavailable);
         }
         let result = self.run_child(
             "git",
@@ -1569,7 +1572,9 @@ impl LocalOperations {
                     })
                 })
                 .and_then(|binding| self.observe_repository_worktree(&binding.absolute_path))
-                .is_ok_and(|observation| observation == reviewed.repository_worktree);
+                .is_ok_and(|observation| {
+                    observation.is_available() && observation == reviewed.repository_worktree
+                });
             if same_repository && same_worktree {
                 reviewed
             } else {
@@ -6144,6 +6149,65 @@ fn projection_candidates(
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+
+    #[test]
+    fn unavailable_git_controls_allow_analysis_without_dirty_path_authority(
+    ) -> Result<(), Box<dyn StdError>> {
+        let home = tempfile::tempdir()?;
+        let repository = home.path().join("repository");
+        fs::create_dir(&repository)?;
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repository)
+            .status()?
+            .success());
+        fs::write(repository.join("main.py"), "def main():\n    return 0\n")?;
+        let operations = LocalOperations::new(RuntimeLayout::new(home.path().join("runtime"))?);
+        let project = operations
+            .initialize_project("Git control files", Some(&repository))?
+            .project
+            .id;
+        let git = repository.join(".git");
+        let head = git.join("HEAD");
+        let loose = git.join(
+            fs::read_to_string(&head)?
+                .trim()
+                .strip_prefix("ref: ")
+                .ok_or("HEAD reference")?,
+        );
+        let packed = git.join("packed-refs");
+        for path in [&head, &loose, &packed] {
+            let saved = path.with_extension("saved");
+            let present = path.exists();
+            if present {
+                fs::rename(path, &saved)?;
+            }
+            assert!(std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()?
+                .success());
+            let outcome = operations
+                .analyze(project, Vec::new())?
+                .value
+                .ok_or("Analysis")?;
+            assert_eq!(
+                outcome.analysis.repository_worktree,
+                RepositoryWorktreeObservation::Unavailable
+            );
+            assert!(outcome
+                .analysis
+                .inventory
+                .entries
+                .iter()
+                .any(|entry| entry.area.path == "main.py"));
+            assert_eq!(read_analysis(&outcome.stored_at)?, outcome.analysis);
+            fs::remove_file(path)?;
+            if present {
+                fs::rename(saved, path)?;
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn damaged_read_cache_does_not_block_a_new_analysis() -> Result<(), Box<dyn StdError>> {

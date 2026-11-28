@@ -211,6 +211,14 @@ pub fn attribute_repository_changes(
                 .to_owned(),
         };
     }
+    if !basis.baseline.repository_worktree.is_available()
+        || !basis.current.repository_worktree.is_available()
+    {
+        return ChangeAttribution::Unavailable {
+            pre_existing_paths: pre_existing,
+            reason: "change attribution requires an available worktree observation".to_owned(),
+        };
+    }
     let baseline = inventory_fingerprints(&basis.baseline);
     let current = inventory_fingerprints(&basis.current);
     let changed = baseline

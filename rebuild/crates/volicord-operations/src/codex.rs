@@ -679,6 +679,18 @@ impl GitRepository {
     }
 
     fn inspect(repository: &Path) -> Result<Option<Self>, Error> {
+        if let Some(layout) = volicord_local_platform::GitWorktreeLayout::resolve(repository)
+            .map_err(|error| {
+                Error::with_source("cannot resolve Git worktree for Codex integration", error)
+            })?
+        {
+            layout.check_status_controls().map_err(|error| {
+                Error::with_source(
+                    "Git worktree controls are unavailable for Codex integration",
+                    error,
+                )
+            })?;
+        }
         let top = git(repository, &["rev-parse", "--show-toplevel"])?;
         if !top.status.success() {
             return Ok(None);

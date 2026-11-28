@@ -528,6 +528,54 @@ impl GitWorktreeLayout {
         self.linked_worktree
     }
 
+    pub fn read_head(&self) -> Result<String, RepositoryPathError> {
+        read_control_file(&self.git_dir.join("HEAD"))
+    }
+
+    pub fn reference_directory(&self, reference: &str) -> Result<&Path, RepositoryPathError> {
+        if !reference.starts_with("refs/")
+            || reference.chars().any(char::is_whitespace)
+            || Path::new(reference)
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+        {
+            return Err(RepositoryPathError("invalid Git symbolic reference".into()));
+        }
+        if ["refs/bisect/", "refs/worktree/", "refs/rewritten/"]
+            .iter()
+            .any(|prefix| reference.starts_with(prefix))
+        {
+            Ok(&self.git_dir)
+        } else {
+            Ok(&self.common_dir)
+        }
+    }
+
+    /// Check control paths before invoking Git, which opens them itself.
+    pub fn check_status_controls(&self) -> Result<(), RepositoryPathError> {
+        let mut head = self.read_head()?;
+        for _ in 0..8 {
+            let Some(reference) = head.strip_prefix("ref: ") else {
+                return check_optional_regular_file(&self.common_dir.join("packed-refs"));
+            };
+            let directory = self.reference_directory(reference)?;
+            let bytes =
+                match read_regular_file_bounded(&directory.join(reference), CONTROL_FILE_LIMIT) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return check_optional_regular_file(&self.common_dir.join("packed-refs"));
+                    }
+                    Err(error) => return Err(path_error(error)),
+                };
+            head =
+                String::from_utf8(bytes).map_err(|error| RepositoryPathError(error.to_string()))?;
+            head.truncate(head.trim_end().len());
+        }
+        Err(RepositoryPathError(
+            "Git symbolic reference chain exceeds its bound".into(),
+        ))
+    }
+
     /// Returns a bounded display-name hint from the local `origin` lineage when
     /// it is present and unambiguous. This is not a Project or clone identity.
     pub fn repository_name_hint(&self) -> Option<String> {
@@ -563,6 +611,14 @@ impl GitWorktreeLayout {
             read_bounded_regular_file(&self.common_dir.join("config"), GIT_CONFIG_LIMIT).ok()?;
         let config = std::str::from_utf8(&config).ok()?;
         unambiguous_origin_url(config).map(str::to_owned)
+    }
+}
+
+fn check_optional_regular_file(path: &Path) -> Result<(), RepositoryPathError> {
+    match open_regular_file(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(path_error(error)),
     }
 }
 

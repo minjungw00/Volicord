@@ -545,6 +545,23 @@ fn checkpoint_uses_snapshot_delta_and_preserves_independent_dimensions(
             changed_paths: vec!["pre.txt".to_owned(), "src/lib.rs".to_owned()],
         }
     );
+    let mut unobserved = current.clone();
+    unobserved.repository_worktree =
+        volicord_repository_intelligence::RepositoryWorktreeObservation::Unavailable;
+    assert_eq!(
+        attribute_repository_changes(
+            project.id,
+            &RepositoryWorkBasis {
+                baseline: &baseline,
+                current: &unobserved,
+                pre_existing_dirty_paths: vec!["pre.txt".into()],
+            }
+        ),
+        ChangeAttribution::Unavailable {
+            pre_existing_paths: vec!["pre.txt".into()],
+            reason: "change attribution requires an available worktree observation".into(),
+        }
+    );
     let compatible_reference = |identity: SourceId, scope: &str, observed_at: i64| {
         serde_json::from_value::<CanonicalSourceRef>(serde_json::json!({
             "project": project.id.to_string(),

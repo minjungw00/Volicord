@@ -295,14 +295,19 @@ pub enum RepositoryWorktreeObservation {
         dirty_paths: Vec<String>,
     },
     NonGit,
+    Unavailable,
 }
 
 impl RepositoryWorktreeObservation {
     pub fn dirty_paths(&self) -> &[String] {
         match self {
             Self::Git { dirty_paths, .. } => dirty_paths,
-            Self::NonGit => &[],
+            Self::NonGit | Self::Unavailable => &[],
         }
+    }
+
+    pub const fn is_available(&self) -> bool {
+        !matches!(self, Self::Unavailable)
     }
 }
 
