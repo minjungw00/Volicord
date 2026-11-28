@@ -755,8 +755,10 @@ in the same input nodes; a later response cannot overwrite an unsubmitted draft.
 State changes include the currently edited search and ordering. Applied query
 identity, result links/counts, list basis, the Project picker, Project name and
 revision, and language destinations refresh from the same authoritative response.
-If required catalogue markup is incomplete, the result shows recovery controls
-and the previously applied Project labels and read-observation metadata stay in place.
+The Project picker, state navigation, Work count and language picker are
+required in catalogue partial responses. If required markup is incomplete,
+the result shows recovery controls and keeps the previously applied Project
+labels and read-observation metadata.
 State links follow the server's order while retaining focus on a link that
 remains available. Keyboard paging keeps focus in the result region while
 waiting and restores it to the selected page, or to the retry control on

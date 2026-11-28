@@ -80,16 +80,16 @@ function prepareReaderShellUpdate(parsed){
       (focused.isConnected?focused:fallbackFocus())?.focus({preventScroll:true});
     }
   }
-  function matchedRegions(selector){
+  function requiredRegions(selector){
     const current=document.querySelector(selector),fresh=parsed.querySelector(selector);
-    return current&&fresh?{current,fresh}:null;
+    if(!current||!fresh)throw Error('missing reader navigation region: '+selector);
+    return {current,fresh};
   }
   function optionKey(option){
     const params=new URL(option.value,location.href).searchParams;
     return JSON.stringify([params.get('locale'),params.get('language')]);
   }
   function requireLinkLabels(regions,linkSelector,labelSelector){
-    if(!regions)return;
     for(const region of [regions.current,regions.fresh]){
       for(const link of region.querySelectorAll(':scope > '+linkSelector)){
         if(!link.querySelector(labelSelector))throw Error('incomplete reader navigation');
@@ -113,21 +113,21 @@ function prepareReaderShellUpdate(parsed){
       if(focused)summary()?.focus({preventScroll:true});
     }
   }
-  const choices=matchedRegions('[data-project-choices]');
-  const picker=choices?.current.closest('.project-picker');
-  if(choices&&!picker)throw Error('incomplete Project picker');
+  const choices=requiredRegions('[data-project-choices]');
+  const picker=choices.current.closest('.project-picker');
+  if(!picker||!choices.fresh.closest('.project-picker'))throw Error('incomplete Project picker');
   requireLinkLabels(choices,'[data-project-choice]','[data-project-choice-name]');
-  const states=matchedRegions('.rail-states');
+  const states=requiredRegions('.rail-states');
   requireLinkLabels(states,'[data-state]','.nav-count');
-  const navCount=matchedRegions('.project-navigation .nav-count');
-  const language=matchedRegions('select[data-language-picker]');
-  const options=language?matchReaderControls(
+  const navCount=requiredRegions('.project-navigation .nav-count');
+  const language=requiredRegions('select[data-language-picker]');
+  const options=matchReaderControls(
     language.current.querySelectorAll('option[value]'),
     language.fresh.querySelectorAll('option[value]'),
     optionKey,
-  ):[];
+  );
   return ()=>{
-    if(choices)refreshProjectChoices(choices,picker);
+    refreshProjectChoices(choices,picker);
     for(const field of ['name','mark','revision']){
       const selector=`[data-project-${field}]`;
       const value=parsed.querySelector(selector)?.textContent;
@@ -136,14 +136,12 @@ function prepareReaderShellUpdate(parsed){
         if(label.textContent!==value)label.textContent=value;
       }
     }
-    if(navCount)navCount.current.textContent=navCount.fresh.textContent;
-    if(states){
-      const {current,fresh}=states;
-      reconcileLinks(current,fresh,'[data-state]',link=>link.dataset.state,(link,next)=>{
-        const count=link.querySelector('.nav-count'),value=next.querySelector('.nav-count').textContent;
-        if(count.textContent!==value)count.textContent=value;
-      },()=>current.querySelector('a[aria-current]')||current.querySelector('a'));
-    }
+    navCount.current.textContent=navCount.fresh.textContent;
+    const {current,fresh}=states;
+    reconcileLinks(current,fresh,'[data-state]',link=>link.dataset.state,(link,next)=>{
+      const count=link.querySelector('.nav-count'),value=next.querySelector('.nav-count').textContent;
+      if(count.textContent!==value)count.textContent=value;
+    },()=>current.querySelector('a[aria-current]')||current.querySelector('a'));
     for(const [option,updated] of options)option.value=updated.value;
   };
 }
