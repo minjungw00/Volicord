@@ -418,7 +418,7 @@ impl ViewerAdapter {
         };
         let mut submitted = request.clone();
         query.term = draft.into();
-        submitted.view = ViewerView::WorkQuery {
+        submitted.view = crate::ViewerView::WorkQuery {
             query: query.clone(),
         };
         // An invalid term has no applied page or result-set basis.
