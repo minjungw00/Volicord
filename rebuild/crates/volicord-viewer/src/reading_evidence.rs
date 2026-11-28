@@ -288,6 +288,8 @@ struct SourcePoint<'a> {
     provenance: &'a ExplanationProvenance,
     answer: &'a QuestionAnswer,
     c: &'a ExplanationCitation,
+    availability: Option<&'a volicord_projections::SourceRangeAvailability>,
+    unavailable_range: Option<&'a volicord_projections::SourceRangeAvailability>,
     excerpt: Option<&'a ExplanationSourceExcerpt>,
     index: usize,
     n: usize,
@@ -314,6 +316,7 @@ impl SourcePoint<'_> {
             point_key,
             code_key,
             snapshot,
+            ..
         } = self;
         let claim = answer
             .text
@@ -396,12 +399,9 @@ impl SourcePoint<'_> {
             )
         ));
         if !snapshot {
-            if let Some(deadline) = answers
-                .applicability
-                .source_ranges
-                .iter()
-                .find(|a| a.unit_index == index && a.citation_index == n && a.available)
-                .and_then(|a| a.expires_at_unix_micros)
+            if let Some(deadline) = self
+                .availability
+                .and_then(|range| range.expires_at_unix_micros)
             {
                 html.push_str(&format!(
                     "<span class=\"source-deadline\" hidden data-expires-at=\"{deadline}\"></span>"
@@ -412,12 +412,7 @@ impl SourcePoint<'_> {
 
         html.push_str(&format!("<span class=\"claim-quote\" hidden>{}</span><details class=\"evidence-original evidence-connected-context evidence-disclosure\"><summary>{}</summary><blockquote lang=\"{}\">{}</blockquote></details>",escape(claim),text(r.locale,"Connected body passage","연결된 본문 문장"),escape(&content_language_tag(&provenance.language)),selected_claim));
         if excerpt.is_none() {
-            if let Some(status) = answers
-                .applicability
-                .source_ranges
-                .iter()
-                .find(|a| a.citation.same_source_range(c) && !a.available)
-            {
+            if let Some(status) = self.unavailable_range {
                 html.push_str(&format!(
                     "<p class=\"source-note range-unavailable\" data-range-state=\"{}\">{}</p>",
                     escape(
@@ -578,16 +573,8 @@ impl SourcePoint<'_> {
             index,
             n
         );
-            let pages = answers
-                .applicability
-                .source_ranges
-                .iter()
-                .find(|range| {
-                    range.unit_index == index
-                        && range.citation_index == n
-                        && range.available
-                        && &range.citation == c
-                })
+            let pages = self
+                .availability
                 .map_or(&[][..], |range| range.citation_pages.as_slice());
             let pages = serde_json::to_string(pages).expect("citation page digests serialize");
             html.push_str(&format!("<div class=\"citation-inspection\" data-citation-url=\"{}\" data-citation-pages=\"{}\" data-publication-id=\"{}\" data-realization=\"{}\" data-unit=\"{}\" data-citation=\"{}\"><p class=\"source-note citation-status\" role=\"status\"></p><button type=\"button\" class=\"citation-read\">{}</button></div>",
@@ -639,6 +626,19 @@ pub(super) fn render_source_excerpts(
             .entry(excerpt.citation.source_range_binding())
             .or_insert(excerpt);
     }
+    let mut available = BTreeMap::new();
+    let mut unavailable = BTreeMap::new();
+    for entry in &answers.applicability.source_ranges {
+        if entry.available {
+            available
+                .entry((entry.unit_index, entry.citation_index))
+                .or_insert(entry);
+        } else {
+            unavailable
+                .entry(entry.citation.source_range_binding())
+                .or_insert(entry);
+        }
+    }
     let mut seen = BTreeMap::new();
     let mut payloads = String::new();
     let mut metadata_blocks = String::new();
@@ -649,18 +649,22 @@ pub(super) fn render_source_excerpts(
             let anchor = source_point_anchor(answers, index, n);
             let binding = c.source_range_binding();
             let excerpt = excerpts.get(&binding).copied();
-            let encoded =
-                serde_json::to_string(&binding).expect("Source range identity serializes");
-            let range = format!(
-                "reader-{}-source-{}",
-                answers.namespace,
-                volicord_projections::explanation_text_hash(&encoded).trim_start_matches("sha256:")
-            );
             let next_key = seen.len();
-            let (code_key, first_payload) = match seen.entry(binding) {
-                Entry::Occupied(existing) => (*existing.get(), false),
-                Entry::Vacant(slot) => (*slot.insert(next_key), true),
+            let ((code_key, range), first_payload) = match seen.entry(binding) {
+                Entry::Occupied(existing) => (existing.into_mut(), false),
+                Entry::Vacant(slot) => {
+                    let encoded =
+                        serde_json::to_string(&binding).expect("Source range identity serializes");
+                    let hash = volicord_projections::explanation_text_hash(&encoded);
+                    let range = format!(
+                        "reader-{}-source-{}",
+                        answers.namespace,
+                        hash.trim_start_matches("sha256:")
+                    );
+                    (slot.insert((next_key, range)), true)
+                }
             };
+            let code_key = *code_key;
             let point_key = format!("{index}-{n}");
             let point = SourcePoint {
                 r,
@@ -668,11 +672,16 @@ pub(super) fn render_source_excerpts(
                 provenance,
                 answer,
                 c,
+                availability: available
+                    .get(&(index, n))
+                    .copied()
+                    .filter(|entry| &entry.citation == c),
+                unavailable_range: unavailable.get(&binding).copied(),
                 excerpt,
                 index,
                 n,
                 anchor: &anchor,
-                range: &range,
+                range,
                 point_key: &point_key,
                 code_key,
                 snapshot,

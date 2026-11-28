@@ -1,22 +1,14 @@
 // Real Source transport, one shared code window, native fallback and typed denial.
 // Fixture bytes are independent input; this supplies no semantic/human approval.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {spawn,spawnSync,execFileSync}=require('node:child_process'),{pathToFileURL}=require('node:url');
+const {spawnSync}=require('node:child_process'),{pathToFileURL}=require('node:url');
 const crypto=require('node:crypto');
-const {bounded,browserRunIdentity,pinBrowserExecutables}=require('./navigation_test_support.cjs');
+const {bounded,browserRunIdentity,pinBrowserExecutables,runtimeRows,startViewer,finishViewer}=require('./navigation_test_support.cjs');
 const {createOutput,embeddedCode,openEmbeddedCode,citationInspection,citationReady}=require('../../viewer-design/product_review_controls.cjs');
 const config=JSON.parse(fs.readFileSync(process.argv[2]));createOutput(config.output);
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex'),write=(n,v)=>fs.writeFileSync(path.join(config.output,n),JSON.stringify(v,null,2),{flag:'wx'});
 let fixture,tasks;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-function state(){return execFileSync('python3',['-c',`import sqlite3,json,hashlib,sys,pathlib
-result={}
-for p in sorted(pathlib.Path(sys.argv[1]).glob('*.sqlite3')):
- c=sqlite3.connect('file:'+str(p)+'?mode=ro',uri=True)
- for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
-  rows=c.execute('SELECT * FROM "'+t.replace('"','""')+'"').fetchall()
-  result[p.name+':'+t]=hashlib.sha256(json.dumps(sorted([repr(r) for r in rows]),ensure_ascii=False).encode()).hexdigest()
-print(json.dumps(result,sort_keys=True))`,fixture.runtime],{encoding:'utf8'});}
 async function pointFor(page,index){
  const t=tasks[index],point=page.locator(`.source-point[data-unit-index="${t.unit}"][data-citation-index="${t.index}"]`);assert.equal(await point.count(),1);
  assert.deepEqual(JSON.parse(await point.getAttribute('data-citation-binding')),t.citation,'independent exact original citation');return point;
@@ -62,7 +54,7 @@ async function contrast(page,point){return (await code(point)).evaluate(code=>{
 });}
 async function main(){
  const result={outcome:'failed',attempt_output:path.resolve(config.output),conditions:[],reads:[],screens:[],rejected_citation_bindings:[],semantic_approval:'not_established',human_acceptance:'unobserved'};
- let child,browser,logs='',stdout='',activePage,exit;const responses=[];
+ let viewer,browser,activePage,firstFailure;const responses=[];
  const fail=error=>{if(!result.error){result.outcome='failed';result.error=error.stack||String(error);}else(result.teardown_errors??=[]).push(error.stack||String(error));};
  try{
  Object.assign(config,pinBrowserExecutables(config));
@@ -74,8 +66,9 @@ async function main(){
  if(config.fontconfig)assert(fs.existsSync(config.fontconfig),'fontconfig file must exist');
  const fonts=spawnSync('fc-list',[':lang=ko'],{encoding:'utf8',env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});result.font_check={argv:['fc-list',':lang=ko'],exit:fonts.status,signal:fonts.signal,error:fonts.error?.message};fs.writeFileSync(path.join(config.output,'korean-fonts.stdout'),fonts.stdout||'');fs.writeFileSync(path.join(config.output,'korean-fonts.stderr'),fonts.stderr||'');if(fonts.error)throw fonts.error;assert.equal(fonts.status,0);assert(fonts.stdout.trim());
  result.initial_unique_text_bytes=fixture.answers.source_excerpts.reduce((n,e)=>n+Buffer.byteLength(e.text),0);result.omitted_unique_ranges=fixture.answers.omitted_source_excerpt_count;result.admitted_cited_source_bytes=fixture.originals.reduce((n,t)=>n+Buffer.byteLength(t),0);result.offline_html_bytes=fs.statSync(path.join(config.fixture,'offline.html')).size;
- const before=state();child=spawn(config.viewer,['--runtime',fixture.runtime,'--project',fixture.project,'--bind','127.0.0.1:0','--view','repository']);child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>logs+=b);exit=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));
- const base=await new Promise((ok,no)=>{const timer=setTimeout(()=>no(Error(logs||'listener timeout')),15000);child.once('error',no);child.stderr.on('data',()=>{const m=logs.match(/http:\/\/127\.0\.0\.1:\d+\//);if(m){clearTimeout(timer);ok(m[0]);}});});
+ const before=runtimeRows(fixture.runtime);
+ viewer=await startViewer(config.viewer,fixture,{args:['--view','repository']});
+ const base=viewer.address;
  browser=await require(config.playwright).chromium.launch({executablePath:config.chromium,args:['--no-sandbox'],env:{...process.env,FONTCONFIG_FILE:config.fontconfig}});
  const context=await browser.newContext();await context.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());const page=await context.newPage();activePage=page;const errors=[];page.on('pageerror',e=>errors.push(e.message));
  page.on('response',r=>{if(new URL(r.url()).pathname==='/citation')responses.push((async()=>{try{const body=await r.body();result.reads.push({status:r.status(),bytes:body.length,url:r.url()});}catch{result.reads.push({status:r.status(),url:r.url(),body:'navigation/abort'});}})());});
@@ -140,6 +133,21 @@ async function main(){
   await close(point);await context.unroute('**/citation?*');
   result.rejected_citation_bindings.push('altered-bytes-'+kind);
  }
+ for(const [name,index,continuation] of [['complete-line-coordinates',shortIndex,false],['continuation-line-coordinates',longIndex,true]]){
+  await context.route('**/citation?*',async route=>{
+   const response=await route.fetch(),value=await response.json();
+   if(!continuation||new URL(route.request().url()).searchParams.get('offset')!=='0'){
+    value.chunk.displayed_start_line+=100;
+    value.chunk.displayed_end_line+=100;
+   }
+   await route.fulfill({response,json:value});
+  });
+  const point=await activate(page,index,true,false);
+  await status(point,/unavailable or changed/);
+  assert.equal(await (await code(point)).count(),0,'uncorrelated line coordinates cannot paint');
+  await close(point);await context.unroute('**/citation?*');
+  result.rejected_citation_bindings.push(name);
+ }
  // Decoration cannot turn captured bytes into markup or alter copy semantics.
  for(const tokens of [[[0,1,'</span><script>bad</script>']],[[2,4,'keyword'],[0,1,'string']],[[0,999999,'string']],[null],{}]){
   await context.route('**/citation?*',async r=>{const response=await r.fetch(),value=await response.json();value.highlight={language:'rust',tokens};await r.fulfill({response,json:value});});
@@ -161,13 +169,13 @@ async function main(){
  await context.route('**/citation?*',async r=>{const response=await r.fetch();arrived();await held;await r.fulfill({response}).catch(()=>{});});
  const pending=await activate(page,8,true,false);await arrival;await page.keyboard.press('Escape');release();await context.unroute('**/citation?*');
  const shared=await activate(page,11);await exact(shared,fixture.originals[8]);await pause(100);await exact(shared,fixture.originals[8]);await shared.locator('a.return:visible').focus();await page.keyboard.press('Shift+Tab');assert(await shared.locator('xpath=..').evaluate(n=>n.contains(document.activeElement)));await close(shared);
- assert.equal(state(),before,'GETs preserve canonical, retention, provider and Derived rows');result.get_state_unchanged=true;
+ assert.equal(runtimeRows(fixture.runtime),before,'GETs preserve canonical, retention, provider and Derived rows');result.get_state_unchanged=true;
  // Current revalidation after a real deletion excludes all dependent cached meaning.
  await page.goto(base+'?view=repository');const selected=await activate(page,8),inspection=await citationInspection(selected,true),url=new URL(await inspection.getAttribute('data-citation-url'),base).href;
  const command=[config.cli,'--runtime',fixture.runtime,'--project',fixture.project,'repository','source','delete','--analysis',fixture.analysis,'--source',tasks[8].citation.source_id,'--json'];const deletion=spawnSync(command[0],command.slice(1),{encoding:'utf8'});fs.writeFileSync(path.join(config.output,'delete.stdout'),deletion.stdout||'');fs.writeFileSync(path.join(config.output,'delete.stderr'),deletion.stderr||'');assert.equal(deletion.status,0);result.deletion={argv:command,exit:deletion.status};
  await inspection.locator('.citation-read').click();await selected.locator('.publication-unavailable').waitFor();assert.equal(await page.locator('[data-unavailable=true] code,[data-unavailable=true] .unit-text,[data-unavailable=true] svg').count(),0);assert.equal(await page.locator('[data-unavailable=true][data-citation-binding]').count(),0,'serialized citation locations are withheld too');
  const denied=await context.request.get(url);assert.equal(denied.status(),409);assert.equal((await denied.json()).reason,'deleted');
- await Promise.all(responses);assert(result.reads.every(r=>r.bytes===undefined||r.bytes<=32768));await context.close();child.kill('SIGTERM');result.listener=await exit;child=null;
+ await Promise.all(responses);assert(result.reads.every(r=>r.bytes===undefined||r.bytes<=32768));await context.close();result.listener=await viewer.stop();
  fs.renameSync(fixture.runtime,fixture.runtime+'.unavailable');
  try{
  const offline=await browser.newContext({javaScriptEnabled:false});await offline.route('**/*',r=>r.request().url().startsWith('file:')?r.continue():r.abort());const native=await offline.newPage();activePage=native;
@@ -178,11 +186,11 @@ async function main(){
  await offline.close();
  }finally{fs.renameSync(fixture.runtime+'.unavailable',fixture.runtime);}
  assert.deepEqual(errors,[]);result.outcome='passed';
- }catch(error){fail(error);await activePage?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw error;}
+ }catch(error){firstFailure=error;fail(error);await activePage?.screenshot({path:path.join(config.output,'failure.png')}).catch(()=>{});throw error;}
  finally{
   try{await browser?.close();}catch(error){fail(error);}
-  try{if(child){child.kill('SIGTERM');result.listener=await exit;}}catch(error){fail(error);}
-  fs.writeFileSync(path.join(config.output,'viewer.stdout'),stdout,{flag:'wx'});fs.writeFileSync(path.join(config.output,'viewer.stderr'),logs,{flag:'wx'});result.files=Object.fromEntries(fs.readdirSync(config.output).sort().filter(n=>['.png','.html'].includes(path.extname(n))).map(n=>{const bytes=fs.readFileSync(path.join(config.output,n));return[n,{sha256:hash(bytes),bytes:bytes.length}];}));write('result.json',result);
+  try{result.listener=await finishViewer(config.output,viewer,firstFailure);}catch(error){fail(error);}
+  result.files=Object.fromEntries(fs.readdirSync(config.output).sort().filter(n=>['.png','.html'].includes(path.extname(n))).map(n=>{const bytes=fs.readFileSync(path.join(config.output,n));return[n,{sha256:hash(bytes),bytes:bytes.length}];}));write('result.json',result);
  }
  console.log(JSON.stringify({outcome:result.outcome,conditions:result.conditions.length,bindingNegatives:result.rejected_citation_bindings.length,reads:result.reads.length}));
 }

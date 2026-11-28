@@ -3307,7 +3307,10 @@ insufficient. Remaining-byte and continuation fields must exactly account for th
 selected page. A complete single-page response must hash to the admitted range
 digest. For a paginated range, the live document supplies page digests derived
 from the admitted retained bytes using the same UTF-8 boundaries as the endpoint.
-The browser verifies each response's bytes before displaying them. A verified
+The browser verifies each response's bytes and displayed line coordinates
+before displaying them. The first line comes from the admitted range and each
+continuation starts after the verified prefix's line feeds. The final line must
+match the admitted range. A verified
 prefix can appear while a continuation is pending. A failed integrity check
 removes the displayed range. Server-side revalidation and publication-wide
 typed failure handling retain their existing responsibility.

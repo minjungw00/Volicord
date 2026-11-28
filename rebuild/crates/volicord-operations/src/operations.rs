@@ -2796,7 +2796,33 @@ impl LocalOperations {
         detail: volicord_projections::ProjectionDetail,
         requirements: volicord_projections::ProjectionReadRequirements,
     ) -> Result<(ProjectProjection, ProjectProjectionProfile), Error> {
-        self.project_reader_projection_profiled(project_id, selection, detail, requirements, None)
+        self.project_reader_projection_profiled(
+            project_id,
+            selection,
+            detail,
+            requirements,
+            None,
+            false,
+        )
+    }
+
+    /// Live Reader output adds page witnesses for citation fetches to the
+    /// normal retained projection, without expanding the permitted read scope.
+    pub fn project_live_reader_projection_profiled(
+        &self,
+        project_id: ProjectId,
+        selection: volicord_projections::WorkSelector,
+        detail: volicord_projections::ProjectionDetail,
+        requirements: volicord_projections::ProjectionReadRequirements,
+    ) -> Result<(ProjectProjection, ProjectProjectionProfile), Error> {
+        self.project_reader_projection_profiled(
+            project_id,
+            selection,
+            detail,
+            requirements,
+            None,
+            true,
+        )
     }
 
     pub fn project_catalogue_projection_profiled(
@@ -2844,6 +2870,7 @@ impl LocalOperations {
                 inspection: false,
             },
             Some((query, language, repository_introduction)),
+            false,
         )
     }
 
@@ -2854,6 +2881,7 @@ impl LocalOperations {
         detail: volicord_projections::ProjectionDetail,
         requirements: volicord_projections::ProjectionReadRequirements,
         catalogue: Option<(&volicord_projections::WorkCatalogueQuery, &str, bool)>,
+        citation_pages: bool,
     ) -> Result<(ProjectProjection, ProjectProjectionProfile), Error> {
         let total_started = Instant::now();
         let canonical_started = Instant::now();
@@ -2934,7 +2962,7 @@ impl LocalOperations {
             }
         } else {
             self.attach_work_verification(&canonical, &mut projection);
-            self.attach_explanations(&canonical, &mut projection)
+            self.attach_explanations(&canonical, &mut projection, citation_pages)
         };
         let projection_build = projection_started.elapsed();
         let work_read_cost = projection.work_read_cost;

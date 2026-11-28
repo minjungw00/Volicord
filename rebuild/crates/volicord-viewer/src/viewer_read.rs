@@ -60,7 +60,13 @@ pub(super) fn prepare(
         _ => {
             let mut requirements = read_requirements(&request.view);
             requirements.inspection |= snapshot;
-            operations.project_projection_read_profiled(
+            let read = if snapshot {
+                LocalOperations::project_projection_read_profiled
+            } else {
+                LocalOperations::project_live_reader_projection_profiled
+            };
+            read(
+                operations,
                 request.project_id,
                 selection.work_selector(),
                 Default::default(),

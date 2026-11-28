@@ -19,7 +19,7 @@ async function fetchCitationResponse(url, signal) {
   return result;
 }
 
-function validateCitationResponse(result, url, binding, offset) {
+function validateCitationResponse(result, url, binding, offset, startLine) {
   const chunk = result.chunk;
   // Identity at the publication/unit level cannot stand in for the exact
   // Source revision, snapshot, range, claim and use selected on this page.
@@ -43,9 +43,13 @@ function validateCitationResponse(result, url, binding, offset) {
       chunk.displayed_end_byte > chunk.citation.end_byte ||
       chunk.omitted_after_utf8_bytes !== chunk.citation.end_byte - chunk.displayed_end_byte ||
       chunk.next_offset !== (chunk.omitted_after_utf8_bytes === 0 ? null : offset + textBytes) ||
-      !Number.isSafeInteger(chunk.displayed_start_line) || chunk.displayed_start_line < 1 ||
-      chunk.displayed_end_line - chunk.displayed_start_line + 1 !== chunk.text.split('\n').length - Number(chunk.text.endsWith('\n'))) throw Error('binding');
-  return {chunk, bytes};
+      chunk.displayed_start_line !== startLine) throw Error('binding');
+  const breaks = chunk.text.split('\n').length - 1;
+  const endLine = startLine + breaks - Number(chunk.text.endsWith('\n'));
+  if (!Number.isSafeInteger(endLine) || chunk.displayed_end_line !== endLine ||
+      endLine > binding.citation.end_line ||
+      (chunk.next_offset === null && endLine !== binding.citation.end_line)) throw Error('line binding');
+  return {chunk, bytes, nextLine: startLine + breaks};
 }
 
 // The page document binds each continuation before the response is requested.

@@ -64,12 +64,12 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     }
     expireBodies();
   }
-  async function readCitation(point, offset = 0) {
+  async function readCitation(point) {
     if (lifetime.disposed || !point || !isSelected(point) || point.dataset.unavailable === 'true') return;
     const control = inspection(point);
     if (!control) {purgeBody(point.dataset.sourceId,'unavailable');return;}
     pendingRead?.abort();
-    if(offset===0)codeDisplay.forget(point);
+    codeDisplay.forget(point);
     const controller = new AbortController();
     pendingRead = controller;
     reads.set(control, controller);
@@ -83,10 +83,8 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
     try {
       const codePane=codeDisplay.codeWindow(point,true);if(!codePane)throw Error('code window scope');
       codePane.dataset.open='true';
-      if(offset===0)codePane.querySelectorAll('pre.code-region,.code-caption').forEach(n=>n.hidden=true);
-      const url = scopedCitationUrl(control.dataset.citationUrl, document.body.dataset.projectId, offset);
-      const result = await fetchCitationResponse(url, controller.signal);
-      const {chunk, bytes} = validateCitationResponse(result, url, {
+      codePane.querySelectorAll('pre.code-region,.code-caption').forEach(n=>n.hidden=true);
+      const binding = {
         citation: JSON.parse(point.dataset.citationBinding),
         publicationId: control.dataset.publicationId,
         realization: control.dataset.realization,
@@ -94,26 +92,32 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
         index: control.dataset.citation,
         sourceId: point.dataset.sourceId,
         claim: point.querySelector('.claim-quote').textContent,
-      }, offset);
-      if (!isCurrent()) return;
-      await verifyCitationPage(chunk,bytes,offset,control);
-      if (!isCurrent()) return;
-      if(!codePane.isConnected||codeDisplay.codeWindow(point)!==codePane)throw Error('code window changed');
-      updateComparison(control.dataset.publicationId,result.applicability);
-      updateAvailability(control.dataset.publicationId,result.applicability);
-      if(!codePane.isConnected||codeDisplay.codeWindow(point)!==codePane)throw Error('availability removed code window');
-      const originalDeadline=point.querySelector('.source-deadline');
-      if(point.dataset.rangeState==='expired'||(originalDeadline&&Number(originalDeadline.dataset.expiresAt)/1000<=Date.now())){
-        const error=Error('body expired during read');error.reason='expired';error.publicationReadable=true;throw error;
+      };
+      let offset=0,startLine=binding.citation.start_line;
+      while(offset!==null){
+        const url = scopedCitationUrl(control.dataset.citationUrl, document.body.dataset.projectId, offset);
+        const result = await fetchCitationResponse(url, controller.signal);
+        const {chunk, bytes, nextLine} = validateCitationResponse(result,url,binding,offset,startLine);
+        if (!isCurrent()) return;
+        await verifyCitationPage(chunk,bytes,offset,control);
+        if (!isCurrent()) return;
+        if(!codePane.isConnected||codeDisplay.codeWindow(point)!==codePane)throw Error('code window changed');
+        updateComparison(control.dataset.publicationId,result.applicability);
+        updateAvailability(control.dataset.publicationId,result.applicability);
+        if(!codePane.isConnected||codeDisplay.codeWindow(point)!==codePane)throw Error('availability removed code window');
+        const originalDeadline=point.querySelector('.source-deadline');
+        if(point.dataset.rangeState==='expired'||(originalDeadline&&Number(originalDeadline.dataset.expiresAt)/1000<=Date.now())){
+          const error=Error('body expired during read');error.reason='expired';error.publicationReadable=true;throw error;
+        }
+        point.querySelectorAll('pre.code-region,.code-caption,.initial-range-omission').forEach(n => n.hidden = true);
+        const firstLine=codeDisplay.render(point,codePane,chunk,bytes.length,offset,result.highlight);
+        status.textContent = `${ko ? '표시 범위' : 'Displayed'}: ${firstLine}–${chunk.displayed_end_line} · bytes ${chunk.citation.start_byte}–${chunk.displayed_end_byte} · ${ko ? '생략된 UTF-8 바이트 (앞/뒤)' : 'omitted UTF-8 bytes (before/after)'}: 0/${chunk.omitted_after_utf8_bytes}`;
+        offset=chunk.next_offset;
+        startLine=nextLine;
+        button.textContent = offset === null
+          ? (ko ? '인용 범위 처음부터 다시 읽기' : 'Read cited range again from start')
+          : (ko ? '전체 인용 범위 읽는 중…' : 'Reading the complete cited range…');
       }
-      point.querySelectorAll('pre.code-region,.code-caption,.initial-range-omission').forEach(n => n.hidden = true);
-      const startLine=codeDisplay.render(point,codePane,chunk,bytes.length,offset,result.highlight);
-      status.textContent = `${ko ? '표시 범위' : 'Displayed'}: ${startLine}–${chunk.displayed_end_line} · bytes ${chunk.citation.start_byte}–${chunk.displayed_end_byte} · ${ko ? '생략된 UTF-8 바이트 (앞/뒤)' : 'omitted UTF-8 bytes (before/after)'}: 0/${chunk.omitted_after_utf8_bytes}`;
-      button.dataset.nextOffset = chunk.next_offset ?? 0;
-      button.textContent = chunk.next_offset === null
-        ? (ko ? '인용 범위 처음부터 다시 읽기' : 'Read cited range again from start')
-        : (ko ? '전체 인용 범위 읽는 중…' : 'Reading the complete cited range…');
-      if(chunk.next_offset!==null)await readCitation(point,chunk.next_offset);
     } catch (error) {
       if (!isCurrent()) return;
       // Remove previously displayed bytes from this failed reading point.
@@ -134,7 +138,6 @@ function createCitationReader({lifetime, isSelected, selectedSource, withholdPub
       if (!error.publicationReadable && Object.hasOwn(reasons,error.reason)) withholdPublication(control.dataset.publicationId,reasons[error.reason]);
       status.textContent = reasons[error.reason] || (ko ? '이 정확한 인용은 이용할 수 없거나 변경되었습니다. 설명으로 돌아가 현재 버전을 다시 여세요.'
         : 'This exact citation is unavailable or changed. Return to the explanation and reopen its current version.');
-      button.dataset.nextOffset = 0;
       button.textContent = ko ? '허용된 인용 다시 확인' : 'Check permitted citation again';
     } finally {
       if (reads.get(control) === controller) button.disabled = false;

@@ -17,7 +17,10 @@ pub(crate) struct ValidatedExplanationSources {
 
 enum SourceRead<'a> {
     Live(Option<&'a crate::repository_explanation::RepositoryExplanationReadBasis>),
-    Retained(&'a [volicord_repository_intelligence::AnalysisMetadata]),
+    Retained {
+        metadata: &'a [volicord_repository_intelligence::AnalysisMetadata],
+        citation_pages: bool,
+    },
 }
 
 impl LocalOperations {
@@ -180,7 +183,7 @@ impl LocalOperations {
         response: &ExplanationRealization,
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
     ) -> Result<ValidatedExplanationSources, Error> {
-        self.read_retained_sources_with_metadata(basis, subject, response, selection, &[])
+        self.read_retained_sources_with_metadata(basis, subject, response, selection, &[], false)
     }
 
     pub(crate) fn read_retained_sources_with_metadata(
@@ -190,13 +193,17 @@ impl LocalOperations {
         response: &ExplanationRealization,
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
         metadata: &[volicord_repository_intelligence::AnalysisMetadata],
+        citation_pages: bool,
     ) -> Result<ValidatedExplanationSources, Error> {
         self.resolve_subject_sources(
             basis,
             subject,
             response,
             selection,
-            SourceRead::Retained(metadata),
+            SourceRead::Retained {
+                metadata,
+                citation_pages,
+            },
         )
     }
 
@@ -208,10 +215,13 @@ impl LocalOperations {
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
         read: SourceRead<'_>,
     ) -> Result<ValidatedExplanationSources, Error> {
-        let historical = matches!(read, SourceRead::Retained(_));
-        let (repository, retained_metadata) = match read {
-            SourceRead::Live(repository) => (repository, &[][..]),
-            SourceRead::Retained(metadata) => (None, metadata),
+        let historical = matches!(read, SourceRead::Retained { .. });
+        let (repository, retained_metadata, include_citation_pages) = match read {
+            SourceRead::Live(repository) => (repository, &[][..], false),
+            SourceRead::Retained {
+                metadata,
+                citation_pages,
+            } => (None, metadata, citation_pages),
         };
         if let Some(repository) = repository {
             if subject != ExplanationSubject::Repository(repository.analysis.identity)
@@ -670,7 +680,7 @@ impl LocalOperations {
                     });
                     }
                 }
-                if historical && selection.is_none() {
+                if include_citation_pages {
                     citation_pages = page_digests
                         .entry(key)
                         .or_insert_with(|| citation_page_digests(range))

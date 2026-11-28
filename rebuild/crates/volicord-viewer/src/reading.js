@@ -126,7 +126,7 @@
       navigate(diagramReturn.getAttribute('href'));
     }
     const button = event.target.closest('button.citation-read');
-    if (button) citations.read(citations.pointFor(button), Number(button.dataset.nextOffset || 0));
+    if (button) citations.read(citations.pointFor(button));
     const range=event.target.closest('.point-others a');
     if(range&&plainLink){
       event.preventDefault();range.closest('.range-selector')?.removeAttribute('open');

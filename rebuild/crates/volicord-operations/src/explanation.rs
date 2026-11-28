@@ -776,6 +776,7 @@ impl LocalOperations {
         &self,
         canonical: &CanonicalReadBasis,
         projection: &mut ProjectProjection,
+        citation_pages: bool,
     ) -> usize {
         self.attach_reader_explanations(
             canonical,
@@ -783,6 +784,7 @@ impl LocalOperations {
             None,
             &[],
             &mut ExplanationRepositoryComparisons::default(),
+            citation_pages,
         )
     }
 
@@ -800,6 +802,7 @@ impl LocalOperations {
             Some(language),
             metadata,
             comparisons,
+            true,
         )
     }
 
@@ -810,6 +813,7 @@ impl LocalOperations {
         introduction_language: Option<&str>,
         metadata: &[AnalysisMetadata],
         comparisons: &mut ExplanationRepositoryComparisons,
+        citation_pages: bool,
     ) -> usize {
         let records = self.explanation_dependencies(canonical.project.id);
         let mut latest = std::collections::BTreeMap::new();
@@ -873,6 +877,7 @@ impl LocalOperations {
                             &retained.realization,
                             None,
                             metadata,
+                            citation_pages,
                         ) {
                             Ok(sources) => {
                                 let applicability = self.retained_applicability_in_read(
