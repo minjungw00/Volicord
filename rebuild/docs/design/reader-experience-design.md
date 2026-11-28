@@ -1278,7 +1278,9 @@ owns the catalogue editor, result regions and paging focus.
 `reader_runtime.js` owns the common lifetime and modal coordinator: controllers
 request modal ownership rather than independently resetting inert state, trapping
 Tab or responding twice to Escape. Ending one modal cannot release another's
-background. Original inert state is restored rather than cleared globally.
+background. The coordinator changes modal attributes and inert targets only
+where ownership or the DOM requires it. It restores original attributes when
+the modal terminates.
 
 Page destruction aborts pending reads, removes listeners/cancels frames, disconnects
 observers and releases modal state. A persisted-page return rechecks original

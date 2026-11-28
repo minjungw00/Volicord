@@ -197,8 +197,27 @@ async function main(){
   // several remounts; full page loading must never intercept it.
   const evidence=firstParagraphEvidence(page);
   assert.equal(await evidence.count(),1,'the remounted repository explanation must retain its citation');
+  await page.setViewportSize({width:768,height:900});
   await evidence.click();const point=page.locator('.source-point[data-selected=true]');await citationReady(point);
-  assert.equal(await page.locator('.page-loading').count(),0);await page.keyboard.press('Escape');check('source-reader-after-remount');
+  assert.equal(await page.locator('.page-loading').count(),0);
+  const appendix=page.locator('.appendix[aria-modal=true]');
+  assert.equal(await appendix.count(),1);
+  const changes=await appendix.evaluate(async node=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const mutations=[];
+   const observer=new MutationObserver(records=>mutations.push(...records));
+   observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['aria-modal','inert']});
+   window.dispatchEvent(new HashChangeEvent('hashchange',{oldURL:location.href,newURL:location.href}));
+   await new Promise(resolve=>requestAnimationFrame(resolve));
+   observer.disconnect();
+   return {changes:mutations.length,stillModal:node.getAttribute('aria-modal')};
+  });
+  assert.deepEqual(changes,{changes:0,stillModal:'true'});
+  check('reapplying-the-same-source-keeps-modal-attributes');
+  await page.keyboard.press('Escape');
+  assert.equal(await appendix.count(),0);
+  await page.setViewportSize({width:1440,height:900});
+  check('source-reader-after-remount');
   await nav('work');await ready('work','en');
   const row=page.locator('a.work-row').first();assert(await row.count(),'a real recorded Work is required');
   await row.scrollIntoViewIfNeeded();const rowId=await row.getAttribute('id'),top=await row.evaluate(n=>n.getBoundingClientRect().top);

@@ -38,34 +38,54 @@ function createReaderLifetime() {
 
 function createReaderModal(lifetime) {
   const owners = new Map(), siblings = new Map();
-  const priority = {drawer:1,figure:2,evidence:3};
+  const priority = ['evidence','figure','drawer'];
   let current = null;
-  function sync() {
-    for (const [node, inert] of siblings) if (node.isConnected) node.inert = inert;
-    siblings.clear();
-    for (const {root} of owners.values()) { root.removeAttribute('role'); root.removeAttribute('aria-modal'); }
-    current = [...owners].filter(([,entry])=>entry.root.isConnected)
-      .sort(([a],[b])=>priority[b]-priority[a])[0]?.[1] || null;
-    if (!current) return;
-    const root = current.root;
-    root.setAttribute('role','dialog'); root.setAttribute('aria-modal','true');
+  let originalAttributes = null;
+  function blockedSiblings(root) {
+    const blocked = new Set();
     for (let child=root; child?.parentElement; child=child.parentElement) {
       for (const sibling of child.parentElement.children) {
         if (sibling===child || sibling.matches('script,.evidence-backdrop,.nav-backdrop')) continue;
-        siblings.set(sibling,sibling.inert); sibling.inert=true;
+        blocked.add(sibling);
       }
       if (child.parentElement===document.body) break;
+    }
+    return blocked;
+  }
+  function sync() {
+    const next = priority.map(owner=>owners.get(owner)).find(entry=>entry?.root.isConnected);
+    if (current?.root!==next?.root) {
+      if (current) {
+        for (const [attribute,value] of originalAttributes) {
+          if (value===null) current.root.removeAttribute(attribute);
+          else current.root.setAttribute(attribute,value);
+        }
+      }
+      if (next) {
+        const root=next.root;
+        originalAttributes=['role','aria-modal'].map(attribute=>[attribute,root.getAttribute(attribute)]);
+        root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
+      } else originalAttributes=null;
+    }
+    current=next;
+    const blocked=blockedSiblings(current?.root);
+    for (const [node,inert] of siblings) {
+      if (blocked.has(node)) continue;
+      node.inert=inert;
+      siblings.delete(node);
+    }
+    for (const node of blocked) {
+      if (!siblings.has(node)) siblings.set(node,node.inert);
+      if (!node.inert) node.inert=true;
     }
   }
   const modal = {
     set(owner, root, dismiss) {
-      const previous=owners.get(owner);
-      if (previous?.root===root && previous?.dismiss===dismiss) return;
-      if (previous) { previous.root.removeAttribute('role'); previous.root.removeAttribute('aria-modal'); }
+      if (!root&&!owners.has(owner)) return;
       if (root) owners.set(owner,{root,dismiss}); else owners.delete(owner);
       sync();
     },
-    clear() { for (const owner of [...owners.keys()]) modal.set(owner,null); }
+    clear() { owners.clear();sync(); }
   };
   lifetime.on(document,'keydown',event=>{
     if (!current || event.defaultPrevented) return;
