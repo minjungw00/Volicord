@@ -674,6 +674,18 @@ fn forgetting_does_not_replace_another_projects_published_bundle(
         fixture.item.id,
         fixture.authorization.id,
     )?;
-    assert_eq!(fs::read(bundle)?, expected);
+    assert_eq!(fs::read(&bundle)?, expected);
+    fs::remove_file(&bundle)?;
+    assert!(
+        first
+            .forget_context_item(
+                operation(52),
+                fixture.project.id,
+                fixture.item.id,
+                fixture.authorization.id
+            )?
+            .replayed
+    );
+    assert!(!bundle.exists());
     Ok(())
 }

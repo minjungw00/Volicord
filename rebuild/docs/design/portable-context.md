@@ -148,13 +148,15 @@ read once for an operation. The validated incoming, common-base and explicit
 resolution bundles supply both request/replay identity and the comparison or
 canonical mutation. Temporary export candidates are rejected at that boundary.
 
-Final input validation follows the resolved destination and admits only an
-opened regular file. Local managed export state retains the Project, path and
-published content identity. Publication captures the canonical snapshot and
-records its intended identity in one writer transaction before installing the
-file. If durable confirmation fails after installation, a retry
-can verify the installed bytes against that intent. Automatic forgetting
-refreshes an owned file and leaves another Project's replacement intact.
+Final input validation follows the resolved destination and admits an opened
+regular file within the 64 MiB bundle limit. Parsing and identity checks enforce
+the limit through the opened file. A publication uses one locked directory for
+staging, installation and synchronization. Its intent reserves the snapshot
+before installation. Confirmation verifies the installed identity and records
+the published version and first common base. A retry after installation can
+recognize the pending digest and confirm it. Automatic forgetting refreshes
+files with verified ownership and skips missing files or another Project's
+replacement.
 
 ## 7. Common base와 divergence
 

@@ -12,12 +12,14 @@ use rusqlite::{params, params_from_iter, OptionalExtension, TransactionBehavior}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read, Seek, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const BUNDLE_KIND: &str = "volicord-context-bundle";
 pub const BUNDLE_FORMAT_VERSION: u32 = 11;
+const MAX_BUNDLE_BYTES: u64 = 64 << 20;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BundleExport {
@@ -505,14 +507,16 @@ impl Store {
         project_id: ProjectId,
         path: impl AsRef<Path>,
     ) -> Result<BundleExport, Error> {
+        let _publication_lock = lock_bundle_publications(self)?;
+        initialize_bundle_publications(self)?;
+        recover_first_base(self, project_id)?;
         let destination = BundleDestination::open(path.as_ref())?;
         let path = destination.path.clone();
         let key = path_text(&path)?;
-        initialize_bundle_publications(self)?;
-        let current = destination.current_digest()?;
-        let (bytes, checksum, history_basis) =
-            begin_bundle_publication(self, key, project_id, current, true)?;
-        finish_bundle_publication(self, &destination, key, project_id, &bytes)?;
+        let mut current = destination.existing()?;
+        recover_publication(self, &destination, key, project_id, current.as_mut())?;
+        let (bytes, checksum, history_basis) = begin_bundle_publication(self, key, project_id)?;
+        finish_bundle_publication(self, &destination, key, project_id, &bytes, &history_basis)?;
         Ok(BundleExport {
             project_id,
             checksum,
@@ -654,6 +658,7 @@ pub(crate) fn payload_dependencies(payload: &Payload) -> Result<Vec<CanonicalRec
 }
 
 pub(crate) fn refresh_managed_bundles(store: &Store, project_id: ProjectId) -> Result<(), Error> {
+    let _publication_lock = lock_bundle_publications(store)?;
     let mut statement = store.connection.prepare(
         "SELECT absolute_path FROM managed_bundle_paths WHERE project_id = ?1 ORDER BY absolute_path",
     ).map_err(storage_read)?;
@@ -670,30 +675,41 @@ pub(crate) fn refresh_managed_bundles(store: &Store, project_id: ProjectId) -> R
         return Ok(());
     }
     initialize_bundle_publications(store)?;
+    recover_first_base(store, project_id)?;
     for path in paths {
-        let destination = BundleDestination::open(&path)?;
+        let Some(destination) = BundleDestination::open_if_present(&path)? else {
+            continue;
+        };
         let key = path_text(&path)?;
+        let Some(mut existing) = destination.existing()? else {
+            continue;
+        };
         let (published, pending) = bundle_publication_basis(store, project_id, key)?;
-        let current = destination.current_digest()?;
-        if let Some(current) = current.as_deref() {
-            if ![published.as_deref(), pending.as_deref()].contains(&Some(current)) {
-                let existing = read_bundle(&destination.path)?;
-                if existing.project_id != project_id {
-                    // A different Project explicitly replaced this pathname.
-                    continue;
-                }
-                if published.is_some() || pending.is_some() {
-                    return Err(Error::new(
-                        ErrorKind::RepairRequired,
-                        format!("managed portable bundle at {} changed; inspect the current file before refresh", destination.path.display()),
-                    ));
-                }
-                // Older managed rows have only a registered path. Verify the
-                // existing Project before the first identity-bound refresh.
+        let current = digest_bundle_file(&mut existing)?;
+        if pending.as_deref() == Some(&current) {
+            recover_publication(store, &destination, key, project_id, Some(&mut existing))?;
+        } else if published.as_deref() != Some(&current) {
+            if published.is_none() && pending.is_some() {
+                // A first export that never installed its bytes owns no file.
+                continue;
             }
+            if read_bundle_file(&mut existing)?.project_id != project_id {
+                store.connection.execute(
+                    "DELETE FROM managed_bundle_paths WHERE project_id = ?1 AND absolute_path = ?2",
+                    params![project_id.as_bytes().as_slice(), key],
+                ).map_err(storage_write)?;
+                continue;
+            }
+            if published.is_some() {
+                return Err(Error::new(
+                    ErrorKind::RepairRequired,
+                    format!("managed portable bundle at {} changed; inspect the current file before refresh", destination.path.display()),
+                ));
+            }
+            // Older path registrations first prove ownership using the file.
         }
-        let (bytes, _, _) = begin_bundle_publication(store, key, project_id, current, false)?;
-        finish_bundle_publication(store, &destination, key, project_id, &bytes)?;
+        let (bytes, _, history_basis) = begin_bundle_publication(store, key, project_id)?;
+        finish_bundle_publication(store, &destination, key, project_id, &bytes, &history_basis)?;
     }
     Ok(())
 }
@@ -714,19 +730,15 @@ pub(crate) fn read_bundle(path: &Path) -> Result<ValidatedBundle, Error> {
         )
     })?;
     let target = validate_final_path(&target)?;
-    let mut file = open_regular_bundle(&target)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|error| {
-        Error::with_source(
-            ErrorKind::StorageUnavailable,
-            "cannot read bundle input",
-            error,
-        )
-    })?;
-    validate_bundle(&bytes)
+    let mut file = regular_bundle_file(File::from(
+        rustix::fs::open(&target, bundle_read_flags(), rustix::fs::Mode::empty())
+            .map_err(|error| bundle_file_error(error.into()))?,
+    ))?;
+    read_bundle_file(&mut file)
 }
 
 pub(crate) fn validate_bundle(bytes: &[u8]) -> Result<ValidatedBundle, Error> {
+    check_bundle_length(bytes.len() as u64)?;
     if !bytes.ends_with(b"\n") || bytes.contains(&b'\r') {
         return Err(Error::new(
             ErrorKind::CorruptState,
@@ -736,6 +748,10 @@ pub(crate) fn validate_bundle(bytes: &[u8]) -> Result<ValidatedBundle, Error> {
     let envelope: Envelope = serde_json::from_slice(bytes).map_err(|error| {
         Error::with_source(ErrorKind::CorruptState, "bundle JSON is malformed", error)
     })?;
+    validate_envelope(envelope)
+}
+
+fn validate_envelope(envelope: Envelope) -> Result<ValidatedBundle, Error> {
     if envelope.kind != BUNDLE_KIND {
         return Err(Error::new(
             ErrorKind::CorruptState,
@@ -2043,6 +2059,15 @@ struct BundleDestination {
 
 impl BundleDestination {
     fn open(path: &Path) -> Result<Self, Error> {
+        Self::open_if_present(path)?.ok_or_else(|| {
+            Error::new(
+                ErrorKind::StorageUnavailable,
+                "bundle directory no longer exists",
+            )
+        })
+    }
+
+    fn open_if_present(path: &Path) -> Result<Option<Self>, Error> {
         let path = validate_final_path(path)?;
         let name = path
             .file_name()
@@ -2050,51 +2075,77 @@ impl BundleDestination {
         let parent = path
             .parent()
             .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "bundle directory is required"))?;
-        let parent = fs::canonicalize(parent).map_err(|error| {
-            Error::with_source(
-                ErrorKind::StorageUnavailable,
-                "cannot resolve bundle directory",
-                error,
-            )
-        })?;
+        let parent = match fs::canonicalize(parent) {
+            Ok(parent) => parent,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(bundle_file_error(error)),
+        };
         let path = parent.join(name);
         path_text(&path)?;
         use rustix::fs::{open, Mode, OFlags};
-        let directory = open(
+        let directory = match open(
             &parent,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
-        )
-        .map(File::from)
-        .map_err(|error| {
-            Error::with_source(
-                ErrorKind::StorageUnavailable,
-                "cannot open bundle directory",
-                error,
-            )
-        })?;
+        ) {
+            Ok(directory) => File::from(directory),
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(bundle_file_error(error.into())),
+        };
         rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)
             .map_err(|error| bundle_file_error(error.into()))?;
-        Ok(Self { path, directory })
+        let destination = Self { path, directory };
+        destination.check_path()?;
+        Ok(Some(destination))
     }
 
-    fn current_digest(&self) -> Result<Option<String>, Error> {
-        match fs::symlink_metadata(&self.path) {
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    "bundle destination must be a regular file",
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(bundle_file_error(error)),
-        }
-        let mut file = open_regular_bundle(&self.path)?;
-        let mut digest = Sha256::new();
-        io::copy(&mut file, &mut digest).map_err(bundle_file_error)?;
-        Ok(Some(format!("{:x}", digest.finalize())))
+    fn name(&self) -> &std::ffi::OsStr {
+        self.path.file_name().unwrap_or_default()
     }
+
+    fn check_path(&self) -> Result<(), Error> {
+        let pinned = self.directory.metadata().map_err(bundle_file_error)?;
+        let named = self
+            .path
+            .parent()
+            .and_then(|parent| fs::symlink_metadata(parent).ok());
+        if named
+            .is_some_and(|current| current.dev() == pinned.dev() && current.ino() == pinned.ino())
+        {
+            Ok(())
+        } else {
+            Err(Error::new(
+                ErrorKind::StorageUnavailable,
+                format!(
+                    "bundle destination directory changed: {}",
+                    self.path.display()
+                ),
+            ))
+        }
+    }
+
+    fn existing(&self) -> Result<Option<File>, Error> {
+        use rustix::fs::{openat, Mode};
+        match openat(
+            &self.directory,
+            self.name(),
+            bundle_read_flags(),
+            Mode::empty(),
+        ) {
+            Ok(file) => regular_bundle_file(File::from(file)).map(Some),
+            Err(rustix::io::Errno::NOENT) => Ok(None),
+            Err(error) => Err(bundle_file_error(error.into())),
+        }
+    }
+}
+
+fn lock_bundle_publications(store: &Store) -> Result<File, Error> {
+    // Serialize the first confirmed base across destinations belonging to the
+    // same store. SQLite uses its own independent transaction locks.
+    let file = File::open(store.path()).map_err(bundle_file_error)?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|error| bundle_file_error(error.into()))?;
+    Ok(file)
 }
 
 fn bundle_file_error(error: io::Error) -> Error {
@@ -2105,16 +2156,12 @@ fn bundle_file_error(error: io::Error) -> Error {
     )
 }
 
-fn open_regular_bundle(path: &Path) -> Result<File, Error> {
-    use rustix::fs::{open, Mode, OFlags};
-    let file = File::from(
-        open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|error| bundle_file_error(error.into()))?,
-    );
+fn bundle_read_flags() -> rustix::fs::OFlags {
+    use rustix::fs::OFlags;
+    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC
+}
+
+fn regular_bundle_file(file: File) -> Result<File, Error> {
     if !file.metadata().map_err(bundle_file_error)?.is_file() {
         return Err(Error::new(
             ErrorKind::InvalidInput,
@@ -2122,6 +2169,80 @@ fn open_regular_bundle(path: &Path) -> Result<File, Error> {
         ));
     }
     Ok(file)
+}
+
+fn check_bundle_length(length: u64) -> Result<(), Error> {
+    if length > MAX_BUNDLE_BYTES {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("portable bundle exceeds the {MAX_BUNDLE_BYTES} byte limit"),
+        ));
+    }
+    Ok(())
+}
+
+fn digest_bundle_file(file: &mut File) -> Result<String, Error> {
+    check_bundle_length(file.metadata().map_err(bundle_file_error)?.len())?;
+    file.rewind().map_err(bundle_file_error)?;
+    let mut digest = Sha256::new();
+    let length =
+        io::copy(&mut file.take(MAX_BUNDLE_BYTES + 1), &mut digest).map_err(bundle_file_error)?;
+    check_bundle_length(length)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+struct BundleInput<'a> {
+    file: io::Take<&'a mut File>,
+    digest: Sha256,
+    length: u64,
+    last: Option<u8>,
+    carriage_return: bool,
+}
+
+impl Read for BundleInput<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let size = self.file.read(bytes)?;
+        let bytes = &bytes[..size];
+        if let Some(last) = bytes.last() {
+            self.last = Some(*last);
+            self.length += size as u64;
+            self.carriage_return |= bytes.contains(&b'\r');
+            self.digest.update(bytes);
+        }
+        Ok(size)
+    }
+}
+
+fn read_bound_bundle_file(file: &mut File) -> Result<(ValidatedBundle, String), Error> {
+    check_bundle_length(file.metadata().map_err(bundle_file_error)?.len())?;
+    file.rewind().map_err(bundle_file_error)?;
+    let mut reader = BufReader::new(BundleInput {
+        file: file.take(MAX_BUNDLE_BYTES + 1),
+        digest: Sha256::new(),
+        length: 0,
+        last: None,
+        carriage_return: false,
+    });
+    let parsed = serde_json::from_reader(&mut reader);
+    let observed = reader.into_inner();
+    check_bundle_length(observed.length)?;
+    let envelope = parsed.map_err(|error: serde_json::Error| {
+        Error::with_source(ErrorKind::CorruptState, "bundle JSON is malformed", error)
+    })?;
+    if observed.last != Some(b'\n') || observed.carriage_return {
+        return Err(Error::new(
+            ErrorKind::CorruptState,
+            "bundle must be LF-terminated UTF-8 JSON",
+        ));
+    }
+    Ok((
+        validate_envelope(envelope)?,
+        format!("{:x}", observed.digest.finalize()),
+    ))
+}
+
+fn read_bundle_file(file: &mut File) -> Result<ValidatedBundle, Error> {
+    read_bound_bundle_file(file).map(|(bundle, _)| bundle)
 }
 
 /// Local publication state is outside the canonical and portable formats.
@@ -2160,31 +2281,87 @@ fn bundle_publication_basis(
         .unwrap_or_default())
 }
 
+fn recover_first_base(store: &Store, project: ProjectId) -> Result<(), Error> {
+    let has_base: bool = store
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM bundle_lineage WHERE project_id = ?1)",
+            [project.as_bytes().as_slice()],
+            |row| row.get(0),
+        )
+        .map_err(storage_read)?;
+    if has_base {
+        return Ok(());
+    }
+    let mut statement = store
+        .connection
+        .prepare(
+            "SELECT absolute_path FROM managed_bundle_publications
+         WHERE project_id = ?1 AND pending_digest IS NOT NULL ORDER BY absolute_path",
+        )
+        .map_err(storage_read)?;
+    let paths = statement
+        .query_map([project.as_bytes().as_slice()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(storage_read)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage_read)?;
+    for key in paths {
+        if let Some(destination) = BundleDestination::open_if_present(Path::new(&key))? {
+            let mut file = destination.existing()?;
+            if recover_publication(store, &destination, &key, project, file.as_mut())? {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn recover_publication(
+    store: &Store,
+    destination: &BundleDestination,
+    key: &str,
+    project: ProjectId,
+    file: Option<&mut File>,
+) -> Result<bool, Error> {
+    let (_, pending) = bundle_publication_basis(store, project, key)?;
+    let (Some(expected), Some(file)) = (pending, file) else {
+        return Ok(false);
+    };
+    if file.metadata().map_err(bundle_file_error)?.len() > MAX_BUNDLE_BYTES
+        || digest_bundle_file(file)? != expected
+    {
+        return Ok(false);
+    }
+    let (bundle, digest) = read_bound_bundle_file(file)?;
+    if digest != expected || bundle.project_id != project {
+        return Err(Error::new(
+            ErrorKind::RepairRequired,
+            "installed bundle changed during recovery",
+        ));
+    }
+    confirm_installed_bundle(
+        store,
+        destination,
+        key,
+        project,
+        &digest,
+        &bundle.payload.lineage.common_base_basis,
+    )?;
+    Ok(true)
+}
+
 fn begin_bundle_publication(
     store: &Store,
     key: &str,
     project: ProjectId,
-    current: Option<String>,
-    establish_lineage: bool,
 ) -> Result<(Vec<u8>, String, String), Error> {
-    // Take the snapshot and register the intent in one SQLite writer transaction.
-    // A concurrent deletion sees either the new registration or a newer snapshot.
+    // A concurrent deletion sees either this reservation or a newer snapshot.
     let transaction =
         rusqlite::Transaction::new_unchecked(&store.connection, TransactionBehavior::Immediate)
             .map_err(storage_write)?;
     let (bytes, checksum, history_basis) = bundle_bytes(store, project)?;
-    let (published, pending) = bundle_publication_basis(store, project, key)?;
-    let published = if current.is_some() && current == pending {
-        pending
-    } else {
-        published
-    };
-    if establish_lineage {
-        transaction.execute(
-            "INSERT OR IGNORE INTO bundle_lineage(project_id, common_base_basis) VALUES (?1, ?2)",
-            params![project.as_bytes().as_slice(), history_basis],
-        ).map_err(storage_write)?;
-    }
     transaction
         .execute(
             "INSERT OR IGNORE INTO managed_bundle_paths(project_id, absolute_path) VALUES (?1, ?2)",
@@ -2192,14 +2369,52 @@ fn begin_bundle_publication(
         )
         .map_err(storage_write)?;
     transaction.execute(
-        "INSERT INTO managed_bundle_publications(project_id, absolute_path, published_digest, pending_digest)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(project_id, absolute_path) DO UPDATE
-         SET published_digest = excluded.published_digest, pending_digest = excluded.pending_digest",
-        params![project.as_bytes().as_slice(), key, published, sha256_hex(&bytes)],
+        "INSERT INTO managed_bundle_publications(project_id, absolute_path, pending_digest)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(project_id, absolute_path) DO UPDATE SET pending_digest = excluded.pending_digest",
+        params![project.as_bytes().as_slice(), key, sha256_hex(&bytes)],
     ).map_err(storage_write)?;
     transaction.commit().map_err(storage_write)?;
     Ok((bytes, checksum, history_basis))
+}
+
+fn confirm_installed_bundle(
+    store: &Store,
+    destination: &BundleDestination,
+    key: &str,
+    project: ProjectId,
+    digest: &str,
+    base: &str,
+) -> Result<(), Error> {
+    let confirmation = || -> Result<(), Error> {
+        destination
+            .directory
+            .sync_all()
+            .map_err(bundle_file_error)?;
+        destination.check_path()?;
+        let transaction = store
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_write)?;
+        let changed = transaction.execute(
+            "UPDATE managed_bundle_publications SET published_digest = pending_digest, pending_digest = NULL
+             WHERE project_id = ?1 AND absolute_path = ?2 AND pending_digest = ?3",
+            params![project.as_bytes().as_slice(), key, digest],
+        ).map_err(storage_write)?;
+        if changed != 1 {
+            return Err(Error::new(
+                ErrorKind::CorruptState,
+                "bundle publication intent changed",
+            ));
+        }
+        transaction.execute(
+            "INSERT OR IGNORE INTO bundle_lineage(project_id, common_base_basis) VALUES (?1, ?2)",
+            params![project.as_bytes().as_slice(), base],
+        ).map_err(storage_write)?;
+        transaction.commit().map_err(storage_write)
+    };
+    confirmation().map_err(|error| Error::with_source(ErrorKind::RepairRequired,
+        format!("bundle published in the locked directory for {}; publication confirmation needs recovery", destination.path.display()), error))
 }
 
 fn finish_bundle_publication(
@@ -2208,113 +2423,59 @@ fn finish_bundle_publication(
     key: &str,
     project: ProjectId,
     bytes: &[u8],
+    history_basis: &str,
 ) -> Result<(), Error> {
     publish_atomic(destination, bytes)?;
-    let changed = store.connection.execute(
-        "UPDATE managed_bundle_publications SET published_digest = pending_digest, pending_digest = NULL
-         WHERE project_id = ?1 AND absolute_path = ?2",
-        params![project.as_bytes().as_slice(), key],
-    ).map_err(|error| Error::with_source(
-        ErrorKind::RepairRequired,
-        format!("bundle published at {}; management confirmation needs recovery", destination.path.display()),
-        error,
-    ))?;
-    if changed != 1 {
-        return Err(Error::new(
-            ErrorKind::RepairRequired,
-            format!(
-                "bundle published at {}; management confirmation needs recovery",
-                destination.path.display()
-            ),
-        ));
-    }
-    Ok(())
+    confirm_installed_bundle(
+        store,
+        destination,
+        key,
+        project,
+        &sha256_hex(bytes),
+        history_basis,
+    )
 }
 
 fn publish_atomic(destination: &BundleDestination, bytes: &[u8]) -> Result<(), Error> {
-    let path = &destination.path;
-    let parent = path.parent().ok_or_else(|| {
-        Error::new(
-            ErrorKind::InvalidInput,
-            "bundle path has no containing directory",
-        )
-    })?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "bundle file name must be UTF-8"))?;
-    let temporary = parent.join(format!(".{file_name}.volicord-context.tmp"));
-    if temporary.try_exists().map_err(|error| {
-        Error::with_source(
-            ErrorKind::StorageUnavailable,
-            "cannot inspect bundle temporary candidate",
-            error,
-        )
-    })? {
-        if temporary.is_file() {
-            fs::remove_file(&temporary).map_err(|error| {
-                Error::with_source(
-                    ErrorKind::StorageUnavailable,
-                    "cannot clean orphan bundle temporary candidate",
-                    error,
-                )
-            })?;
-        } else {
+    use rustix::fs::{openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags};
+    let directory = &destination.directory;
+    let name = destination.name();
+    let temporary = format!(".{}.volicord-context.tmp", name.to_string_lossy());
+    match statat(directory, &temporary, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+            unlinkat(directory, &temporary, AtFlags::empty())
+                .map_err(|error| bundle_file_error(error.into()))?;
+        }
+        Ok(_) => {
             return Err(Error::new(
                 ErrorKind::StorageUnavailable,
                 "bundle temporary candidate is not a removable file",
-            ));
+            ))
         }
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(error) => return Err(bundle_file_error(error.into())),
     }
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|error| {
-            Error::with_source(
-                ErrorKind::StorageUnavailable,
-                format!(
-                    "cannot create bundle temporary file {}",
-                    temporary.display()
-                ),
-                error,
-            )
-        })?;
-    file.write_all(bytes).map_err(|error| {
-        Error::with_source(
-            ErrorKind::StorageUnavailable,
-            "cannot write bundle temporary file",
-            error,
+    let mut file = File::from(
+        openat(
+            directory,
+            &temporary,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
         )
-    })?;
-    file.sync_all().map_err(|error| {
-        Error::with_source(
-            ErrorKind::StorageUnavailable,
-            "cannot sync bundle temporary file",
-            error,
-        )
-    })?;
-    drop(file);
-    fs::rename(&temporary, path).map_err(|error| {
-        Error::with_source(
-            ErrorKind::StorageUnavailable,
-            format!("cannot atomically publish bundle {}", path.display()),
-            error,
-        )
-    })?;
-    destination.directory.sync_all().map_err(|error| {
-        Error::with_source(
-            ErrorKind::RepairRequired,
-            format!(
-                "bundle published at {}; directory synchronization is unconfirmed",
-                path.display()
-            ),
-            error,
-        )
-    })?;
-    Ok(())
+        .map_err(|error| bundle_file_error(error.into()))?,
+    );
+    let mut write_and_install = || -> Result<(), Error> {
+        file.write_all(bytes).map_err(bundle_file_error)?;
+        file.sync_all().map_err(bundle_file_error)?;
+        destination.check_path()?;
+        renameat(directory, &temporary, directory, name)
+            .map_err(|error| bundle_file_error(error.into()))
+    };
+    let result = write_and_install();
+    if result.is_err() {
+        let _ = unlinkat(directory, &temporary, AtFlags::empty());
+    }
+    result
 }
 
 fn path_text(path: &Path) -> Result<&str, Error> {
@@ -2406,7 +2567,9 @@ fn storage_commit(error: rusqlite::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{sha256_hex, BUNDLE_FORMAT_VERSION, BUNDLE_KIND};
+    use super::{
+        publish_atomic, sha256_hex, BundleDestination, BUNDLE_FORMAT_VERSION, BUNDLE_KIND,
+    };
 
     #[test]
     fn checksum_matches_standard_sha256_vector() {
@@ -2416,5 +2579,21 @@ mod tests {
         );
         assert_eq!(BUNDLE_KIND, "volicord-context-bundle");
         assert_eq!(BUNDLE_FORMAT_VERSION, 11);
+    }
+
+    #[test]
+    fn publication_rejects_replacement_of_the_locked_directory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("output");
+        let previous = root.path().join("previous");
+        std::fs::create_dir(&directory)?;
+        let destination = BundleDestination::open(&directory.join("context.json"))?;
+        std::fs::rename(&directory, &previous)?;
+        std::fs::create_dir(&directory)?;
+        assert!(publish_atomic(&destination, b"fixture").is_err());
+        assert_eq!(std::fs::read_dir(&directory)?.count(), 0);
+        assert_eq!(std::fs::read_dir(&previous)?.count(), 0);
+        Ok(())
     }
 }

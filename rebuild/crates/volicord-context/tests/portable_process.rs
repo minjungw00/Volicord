@@ -17,6 +17,81 @@ fn operation(value: u8) -> OperationId {
 }
 
 #[test]
+fn failed_first_export_does_not_establish_a_base_or_create_a_managed_file(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let mut store = Store::open(root.path().join("context.sqlite3"))?;
+    let project = store
+        .create_project(operation(44), "First confirmed export")?
+        .value;
+    let missing = root.path().join("never-installed.json");
+    let temporary = root
+        .path()
+        .join(".never-installed.json.volicord-context.tmp");
+    fs::create_dir(&temporary)?;
+    assert_eq!(
+        store
+            .export_bundle(project.id, &missing)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::StorageUnavailable
+    );
+    fs::remove_dir(temporary)?;
+    assert!(!missing.exists());
+
+    // Change the canonical snapshot after the first attempt, then establish
+    // the first real common base at a different destination.
+    use volicord_context::{Availability, Principal, PrincipalKind, SourceDraft, SourcePayload};
+    let source = |text: &str| SourceDraft {
+        expected_project_revision: project.revision,
+        payload: SourcePayload::CurrentHostUserTurn {
+            host: "fixture".into(),
+            session: "fixture".into(),
+            turn: text.into(),
+        },
+        actor: Principal {
+            kind: PrincipalKind::User,
+            identity: "operator".into(),
+        },
+        observer: None,
+        availability: Availability::Available,
+    };
+    let record = store
+        .record_source(operation(45), project.id, source("Delete this fixture"))?
+        .value;
+    let authorization = store
+        .record_source(
+            operation(46),
+            project.id,
+            source("Remove the earlier record"),
+        )?
+        .value;
+    let final_path = root.path().join("confirmed.json");
+    let result = store.export_bundle(project.id, &final_path)?;
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&final_path)?)?;
+    assert_eq!(
+        value["payload"]["lineage"]["common_base_basis"],
+        result.history_basis
+    );
+    store.forget_source(operation(47), project.id, record.id, authorization.id)?;
+    assert!(!missing.exists());
+    Ok(())
+}
+
+#[test]
+fn comparison_rejects_an_input_over_the_portable_byte_limit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let store = Store::open(root.path().join("context.sqlite3"))?;
+    let bundle = root.path().join("large.json");
+    fs::File::create(&bundle)?.set_len((64 << 20) + 1)?;
+    let error = store.compare_bundle(None, &bundle, None).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("67108864 byte limit"));
+    Ok(())
+}
+
+#[test]
 fn portable_process_helper() -> Result<(), Box<dyn std::error::Error>> {
     let Some(mode) = std::env::var_os(MODE) else {
         return Ok(());
