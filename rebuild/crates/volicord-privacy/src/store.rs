@@ -31,6 +31,19 @@ pub trait BackgroundSemanticProvider {
     fn identity(&self) -> ProviderIdentity;
     fn availability(&self) -> ProviderAvailability;
     fn invoke(&mut self, request: ProviderInvocation) -> ProviderExecution;
+
+    /// An adapter may report independent transport evidence for an incomplete execution.
+    fn transmission_observation(&self, result: &ProviderExecution) -> TransmissionOutcome {
+        match result {
+            ProviderExecution::Completed { .. }
+            | ProviderExecution::Partial { .. }
+            | ProviderExecution::Stale { .. } => TransmissionOutcome::Transmitted,
+            ProviderExecution::Unavailable { .. } => TransmissionOutcome::NotTransmitted,
+            ProviderExecution::Failed { .. }
+            | ProviderExecution::TimedOut { .. }
+            | ProviderExecution::Cancelled { .. } => TransmissionOutcome::Unconfirmed,
+        }
+    }
     fn delete(&mut self, request: ProviderDeletionRequest) -> ProviderDeletionOutcome;
 }
 
@@ -338,7 +351,7 @@ impl PrivacyStore {
             return Ok(record);
         }
 
-        let transmitted_lengths = prepared
+        let prepared_lengths = prepared
             .sources
             .iter()
             .map(|source| {
@@ -368,13 +381,13 @@ impl PrivacyStore {
                 .collect(),
         };
         let result = provider.invoke(invocation);
-        let source_was_transmitted = !matches!(result, ProviderExecution::Unavailable { .. });
-        if source_was_transmitted {
-            for entry in &mut record.manifest {
-                if let Some(length) =
-                    transmitted_lengths.get(&(entry.source.identity(), entry.locator.as_str()))
-                {
-                    entry.transmission_outcome = TransmissionOutcome::Transmitted;
+        let transmission = provider.transmission_observation(&result);
+        for entry in &mut record.manifest {
+            if let Some(length) =
+                prepared_lengths.get(&(entry.source.identity(), entry.locator.as_str()))
+            {
+                entry.transmission_outcome = transmission;
+                if transmission == TransmissionOutcome::Transmitted {
                     entry.transmitted_bytes = *length;
                 }
             }
@@ -442,6 +455,12 @@ impl PrivacyStore {
         let derived = annotations
             .into_iter()
             .map(|annotation| {
+                if transmission != TransmissionOutcome::Transmitted {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "annotation transport was not confirmed",
+                    ));
+                }
                 let included_sources = annotation
                     .included_sources
                     .iter()

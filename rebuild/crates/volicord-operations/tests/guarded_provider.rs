@@ -174,6 +174,7 @@ struct FixtureProvider {
     execution: ProviderExecution,
     calls: usize,
     invocations: Vec<ProviderInvocation>,
+    failed_transmission: TransmissionOutcome,
 }
 
 impl BackgroundSemanticProvider for FixtureProvider {
@@ -192,6 +193,13 @@ impl BackgroundSemanticProvider for FixtureProvider {
         self.calls += 1;
         self.invocations.push(request);
         self.execution.clone()
+    }
+
+    fn transmission_observation(&self, result: &ProviderExecution) -> TransmissionOutcome {
+        match result {
+            ProviderExecution::Failed { .. } => self.failed_transmission,
+            _ => TransmissionOutcome::Transmitted,
+        }
     }
 
     fn delete(&mut self, _request: ProviderDeletionRequest) -> ProviderDeletionOutcome {
@@ -215,6 +223,7 @@ fn local_operations_preserve_no_dispatch_exact_confirmation_and_single_use(
         },
         calls: 0,
         invocations: Vec::new(),
+        failed_transmission: TransmissionOutcome::Unconfirmed,
     };
     let revision = preparation.candidate.request_revision;
     let fingerprint = preparation.candidate.effect_fingerprint.clone();
@@ -309,6 +318,7 @@ fn guarded_repository_sources_preserve_transmission_per_locator(
         },
         calls: 0,
         invocations: Vec::new(),
+        failed_transmission: TransmissionOutcome::Unconfirmed,
     };
     let revision = preparation.candidate.request_revision;
     let fingerprint = preparation.candidate.effect_fingerprint.clone();
@@ -522,38 +532,59 @@ printf '%s\n' '{"type":"turn.completed"}'
 #[test]
 fn provider_execution_failure_remains_dispatched_and_failed(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = Fixture::new()?;
-    let mut preparation = fixture.prepare()?;
-    fixture.confirm(&preparation)?;
-    let mut provider = FixtureProvider {
-        execution: ProviderExecution::Failed {
-            diagnostic: "fixture provider rejected the request".into(),
-        },
-        calls: 0,
-        invocations: Vec::new(),
-    };
-    let revision = preparation.candidate.request_revision;
-    let fingerprint = preparation.candidate.effect_fingerprint.clone();
-    let result = fixture.operations.dispatch_guarded_provider(
-        &mut preparation,
-        revision,
-        &fingerprint,
-        &mut provider,
-    )?;
-    assert!(matches!(
-        result.outcome,
-        GuardedOperationOutcome::DispatchedAndFailed { .. }
-    ));
-    let inspected = fixture.operations.inspect_guarded_provider_operation(
-        fixture.project,
-        result.operation_identity,
-        preparation.provider_request.id,
-    )?;
-    assert_eq!(
-        inspected.provider_request.outcome,
-        ProviderRequestOutcome::ProviderFailed
-    );
-    assert_eq!(provider.calls, 1);
+    for transmission in [
+        TransmissionOutcome::Transmitted,
+        TransmissionOutcome::Unconfirmed,
+        TransmissionOutcome::NotTransmitted,
+    ] {
+        let fixture = Fixture::new()?;
+        let mut preparation = fixture.prepare()?;
+        fixture.confirm(&preparation)?;
+        let mut provider = FixtureProvider {
+            execution: ProviderExecution::Failed {
+                diagnostic: "fixture provider rejected the request".into(),
+            },
+            calls: 0,
+            invocations: Vec::new(),
+            failed_transmission: transmission,
+        };
+        let revision = preparation.candidate.request_revision;
+        let fingerprint = preparation.candidate.effect_fingerprint.clone();
+        let result = fixture.operations.dispatch_guarded_provider(
+            &mut preparation,
+            revision,
+            &fingerprint,
+            &mut provider,
+        )?;
+        match transmission {
+            TransmissionOutcome::Transmitted => assert!(matches!(
+                result.outcome,
+                GuardedOperationOutcome::DispatchedAndFailed { .. }
+            )),
+            TransmissionOutcome::Unconfirmed => assert!(matches!(
+                result.outcome,
+                GuardedOperationOutcome::ExecutionOutcomeIndeterminate { .. }
+            )),
+            TransmissionOutcome::NotTransmitted => assert!(matches!(
+                result.outcome,
+                GuardedOperationOutcome::NotDispatched { .. }
+            )),
+        }
+        let inspected = fixture.operations.inspect_guarded_provider_operation(
+            fixture.project,
+            result.operation_identity,
+            preparation.provider_request.id,
+        )?;
+        assert_eq!(
+            inspected.provider_request.outcome,
+            ProviderRequestOutcome::ProviderFailed
+        );
+        assert_eq!(
+            inspected.provider_request.manifest[0].transmission_outcome,
+            transmission
+        );
+        assert_eq!(provider.calls, 1);
+    }
     Ok(())
 }
 
@@ -589,6 +620,7 @@ fn revoked_privacy_authority_is_rechecked_after_guarded_confirmation(
         },
         calls: 0,
         invocations: Vec::new(),
+        failed_transmission: TransmissionOutcome::Unconfirmed,
     };
     let revision = preparation.candidate.request_revision;
     let fingerprint = preparation.candidate.effect_fingerprint.clone();
@@ -662,6 +694,7 @@ fn generated_annotations_can_be_deleted_without_revocation_canonical_loss_or_rec
         },
         calls: 0,
         invocations: vec![],
+        failed_transmission: TransmissionOutcome::Unconfirmed,
     };
     let revision = preparation.candidate.request_revision;
     let fingerprint = preparation.candidate.effect_fingerprint.clone();

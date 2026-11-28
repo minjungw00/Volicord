@@ -736,6 +736,23 @@ impl GuardedEffectDispatcher for BackgroundProviderDispatcher<'_> {
                     .manifest
                     .iter()
                     .any(|entry| entry.transmission_outcome == TransmissionOutcome::Transmitted);
+                if !transmitted
+                    && record
+                        .manifest
+                        .iter()
+                        .any(|entry| entry.transmission_outcome == TransmissionOutcome::Unconfirmed)
+                {
+                    return DispatchObservation::ExecutionOutcomeIndeterminate {
+                        diagnostic: format!(
+                            "external transmission is unconfirmed after {:?}: {}",
+                            record.outcome,
+                            record
+                                .diagnostic
+                                .as_deref()
+                                .unwrap_or("no further observation")
+                        ),
+                    };
+                }
                 let diagnostic = record.diagnostic.clone();
                 match (transmitted, record.outcome) {
                     (false, _) => DispatchObservation::NotDispatched {

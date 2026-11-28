@@ -189,6 +189,7 @@ pub enum FilterOutcome {
 pub enum TransmissionOutcome {
     NotTransmitted,
     Transmitted,
+    Unconfirmed,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

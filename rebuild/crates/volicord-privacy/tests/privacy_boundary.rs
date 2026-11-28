@@ -669,11 +669,19 @@ fn provider_degradation_preserves_local_state_and_truthful_transmission(
             PreparationOutcome::Ready(value) => value,
             PreparationOutcome::Rejected(_) => return Err("degradation request rejected".into()),
         };
-        outcomes.push(
-            privacy
-                .dispatch_background(prepared, &mut provider)?
-                .outcome,
-        );
+        let record = privacy.dispatch_background(prepared, &mut provider)?;
+        let entry = &record.manifest[0];
+        if matches!(body, "failed body" | "timed out body" | "cancelled body") {
+            assert_eq!(entry.transmission_outcome, TransmissionOutcome::Unconfirmed);
+            assert_eq!(entry.transmitted_bytes, 0);
+            assert_eq!(
+                privacy.provider_request(fixture.project.id, record.id)?,
+                record
+            );
+        } else {
+            assert_eq!(entry.transmission_outcome, TransmissionOutcome::Transmitted);
+        }
+        outcomes.push(record.outcome);
     }
     assert_eq!(
         outcomes,

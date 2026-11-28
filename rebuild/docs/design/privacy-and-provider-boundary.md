@@ -508,6 +508,13 @@ inventory, local structural result, canonical judgment와 prior historical annot
 삭제하지 않는다. Partial result를 complete로 표시하거나 transmission이 없었는데
 있었던 것으로, 전송 후 실패했는데 전송이 없었던 것으로 표시하지 않는다.
 
+Transport observation is independent of execution. A structured provider
+result confirms the submitted Source scope. A failure, timeout, or cancellation
+without an independent transport observation records `unconfirmed` with zero
+confirmed transmitted bytes. A Guarded Operation with unconfirmed transmission
+has an indeterminate execution outcome. A known local rejection can still
+establish `not_transmitted`.
+
 The response's local annotations and terminal request state use one storage
 transaction. Validate the complete response before inserting annotations. If the
 response or local publication fails, record the terminal failure with the
