@@ -3493,7 +3493,8 @@ def main() -> int:
         return 0
     if args.command == 'retain-collector-provenance':
         print(json.dumps(result_lineage.retain_collector_provenance(
-            Path(args.lineage_root), Path(args.output)), indent=2, sort_keys=True))
+            Path(args.lineage_root), Path(args.output), collector_repository=ROOT),
+            indent=2, sort_keys=True))
         return 0
     if args.command == "validate-approval":
         import qualification_policy
@@ -3568,7 +3569,7 @@ def main() -> int:
             [Path(path) for path in args.review_root], Path(args.qualification),
             Path(args.output) if args.output else None,
             Path(args.approval) if args.approval else None,
-            Path(args.previous_evaluation) if args.previous_evaluation else None)
+            Path(args.previous_evaluation) if args.previous_evaluation else None, collector_repository=ROOT)
     elif args.command == "finalize-manifest":
         value = {"manifest": str(finalize_manifest(root))}
     elif args.command == "prepare-qualitative-review":

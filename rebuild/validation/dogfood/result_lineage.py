@@ -63,7 +63,7 @@ def _evaluation_specs(evaluation):
 
 
 def publish(campaign_root, evaluation_path, review_roots, qualification_path,
-            output=None, approval_path=None, previous_evaluation=None):
+            output=None, approval_path=None, previous_evaluation=None, *, collector_repository=ROOT):
     """Copy exact immutable results into a discoverable sibling package."""
     import campaign
 
@@ -97,7 +97,7 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
     import collector_provenance
     collector_proof_path = 'provenance/collector-revision-proof.json'
     collector_proof = operations.encoded(collector_provenance.create(campaign_root,
-        read_json(campaign_root / 'collection/run.json'), ROOT))
+        read_json(campaign_root / 'collection/run.json'), collector_repository))
     files[collector_proof_path] = collector_proof
     # Retain exact immutable replay inputs, including raw conversations. This is
     # the private lineage, never the reviewer-safe package or technical archive.
@@ -209,7 +209,7 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
         "approval_run_id": approval["run_id"] if approval else None}
 
 
-def retain_collector_provenance(root, output):
+def retain_collector_provenance(root, output, *, collector_repository=ROOT):
     """Append a locally proved witness in a new package; never rewrite history."""
     import collector_provenance
     root = root.resolve()
@@ -239,7 +239,7 @@ def retain_collector_provenance(root, output):
     run = json.loads(files['source/collection/run.json'])
     proof_path = 'provenance/collector-revision-proof.json'
     review.require(proof_path not in files, 'unbound proof already present')
-    proof_data = operations.encoded(collector_provenance.create(root / 'source', run, ROOT))
+    proof_data = operations.encoded(collector_provenance.create(root / 'source', run, collector_repository))
     files[proof_path] = proof_data
     revised = {k: v for k, v in index.items() if k != 'lineage_id'}
     revised['collector_revision_proof'] = {'path': proof_path, 'sha256': operations.digest(proof_data)}
