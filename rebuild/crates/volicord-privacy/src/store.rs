@@ -24,8 +24,9 @@ pub const PRIVACY_SCHEMA_VERSION: u32 = 2;
 const MAX_TEXT_BYTES: usize = 16_384;
 /// Bounded managed content bodies are distinct from short metadata fields.
 pub const MANAGED_DERIVED_CONTENT_BYTE_LIMIT: usize = 164_864;
-const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SOURCES: usize = 4_096;
+pub const BACKGROUND_SOURCE_BYTE_LIMIT: usize = 2 * 1024 * 1024;
+pub const BACKGROUND_REQUEST_BYTE_LIMIT: usize = 8 * 1024 * 1024;
+pub const BACKGROUND_SOURCE_COUNT_LIMIT: usize = 4_096;
 
 pub trait BackgroundSemanticProvider {
     fn identity(&self) -> ProviderIdentity;
@@ -1561,12 +1562,13 @@ fn validate_request(request: &BackgroundSemanticRequest) -> Result<(), Error> {
         ));
     }
     validate_scopes(&request.requested_source_scopes)?;
-    if request.sources.len() > MAX_SOURCES {
+    if request.sources.len() > BACKGROUND_SOURCE_COUNT_LIMIT {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             "background request exceeds the Source manifest limit",
         ));
     }
+    let mut remaining = BACKGROUND_REQUEST_BYTE_LIMIT;
     for source in &request.sources {
         if source.source.project() != request.project_id {
             return Err(Error::new(
@@ -1575,12 +1577,18 @@ fn validate_request(request: &BackgroundSemanticRequest) -> Result<(), Error> {
             ));
         }
         validate_locator(&source.locator)?;
-        if source.body.len() > MAX_BODY_BYTES {
+        if source.body.len() > BACKGROUND_SOURCE_BYTE_LIMIT {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "one background Source body exceeds the in-memory request limit",
             ));
         }
+        remaining = remaining.checked_sub(source.body.len()).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidInput,
+                "background Source bodies exceed the request byte limit",
+            )
+        })?;
     }
     Ok(())
 }

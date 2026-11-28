@@ -508,6 +508,12 @@ inventory, local structural result, canonical judgment와 prior historical annot
 삭제하지 않는다. Partial result를 complete로 표시하거나 transmission이 없었는데
 있었던 것으로, 전송 후 실패했는데 전송이 없었던 것으로 표시하지 않는다.
 
+Background preparation admits at most 4,096 Sources, 2 MiB per Source and
+8 MiB of Source bodies in a request. Operations applies these limits before
+allocating Source bodies and verifies bytes read through the repository
+boundary. A budget rejection reports the applicable limit. The provider
+adapter separately bounds serialized transport input, including JSON escaping.
+
 Transport observation is independent of execution. A structured provider
 result confirms the submitted Source scope. A failure, timeout, or cancellation
 without an independent transport observation records `unconfirmed` with zero

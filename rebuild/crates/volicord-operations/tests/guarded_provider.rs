@@ -929,3 +929,31 @@ fn unrelated_writes_and_revocation_progress_while_provider_is_waiting(
         .any(|record| record.content.as_deref() == Some("late fixture annotation")));
     Ok(())
 }
+
+#[test]
+fn provider_preparation_reports_file_and_aggregate_input_limits(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let repository = fixture._temporary.path().join("repository");
+    let file_limit = volicord_privacy::BACKGROUND_SOURCE_BYTE_LIMIT;
+    let full_body = vec![b'x'; file_limit];
+    fs::write(repository.join("oversized.txt"), vec![b'x'; file_limit + 1])?;
+    let paths: Vec<_> = (0..5).map(|index| format!("bounded-{index}.txt")).collect();
+    for path in &paths {
+        fs::write(repository.join(path), &full_body)?;
+    }
+    fixture.operations.analyze(fixture.project, Vec::new())?;
+    assert!(fixture
+        .prepare_paths(vec!["oversized.txt".into()])
+        .err()
+        .ok_or("the oversized file must be refused")?
+        .to_string()
+        .contains("2097152 byte file limit"));
+    assert!(fixture
+        .prepare_paths(paths)
+        .err()
+        .ok_or("the aggregate must be refused")?
+        .to_string()
+        .contains("8388608 byte Source-body limit"));
+    Ok(())
+}

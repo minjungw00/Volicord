@@ -25,6 +25,7 @@ pub use model::{
 };
 pub use store::{
     BackgroundDispatchStart, BackgroundSemanticProvider, ObservedProviderDispatch, PrivacyStore,
-    StartedProviderDispatch, MANAGED_DERIVED_CONTENT_BYTE_LIMIT, PRIVACY_SCHEMA_KIND,
+    StartedProviderDispatch, BACKGROUND_REQUEST_BYTE_LIMIT, BACKGROUND_SOURCE_BYTE_LIMIT,
+    BACKGROUND_SOURCE_COUNT_LIMIT, MANAGED_DERIVED_CONTENT_BYTE_LIMIT, PRIVACY_SCHEMA_KIND,
     PRIVACY_SCHEMA_VERSION,
 };

@@ -74,7 +74,8 @@ use volicord_privacy::{
     BackgroundSemanticProvider, BackgroundSemanticRequest, BackgroundSource, PreparationOutcome,
     PrivacyStore, ProjectPrivacyInspection, ProviderDeletionOutcome, ProviderIdentity,
     ProviderIntentProvenance, ProviderOptInEvent, ProviderOptInPolicy, ProviderRequestId,
-    ProviderRequestRecord, SourceClass,
+    ProviderRequestRecord, SourceClass, BACKGROUND_REQUEST_BYTE_LIMIT,
+    BACKGROUND_SOURCE_BYTE_LIMIT, BACKGROUND_SOURCE_COUNT_LIMIT,
 };
 use volicord_projections::{
     build_memory_inspection, build_project_projection, generate_documents, prepare_narrative_plan,
@@ -2499,6 +2500,11 @@ impl LocalOperations {
                 "background provider operation requires at least one explicit source path",
             ));
         }
+        if draft.source_paths.len() > BACKGROUND_SOURCE_COUNT_LIMIT {
+            return Err(Error::new(format!(
+                "background request exceeds the {BACKGROUND_SOURCE_COUNT_LIMIT} Source limit"
+            )));
+        }
         let unique_paths = draft.source_paths.iter().collect::<BTreeSet<_>>();
         if unique_paths.len() != draft.source_paths.len() {
             return Err(Error::new(
@@ -2518,8 +2524,11 @@ impl LocalOperations {
             Error::new("background semantic preparation requires a current local Analysis Snapshot")
         })?;
         let mut sources = Vec::with_capacity(draft.source_paths.len());
+        let mut remaining = BACKGROUND_REQUEST_BYTE_LIMIT;
         for locator in &draft.source_paths {
-            sources.push(background_source(&root, &analysis, locator)?);
+            let source = background_source(&root, &analysis, locator, remaining)?;
+            remaining -= source.body.len();
+            sources.push(source);
         }
 
         let _mutation = self.layout.acquire_mutation_lock()?;
@@ -5010,6 +5019,7 @@ fn background_source(
     root: &RepositoryRoot,
     analysis: &AnalysisSnapshot,
     locator: &str,
+    remaining: usize,
 ) -> Result<BackgroundSource, Error> {
     let resolved = root
         .resolve(locator)
@@ -5037,8 +5047,25 @@ fn background_source(
             "background source {locator:?} is not included in the current Analysis Snapshot"
         )));
     }
-    let bytes = fs::read(root.canonical_path().join(resolved.relative()))
-        .map_err(|error| Error::with_source("cannot read background source", error))?;
+    let limit = remaining.min(BACKGROUND_SOURCE_BYTE_LIMIT);
+    let limit_message = if remaining < BACKGROUND_SOURCE_BYTE_LIMIT {
+        format!(
+            "background request exceeds the {BACKGROUND_REQUEST_BYTE_LIMIT} byte Source-body limit"
+        )
+    } else {
+        format!("background Source {locator:?} exceeds the {BACKGROUND_SOURCE_BYTE_LIMIT} byte file limit")
+    };
+    if entry.size_bytes.is_some_and(|size| size > limit as u64) {
+        return Err(Error::new(limit_message));
+    }
+    let bytes = root
+        .read_bounded_regular_file(resolved.relative(), limit)
+        .map_err(|error| {
+            Error::with_source(
+                format!("cannot read background Source {locator:?} within the {limit} byte budget"),
+                error,
+            )
+        })?;
     let content_sha256 = format!("{:x}", Sha256::digest(&bytes));
     if entry.content_sha256.as_deref() != Some(content_sha256.as_str()) {
         return Err(Error::new(format!(
