@@ -13,7 +13,6 @@ import tempfile
 import zipfile
 
 import campaign
-import collection_runs
 import explanation_evidence
 
 
@@ -115,15 +114,12 @@ def reading_html(entries, language):
 
 
 def export(root, destination):
-    receipt = collection_runs.verify_publication(root)
-    if receipt['collection_state'] != 'collected':
-        raise campaign.CampaignError('first publication review requires a verified collection')
-    state = campaign.load_campaign(root)
-    evidence = campaign.load_evidence_set(root)
+    collected = campaign.read_collected_evidence(root)
+    state, evidence = collected.campaign, collected.manifest
     campaign.verify_candidate_artifacts(state)
     binary = Path(state['candidate_binary'])
     manifest = {'candidate': state['candidate_head'], 'basis': 'first successfully admitted retained edition per scope and language',
-                'collection_publication': receipt['publication_id'], 'journeys': {}}
+                **collected.collection_reference(), 'journeys': {}}
     files = {}
     links = []
     for journey in evidence['journey_final_evidence']:

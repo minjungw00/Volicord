@@ -19,6 +19,21 @@ class CampaignError(ValueError):
         self.diagnostic = diagnostic
 
 
+def publication_repair_required(message: str, *, effect: str | None = None) -> CampaignError:
+    diagnostic = {"kind": "phase8_dogfood_batch_publication_failure",
+                  "domain": "evidence", "basis": "batch_publication_incomplete",
+                  "qualification_state": "not_run", "outcome": "repair_required"}
+    if effect is not None:
+        diagnostic["publication_effect"] = effect
+    return CampaignError(message, diagnostic=diagnostic)
+
+
+def require_publication_clear(root: Path) -> None:
+    if (root / "batch-publication.json").exists():
+        raise publication_repair_required(
+            "batch publication is incomplete; preserve its journal and create a new campaign identity")
+
+
 def read_json(path: Path) -> Any:
     try:
         return strict_json(path.read_bytes())

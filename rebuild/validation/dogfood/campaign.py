@@ -31,7 +31,8 @@ from typing import Any, BinaryIO, Callable
 import harness
 from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, inventory_path, json_bytes, load_inventory,
-    read_json, read_json_object, register_artifact, relative, verify_inventory, write_json,
+    publication_repair_required, read_json, read_json_object, register_artifact, relative,
+    require_publication_clear, verify_inventory, write_json,
 )
 import evidence_purpose
 import workload_intents
@@ -156,21 +157,6 @@ def atomic_copy_file(source: Path, destination: Path) -> None:
 
 def campaign_file(root: Path) -> Path:
     return root / "campaign.json"
-
-
-def publication_repair_required(message: str, *, effect: str | None = None) -> CampaignError:
-    diagnostic = {"kind": "phase8_dogfood_batch_publication_failure",
-                  "domain": "evidence", "basis": "batch_publication_incomplete",
-                  "qualification_state": "not_run", "outcome": "repair_required"}
-    if effect is not None:
-        diagnostic["publication_effect"] = effect
-    return CampaignError(message, diagnostic=diagnostic)
-
-
-def require_publication_clear(root: Path) -> None:
-    if (root / "batch-publication.json").exists():
-        raise publication_repair_required(
-            "batch publication is incomplete; preserve its journal and create a new campaign identity")
 
 
 def read_campaign_metadata(path: Path, root: Path, *, schemas: range) -> dict[str, Any]:
@@ -2875,10 +2861,29 @@ def load_evidence_set(root: Path) -> dict[str, Any]:
     return read_evidence_set(root)[0]
 
 
+@dataclass(frozen=True)
+class CollectedEvidence:
+    campaign: dict[str, Any]
+    manifest: dict[str, Any]
+    data: bytes
+    publication: collection_runs.CollectionPublication | None
+
+    def collection_reference(self) -> dict[str, Any]:
+        return {
+            "collection_run_id": self.manifest["collection_run"]["run_id"],
+            "collection_publication": self.publication.value["publication_id"] if self.publication else None,
+        }
+
+
 def read_evidence_set(root: Path, *, inventory=None) -> tuple[dict[str, Any], bytes]:
+    evidence = read_collected_evidence(root, inventory=inventory)
+    return evidence.manifest, evidence.data
+
+
+def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
     from evidence_paths import bounded_read, decode_json_object, digest
-    collection_runs.require_publication(root)
     campaign = load_campaign(root)
+    publication = collection_runs.require_collected_publication(root)
     verify_inventory(root, inventory)
     reference = campaign.get("evidence_set")
     if (campaign.get("collection_state") != "collected" or not isinstance(reference, dict)
@@ -2886,11 +2891,13 @@ def read_evidence_set(root: Path, *, inventory=None) -> tuple[dict[str, Any], by
         raise CampaignError("campaign has no intact immutable evidence set")
     path = root / "evidence-set.json"
     data = bounded_read(path)
-    if reference.get("sha256") != digest(data):
+    evidence_sha = digest(data)
+    if reference.get("sha256") != evidence_sha:
         raise CampaignError("campaign has no intact immutable evidence set")
     manifest = decode_json_object(data, path)
     evidence_purpose.require_same(campaign, manifest, read_json(root / "preparation.json"))
-    if (manifest.get("kind") != "dogfood_evidence_set" or manifest.get("schema_version") != 9
+    if (manifest.get("kind") != "dogfood_evidence_set"
+        or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 9
         or manifest.get("candidate_head") != campaign["candidate_head"]
         or manifest.get("campaign_id") != campaign["campaign_id"]
         or manifest.get("candidate_artifacts") != campaign.get("candidate_artifacts")
@@ -2948,11 +2955,11 @@ def read_evidence_set(root: Path, *, inventory=None) -> tuple[dict[str, Any], by
         for slot in harness.current_session_slots()}
     if any(evidence_purpose.capture_purpose(v.capture) != manifest["evidence_purpose"] for v in mapped.values()):
         raise CampaignError("retained capture authorship/purpose differs from campaign")
-    collection = collection_runs.verify(root, manifest)
+    collection = collection_runs.verify_collected(root, manifest, evidence_sha, publication)
     explanation_evidence.verify_collection_index(root, mapped,
         manifest.get("explanation_evidence"), collection['producers'])
     integrity_check("project_binding", verify_retained_repository_states, root, manifest)
-    return manifest, data
+    return CollectedEvidence(campaign, manifest, data, publication)
 
 
 def evaluate_works(root: Path, manifest: dict[str, Any], *, read_member=None) -> list[dict[str, Any]]:
@@ -3293,7 +3300,7 @@ def parser() -> argparse.ArgumentParser:
     reprocess.add_argument("--rollout-directory", required=True)
     reprocess.add_argument("--rejected-attempt", action="append", default=[])
     reprocess.add_argument("--output", required=True)
-    verify_collection = sub.add_parser("verify-collection", help="Independently verify a copied collection publication")
+    verify_collection = sub.add_parser("verify-collection", help="Independently verify retained direct or reprocessed collection evidence")
     verify_collection.add_argument("--campaign-root", required=True)
     reader_delivery = sub.add_parser("verify-reader-delivery", help="Check exact-language reading paths in a verified collection")
     reader_delivery.add_argument("--campaign-root", required=True)

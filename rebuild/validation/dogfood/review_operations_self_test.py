@@ -1106,7 +1106,7 @@ class WorkflowTests(unittest.TestCase):
         run_path.write_bytes(run_bytes)
         manifest["collection_run"] = {"path": "collection/run.json", "run_id": run["run_id"], "sha256": ops.digest(run_bytes)}
         with self.assertRaisesRegex(ValueError, "unsupported evidence inventory schema version"):
-            collection_runs.verify(copied, manifest, publication_output=False)
+            collection_runs.verify_run(copied, manifest)
 
     def test_selected_language_readers_are_complete_copied_inputs_without_runtime_or_raw(self):
         target = self.target()

@@ -5,6 +5,7 @@ repaired; Product reads use the observed executable and private Runtime copies.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import ast
 import json
@@ -18,10 +19,11 @@ import machine_findings as machine
 import evidence_paths
 from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, load_inventory, read_json_object, register_artifact,
-    validate_inventory, verify_inventory, write_json,
+    require_publication_clear, validate_inventory, verify_inventory, write_json,
 )
 
 CONTRACT = "immutable-dogfood-collection-1"
+PUBLICATION_PATH = "collection/publication.json"
 RUNTIMES = ContextVar("collection_runtimes", default={})
 PROCESS_ROOT = ContextVar("collection_process_root", default=None)
 OWNER_FILES = ("rebuild/docs/design/validation-plan.md",
@@ -54,61 +56,95 @@ def record_product_read(meta, stdout, stderr):
         write_json(directory / "process.json", {**meta, "phase": "post_session_collection"})
 
 
-def require_publication(root):
-    path = root / "collection/publication.json"
-    if path.is_file():
-        value = read_json_object(path)
-        if value.get("collection_state") != "collected":
-            raise CampaignError("evidence-set prerequisite not published", diagnostic={
-                "kind": "dogfood_prerequisite_not_run", "status": "not_run", "invocation_count": 0,
-                "prerequisite": {"path": "collection/publication.json", "sha256": evidence_paths.sha256(path),
-                    "collection_run_id": value.get("collection_run_id"), "reason": value.get("blocker")}})
+@dataclass(frozen=True)
+class CollectionPublication:
+    data: bytes
+    value: dict
+
+
+def read_publication(root, *, read_member=evidence_paths.bounded_read):
+    path = root / PUBLICATION_PATH
+    if not path.exists() and not path.is_symlink():
+        return None
+    data = read_member(path)
+    publication = evidence_paths.decode_json_object(data, path)
+    common = {'kind', 'schema_version', 'collection_run_id', 'candidate_head', 'collector_revision',
+        'blocker', 'collection_state', 'completed_at', 'evidence_set', 'publication_id'}
+    state = publication.get('collection_state')
+    expected_fields = common | ({'dependent_stages'} if state == 'incomplete' else set())
+    if (set(publication) != expected_fields or publication.get('kind') != 'dogfood_collection_publication'
+        or type(publication.get('schema_version')) is not int or publication['schema_version'] != 1
+        or state not in ('collected', 'incomplete')
+        or publication.get('publication_id') != machine.digest({k: v for k, v in publication.items() if k != 'publication_id'})):
+        raise CampaignError('invalid collection publication format or identity')
+    if state == 'incomplete' and (
+        publication['evidence_set'] is not None or not isinstance(publication['blocker'], dict)
+        or publication['dependent_stages'] != {name: {'status': 'not_run', 'invocation_count': 0,
+            'prerequisite': {'stage': 'collection', 'run_id': publication['collection_run_id'],
+                'reason': publication['blocker']}}
+            for name in ('evaluation', 'cli_observations', 'review', 'qualification', 'result_lineage')}
+    ):
+        raise CampaignError('incomplete collection cannot supply evidence-set success or dependent stages')
+    return CollectionPublication(data, publication)
+
+
+def require_collected_publication(root):
+    receipt = read_publication(root)
+    if receipt is not None and receipt.value['collection_state'] == 'incomplete':
+        raise CampaignError("evidence-set prerequisite not published", diagnostic={
+            "kind": "dogfood_prerequisite_not_run", "status": "not_run", "invocation_count": 0,
+            "prerequisite": {"path": PUBLICATION_PATH, "sha256": evidence_paths.digest(receipt.data),
+                "collection_run_id": receipt.value['collection_run_id'], "reason": receipt.value['blocker']}})
+    return receipt
 
 
 def verify_publication(root):
-    """Copied publications verify using bounded retained files, never live state."""
-    publication = read_json_object(root / 'collection/publication.json')
-    run = read_json_object(root / 'collection/run.json')
-    common = {'kind', 'schema_version', 'collection_run_id', 'candidate_head', 'collector_revision',
-        'blocker', 'collection_state', 'completed_at', 'evidence_set', 'publication_id'}
-    expected_fields = common | ({'dependent_stages'} if publication.get('collection_state') == 'incomplete' else set())
-    if (set(publication) != expected_fields or publication.get('kind') != 'dogfood_collection_publication'
-        or type(publication.get('schema_version')) is not int or publication['schema_version'] != 1
-        or any(publication.get(key) != run.get(other) for key, other in (
-            ('collection_run_id', 'run_id'), ('candidate_head', 'candidate_head'), ('collector_revision', 'collector_revision')))
-        or publication.get('publication_id') != machine.digest({k: v for k, v in publication.items() if k != 'publication_id'})):
-        raise CampaignError('collection publication hash changed')
+    return read_verified_publication(root)[0]
+
+
+def read_verified_publication(root):
+    """Verify a direct collection or separate publication using retained files."""
+    require_publication_clear(root)
+    receipt = read_publication(root)
     verify_inventory(root)
-    if publication['collection_state'] == 'collected':
-        manifest = read_json_object(root / 'evidence-set.json')
-        if manifest.get('schema_version') != 9:
+    if receipt is None or receipt.value['collection_state'] == 'collected':
+        path = root / 'evidence-set.json'
+        evidence = evidence_paths.bounded_read(path)
+        manifest = evidence_paths.decode_json_object(evidence, path)
+        if (manifest.get('kind') != 'dogfood_evidence_set'
+            or type(manifest.get('schema_version')) is not int or manifest['schema_version'] != 9):
             raise CampaignError('unsupported collection evidence-set schema')
-        verify(root, manifest)
+        evidence_sha = evidence_paths.digest(evidence)
+        run = verify_collected(root, manifest, evidence_sha, receipt)
+        if receipt is None:
+            campaign_path = root / 'campaign.json'
+            campaign = evidence_paths.decode_json_object(evidence_paths.bounded_read(campaign_path), campaign_path)
+            if (campaign.get('collection_state') != 'collected'
+                or campaign.get('evidence_set') != {'path': 'evidence-set.json', 'sha256': evidence_sha}
+                or any(campaign.get(key) != manifest.get(key) for key in ('campaign_id', 'candidate_head'))):
+                raise CampaignError('direct collection evidence-set binding changed')
         from repository_state import verify_final_repository_states
         verify_final_repository_states(root, manifest, live=False)
-    elif publication['collection_state'] == 'incomplete':
-        run = read_json_object(root / 'collection/run.json')
+        state = 'collected'
+    else:
+        manifest = None
+        run_path = root / 'collection/run.json'
+        run_data = evidence_paths.bounded_read(run_path)
+        run = evidence_paths.decode_json_object(run_data, run_path)
         original = read_json_object(root / 'collection/inputs/source/campaign.json')
         normalized = read_json_object(root / 'collection/normalization.json')
         # Verify run provenance against retained source metadata; this ephemeral
         # comparison supplies no evidence-set publication or evaluation authority.
-        verify(root, {**original, 'raw_inputs': normalized['raw_inputs'],
+        run = verify_run(root, {**original, 'raw_inputs': normalized['raw_inputs'],
             'collection_run': {'path': 'collection/run.json', 'run_id': run['run_id'],
-                'sha256': evidence_paths.sha256(root / 'collection/run.json')}}, publication_output=False)
-        if (publication.get('evidence_set') is not None or (root / 'evidence-set.json').exists()
-            or not isinstance(publication.get('blocker'), dict)
-            or publication.get('collection_run_id') != run.get('run_id')
-            or normalized.get('collection_run_id') != run['run_id']):
+                'sha256': evidence_paths.digest(run_data)}})
+        _validate_publication_run(receipt, run)
+        if (root / 'evidence-set.json').exists() or normalized.get('collection_run_id') != run['run_id']:
             raise CampaignError('incomplete collection cannot supply evidence-set success')
-        expected = {name: {'status': 'not_run', 'invocation_count': 0,
-            'prerequisite': {'stage': 'collection', 'run_id': run['run_id'], 'reason': publication['blocker']}}
-            for name in ('evaluation', 'cli_observations', 'review', 'qualification', 'result_lineage')}
-        if publication.get('dependent_stages') != expected:
-            raise CampaignError('dependent stage executed without evidence-set prerequisite')
-    else:
-        raise CampaignError('unknown collection publication state')
-    return {'state': 'verified', 'collection_state': publication['collection_state'],
-        'publication_id': publication['publication_id'], 'external_staging_paths_used': False}
+        state = 'incomplete'
+    return {'state': 'verified', 'collection_state': state,
+        'collection_run_id': run['run_id'], 'publication_id': receipt.value['publication_id'] if receipt else None,
+        'external_staging_paths_used': False}, manifest
 
 
 def binding(path):
@@ -235,9 +271,9 @@ def unchanged(value, files, producers):
         raise CampaignError("collection source or collector changed during processing")
 
 
-def verify(root, manifest, *, publication_output=True, revision_proof=None, read_member=None):
+def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_paths.bounded_read):
     """Verify retained provenance without the source campaign or staging Runtime."""
-    read = evidence_paths.bounded_read if read_member is None else read_member
+    read = read_member
     run_path = root / 'collection/run.json'
     run_data = read(run_path)
     value = evidence_paths.decode_json_object(run_data, run_path)
@@ -300,22 +336,32 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None, read
     retained_raw = sorted(v["sha256"] for n, v in value["inputs"].items() if n.startswith("raw/"))
     if retained_raw != sorted(item["sha256"] for item in manifest["raw_inputs"]):
         raise CampaignError("collection raw input binding changed")
-    publication_path = root / "collection/publication.json"
-    if publication_output and publication_path.is_file():
-        publication = evidence_paths.decode_json_object(read(publication_path), publication_path)
-        validate_collected_publication(publication, value, evidence_paths.digest(read(root / 'evidence-set.json')))
     return value
 
 
-def validate_collected_publication(publication, run, evidence_sha):
-    if (publication.get("publication_id") != machine.digest({k: v for k, v in publication.items() if k != "publication_id"})
-        or publication.get("collection_run_id") != run["run_id"]
-        or publication.get("candidate_head") != run["candidate_head"]
-        or publication.get("collector_revision") != run["collector_revision"]
-        or publication.get("blocker") is not None
+def _validate_publication_run(receipt, run):
+    if any(receipt.value[key] != run[other] for key, other in (
+        ('collection_run_id', 'run_id'), ('candidate_head', 'candidate_head'),
+        ('collector_revision', 'collector_revision')
+    )):
+        raise CampaignError("collection publication run identity changed")
+
+
+def verify_collected(root, manifest, evidence_sha, receipt, *, revision_proof=None,
+                     read_member=evidence_paths.bounded_read):
+    """Check the retained run and the publication binding for a successful evidence set."""
+    run = verify_run(root, manifest, revision_proof=revision_proof, read_member=read_member)
+    if receipt is None:
+        if run['mode'] == 'reprocess':
+            raise CampaignError("reprocessed collection publication receipt is missing")
+        return run
+    _validate_publication_run(receipt, run)
+    publication = receipt.value
+    if (publication.get("blocker") is not None
         or publication.get("collection_state") != "collected"
         or publication.get("evidence_set") != {"path": "evidence-set.json", "sha256": evidence_sha}):
         raise CampaignError("collection publication output identity changed")
+    return run
 
 
 def tree_identity(root):

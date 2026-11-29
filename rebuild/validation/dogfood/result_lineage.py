@@ -95,12 +95,14 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
             output=None, approval_path=None, previous_evaluation=None, *, collector_repository=ROOT):
     """Copy exact immutable results into a discoverable sibling package."""
     import campaign
+    import collection_runs
 
     campaign_root = campaign_root.resolve()
     inventory_path = campaign_root / 'evidence-inventory.json'
     inventory_data = operations.bounded_read(inventory_path)
     inventory_value = decode_json_object(inventory_data, inventory_path)
-    manifest, evidence_data = campaign.read_evidence_set(campaign_root, inventory=inventory_value)
+    collected = campaign.read_collected_evidence(campaign_root, inventory=inventory_value)
+    manifest, evidence_data = collected.manifest, collected.data
     evidence_sha = operations.digest(evidence_data)
     evaluation_path = evaluation_path.resolve()
     evaluation, evaluation_data, evaluation_receipt = evaluation_runs.read_publication(evaluation_path)
@@ -150,12 +152,8 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
         files['evaluation/previous-evaluation.json'] = data
     else:
         review.require(previous_evaluation is None, 'unexpected historical evaluation input')
-    collection_path = campaign_root / 'collection/publication.json'
-    if collection_path.is_file():
-        from collection_runs import validate_collected_publication
-        collection_data = operations.bounded_read(collection_path)
-        validate_collected_publication(decode_json_object(collection_data, collection_path), run, evidence_sha)
-        files['source/collection/publication.json'] = collection_data
+    if collected.publication is not None:
+        files['source/' + collection_runs.PUBLICATION_PATH] = collected.publication.data
     reviews, observed_references, review_snapshots = [], [], []
     for review_root in review_roots:
         review_root = review_root.resolve()
@@ -225,8 +223,8 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
         "result lineage must not mutate the immutable campaign")
 
     # Recheck every source identity immediately before create-only publication.
-    _, current_evidence = campaign.read_evidence_set(campaign_root)
-    review.require(current_evidence == evidence_data
+    current = campaign.read_collected_evidence(campaign_root)
+    review.require(current.data == evidence_data and current.publication == collected.publication
         and operations.bounded_read(inventory_path) == inventory_data
         and operations.bounded_read(evaluation_path) == evaluation_data
         and operations.bounded_read(evaluation_path.with_name("receipt.json")) == evaluation_receipt
@@ -362,7 +360,9 @@ def _verify(root):
     proof_data = members.read(operations.safe_path(root, proof_binding['path']))
     review.require(operations.digest(proof_data) == proof_binding['sha256'],
         'copied collector revision proof changed')
-    collection = collection_runs.verify(root / 'source', evidence_set,
+    collection_receipt = collection_runs.read_publication(root / 'source', read_member=members.read)
+    collection = collection_runs.verify_collected(
+        root / 'source', evidence_set, operations.digest(evidence_data), collection_receipt,
         revision_proof=decode_json_object(proof_data, 'collector revision proof'), read_member=members.read)
     import explanation_evidence
     from types import SimpleNamespace

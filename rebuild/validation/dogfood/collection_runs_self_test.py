@@ -1,15 +1,21 @@
 """Authored old-candidate support; never measured user evidence."""
 import copy
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import shutil
+import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import campaign as c
 import campaign_self_test as fixtures
 import collection_runs as runs
+import first_publications
 from reprocess_collection import reprocess
 import harness
 import machine_findings as machine
@@ -34,7 +40,8 @@ class CollectionTests(unittest.TestCase):
             self.addCleanup(replacement.stop)
         # Authored target history is a fixture, not a checkout of the real campaign.
         with patch.object(harness, 'git_head', return_value=old):
-            self.source, self.raw, self.bundles = fixtures.prepared_batch(self.parent, 'source', self.binary)
+            self.source, self.raw, self.bundles = fixtures.prepared_batch(
+                self.parent, 'source', self.binary, reader_languages=['en', 'ko'])
         for journey in c.load_campaign(self.source)['journeys'].values():
             runtime = Path(journey['runtime_home'])
             (runtime / 'canonical.sqlite3').write_bytes(b'Authored canonical seam, not a Product database')
@@ -83,7 +90,7 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue(all(entry['resume_evidence']['runtime_home_copied']
             for entry in c.read_json(self.output / 'batch-intake-summary.json')['works']
             if entry['work_label'] == 'A'))
-        run = runs.verify(self.output, manifest)
+        run = runs.verify_run(self.output, manifest)
         self.assertEqual(run['candidate_head'], '12' * 20)
         self.assertEqual(run['collector_revision'], self.expected_collector)
         self.assertNotEqual(run['candidate_head'], run['collector_revision'])
@@ -108,6 +115,130 @@ class CollectionTests(unittest.TestCase):
                 documenter=fixtures.documenter, snapshotter=fixtures.snapshotter)
         self.before = runs.tree_identity(self.source)
         self.hash = harness.sha256(self.source / 'campaign.json')
+
+    def test_reader_commands_accept_direct_and_reprocessed_collections(self):
+        for journey in c.load_campaign(self.source)['journeys'].values():
+            path = Path(journey['runtime_home']) / 'privacy.sqlite3'
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE privacy_metadata(singleton, schema_kind, schema_version)")
+                db.execute("INSERT INTO privacy_metadata VALUES (1, 'volicord-project-privacy', 2)")
+        self.collect_original()
+        replay, _ = self.process()
+        for root, publication_id in ((self.source, None), (self.output, replay['publication_id'])):
+            with self.subTest(root=root.name):
+                evidence = c.load_evidence_set(root)
+                receipt = runs.verify_publication(root)
+                self.assertEqual(receipt['collection_run_id'], evidence['collection_run']['run_id'])
+                self.assertEqual(receipt['publication_id'], publication_id)
+                self.assertEqual(receipt['collection_state'], 'collected')
+                stdout = io.StringIO()
+                with patch.object(sys, 'argv', ['dogfood-campaign', 'verify-reader-delivery',
+                        '--campaign-root', str(root)]), redirect_stdout(stdout):
+                    self.assertEqual(c.main(), 1)
+                reading = json.loads(stdout.getvalue())
+                self.assertEqual(reading['state'], 'incomplete')
+                self.assertEqual(reading['collection_run_id'], receipt['collection_run_id'])
+                self.assertEqual(reading['collection_publication'], publication_id)
+                self.assertEqual(len(reading['rows']), 6)
+                self.assertTrue(all(row['missing'] for row in reading['rows']))
+                self.assertTrue(all('snapshot_sha256' in row for row in reading['rows']))
+
+                archive = self.parent / (root.name + '-first.zip')
+                def privacy_status(_binary, _runtime, project, args):
+                    self.assertEqual(args, ['privacy', 'status'])
+                    return {'operation': 'privacy_status', 'project_id': project, 'managed_records': []}, None
+                with patch.object(first_publications.explanation_evidence, 'invoke', privacy_status):
+                    first_publications.export(root, archive)
+                with zipfile.ZipFile(archive) as output:
+                    self.assertIsNone(output.testzip())
+                    first = json.loads(output.read('first-publications.json'))
+                self.assertEqual(first['collection_run_id'], receipt['collection_run_id'])
+                self.assertEqual(first['collection_publication'], publication_id)
+                self.assertEqual(set(first['journeys']), {
+                    journey['journey_id'] for journey in evidence['journey_final_evidence']})
+                copied = self.parent / (root.name + '-reader-copy')
+                shutil.copytree(root, copied)
+                from reader_delivery import verify
+                self.assertEqual(verify(copied, ('en', 'ko')), reading)
+
+    def test_first_reader_command_checks_both_snapshots_and_preserves_the_first_turn(self):
+        from reader_delivery import first_completed_capture
+        rollout = self.raw[0]
+        capture = first_completed_capture(rollout.read_bytes())
+        bundle_path = next(iter(self.bundles.values()))
+        bundle = harness.load_canonical_bundle(bundle_path)
+        work, = c.observed_work_item_ids(capture, 'start')
+        snapshots = {}
+        for language in ('en', 'ko'):
+            path = self.parent / f'first-{language}.html'
+            fixtures.snapshotter(self.binary, self.parent, bundle.project_id, path, language, language)
+            snapshots[language] = str(path)
+        stdout = io.StringIO()
+        with patch.object(sys, 'argv', ['dogfood-campaign', 'verify-first-reader-delivery',
+                '--rollout', str(rollout), '--bundle', str(bundle_path), '--role', 'start',
+                '--snapshot-en', snapshots['en'], '--snapshot-ko', snapshots['ko']]), redirect_stdout(stdout):
+            self.assertEqual(c.main(), 1)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result['state'], 'incomplete')
+        self.assertEqual(result['project_id'], bundle.project_id)
+        self.assertEqual(result['work_item_id'], work)
+        self.assertEqual(result['rollout_prefix_sha256'], capture.source_sha256)
+        self.assertEqual([row['language'] for row in result['rows']], ['en', 'ko'])
+
+    def test_unsupported_and_missing_reprocessing_receipts_fail_at_collection_read_boundaries(self):
+        self.process()
+        path = self.output / runs.PUBLICATION_PATH
+        original = c.read_json(path)
+        path.chmod(0o600)
+        for change in ({'schema_version': 2}, {'kind': 'different_receipt'}, {'unowned': None}):
+            with self.subTest(change=change):
+                receipt = original | change
+                receipt.pop('publication_id')
+                receipt['publication_id'] = machine.digest(receipt)
+                c.write_json(path, receipt)
+                for read in (c.load_evidence_set, runs.verify_publication):
+                    with self.assertRaisesRegex(c.CampaignError, 'invalid collection publication format or identity'):
+                        read(self.output)
+        path.parent.chmod(0o700)
+        path.unlink()
+        for read in (c.load_evidence_set, runs.verify_publication):
+            with self.assertRaisesRegex(c.CampaignError, 'publication receipt is missing'):
+                read(self.output)
+
+    def test_copied_result_requires_the_same_reprocessing_receipt_schema(self):
+        from qualification_policy import qualify
+        import result_lineage
+
+        self.process()
+        evaluation_dir = self.parent / 'evaluation'
+        c.evaluate_campaign(self.output, evaluation_dir)
+        evaluation = evaluation_dir / 'evaluation.json'
+        qualification_dir = self.parent / 'qualification'
+        qualify(self.output, evaluation, qualification_dir,
+                candidate=c.load_evidence_set(self.output)['candidate_head'])
+        published = self.parent / 'result'
+        result_lineage.publish(self.output, evaluation, [], qualification_dir / 'qualification.json',
+                               output=published)
+        copied = self.parent / 'result-copy'
+        shutil.copytree(published, copied)
+        self.output.rename(self.parent / 'original-collection-unavailable')
+        self.assertFalse(result_lineage.verify(copied)['external_staging_paths_used'])
+
+        name = 'source/' + runs.PUBLICATION_PATH
+        member = copied / name
+        version = c.read_json(member)
+        version['schema_version'] = 2
+        version.pop('publication_id')
+        version['publication_id'] = machine.digest(version)
+        member.chmod(0o600)
+        c.write_json(member, version)
+        outer_path = copied / 'receipt.json'
+        outer = c.read_json(outer_path)
+        outer_path.chmod(0o600)
+        outer['artifacts'][name] = runs.binding(member)
+        c.write_json(outer_path, outer)
+        with self.assertRaisesRegex(c.CampaignError, 'invalid collection publication format or identity'):
+            result_lineage.verify(copied)
 
     def test_collected_live_source_reprocesses_without_resetting_original(self):
         self.collect_original()
@@ -202,7 +333,7 @@ class CollectionTests(unittest.TestCase):
         altered['dependent_stages']['evaluation'].update(status='executed', invocation_count=1)
         altered['publication_id'] = machine.digest({k: v for k, v in altered.items() if k != 'publication_id'})
         c.write_json(publication, altered)
-        with self.assertRaisesRegex(c.CampaignError, 'without evidence-set prerequisite'):
+        with self.assertRaisesRegex(c.CampaignError, 'incomplete collection cannot supply evidence-set success or dependent stages'):
             runs.verify_publication(self.output)
 
     def test_source_mutation_during_product_read_rejects_publication(self):
@@ -228,7 +359,7 @@ class CollectionTests(unittest.TestCase):
         c.write_json(self.output / 'collection/run.json', altered)
         manifest['collection_run'].update(run_id=altered['run_id'], sha256=harness.sha256(self.output / 'collection/run.json'))
         with self.assertRaises((ValueError, AssertionError)):
-            runs.verify(self.output, manifest)
+            runs.verify_run(self.output, manifest)
 
     def test_candidate_rebinding_rejected(self):
         self.reject_run_mutation('candidate_head', '34' * 20)
@@ -247,7 +378,7 @@ class CollectionTests(unittest.TestCase):
         raw.chmod(0o600)
         raw.write_bytes(raw.read_bytes() + b'\n')
         with self.assertRaisesRegex(c.CampaignError, 'retained input/producer changed'):
-            runs.verify(self.output, manifest)
+            runs.verify_run(self.output, manifest)
 
 
 class LineageCaptureBoundsTests(unittest.TestCase):

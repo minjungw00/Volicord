@@ -1910,6 +1910,11 @@ observed candidate are identical. A historical collection keeps these identities
 separate. Retained producer files and source metadata permit independent copied
 verification without the original staging Runtime. Current consumers reject
 missing/inconsistent identities; there is no old/new production decoder.
+Direct collection binds the successful evidence-set bytes through the campaign
+metadata and retained run. Reprocessed collections additionally require the
+separate publication receipt. Current evidence readers and copied lineage use
+the same receipt format, schema, run and evidence-set binding checks. Reader
+delivery retains the run ID and reports the separate publication ID when present.
 
 Raw identity/execution normalization is separate from candidate-dependent export,
 explanation readback, document and Viewer materialization. The latter require the

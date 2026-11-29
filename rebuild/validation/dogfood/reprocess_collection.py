@@ -151,15 +151,15 @@ def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
             publication["dependent_stages"] = {name: {"status": "not_run", "invocation_count": 0,
                 "prerequisite": {"stage": "collection", "run_id": value["run_id"], "reason": blocker}}
                 for name in ("evaluation", "cli_observations", "review", "qualification", "result_lineage")}
-        else:
-            c.load_evidence_set(stage)
+        publication["publication_id"] = machine.digest(publication)
+        write_json(stage / runs.PUBLICATION_PATH, publication)
+        if blocker is None:
+            c.read_collected_evidence(stage)
             final = c.load_campaign(stage)
             final["campaign_root"] = str(output)
             c.save_campaign(stage, final)
-        publication["publication_id"] = machine.digest(publication)
-        write_json(stage / "collection/publication.json", publication)
         # Include only indexed observation outputs, provenance and closed metadata.
-        names = set(load_inventory(stage)["artifacts"]) | {"campaign.json", "evidence-inventory.json", "collection/publication.json"}
+        names = set(load_inventory(stage)["artifacts"]) | {"campaign.json", "evidence-inventory.json", runs.PUBLICATION_PATH}
         names = {n for n in names if (stage / n).is_file()}
         publish_directory(output, {name: stage / name for name in names})
         return {**publication, "publication_root": str(output)}

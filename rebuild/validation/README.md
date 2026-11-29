@@ -4,7 +4,10 @@ After immutable campaign collection, run `dogfood-campaign verify-reader-deliver
 --campaign-root COLLECTION` for the required en/ko Viewer handoff. This checks the
 verified native exports for each journey's repository introduction, its link to
 the same publication's article, and the separate name, summary and article for
-every exact Work. The current Viewer shows typed verification and limits
+every exact Work. The command works with direct and reprocessed collections,
+including copies containing the retained evidence. It reports the collection
+run ID and the separate publication ID when there is a reprocessing receipt.
+The current Viewer shows typed verification and limits
 directly in the checks group. A retained older export can supply an exact same-
 edition route from checks to its verification passage or section heading.
 Missing scopes produce an incomplete delivery result with a nonzero exit.
@@ -33,7 +36,8 @@ evidence links on the rendered surfaces as separate qualitative checks.
 
 For the separate original-publishing archive, use
 `dogfood/first_publications.py --campaign-root COLLECTION --archive FIRST.zip`
-after immutable collection. The bounded extractor selects the earliest actual
+after direct or reprocessed immutable collection. The original candidate
+executable and Runtime must be available for this export. The bounded extractor selects the earliest actual
 publication in each scope and language from Product lifecycle metadata and
 retains its exact admitted prose and authored diagrams. It reports missing or
 withheld first editions explicitly and does not substitute a later one. The ZIP
