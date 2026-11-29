@@ -18,6 +18,29 @@ fn request(directory: &std::path::Path, script: &str, timeout: Duration) -> Proc
 }
 
 #[test]
+fn zero_exit_with_forced_descendant_cleanup_keeps_both_observations() {
+    let temporary = tempdir().expect("temporary directory");
+    let result = request(
+        temporary.path(),
+        "sleep 10 & printf 'started\\n'",
+        Duration::from_secs(2),
+    )
+    .run()
+    .expect("process observation");
+    assert_eq!(
+        result.completion(),
+        &ProcessCompletion::Exited(ProcessTermination::ExitCode(0))
+    );
+    assert_eq!(result.stop_trigger(), None);
+    assert_eq!(result.cleanup(), &ProcessTreeCleanup::Confirmed);
+    assert!(!result.succeeded());
+    assert_eq!(
+        fs::read(result.stdout().path()).expect("stdout"),
+        b"started\n"
+    );
+}
+
+#[test]
 fn bounded_stdin_is_delivered_without_argv_or_input_artifact() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let result = request(

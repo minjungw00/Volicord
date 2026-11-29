@@ -140,7 +140,7 @@ impl ProcessObservation {
             )
             && self.stdout.completeness == ProcessStreamCompleteness::Complete
             && self.stderr.completeness == ProcessStreamCompleteness::Complete
-            && !matches!(self.cleanup, ProcessTreeCleanup::Incomplete { .. })
+            && self.cleanup == ProcessTreeCleanup::NotRequired
     }
 }
 
@@ -378,6 +378,7 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
     let mut stdout = StreamCapture::new(stdout, stdout_file, request.stdout_path);
     let mut stderr = StreamCapture::new(stderr, stderr_file, request.stderr_path);
     let mut cleanup_requested = false;
+    let mut signal_delivered = false;
     let mut group_absent = false;
     let mut cleanup_issue = None;
     let mut observation_issue = None;
@@ -447,7 +448,8 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
                     .unwrap_or_else(Instant::now)
             });
             match kill_process_group(pid, Signal::KILL) {
-                Ok(()) | Err(Errno::SRCH) => {}
+                Ok(()) => signal_delivered = true,
+                Err(Errno::SRCH) => {}
                 Err(error) => {
                     cleanup_issue = Some(format!("process-group termination failed: {error}"))
                 }
@@ -498,8 +500,9 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
                 "process-tree termination was not confirmed before the cleanup deadline".to_owned()
             }),
         }
-    } else if cleanup_requested
-        && (stop_trigger.is_some() || !matches!(termination, ProcessTermination::ExitCode(_)))
+    } else if signal_delivered
+        || stop_trigger.is_some()
+        || matches!(termination, ProcessTermination::Signal(_))
     {
         ProcessTreeCleanup::Confirmed
     } else {

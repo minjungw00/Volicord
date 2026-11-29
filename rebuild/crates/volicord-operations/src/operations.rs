@@ -5216,9 +5216,13 @@ fn process_state(observation: &volicord_local_platform::ProcessObservation) -> O
     if matches!(observation.cleanup(), ProcessTreeCleanup::Incomplete { .. }) {
         return OperationState::Indeterminate;
     }
+    if observation.succeeded() {
+        return OperationState::Succeeded;
+    }
     match observation.completion() {
-        ProcessCompletion::Exited(ProcessTermination::ExitCode(0)) => OperationState::Succeeded,
-        ProcessCompletion::Exited(ProcessTermination::Unknown)
+        ProcessCompletion::Exited(
+            ProcessTermination::ExitCode(0) | ProcessTermination::Unknown,
+        )
         | ProcessCompletion::ObservationFailed {
             termination: ProcessTermination::Unknown,
             ..
