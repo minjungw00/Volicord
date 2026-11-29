@@ -1200,10 +1200,35 @@ fn unsupported_analysis_bodies_participate_only_in_verified_snapshot_ordering(
     older["format_version"] = serde_json::json!(version.checked_sub(1).ok_or("older version")?);
     fs::write(&old.stored_at, serde_json::to_vec(&older)?)?;
 
+    let directory = old.stored_at.parent().ok_or("Analysis directory")?;
+    let unclassified_blob = directory
+        .join("blobs")
+        .join(format!("{}.shape", "a".repeat(64)));
+    fs::write(
+        &unclassified_blob,
+        b"retain until durable reachability is known",
+    )?;
+    let intermediate = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("intermediate analysis")?;
     let latest = operations
         .analyze(project, vec![])?
         .value
         .ok_or("latest analysis")?;
+    let caches = fs::read_dir(directory.join("cache"))?
+        .map(|entry| entry.map(|entry| entry.file_name().into_string().unwrap_or_default()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(caches.len(), 2);
+    for analysis in [&old.analysis, &latest.analysis] {
+        assert!(caches
+            .iter()
+            .any(|name| name.starts_with(&analysis.identity.to_string())));
+    }
+    assert!(!caches
+        .iter()
+        .any(|name| name.starts_with(&intermediate.analysis.identity.to_string())));
+    assert!(unclassified_blob.is_file());
     let recall = operations.recall(project)?;
     assert_eq!(recall.snapshots.len(), 1);
     assert_eq!(

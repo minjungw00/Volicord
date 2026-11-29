@@ -4462,7 +4462,7 @@ impl LocalOperations {
         Ok(StoredAnalysis::after_publication(
             path,
             0,
-            collect_orphan_analysis_blobs(&directory, analysis.project.identity()),
+            collect_orphan_analysis_files(&directory, analysis.project.identity()),
         ))
     }
 
@@ -4489,7 +4489,7 @@ impl LocalOperations {
             known_problem_manifests,
             &mut detached_manifests,
         )
-        .and_then(|()| collect_orphan_analysis_blobs(&destination, project_id));
+        .and_then(|()| collect_orphan_analysis_files(&destination, project_id));
         Ok(StoredAnalysis::after_publication(
             path,
             detached_manifests,
@@ -5324,29 +5324,37 @@ impl StoredAnalysis {
     }
 }
 
-fn collect_orphan_analysis_blobs(
+fn collect_orphan_analysis_files(
     project_directory: &Path,
     project_id: ProjectId,
 ) -> Result<(), Error> {
     let mut reachable = BTreeSet::new();
     let mut cached = BTreeMap::new();
+    let mut uncertain_cache_owners = BTreeSet::new();
+    let mut reachability_error = None;
     for path in analysis_manifest_paths(project_directory)? {
-        let manifest = match read_project_manifest(&path, project_id) {
-            Ok(manifest) => manifest,
-            // An unreadable manifest may still describe blobs. Repair detaches it before GC;
-            // ordinary publication fails closed rather than guessing reachability.
-            Err(error) => {
-                return Err(Error::with_source(
-                    "cannot establish Analysis blob reachability",
-                    error,
-                ))
+        match read_project_manifest(&path, project_id) {
+            Ok(manifest) => {
+                cached.insert(
+                    (manifest.generated_at_unix_micros, manifest.identity),
+                    manifest.cache_path(project_directory),
+                );
+                reachable.extend(manifest.blob_names());
             }
-        };
-        cached.insert(
-            (manifest.generated_at_unix_micros, manifest.identity),
-            manifest.cache_path(project_directory),
-        );
-        reachable.extend(manifest.blob_names());
+            Err(error) => {
+                // Durable blobs may be shared by any snapshot. Cache names bind
+                // to one identity, so other snapshots can still be pruned.
+                reachability_error.get_or_insert_with(|| {
+                    Error::with_source("cannot establish Analysis blob reachability", error)
+                });
+                if let Some(identity) = analysis_manifest_name(&path) {
+                    uncertain_cache_owners.insert(identity.to_owned());
+                }
+                if let Ok(header) = AnalysisHeader::read(&path, project_id) {
+                    cached.insert((header.generated_at_unix_micros, header.identity), None);
+                }
+            }
+        }
     }
     let retained_caches: BTreeSet<_> = cached
         .values()
@@ -5354,15 +5362,20 @@ fn collect_orphan_analysis_blobs(
         .chain(cached.values().rev().take(1))
         .flatten()
         .collect();
-    let blobs = collect_managed_analysis_files(project_directory, AnalysisArea::Blobs, |name| {
-        !reachable.contains(name)
-    });
+    let blobs = reachability_error.map_or_else(
+        || {
+            collect_managed_analysis_files(project_directory, AnalysisArea::Blobs, |name| {
+                !reachable.contains(name)
+            })
+        },
+        Err,
+    );
+    let cache_directory = project_directory.join(AnalysisArea::Cache.name());
     let caches = collect_managed_analysis_files(project_directory, AnalysisArea::Cache, |name| {
-        !retained_caches.contains(
-            &project_directory
-                .join(AnalysisArea::Cache.name())
-                .join(name),
-        )
+        !name
+            .split_once('-')
+            .is_some_and(|(owner, _)| uncertain_cache_owners.contains(owner))
+            && !retained_caches.contains(&cache_directory.join(name))
     });
     blobs.and(caches)
 }
