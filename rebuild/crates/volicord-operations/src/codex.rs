@@ -8,11 +8,14 @@ use std::{
     env, fs,
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 use toml_edit::{value, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
 use transaction::{pending_path, FileChange, FileState, IntegrationFiles};
+use volicord_local_platform::{
+    read_regular_file_bounded, GitWorktreeLayout, ProcessCompletion, ProcessRequest,
+    ProcessStreamCompleteness, ProcessTermination, ProcessTreeCleanup,
+};
 
 const MANIFEST_KIND: &str = "volicord_codex_repository_integration";
 const MANIFEST_NAME: &str = "volicord-integration.json";
@@ -130,7 +133,7 @@ fn enable(
     let config_path = codex_dir.join(CONFIG_NAME);
     let hooks_path = codex_dir.join("hooks.json");
     let manifest_path = codex_dir.join(MANIFEST_NAME);
-    let _lock = lock_repository(&repository)?;
+    let lock = lock_repository(&repository)?;
     reject_symlink(&codex_dir, "repository .codex directory")?;
     reject_symlink(&config_path, "repository Codex config")?;
     reject_symlink(&hooks_path, "repository Codex hooks file")?;
@@ -153,6 +156,7 @@ fn enable(
     let pending = pending_path(state_home, &repository)?;
     let files = IntegrationFiles {
         repository: &repository,
+        repository_lock: &lock,
         config: &config_path,
         manifest: &manifest_path,
         pending: &pending,
@@ -241,7 +245,7 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     let codex_dir = repository.join(".codex");
     let config_path = codex_dir.join(CONFIG_NAME);
     let manifest_path = codex_dir.join(MANIFEST_NAME);
-    let _lock = lock_repository(&repository)?;
+    let lock = lock_repository(&repository)?;
     reject_symlink(&codex_dir, "repository .codex directory")?;
     reject_symlink(&config_path, "repository Codex config")?;
     reject_symlink(&manifest_path, "Volicord Codex ownership manifest")?;
@@ -250,6 +254,7 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     let pending = pending_path(state_home, &repository)?;
     let files = IntegrationFiles {
         repository: &repository,
+        repository_lock: &lock,
         config: &config_path,
         manifest: &manifest_path,
         pending: &pending,
@@ -713,54 +718,49 @@ impl GitRepository {
     }
 
     fn inspect(repository: &Path) -> Result<Option<Self>, Error> {
-        if let Some(layout) = volicord_local_platform::GitWorktreeLayout::resolve(repository)
-            .map_err(|error| {
+        let resolve = |path: &Path| {
+            GitWorktreeLayout::resolve(path).map_err(|error| {
                 Error::with_source("cannot resolve Git worktree for Codex integration", error)
-            })?
-        {
-            layout.check_status_controls().map_err(|error| {
-                Error::with_source(
-                    "Git worktree controls are unavailable for Codex integration",
-                    error,
-                )
-            })?;
-        }
-        let top = git(repository, &["rev-parse", "--show-toplevel"])?;
-        if !top.status.success() {
+            })
+        };
+        let Some(layout) = resolve(repository)? else {
+            for ancestor in repository.ancestors().skip(1) {
+                if resolve(ancestor)?.is_some() {
+                    return Err(conflict(
+                        "repository path must be the canonical Git worktree root",
+                    ));
+                }
+            }
             return Ok(None);
-        }
-        let root_text = String::from_utf8(top.stdout)
-            .map_err(|error| Error::with_source("Git repository root is not UTF-8", error))?;
-        let root = fs::canonicalize(root_text.trim()).map_err(|error| {
-            Error::with_source("cannot canonicalize Git repository root", error)
+        };
+        layout.check_status_controls().map_err(|error| {
+            Error::with_source(
+                "Git worktree controls are unavailable for Codex integration",
+                error,
+            )
         })?;
+        let (exit_code, top) = git(repository, &["rev-parse", "--show-toplevel"])?;
+        if exit_code != 0 {
+            return Err(conflict("Git could not identify the worktree root"));
+        }
+        let root_text = std::str::from_utf8(&top)
+            .map_err(|error| Error::with_source("Git repository root is not UTF-8", error))?;
+        let root = fs::canonicalize(root_text.strip_suffix('\n').unwrap_or(root_text)).map_err(
+            |error| Error::with_source("cannot canonicalize Git repository root", error),
+        )?;
         if root != repository {
             return Err(Error::new(
                 "repository path must be the canonical Git worktree root",
             ));
         }
-        let output = git(repository, &["rev-parse", "--git-path", "info/exclude"])?;
-        if !output.status.success() {
-            return Err(Error::new(
-                "cannot locate repository-local Git exclusion file",
-            ));
-        }
-        let text = String::from_utf8(output.stdout)
-            .map_err(|error| Error::with_source("Git exclusion path is not UTF-8", error))?;
-        let candidate = PathBuf::from(text.trim());
-        let exclude = if candidate.is_absolute() {
-            candidate
-        } else {
-            repository.join(candidate)
-        };
+        let exclude = layout.common_dir().join("info/exclude");
         Ok(Some(Self { root, exclude }))
     }
 
     fn is_tracked(&self, relative: &str) -> Result<bool, Error> {
-        let output = git(&self.root, &["ls-files", "--error-unmatch", "--", relative])?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
+        match git(&self.root, &["ls-files", "--error-unmatch", "--", relative])?.0 {
+            0 => Ok(true),
+            1 => Ok(false),
             _ => Err(Error::new(
                 "Git could not verify whether a Codex integration file is tracked",
             )),
@@ -834,18 +834,63 @@ fn exclusion_block(paths: &[String]) -> String {
     format!("{EXCLUDE_BEGIN}\n{}\n{EXCLUDE_END}\n", paths.join("\n"))
 }
 
-fn git(repository: &Path, args: &[&str]) -> Result<std::process::Output, Error> {
-    Command::new("git")
-        .arg("-C")
-        .arg(repository)
-        .args(args)
-        .output()
-        .map_err(|error| Error::with_source("cannot execute Git for Codex integration", error))
+fn git(repository: &Path, args: &[&str]) -> Result<(i32, Vec<u8>), Error> {
+    let capture = tempfile::tempdir()
+        .map_err(|error| Error::with_source("cannot create private Codex Git capture", error))?;
+    let output = ProcessRequest::new(
+        "env",
+        capture.path().join("stdout"),
+        capture.path().join("stderr"),
+        Duration::from_secs(2),
+        Duration::from_secs(1),
+    )
+    .args([
+        "-u",
+        "GIT_DIR",
+        "-u",
+        "GIT_WORK_TREE",
+        "-u",
+        "GIT_COMMON_DIR",
+        "-u",
+        "GIT_INDEX_FILE",
+        "-u",
+        "GIT_CONFIG",
+        "-u",
+        "GIT_CONFIG_PARAMETERS",
+        "-u",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_CONFIG_COUNT=0",
+        "GIT_OPTIONAL_LOCKS=0",
+        "GIT_TERMINAL_PROMPT=0",
+        "git",
+        "--no-pager",
+        "--literal-pathspecs",
+    ])
+    .args(args)
+    .current_dir(repository)
+    .run()
+    .map_err(|error| Error::with_source("cannot execute Git for Codex integration", error))?;
+    if let Some(trigger) = output.stop_trigger() {
+        return Err(conflict(format!("Git inspection stopped: {trigger:?}")));
+    }
+    if output.stdout().completeness() != ProcessStreamCompleteness::Complete
+        || output.stderr().completeness() != ProcessStreamCompleteness::Complete
+        || matches!(output.cleanup(), ProcessTreeCleanup::Incomplete { .. })
+    {
+        return Err(conflict("Git inspection did not complete cleanly"));
+    }
+    let ProcessCompletion::Exited(ProcessTermination::ExitCode(code)) = output.completion() else {
+        return Err(conflict("Git inspection did not report a normal exit"));
+    };
+    let stdout = read_regular_file_bounded(output.stdout().path(), 1 << 20)
+        .map_err(|error| Error::with_source("cannot read Codex Git inspection output", error))?;
+    Ok((*code, stdout))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use tempfile::TempDir;
 
     fn executable_pair(root: &Path) -> (PathBuf, PathBuf) {
@@ -874,6 +919,71 @@ mod tests {
             .expect("git init");
         assert!(status.success());
         repository
+    }
+
+    #[test]
+    fn git_inspection_failure_never_admits_repository_mutation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempDir::new()?;
+        let repository = git_repository(temporary.path(), "repository");
+        let (cli, _) = executable_pair(temporary.path());
+        let runtime = temporary.path().join("runtime");
+        let state = temporary.path().join("state");
+        let codex = repository.join(".codex");
+        fs::create_dir(&codex)?;
+        let config = codex.join(CONFIG_NAME);
+        let original = b"[example]\nvalue = true\n";
+        fs::write(&config, original)?;
+        assert!(Command::new("git")
+            .current_dir(&repository)
+            .args(["add", "-f", "--", ".codex/config.toml"])
+            .status()?
+            .success());
+        assert!(enable(&repository, &runtime, &cli, &state)
+            .unwrap_err()
+            .to_string()
+            .contains("is tracked"));
+        let git_config = repository.join(".git/config");
+        fs::write(&git_config, b"[invalid\n")?;
+        for result in [
+            enable(&repository, &runtime, &cli, &state),
+            disable(&repository, &state),
+        ] {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("Git could not identify the worktree root"));
+        }
+        assert_eq!(fs::read(&config)?, original);
+        assert!(!codex.join(MANIFEST_NAME).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn git_inspection_times_out_before_mutating_integration(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempDir::new()?;
+        let repository = git_repository(temporary.path(), "repository");
+        let (cli, _) = executable_pair(temporary.path());
+        let runtime = temporary.path().join("runtime");
+        let state = temporary.path().join("state");
+        let fifo = repository.join(".git/blocking-config");
+        assert!(Command::new("mkfifo").arg(&fifo).status()?.success());
+        fs::write(
+            repository.join(".git/config"),
+            b"[include]\npath = blocking-config\n",
+        )?;
+        for result in [
+            enable(&repository, &runtime, &cli, &state),
+            disable(&repository, &state),
+        ] {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("Git inspection stopped: Timeout"));
+        }
+        assert!(!repository.join(".codex").exists());
+        Ok(())
     }
 
     #[test]

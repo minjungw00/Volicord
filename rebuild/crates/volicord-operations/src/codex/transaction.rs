@@ -15,6 +15,7 @@ use std::{
 use volicord_local_platform::{ensure_private_directory, open_regular_file};
 
 const FORMAT: &str = "volicord_codex_integration_change";
+const VERSION: u32 = 2;
 const FILE_BYTE_LIMIT: u64 = 1 << 20;
 const PENDING_BYTE_LIMIT: u64 = 32 << 20;
 
@@ -171,12 +172,30 @@ struct PendingChange {
     kind: String,
     version: u32,
     repository: PathBuf,
+    worktree: WorktreeIdentity,
     exclusion_path: Option<PathBuf>,
     changes: Vec<FileChange>,
 }
 
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct WorktreeIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl From<&fs::Metadata> for WorktreeIdentity {
+    fn from(metadata: &fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+}
+
 pub(super) struct IntegrationFiles<'a> {
     pub repository: &'a Path,
+    pub repository_lock: &'a File,
     pub config: &'a Path,
     pub manifest: &'a Path,
     pub pending: &'a Path,
@@ -184,6 +203,28 @@ pub(super) struct IntegrationFiles<'a> {
 }
 
 impl IntegrationFiles<'_> {
+    fn worktree(&self) -> Result<WorktreeIdentity, Error> {
+        let locked = self.repository_lock.metadata().map_err(|error| {
+            file_error(
+                "cannot identify locked Codex worktree",
+                self.repository,
+                error,
+            )
+        })?;
+        let current = fs::symlink_metadata(self.repository).map_err(|error| {
+            file_error(
+                "cannot inspect active Codex worktree",
+                self.repository,
+                error,
+            )
+        })?;
+        let identity = WorktreeIdentity::from(&locked);
+        if !current.is_dir() || WorktreeIdentity::from(&current) != identity {
+            return Err(conflict("the Codex worktree changed while locked"));
+        }
+        Ok(identity)
+    }
+
     fn targets(&self) -> impl DoubleEndedIterator<Item = &Path> {
         self.exclude.into_iter().chain([self.config, self.manifest])
     }
@@ -248,14 +289,15 @@ impl IntegrationFiles<'_> {
             Error::with_source("pending Codex integration change is corrupt", error)
         })?;
         if pending.kind != FORMAT
-            || pending.version != 1
+            || pending.version != VERSION
             || pending.repository != self.repository
+            || pending.worktree != self.worktree()?
             || pending.exclusion_path.as_deref() != self.exclude
             || pending.changes.len() != self.targets().count()
             || !pending.changes.iter().all(FileChange::validate)
         {
             return Err(conflict(
-                "pending change does not match the active Codex integration files",
+                "pending change does not match the active Codex worktree and integration files",
             ));
         }
         self.rollback(&pending.changes)
@@ -267,6 +309,7 @@ impl IntegrationFiles<'_> {
         manifest: FileChange,
         exclude: Option<FileChange>,
     ) -> Result<(), Error> {
+        let worktree = self.worktree()?;
         let changes: Vec<_> = exclude.into_iter().chain([config, manifest]).collect();
         if changes.len() != self.targets().count() || !changes.iter().all(FileChange::validate) {
             return Err(conflict("Codex integration change exceeds its file bounds"));
@@ -284,8 +327,9 @@ impl IntegrationFiles<'_> {
         }
         let pending = PendingChange {
             kind: FORMAT.into(),
-            version: 1,
+            version: VERSION,
             repository: self.repository.into(),
+            worktree,
             exclusion_path: self.exclude.map(Path::to_path_buf),
             changes,
         };
@@ -301,6 +345,7 @@ impl IntegrationFiles<'_> {
 
         let apply = || {
             for (path, change) in self.targets().zip(&pending.changes) {
+                self.worktree()?;
                 apply_change(path, &change.before, &change.after)?;
             }
             Ok(())
@@ -318,6 +363,7 @@ impl IntegrationFiles<'_> {
     }
 
     fn rollback(&self, changes: &[FileChange]) -> Result<bool, Error> {
+        self.worktree()?;
         let mut changed = false;
         for (path, change) in self.targets().zip(changes) {
             let current = FileState::read(path)?;
@@ -330,6 +376,7 @@ impl IntegrationFiles<'_> {
             changed |= current != change.before;
         }
         for (path, change) in self.targets().rev().zip(changes.iter().rev()) {
+            self.worktree()?;
             apply_change(path, &change.after, &change.before)?;
         }
         remove(self.pending)?;
@@ -429,8 +476,10 @@ mod tests {
         let manifest = root.path().join("ownership.json");
         let state = tempfile::tempdir()?;
         let pending = pending_path(state.path(), root.path())?;
+        let repository_lock = super::super::lock_repository(root.path())?;
         let files = IntegrationFiles {
             repository: root.path(),
+            repository_lock: &repository_lock,
             config: &config,
             manifest: &manifest,
             pending: &pending,
@@ -439,8 +488,9 @@ mod tests {
         write_atomic(&config, b"prior", 0o640, false)?;
         let change = PendingChange {
             kind: FORMAT.into(),
-            version: 1,
+            version: VERSION,
             repository: root.path().into(),
+            worktree: files.worktree()?,
             exclusion_path: None,
             changes: vec![
                 FileChange::new(FileState::read(&config)?, Some("planned".into())),
@@ -469,6 +519,53 @@ mod tests {
         )?;
         assert_eq!(fs::read(&config)?, b"planned");
         assert_eq!(fs::read(&manifest)?, b"manifest");
+        Ok(())
+    }
+
+    #[test]
+    fn pending_change_cannot_roll_back_a_replacement_worktree(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let repository = root.path().join("worktree");
+        fs::create_dir(&repository)?;
+        let config = repository.join("config.toml");
+        let manifest = repository.join("ownership.json");
+        let state = tempfile::tempdir()?;
+        let pending = pending_path(state.path(), &repository)?;
+        fs::write(&config, b"original settings")?;
+        let previous = FileState::read(&config)?;
+        let change = PendingChange {
+            kind: FORMAT.into(),
+            version: VERSION,
+            repository: repository.clone(),
+            worktree: WorktreeIdentity::from(&fs::metadata(&repository)?),
+            exclusion_path: None,
+            changes: vec![
+                FileChange::new(previous, Some("same settings".into())),
+                FileChange::new(None, None),
+            ],
+        };
+        let bytes = serde_json::to_vec(&change)?;
+        write_atomic(&pending, &bytes, 0o600, false)?;
+        fs::rename(&repository, root.path().join("old-worktree"))?;
+        fs::create_dir(&repository)?;
+        apply_change(&config, &None, &change.changes[0].after)?;
+        let repository_lock = super::super::lock_repository(&repository)?;
+        let files = IntegrationFiles {
+            repository: &repository,
+            repository_lock: &repository_lock,
+            config: &config,
+            manifest: &manifest,
+            pending: &pending,
+            exclude: None,
+        };
+        assert!(files
+            .recover()
+            .unwrap_err()
+            .to_string()
+            .contains("does not match the active Codex worktree"));
+        assert_eq!(fs::read(&config)?, b"same settings");
+        assert_eq!(fs::read(&pending)?, bytes);
         Ok(())
     }
 }
