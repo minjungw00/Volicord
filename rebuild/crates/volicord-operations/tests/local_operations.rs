@@ -1116,6 +1116,30 @@ fn child_process_preserves_complete_streams_exit_and_duration(
 
 #[cfg(target_os = "linux")]
 #[test]
+fn child_with_zero_exit_and_forced_descendant_cleanup_is_indeterminate(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_temporary, operations, _repository) = fixture()?;
+    let result = operations.run_child(
+        "/bin/sh",
+        [
+            OsString::from("-c"),
+            OsString::from("sleep 10 & printf started"),
+        ],
+        None,
+        vec!["fixture-command".into()],
+        Duration::from_secs(2),
+        CancellationFlag::default(),
+    )?;
+    let value = result.value.ok_or("missing child observation")?;
+    assert_eq!(result.state, OperationState::Indeterminate);
+    assert_eq!(value.termination, ProcessTermination::ExitCode(0));
+    assert_eq!(value.cleanup, ProcessTreeCleanup::Confirmed);
+    assert_eq!(fs::read(value.stdout.path())?, b"started");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn timeout_detection_remains_separate_from_confirmed_termination(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_temporary, operations, _repository) = fixture()?;
