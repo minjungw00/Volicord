@@ -201,7 +201,6 @@ fn scoped_assertion_readback_keeps_command_completion_distinct() -> Result<(), B
         }],
         known_limits: vec![],
         non_goals: vec![],
-        open_questions: vec![],
         next_step: "Review execution".into(),
         handoff_to: None,
     };
