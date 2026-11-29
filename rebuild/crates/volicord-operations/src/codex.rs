@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::Read,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -725,7 +726,10 @@ impl GitRepository {
         };
         let Some(layout) = resolve(repository)? else {
             for ancestor in repository.ancestors().skip(1) {
-                if resolve(ancestor)?.is_some() {
+                let Some(layout) = resolve(ancestor)? else {
+                    continue;
+                };
+                if has_git_controls(&layout)? {
                     return Err(conflict(
                         "repository path must be the canonical Git worktree root",
                     ));
@@ -823,6 +827,25 @@ impl GitRepository {
     }
 }
 
+fn has_git_controls(layout: &GitWorktreeLayout) -> Result<bool, Error> {
+    for path in [
+        layout.git_dir().join("HEAD"),
+        layout.common_dir().join("objects"),
+    ] {
+        match fs::symlink_metadata(path) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Error::with_source(
+                    "cannot inspect ancestor Git controls",
+                    error,
+                ))
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn exclusion_digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
@@ -835,7 +858,9 @@ fn exclusion_block(paths: &[String]) -> String {
 }
 
 fn git(repository: &Path, args: &[&str]) -> Result<(i32, Vec<u8>), Error> {
-    let capture = tempfile::tempdir()
+    let capture = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
         .map_err(|error| Error::with_source("cannot create private Codex Git capture", error))?;
     let output = ProcessRequest::new(
         "env",
@@ -919,6 +944,30 @@ mod tests {
             .expect("git init");
         assert!(status.success());
         repository
+    }
+
+    #[test]
+    fn empty_ancestor_git_directory_does_not_shadow_plain_codex_setup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempDir::new()?;
+        fs::create_dir(temporary.path().join(".git"))?;
+        let plain = temporary.path().join("plain");
+        fs::create_dir(&plain)?;
+        let (cli, _) = executable_pair(temporary.path());
+        let runtime = temporary.path().join("runtime");
+        let state = temporary.path().join("state");
+        enable(&plain, &runtime, &cli, &state)?;
+        assert!(plain.join(".codex/config.toml").is_file());
+        disable(&plain, &state)?;
+        let worktree = git_repository(temporary.path(), "worktree");
+        let nested = worktree.join("nested");
+        fs::create_dir(&nested)?;
+        assert!(enable(&nested, &runtime, &cli, &state)
+            .unwrap_err()
+            .to_string()
+            .contains("canonical Git worktree root"));
+        assert!(!nested.join(".codex").exists());
+        Ok(())
     }
 
     #[test]
