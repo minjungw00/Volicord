@@ -411,7 +411,12 @@ fn exclusions(
         ExclusionAction::Release(previous_path) => {
             let owner = exclusion::validate_release_path(&worktrees, previous_path)?;
             let change = exclusion::release_path_claim(&git.exclude, &owner)?;
-            git.verify_no_live_path_claim(&worktrees, &owner)?;
+            if let Some(root) = git.legacy_path_owners(&worktrees)?.get(&owner) {
+                return Err(conflict(format!(
+                    "exclusion is owned by registered worktree {}. Run codex enable or disable there",
+                    root.display(),
+                )));
+            }
             let state_home =
                 state_home.ok_or_else(|| conflict("Codex recovery state is unavailable"))?;
             let pending = inspect_shared_pending_path(state_home, &repository, &git.binding)?;
@@ -467,10 +472,38 @@ fn exclusions(
     let unattributed_next_step = (!unattributed.is_empty()).then_some(
         "Use the original ownership manifest with codex disable in its worktree to verify the owner and original exclusion edit",
     );
+    let mut unresolved_path_claims = Vec::new();
+    let mut moved_path_claims = Vec::new();
+    let mut unverified_path_claims = Vec::new();
+    let mut ownership_diagnostic = None;
+    if !unresolved.is_empty() {
+        match git.legacy_path_owners(&worktrees) {
+            Ok(owners) => {
+                for claim in unresolved {
+                    if let Some(root) = owners.get(&claim.path_sha256) {
+                        moved_path_claims.push(json!({
+                            "claim": claim,
+                            "registered_worktree": root,
+                            "next_step": "Run codex enable or disable in the registered worktree",
+                        }));
+                    } else {
+                        unresolved_path_claims.push(claim);
+                    }
+                }
+            }
+            Err(error) => {
+                unverified_path_claims = unresolved;
+                ownership_diagnostic = Some(error.to_string());
+            }
+        }
+    }
     Ok(json!({
         "operation": "codex_exclusions",
         "repository": repository,
-        "unresolved_path_claims": unresolved,
+        "unresolved_path_claims": unresolved_path_claims,
+        "moved_path_claims": moved_path_claims,
+        "unverified_path_claims": unverified_path_claims,
+        "ownership_diagnostic": ownership_diagnostic,
         "unattributed_patterns": unattributed,
         "unattributed_next_step": unattributed_next_step,
         "shared_recovery": shared_recovery,
@@ -1003,11 +1036,10 @@ impl GitRepository {
         })
     }
 
-    fn verify_no_live_path_claim(
+    fn legacy_path_owners(
         &self,
         worktrees: &exclusion::WorktreeClaims,
-        owner: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<BTreeMap<String, PathBuf>, Error> {
         if worktrees.unidentified_primary {
             let (exit, output) = git(
                 &self.root,
@@ -1019,6 +1051,7 @@ impl GitRepository {
                 ));
             }
         }
+        let mut owners = BTreeMap::new();
         for registered in &worktrees.registered_roots {
             let root = fs::canonicalize(registered).map_err(|error| {
                 Error::with_source(
@@ -1050,18 +1083,14 @@ impl GitRepository {
             reject_symlink(&path, "registered worktree Codex ownership manifest")?;
             if let Some(manifest) = read_manifest(FileState::read(&path)?.as_ref())? {
                 validate_manifest(&manifest, &root, Some(&binding))?;
-                if manifest.git_owner.is_none()
-                    && !manifest.excluded_paths.is_empty()
-                    && exclusion::path_owner(&manifest.repository) == owner
-                {
-                    return Err(conflict(format!(
-                        "exclusion is owned by registered worktree {}. Run codex enable or disable there",
-                        root.display(),
-                    )));
+                if manifest.git_owner.is_none() && !manifest.excluded_paths.is_empty() {
+                    owners
+                        .entry(exclusion::path_owner(&manifest.repository))
+                        .or_insert(root);
                 }
             }
         }
-        Ok(())
+        Ok(owners)
     }
 }
 
@@ -1429,6 +1458,27 @@ mod tests {
             .success());
         disable(&primary, &state)?;
         assert!(fs::read_to_string(&exclude)?.contains(&exclusion::path_owner(&linked)));
+        let report = exclusions(&primary, Some(&state), ExclusionAction::Inspect)?;
+        assert_eq!(report["unresolved_path_claims"], json!([]));
+        assert_eq!(report["unverified_path_claims"], json!([]));
+        assert_eq!(
+            report["moved_path_claims"][0]["claim"]["path_sha256"],
+            claim
+        );
+        assert_eq!(
+            report["moved_path_claims"][0]["registered_worktree"],
+            json!(moved)
+        );
+        let moved_manifest = moved.join(".codex").join(MANIFEST_NAME);
+        let ownership = fs::read(&moved_manifest)?;
+        fs::write(&moved_manifest, b"invalid manifest")?;
+        let report = exclusions(&primary, Some(&state), ExclusionAction::Inspect)?;
+        assert_eq!(report["unresolved_path_claims"], json!([]));
+        assert_eq!(report["unverified_path_claims"][0]["path_sha256"], claim);
+        assert!(report["ownership_diagnostic"].as_str().is_some());
+        assert!(exclusions(&primary, Some(&state), ExclusionAction::Release(&linked)).is_err());
+        assert_eq!(fs::read_to_string(&exclude)?, legacy);
+        fs::write(&moved_manifest, ownership)?;
         assert!(
             exclusions(&primary, Some(&state), ExclusionAction::Release(&linked))
                 .unwrap_err()

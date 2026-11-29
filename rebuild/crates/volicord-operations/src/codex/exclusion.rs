@@ -29,7 +29,7 @@ pub(super) struct WorktreeClaims {
 
 #[derive(Serialize)]
 pub(super) struct UnresolvedPathClaim {
-    path_sha256: String,
+    pub(super) path_sha256: String,
     patterns: Vec<String>,
 }
 
