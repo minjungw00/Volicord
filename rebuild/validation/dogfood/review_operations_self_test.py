@@ -1327,6 +1327,45 @@ class WorkflowTests(unittest.TestCase):
     def test_round_trip_isolated_deterministic_and_append_only(self):
         assert_review_workflow(self.root, self.parent)
 
+    def test_package_rejects_ambiguous_metadata_before_reading_payloads(self):
+        target = self.target()
+        ops.prepare(self.root, target, reviewer_kind="agent", session_id="ambiguous-metadata-control")
+        _, _, package = ops.load_package(target)
+        package_path = target / "package.json"
+        preparation_path = target / "preparation.json"
+        original_package = package_path.read_bytes()
+        original_preparation = preparation_path.read_bytes()
+        for path in (package_path, preparation_path):
+            path.chmod(0o600)
+
+        for name, original, invalid, diagnostic in (
+            ("package.json", original_package, b'{"schema_version":1,', "duplicate JSON member"),
+            ("preparation.json", original_preparation, b'{"schema_version":1,', "duplicate JSON member"),
+            ("package.json", original_package, b'{"invalid":NaN,', "non-JSON constant"),
+            ("preparation.json", original_preparation, b'{"invalid":NaN,', "non-JSON constant"),
+        ):
+            with self.subTest(name=name, diagnostic=diagnostic):
+                package_path.write_bytes(original_package)
+                preparation_path.write_bytes(original_preparation)
+                data = invalid + original.removeprefix(b"{")
+                (target / name).write_bytes(data)
+                expected_reads = ["package.json"]
+                if name == "preparation.json":
+                    expected_reads.append(name)
+                    rebound = copy.deepcopy(package)
+                    rebound["preparation_sha256"] = ops.digest(data)
+                    rebound["artifacts"][name] = {"bytes": len(data), "sha256": ops.digest(data)}
+                    package_path.write_bytes(ops.encoded(rebound))
+                opened = []
+
+                def read_member(path, maximum):
+                    opened.append(path.relative_to(target).as_posix())
+                    return ops.bounded_read(path, maximum)
+
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    ops.verified_package_bytes(target, read_member=read_member)
+                self.assertEqual(opened, expected_reads)
+
     def test_package_rejects_index_inventory_conflicts_before_reading_payloads(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind="agent", session_id="review-index-control")

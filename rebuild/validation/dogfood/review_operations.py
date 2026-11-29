@@ -1217,7 +1217,7 @@ def _load_package(root, *, read_member=None):
     root = root.resolve() if read_member is None else root.absolute()
     read_member = read_member or bounded_read
     package_data = read_member(root / "package.json", MAX_FILE_BYTES)
-    package = json.loads(package_data)
+    package = codex_events.strict_json(package_data.decode("utf-8"))
     review.require(isinstance(package, dict) and set(package) == {"kind", "schema_version", "package_id", "preparation_sha256", "artifacts"}
         and package["kind"] == "dogfood_qualitative_review_package" and package["schema_version"] == 2,
         "invalid review package")
@@ -1236,7 +1236,7 @@ def _load_package(root, *, read_member=None):
 
     data = read_artifact("preparation.json")
     review.require(digest(data) == package["preparation_sha256"], "review preparation hash mismatch")
-    preparation = json.loads(data)
+    preparation = codex_events.strict_json(data.decode("utf-8"))
     review.require(preparation.get("kind") == "dogfood_qualitative_review_preparation"
         and preparation.get("schema_version") == review.SCHEMA_VERSION, "unsupported review preparation")
     binding, index, policy = preparation["binding"], preparation["index"], preparation["rubric"]

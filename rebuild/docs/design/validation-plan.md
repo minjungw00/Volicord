@@ -6317,6 +6317,7 @@ Campaign evidence, Git code attachments, and direct observations share the same 
 budget. Preparation checks the complete inventory, manifest, and draft before publishing.
 Preparation and verification reconcile each indexed path, byte count and digest
 with the artifact inventory before any evidence payload reads during verification.
+Package and preparation metadata reject duplicate JSON members and non-JSON constants.
 Each read uses the member's declared size and verifies the receipt and digest.
 Directory staging, installation and final
 synchronization share the same opened parent. A moved destination after install
