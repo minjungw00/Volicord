@@ -75,58 +75,86 @@ def valid_body_digest(value):
     return isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value) is not None
 
 
-def product_first_publications(binary, runtime, project, requests, *, bindings=None):
-    """Send bounded batches to the candidate's local publication admission."""
+def _verify_publication_batch(status, batch, project, bindings):
     observed = {}
-    with tempfile.TemporaryDirectory(prefix='volicord-first-publication-input-') as directory:
-        path = Path(directory) / 'editions.json'
-        for start in range(0, len(requests), 16):
-            batch = requests[start:start + 16]
+    if (not isinstance(status, dict) or status.get('operation') != 'first_publication_evidence'
+            or type(status.get('schema_version')) is not int or status['schema_version'] not in (1, 2)
+            or status.get('project_id') != project or not isinstance(status.get('records'), list)
+            or len(status['records']) != len(batch)):
+        raise CampaignError('Product first publication receipt has the wrong scope')
+    for request, result in zip(batch, status['records']):
+        if not isinstance(result, dict) or result.get('id') != request['id']:
+            raise CampaignError('Product first publication receipt has the wrong identity')
+        expected = request.get('body_sha256')
+        state = result.get('state')
+        if state == 'unavailable':
+            if (set(result) != {'id', 'state', 'reason'} or not isinstance(result['reason'], str)
+                    or not result['reason']):
+                raise CampaignError('invalid Product first publication unavailability')
+            result['reason'].encode('utf-8')
+        elif state == 'available':
+            fields = {'id', 'state', 'body_sha256'} | ({'body_json'} if expected is not None else set())
+            if status['schema_version'] == 2:
+                fields.add('publication')
+            if set(result) != fields or not valid_body_digest(result['body_sha256']):
+                raise CampaignError('invalid Product first publication body proof')
+            if 'publication' in fields:
+                publication = lifecycle_records([result['publication']])[0]
+                frozen = bindings.get(request['id']) if bindings is not None else None
+                if (publication['id'] != request['id'] or (frozen is not None
+                        and any(publication[field] != frozen[field] for field in PUBLICATION_FIELDS))):
+                    raise CampaignError('retained first publication identity changed')
+            if expected is not None:
+                body = result['body_json']
+                if result['body_sha256'] != expected or not isinstance(body, str):
+                    raise CampaignError('Product first publication body differs from the sealed digest')
+                encoded = body.encode('utf-8')
+                if 'sha256:' + digest(encoded) != expected:
+                    raise CampaignError('Product first publication body differs from the sealed digest')
+                projection = decode_json_object(encoded, 'first publication body')
+                if (set(projection) != {'paragraphs', 'diagrams'} or not isinstance(projection['diagrams'], list)
+                        or not isinstance(projection['paragraphs'], list) or any(
+                            not isinstance(unit, dict) or set(unit) != {'question', 'text'}
+                            or not all(isinstance(value, str) for value in unit.values())
+                            for unit in projection['paragraphs'])):
+                    raise CampaignError('invalid Product first publication body projection')
+                # JSON can escape lone surrogates, which cannot be exported as UTF-8.
+                json.dumps(projection, ensure_ascii=False).encode('utf-8')
+                result = result | {'body': projection}
+        else:
+            raise CampaignError('invalid Product first publication state')
+        observed[request['id']] = result
+    return observed
+
+
+def _unavailable_proofs(batch, reason):
+    return {request['id']: {'id': request['id'], 'state': 'unavailable', 'reason': reason}
+            for request in batch}
+
+
+def _read_publication_batch(binary, runtime, project, batch, bindings):
+    try:
+        with tempfile.TemporaryDirectory(prefix='volicord-first-publication-input-') as directory:
+            path = Path(directory) / 'editions.json'
             write_json(path, batch)
             status, _ = explanation_evidence.invoke(binary, runtime, project,
                 ['advanced', 'first-publication-evidence', '--input', str(path)])
-            if (not isinstance(status, dict) or status.get('operation') != 'first_publication_evidence'
-                    or type(status.get('schema_version')) is not int or status['schema_version'] not in (1, 2)
-                    or status.get('project_id') != project or not isinstance(status.get('records'), list)
-                    or len(status['records']) != len(batch)):
-                raise CampaignError('Product first publication receipt has the wrong scope')
-            for request, result in zip(batch, status['records']):
-                if not isinstance(result, dict) or result.get('id') != request['id']:
-                    raise CampaignError('Product first publication receipt has the wrong identity')
-                expected = request.get('body_sha256')
-                state = result.get('state')
-                if state == 'unavailable':
-                    if (set(result) != {'id', 'state', 'reason'} or not isinstance(result['reason'], str)
-                            or not result['reason']):
-                        raise CampaignError('invalid Product first publication unavailability')
-                elif state == 'available':
-                    fields = {'id', 'state', 'body_sha256'} | ({'body_json'} if expected is not None else set())
-                    if status['schema_version'] == 2:
-                        fields.add('publication')
-                    if set(result) != fields or not valid_body_digest(result['body_sha256']):
-                        raise CampaignError('invalid Product first publication body proof')
-                    if 'publication' in fields:
-                        publication = lifecycle_records([result['publication']])[0]
-                        frozen = bindings.get(request['id']) if bindings is not None else None
-                        if (publication['id'] != request['id'] or (frozen is not None
-                                and any(publication[field] != frozen[field] for field in PUBLICATION_FIELDS))):
-                            raise CampaignError('retained first publication identity changed')
-                    if expected is not None:
-                        body = result['body_json']
-                        if (result['body_sha256'] != expected or not isinstance(body, str)
-                                or 'sha256:' + digest(body.encode()) != expected):
-                            raise CampaignError('Product first publication body differs from the sealed digest')
-                        projection = decode_json_object(body.encode(), 'first publication body')
-                        if (set(projection) != {'paragraphs', 'diagrams'} or not isinstance(projection['diagrams'], list)
-                                or not isinstance(projection['paragraphs'], list) or any(
-                                    not isinstance(unit, dict) or set(unit) != {'question', 'text'}
-                                    or not all(isinstance(value, str) for value in unit.values())
-                                    for unit in projection['paragraphs'])):
-                            raise CampaignError('invalid Product first publication body projection')
-                        result = result | {'body': projection}
-                else:
-                    raise CampaignError('invalid Product first publication state')
-                observed[request['id']] = result
+    except (OSError, CampaignError, RecursionError):
+        return _unavailable_proofs(batch, 'Product first publication batch could not be read')
+    try:
+        return _verify_publication_batch(status, batch, project, bindings)
+    except CampaignError as error:
+        return _unavailable_proofs(batch, str(error))
+    except (ValueError, RecursionError):
+        return _unavailable_proofs(batch, 'invalid Product first publication response encoding')
+
+
+def product_first_publications(binary, runtime, project, requests, *, bindings=None):
+    """Retain verified batches independently."""
+    observed = {}
+    for start in range(0, len(requests), 16):
+        batch = requests[start:start + 16]
+        observed.update(_read_publication_batch(binary, runtime, project, batch, bindings))
     return observed
 
 
@@ -253,18 +281,15 @@ def freeze_index(root, campaign, journeys, *, collected_source=None):
                         {field: record[field] for field in (*PUBLICATION_FIELDS, 'state')}
                         for _, record in sorted(first.items()) if record is not None
                     ]
-                    try:
-                        proofs = product_first_publications(binary, clone, project,
-                            [{'id': record['id']} for record in selections],
-                            bindings={record['id']: record for record in selections})
-                    except (OSError, CampaignError):
-                        proofs = {}
+                    proofs = product_first_publications(binary, clone, project,
+                        [{'id': record['id']} for record in selections],
+                        bindings={record['id']: record for record in selections})
                     for record in selections:
-                        proof = proofs.get(record['id'], {})
+                        proof = proofs[record['id']]
                         record['body_sha256'] = proof.get('body_sha256')
                         if record['body_sha256'] is None:
-                            record['unavailable_reason'] = proof.get('reason', 'Product first publication proof unavailable')
-            except (OSError, CampaignError):
+                            record['unavailable_reason'] = proof['reason']
+            except (OSError, CampaignError, RecursionError):
                 continue
             index['journeys'][label] = journey_scope(journey) | {'state': 'observed', 'records': selections}
         write_json(target, index)
@@ -280,10 +305,13 @@ def export_entries(binary, runtime, entry):
     proofs = {}
     if proven:
         project = entry['project_id']
-        with private_runtime(runtime) as clone:
-            requests = [{'id': frozen['id'], 'body_sha256': frozen['body_sha256']} for frozen in proven]
-            proofs = product_first_publications(binary, clone, project, requests,
-                bindings={record['id']: record for record in proven})
+        requests = [{'id': frozen['id'], 'body_sha256': frozen['body_sha256']} for frozen in proven]
+        try:
+            with private_runtime(runtime) as clone:
+                proofs = product_first_publications(binary, clone, project, requests,
+                    bindings={record['id']: record for record in proven})
+        except (OSError, CampaignError):
+            proofs = _unavailable_proofs(requests, 'Original Journey Runtime could not be read for first publication export')
     result = []
     for key, frozen in sorted(selected.items()):
         basis = edition_basis(key, frozen)
@@ -310,16 +338,22 @@ pre,p{{white-space:pre-wrap;overflow-wrap:anywhere}}small{{color:#505b64}}</styl
 
 
 def reading_html(entries, language):
+    status_labels = {'unavailable': '본문 열람 불가', 'not_observed': '게시 확인 기록 없음'} if language == 'ko' else {
+        'unavailable': 'Body unavailable', 'not_observed': 'Publication unobserved',
+    }
     blocks = []
     for entry in entries:
         if entry['language'] != language:
             continue
-        identity = entry.get('publication', entry['state'])
+        identity = entry.get('publication') or entry.get('subject')
+        status = status_labels.get(entry['state'])
         paragraphs = entry.get('paragraphs', [])
         title = next((p['text'] for p in paragraphs if p['question'] == 'heading'), entry['kind'])
-        label = escape(f"{entry['kind']} · {identity}")
+        label = escape(' · '.join(part for part in (entry['kind'], identity, status) if part))
         prose = ''.join(f'<div><small>{escape(p["question"])}</small><p>{escape(p["text"])}</p></div>'
                         for p in paragraphs if p['question'] != 'heading')
+        if 'reason' in entry:
+            prose += f'<p>{escape(entry["reason"])}</p>'
         diagrams = entry.get('diagrams')
         if diagrams:
             diagram_label = '도식 작성 데이터' if language == 'ko' else 'Authored diagram data'
@@ -359,7 +393,8 @@ def export(root, destination):
     files['index.html'] = document('최초 게시본 검토', '''<p>각 범위와 언어의 최초 게시 내용을
 제공합니다. 본문은 실제로 저장된 표현입니다. 이 자료는 미게시 초안, 같은 시각의 Viewer
 화면, 최초 완료 응답, 최종 결과와 구분됩니다. 자료가 보존되지 않은 항목은 상태로 표시합니다.</p>
-<p>First admitted content by scope and language. The exact authored text is retained.
+<p>First admitted content by scope and language. Available bodies retain the exact authored text.
+Each edition without a readable body shows its status.
 This review archive records different publication times and has no claims about
 unpublished drafts or the rendered Viewer at those times.</p><ul>''' + ''.join(links) + '</ul>')
     manifest['presentation_sha256'] = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}

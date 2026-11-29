@@ -44,7 +44,9 @@ collection's sealed first-edition identities and admitted body digests. The
 original candidate executable checks current retention and Source authority
 before reading a matching body from the original Runtime. The archive reports
 unobserved scopes and unavailable editions explicitly, including historical
-collections with first-edition identities that lack body digests. The ZIP
+collections with first-edition identities that lack body digests. A failed
+read batch or inaccessible Journey Runtime marks the affected editions
+unavailable with a reason. Verified editions are still included. The ZIP
 contains escaped reviewing HTML and exact publication IDs and text; its entries
 reflect their individual publication times. It supplies neither a reconstruction
 of unseen drafts nor a native Viewer capture at the time of initial publishing.

@@ -276,6 +276,78 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(withheld['state'], 'unavailable')
             self.assertNotIn('paragraphs', withheld)
 
+    def test_first_publication_archive_keeps_verified_batches_and_journeys(self):
+        campaign = c.load_campaign(self.source)
+        for journey in campaign['journeys'].values():
+            with sqlite3.connect(Path(journey['runtime_home']) / 'privacy.sqlite3') as db:
+                db.execute("CREATE TABLE privacy_metadata(singleton, schema_kind, schema_version)")
+                db.execute("INSERT INTO privacy_metadata VALUES (1, 'volicord-project-privacy', 2)")
+
+        metadata = [{'id': f'{number + 100:032x}', 'kind': 'cached_summary', 'state': 'current',
+                     'purpose': f'explanation:decision:{number:032x}:ko', 'created_at_unix_micros': number + 1}
+                    for number in range(33)]
+        records = {record['id']: record for record in metadata}
+        body = json.dumps({'paragraphs': [{'question': 'narrative', 'text': 'Authored first publication'}],
+                           'diagrams': []})
+        digest = 'sha256:' + hashlib.sha256(body.encode()).hexdigest()
+        projects = []
+
+        def product(_binary, _runtime, project, args):
+            if args[-1] == '--index':
+                projects.append(project)
+                return {'operation': 'first_publication_index', 'schema_version': 1, 'project_id': project,
+                        'records': metadata if len(projects) == 1 else metadata[:1]}, None
+            requests = json.loads(Path(args[-1]).read_bytes())
+            if requests[0]['id'] == metadata[16]['id']:
+                raise c.CampaignError('test interruption during collection')
+            if requests[0].get('body_sha256') and requests[0]['id'] == metadata[32]['id']:
+                raise c.CampaignError('test interruption during export')
+            proofs = []
+            for request in requests:
+                proof = {'id': request['id'], 'state': 'available',
+                         'publication': records[request['id']], 'body_sha256': digest}
+                if 'body_sha256' in request:
+                    self.assertEqual(request['body_sha256'], digest)
+                    proof['body_json'] = body
+                proofs.append(proof)
+            return {'operation': 'first_publication_evidence', 'schema_version': 2, 'project_id': project,
+                    'records': proofs}, None
+
+        with patch.object(first_publications.explanation_evidence, 'invoke', product):
+            self.collect_original()
+            collected = c.read_collected_evidence(self.source)
+            first, lost, healthy = [journey['journey_id'] for journey in collected.manifest['journey_final_evidence']]
+            self.assertEqual(len(projects), 3)
+            _, sealed = first_publications.read_index(self.source, collected.manifest)
+            frozen = sealed['journeys'][first]['records']
+            self.assertEqual([record['body_sha256'] for record in frozen], [digest] * 16 + [None] * 16 + [digest])
+            reason = 'Product first publication batch could not be read'
+            self.assertEqual({record['unavailable_reason'] for record in frozen[16:32]}, {reason})
+
+            runtime = Path(campaign['journeys'][lost]['runtime_home'])
+            (runtime / 'privacy.sqlite3').unlink()
+            destination = self.parent / 'partial-first.zip'
+            result = first_publications.export(self.source, destination)
+
+        with zipfile.ZipFile(destination) as package:
+            self.assertIsNone(package.testzip())
+            archived = json.loads(package.read('first-publications.json'))['journeys']
+            self.assertIn('게시 확인 기록 없음', package.read(f'{lost}-ko.html').decode())
+            self.assertIn('본문 열람 불가', package.read(f'{lost}-ko.html').decode())
+            self.assertIn(reason, package.read(f'{first}-ko.html').decode())
+
+        self.assertEqual(result['states']['preserved'], 17)
+        self.assertEqual(result['states']['unavailable'], 18)
+        for label, expected in ((first, ['preserved'] * 16 + ['unavailable'] * 17),
+                                (lost, ['unavailable']), (healthy, ['preserved'])):
+            editions = [row for row in archived[label]['entries'] if row['kind'] == 'decision']
+            self.assertEqual([row['state'] for row in editions], expected)
+            for row in editions:
+                if row['state'] == 'preserved':
+                    self.assertEqual(row['paragraphs'][0]['text'], 'Authored first publication')
+                else:
+                    self.assertNotIn('paragraphs', row)
+
     def test_first_reader_command_checks_both_snapshots_and_preserves_the_first_turn(self):
         from reader_delivery import first_completed_capture, verify_first_completion
         rollout = self.raw[0]
@@ -743,6 +815,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
+        CollectionTests('test_first_publication_archive_keeps_verified_batches_and_journeys'),
         CollectionTests('test_reprocessing_rejects_a_resealed_index_that_disagrees_with_retained_source'),
         CollectionTests('test_current_collection_requires_first_index_and_git_observation_reference'),
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),

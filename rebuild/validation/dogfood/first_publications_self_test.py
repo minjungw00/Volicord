@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from campaign_artifacts import CampaignError, json_bytes
+from campaign_artifacts import json_bytes
 from codex_events import capture_events, parse_codex_capture
 from first_publications import (
     INDEX_KIND, INDEX_PATH, export_entries, freeze_index, product_first_publications, reading_html, select_first,
@@ -94,18 +94,57 @@ class FirstPublicationTests(unittest.TestCase):
         self.assertIn('&lt;script&gt;원문&lt;/script&gt;', reading_html([entry], 'ko'))
         proof['body_json'] = body.replace('원문', '변경된 본문')
         with patch('first_publications.explanation_evidence.invoke', return_value=(response, None)):
-            with self.assertRaisesRegex(CampaignError, 'sealed digest'):
-                product_first_publications(None, None, self.project, requests)
+            rejected = product_first_publications(None, None, self.project, requests)[publication]
+            self.assertEqual(set(rejected), {'id', 'state', 'reason'})
+            self.assertEqual(rejected['state'], 'unavailable')
+            self.assertIn('sealed digest', rejected['reason'])
         metadata = {'id': publication, 'kind': 'cached_summary', 'state': 'current',
                     'created_at_unix_micros': 1, 'purpose': f'explanation:work:{self.work}:ko'}
         response.update(schema_version=2)
         proof.update(body_json=body, publication=metadata)
         with patch('first_publications.explanation_evidence.invoke', return_value=(response, None)):
-            self.assertIn(publication, product_first_publications(None, None, self.project, requests,
-                bindings={publication: metadata}))
-            with self.assertRaisesRegex(CampaignError, 'retained first publication identity changed'):
-                product_first_publications(None, None, self.project, requests,
-                    bindings={publication: metadata | {'created_at_unix_micros': 0}})
+            admitted = product_first_publications(None, None, self.project, requests,
+                bindings={publication: metadata})[publication]
+            self.assertEqual(admitted['state'], 'available')
+            rejected = product_first_publications(None, None, self.project, requests,
+                bindings={publication: metadata | {'created_at_unix_micros': 0}})[publication]
+            self.assertEqual(set(rejected), {'id', 'state', 'reason'})
+            self.assertEqual(rejected['state'], 'unavailable')
+            self.assertEqual(rejected['reason'], 'retained first publication identity changed')
+
+    def test_rejects_all_rows_in_a_malformed_batch(self):
+        requests = [{'id': f'{index:032x}'} for index in range(33)]
+
+        def invoke(_binary, _runtime, project, args):
+            batch = json.loads(Path(args[-1]).read_bytes())
+            records = [row | {'state': 'available', 'body_sha256': 'sha256:' + 'a' * 64} for row in batch]
+            if batch[0] == requests[16]:
+                records[-1]['id'] = requests[0]['id']
+            return {'operation': 'first_publication_evidence', 'schema_version': 1,
+                    'project_id': project, 'records': records}, None
+
+        with patch('first_publications.explanation_evidence.invoke', side_effect=invoke):
+            observed = product_first_publications(None, None, self.project, requests)
+        self.assertEqual(list(observed), [request['id'] for request in requests])
+        self.assertEqual([result['state'] for result in observed.values()],
+            ['available'] * 16 + ['unavailable'] * 16 + ['available'])
+        self.assertTrue(all(result.get('reason') == 'Product first publication receipt has the wrong identity'
+                            and 'body_sha256' not in result for result in list(observed.values())[16:32]))
+
+    def test_rejects_text_that_cannot_be_exported_as_utf8(self):
+        publication = 'ab' * 16
+        body = json.dumps({'paragraphs': [{'question': 'narrative', 'text': '\ud800'}], 'diagrams': []})
+        digest = 'sha256:' + hashlib.sha256(body.encode()).hexdigest()
+        request = {'id': publication, 'body_sha256': digest}
+        for proof in ({'state': 'unavailable', 'reason': '\ud800'},
+                      {'state': 'available', 'body_json': body, 'body_sha256': digest}):
+            with self.subTest(state=proof['state']):
+                response = {'operation': 'first_publication_evidence', 'schema_version': 1,
+                            'project_id': self.project, 'records': [{'id': publication} | proof]}
+                with patch('first_publications.explanation_evidence.invoke', return_value=(response, None)):
+                    observed = product_first_publications(None, None, self.project, [request])
+                self.assertEqual(observed[publication], {'id': publication, 'state': 'unavailable',
+                    'reason': 'invalid Product first publication response encoding'})
 
     def test_reprocessing_an_identity_only_index_cannot_capture_a_later_body(self):
         record = {'id': 'a1' * 16, 'kind': 'cached_summary', 'state': 'current',
