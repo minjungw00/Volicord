@@ -4526,7 +4526,7 @@ impl LocalOperations {
                     failure.get_or_insert_with(|| {
                         Error::with_source(
                             format!(
-                                "cannot detach corrupt Analysis manifest {}",
+                                "cannot detach corrupt Analysis manifest {}: {error}",
                                 candidate.display()
                             ),
                             error,
