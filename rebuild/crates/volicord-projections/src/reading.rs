@@ -1,7 +1,12 @@
 //! Deterministic reading representations. Original text and independent facts
 //! remain inspectable; quotations never claim semantic comprehension.
 use crate::{BriefDecision, UnderstandingWork, UnderstandingWorkState};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    ops::Deref,
+    sync::Arc,
+};
 use volicord_context::{
     CanonicalReadBasis, CanonicalRecordKind, CheckpointId, ContextItemId, ContextItemRole,
     DecisionId, DecisionWorkScope, SourceFreshness, SourceId, SourceReadBasis, TimestampMicros,
@@ -125,7 +130,49 @@ pub struct WorkStateObservation {
     pub user_review: UserReviewFact,
     pub user_acceptance: UserAcceptanceFact,
     /// Conservatively disclose chronology, without claiming test coverage.
-    pub later_changed_checkpoint_ids: Vec<CheckpointId>,
+    pub later_changed_checkpoint_ids: LaterChangedCheckpoints,
+}
+
+/// An ordered suffix of the Work's shared change chronology.
+#[derive(Clone)]
+pub struct LaterChangedCheckpoints {
+    changes: Arc<[CheckpointId]>,
+    start: usize,
+}
+
+impl LaterChangedCheckpoints {
+    pub fn as_slice(&self) -> &[CheckpointId] {
+        &self.changes[self.start..]
+    }
+}
+
+impl Deref for LaterChangedCheckpoints {
+    type Target = [CheckpointId];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl PartialEq for LaterChangedCheckpoints {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start == other.start && Arc::ptr_eq(&self.changes, &other.changes))
+            || self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for LaterChangedCheckpoints {}
+
+impl fmt::Debug for LaterChangedCheckpoints {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_slice().fmt(formatter)
+    }
+}
+
+impl serde::Serialize for LaterChangedCheckpoints {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter().map(ToString::to_string))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -560,15 +607,14 @@ impl WorkHistory<'_> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        // Every observation must retain its complete later-change IDs. Evaluate
-        // the semantic coverage predicate once per Checkpoint, then copy each
-        // suffix instead of rescanning and reclassifying all later records.
+        // Keep exact change order once for both Work states and verification reports.
         let changed_positions = checkpoints
             .iter()
             .enumerate()
             .filter(|(_, cp)| has_reported_change(cp))
             .map(|(index, cp)| (index, cp.id))
             .collect::<Vec<_>>();
+        let changes: Arc<[_]> = changed_positions.iter().map(|(_, id)| *id).collect();
         let mut next_changed = 0;
         let states: Vec<WorkStateObservation> = checkpoints
             .iter()
@@ -588,10 +634,10 @@ impl WorkHistory<'_> {
                     verification: cp.verification.clone(),
                     user_review: cp.user_review.clone(),
                     user_acceptance: cp.user_acceptance.clone(),
-                    later_changed_checkpoint_ids: changed_positions[next_changed..]
-                        .iter()
-                        .map(|(_, id)| *id)
-                        .collect(),
+                    later_changed_checkpoint_ids: LaterChangedCheckpoints {
+                        changes: Arc::clone(&changes),
+                        start: next_changed,
+                    },
                 }
             })
             .collect();

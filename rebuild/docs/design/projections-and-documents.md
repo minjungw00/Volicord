@@ -3665,6 +3665,9 @@ within the request. Retest comparison keeps the original Checkpoint revision and
 report position, and execution links follow the original report order.
 The request also reuses Source and record-revision lookups across the Work
 readings it materializes, including quotations, timeline and evidence status.
+Work observations and verification reports reference suffixes of one ordered
+change sequence per Work. Reading and serialization still expose the full ordered
+later Checkpoint IDs on each detail that includes that evidence.
 
 Work links from the live catalogue carry `from=list` and the same typed query,
 state, order, page and visible basis, alongside exact Project/Work/UI/content

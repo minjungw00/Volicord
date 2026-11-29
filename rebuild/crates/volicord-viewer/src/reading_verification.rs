@@ -397,7 +397,7 @@ fn check(
         text(r.locale,"Inspect original report identity", "원래 보고 식별자 검사"),document_anchor(answers,"audit"),
         escape(&check.original.checkpoint_id),check.original.checkpoint_revision,check.original.verification_index,
         text(r.locale,"Command Source", "명령 Source"),escape(check.source_id.as_deref().unwrap_or(text(r.locale,"None recorded", "기록 없음"))),
-        text(r.locale,"Later changed Checkpoints", "이후 변경 Checkpoint"),escape(&check.later_changed_checkpoint_ids.join(", "))));
+        text(r.locale,"Later changed Checkpoints", "이후 변경 Checkpoint"),escape(&check.later_changed_checkpoint_ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))));
 }
 
 #[derive(Default)]

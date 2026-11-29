@@ -6,7 +6,7 @@ mod warning;
 pub use warning::WorkVerificationWarnings;
 use warning::{resolves_failed_report, WarningIndex};
 
-use crate::WorkStateObservation;
+use crate::{LaterChangedCheckpoints, WorkStateObservation};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use volicord_context::{
@@ -112,7 +112,7 @@ pub struct VerificationReading {
     pub declared_coverage: EvidenceDetail<String>,
     pub declared_environment: EvidenceDetail<String>,
     pub applicability: VerificationApplicability,
-    pub later_changed_checkpoint_ids: Vec<String>,
+    pub later_changed_checkpoint_ids: LaterChangedCheckpoints,
     pub retest_comparison: RetestComparison,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -473,11 +473,7 @@ fn verification_reading(
         } else {
             VerificationApplicability::HistoricalAfterRecordedChange
         },
-        later_changed_checkpoint_ids: s
-            .later_changed_checkpoint_ids
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
+        later_changed_checkpoint_ids: s.later_changed_checkpoint_ids.clone(),
         retest_comparison: fact
             .scoped_run
             .as_ref()

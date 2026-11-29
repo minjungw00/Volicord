@@ -91,8 +91,26 @@ fn independent_question_answers_follow_every_history_prefix(
         f.checkpoints["verification_only"]
     );
     assert_eq!(
-        verification.later_changed_checkpoint_ids,
+        verification.later_changed_checkpoint_ids.as_slice(),
         [f.checkpoints["later_change"]]
+    );
+    let report = p
+        .selected_work
+        .as_ref()
+        .ok_or("Work")?
+        .reading
+        .verification_report
+        .checks
+        .iter()
+        .find(|report| report.original.checkpoint_id == verification.checkpoint_id.to_string())
+        .ok_or("original verification report")?;
+    assert!(std::ptr::eq(
+        report.later_changed_checkpoint_ids.as_slice(),
+        verification.later_changed_checkpoint_ids.as_slice(),
+    ));
+    assert_eq!(
+        serde_json::to_value(report)?["later_changed_checkpoint_ids"],
+        serde_json::json!([f.checkpoints["later_change"].to_string()])
     );
     // The canonical writer rejects blank change text; do not loosen this
     // invariant to manufacture a supposedly supported history prefix.
@@ -181,11 +199,15 @@ fn exact_work_reads_complete_history_before_all_bounds_and_keeps_independent_sta
         UserAcceptanceState::Rejected
     );
     assert_eq!(
-        work.reading.states[0].later_changed_checkpoint_ids,
+        work.reading.states[0]
+            .later_changed_checkpoint_ids
+            .as_slice(),
         [fixture.checkpoints["later_change"]]
     );
     assert_eq!(
-        work.reading.states[1].later_changed_checkpoint_ids,
+        work.reading.states[1]
+            .later_changed_checkpoint_ids
+            .as_slice(),
         [fixture.checkpoints["later_change"]]
     );
     let first = &work.reading.changes[0];
@@ -1345,8 +1367,15 @@ fn every_observation_keeps_later_path_source_and_prose_changes_in_order(
         vec![],
     ];
     for (state, later) in selected.reading.states.iter().zip(expected) {
-        assert_eq!(state.later_changed_checkpoint_ids, later);
+        assert_eq!(state.later_changed_checkpoint_ids.as_slice(), later);
     }
+    let chronology = &selected.reading.states[0].later_changed_checkpoint_ids;
+    assert!(std::ptr::eq(
+        &chronology[1..],
+        selected.reading.states[2]
+            .later_changed_checkpoint_ids
+            .as_slice(),
+    ));
     assert_eq!(selected.reading.states.len(), 5);
     assert_eq!(projection.work_history[0], *selected);
     Ok(())
