@@ -86,6 +86,86 @@ fn store(path: &Path, ids: &[u8]) -> Result<Store, volicord_context::Error> {
     )
 }
 
+#[test]
+fn canonical_basis_reads_only_the_latest_checkpoint_body_when_history_is_omitted(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("canonical.sqlite3");
+    let mut writer = store(&path, &[1, 2, 19, 18])?;
+    let project = writer
+        .create_project(operation(1), "Checkpoint ordering")?
+        .value;
+    let source = writer
+        .record_source(operation(2), project.id, user_turn("Observed work"))?
+        .value;
+    let mut checkpoint = |operation_id, goal: &str| {
+        writer
+            .record_checkpoint(
+                operation(operation_id),
+                project.id,
+                CheckpointDraft {
+                    expected_project_revision: 1,
+                    work_item_id: None,
+                    kind: CheckpointKind::Handoff,
+                    goal: goal.into(),
+                    work_state: WorkState::InProgress,
+                    state_change: None,
+                    source_basis: vec![source.id],
+                    changed_source_basis: Vec::new(),
+                    changed_paths: Vec::new(),
+                    applied_decisions: Vec::new(),
+                    verification: Vec::new(),
+                    user_review: UserReviewFact {
+                        state: UserReviewState::NotRequested,
+                        source_id: None,
+                    },
+                    user_acceptance: UserAcceptanceFact {
+                        state: UserAcceptanceState::NotRequested,
+                        source_id: None,
+                    },
+                    known_limits: Vec::new(),
+                    non_goals: Vec::new(),
+                    open_questions: Vec::new(),
+                    next_step: "Continue working".into(),
+                    handoff_to: Some("Reader".into()),
+                },
+            )
+            .map(|recorded| recorded.value)
+    };
+    let latest = checkpoint(3, "First inserted, larger ID")?;
+    let earlier = checkpoint(4, "Second inserted, smaller ID")?;
+    assert_eq!(latest.recorded_at, earlier.recorded_at);
+    drop(writer);
+
+    let reader = Store::open_read_only(&path)?;
+    let full = CanonicalReadOptions {
+        include_checkpoint_history: true,
+    };
+    let mut expected = reader.read_canonical_basis(project.id, full)?;
+    assert_eq!(
+        expected.checkpoint_history,
+        vec![earlier.clone(), latest.clone()]
+    );
+    assert_eq!(expected.latest_checkpoint, Some(latest));
+    expected.checkpoint_history.clear();
+    assert_eq!(
+        reader.read_canonical_basis(project.id, CanonicalReadOptions::default())?,
+        expected
+    );
+
+    let connection = rusqlite::Connection::open(&path)?;
+    connection.execute(
+        "UPDATE checkpoints SET known_limits = ?1 WHERE id = ?2",
+        rusqlite::params![b"not JSON".as_slice(), earlier.id.as_bytes().as_slice()],
+    )?;
+    assert!(reader.read_canonical_basis(project.id, full).is_err());
+    assert_eq!(
+        reader.read_canonical_basis(project.id, CanonicalReadOptions::default())?,
+        expected
+    );
+    Ok(())
+}
+
 fn principal(kind: PrincipalKind, identity: &str) -> Principal {
     Principal {
         kind,

@@ -152,37 +152,35 @@ impl Store {
                 .push(self.get_context_item(project_id, crate::ContextItemId::from_slice(&id)?)?);
         }
 
-        let mut checkpoints = Vec::new();
+        let mut checkpoint_history = Vec::new();
+        let mut checkpoint_ordering_identity = Vec::new();
+        let mut latest_checkpoint_id = None;
         let mut statement = self
             .connection
-            .prepare("SELECT id FROM checkpoints WHERE project_id = ?1 ORDER BY recorded_at, id")
+            .prepare(
+                "SELECT id, recorded_at FROM checkpoints WHERE project_id = ?1 ORDER BY recorded_at, id",
+            )
             .map_err(read_error)?;
         let rows = statement
             .query_map([project_id.as_bytes().as_slice()], |row| {
-                row.get::<_, Vec<u8>>(0)
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
             })
             .map_err(read_error)?;
         for row in rows {
-            checkpoints.push(self.get_checkpoint(
-                project_id,
-                crate::CheckpointId::from_slice(&row.map_err(read_error)?)?,
-            )?);
+            let (id, recorded_at) = row.map_err(read_error)?;
+            let id = crate::CheckpointId::from_slice(&id)?;
+            checkpoint_ordering_identity.push(format!("checkpoint:{recorded_at}:{id}"));
+            latest_checkpoint_id = Some(id);
+            if options.include_checkpoint_history {
+                checkpoint_history.push(self.get_checkpoint(project_id, id)?);
+            }
         }
-        let checkpoint_ordering_identity = checkpoints
-            .iter()
-            .map(|value| {
-                format!(
-                    "checkpoint:{}:{}",
-                    value.recorded_at.as_unix_micros(),
-                    value.id
-                )
-            })
-            .collect::<Vec<_>>();
-        let latest_checkpoint = checkpoints.last().cloned();
-        let checkpoint_history = if options.include_checkpoint_history {
-            checkpoints
+        let latest_checkpoint = if options.include_checkpoint_history {
+            checkpoint_history.last().cloned()
         } else {
-            Vec::new()
+            latest_checkpoint_id
+                .map(|id| self.get_checkpoint(project_id, id))
+                .transpose()?
         };
 
         let mut sources = Vec::new();
