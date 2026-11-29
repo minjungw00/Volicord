@@ -117,10 +117,13 @@ pub(crate) fn validate_scoped_check(
     work: Option<ContextItemId>,
     state: VerificationState,
 ) -> Result<(), Error> {
-    let expected = match run.assertion_state {
-        AssertionState::NotObserved => VerificationState::Partial,
-        AssertionState::Passed => VerificationState::Passed,
-        AssertionState::Failed => VerificationState::Failed,
+    let consistent = match run.assertion_state {
+        AssertionState::NotObserved => state == VerificationState::Partial,
+        AssertionState::Passed => matches!(
+            state,
+            VerificationState::Passed | VerificationState::Partial
+        ),
+        AssertionState::Failed => state == VerificationState::Failed,
     };
     let hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
     reject_scoped_basis(
@@ -131,7 +134,7 @@ pub(crate) fn validate_scoped_check(
             ("bounded_declaration", run.declaration.validate().is_ok()),
             ("work_identity", work == Some(run.work_item_id)),
             ("work_revision", run.work_revision != 0),
-            ("assertion_verification_state", state == expected),
+            ("assertion_verification_state", consistent),
             ("positive_start", run.started_at_unix_micros > 0),
             (
                 "execution_window",
@@ -386,7 +389,7 @@ mod diagnostic_tests {
             ("bounded_declaration", |r| r.declaration.key.clear()),
             ("work_revision", |r| r.work_revision = 0),
             ("assertion_verification_state", |r| {
-                r.assertion_state = AssertionState::Passed
+                r.assertion_state = AssertionState::Failed
             }),
             ("positive_start", |r| r.started_at_unix_micros = 0),
             ("execution_window", |r| r.ended_at_unix_micros = 9),

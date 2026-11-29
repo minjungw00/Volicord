@@ -110,7 +110,12 @@ cause와 현재 workflow/required next action을 보존하며 internal storage s
 
 ### Scoped verification failure attribution
 
-Scoped Checkpoint admission preserves the existing predicates and records the
+An operator-reported passing assertion can coexist with partial Checkpoint verification
+when the observed command's overall completion is unconfirmed. The command receipt
+preserves exit, cleanup, and execution state. Terminal verification claiming Passed
+requires a Passed scoped Checkpoint attached to the same captured Source.
+
+Scoped Checkpoint admission records the
 failed fixed predicate names in a bounded typed error. The diagnostic includes
 Work identity/revision, verification/assertion states, execution window, artifact
 and target counts, repository Source identity and digests of supplied operation,

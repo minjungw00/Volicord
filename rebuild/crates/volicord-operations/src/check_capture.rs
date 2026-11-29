@@ -37,6 +37,7 @@ pub struct WorkCheckProcessOutcome {
     pub exit_code: Option<i32>,
     pub termination: String,
     pub process_tree_cleanup: Option<String>,
+    pub operation_state: String,
 }
 impl LocalOperations {
     pub fn record_work_check(
@@ -161,22 +162,62 @@ impl LocalOperations {
             }
         }
         // No statement of current whole-tree coverage or acceptance is made.
+        let operation_state = detail["operation_state"]
+            .as_str()
+            .ok_or_else(|| Error::new("missing command operation state"))?;
+        let execution_complete =
+            operation_state == "succeeded" && detail["process_tree_cleanup"] == "NotRequired";
         let state = match run.assertion_state {
-            AssertionState::NotObserved => VerificationState::Partial,
-            AssertionState::Passed => VerificationState::Passed,
+            AssertionState::Passed if execution_complete => VerificationState::Passed,
             AssertionState::Failed => VerificationState::Failed,
+            AssertionState::Passed | AssertionState::NotObserved => VerificationState::Partial,
         };
+        let mut known_limits = vec!["Explicit local capture; assertions and coverage are operator reports grounded to stream coordinates. Artifact end-point samples are not an atomic snapshot or proof of whole-tree coverage. Trusted-host capture and human acceptance are unobserved.".into()];
+        if run.assertion_state == AssertionState::Passed && !execution_complete {
+            known_limits.push(
+                "The reported assertion passed. Overall command completion remains unconfirmed."
+                    .into(),
+            );
+        }
         let mut store = self.open_canonical()?;
-        let checkpoint = store.record_checkpoint(new_operation_id()?, project, CheckpointDraft {
-            expected_project_revision: basis.project.revision, work_item_id: Some(work.id), kind: CheckpointKind::Pause,
-            goal: work.statement.clone(), work_state: WorkState::Paused, state_change: None,
-            source_basis: vec![request.source_id,run.repository_source_id], changed_source_basis: vec![], changed_paths: vec![], applied_decisions: vec![],
-            verification: vec![VerificationFact {state,source_id:Some(request.source_id),outcome:Some(request.outcome),scoped_run:Some(run)}],
-            user_review: UserReviewFact {state:UserReviewState::NotRequested,source_id:None},
-            user_acceptance: UserAcceptanceFact {state:UserAcceptanceState::NotRequested,source_id:None},
-            known_limits: vec!["Explicit local capture; assertions and coverage are operator reports grounded to stream coordinates. Artifact end-point samples are not an atomic snapshot or proof of whole-tree coverage. Trusted-host capture and human acceptance are unobserved.".into()],
-            non_goals: vec![],open_questions: vec![],next_step:request.next_step,handoff_to:None,
-        }).map_err(|e| Error::with_source("cannot record scoped check Checkpoint",e))?.value;
+        let checkpoint = store
+            .record_checkpoint(
+                new_operation_id()?,
+                project,
+                CheckpointDraft {
+                    expected_project_revision: basis.project.revision,
+                    work_item_id: Some(work.id),
+                    kind: CheckpointKind::Pause,
+                    goal: work.statement.clone(),
+                    work_state: WorkState::Paused,
+                    state_change: None,
+                    source_basis: vec![request.source_id, run.repository_source_id],
+                    changed_source_basis: vec![],
+                    changed_paths: vec![],
+                    applied_decisions: vec![],
+                    verification: vec![VerificationFact {
+                        state,
+                        source_id: Some(request.source_id),
+                        outcome: Some(request.outcome),
+                        scoped_run: Some(run),
+                    }],
+                    user_review: UserReviewFact {
+                        state: UserReviewState::NotRequested,
+                        source_id: None,
+                    },
+                    user_acceptance: UserAcceptanceFact {
+                        state: UserAcceptanceState::NotRequested,
+                        source_id: None,
+                    },
+                    known_limits,
+                    non_goals: vec![],
+                    open_questions: vec![],
+                    next_step: request.next_step,
+                    handoff_to: None,
+                },
+            )
+            .map_err(|e| Error::with_source("cannot record scoped check Checkpoint", e))?
+            .value;
         Ok(WorkCheckReceipt {
             checkpoint_id: checkpoint.id,
             checkpoint_revision: checkpoint.revision,
@@ -193,6 +234,7 @@ impl LocalOperations {
                 }
                 .into(),
                 process_tree_cleanup: detail["process_tree_cleanup"].as_str().map(str::to_owned),
+                operation_state: operation_state.to_owned(),
             },
         })
     }
@@ -224,27 +266,37 @@ pub(crate) fn validate_terminal_capture(
     else {
         return Err(invalid());
     };
-    let attached = basis.checkpoint_history.iter().any(|checkpoint| {
-        checkpoint.work_item_id == Some(work)
-            && checkpoint.verification.iter().any(|fact| {
-                fact.source_id == Some(id)
-                    && fact.scoped_run.as_ref().is_some_and(|run| {
-                        run.work_item_id == work
-                            && run.invocation_fingerprint == *invocation_fingerprint
-                    })
-            })
-    });
+    let mut attached = basis
+        .checkpoint_history
+        .iter()
+        .filter(|checkpoint| checkpoint.work_item_id == Some(work))
+        .flat_map(|checkpoint| &checkpoint.verification)
+        .filter(|fact| {
+            fact.source_id == Some(id)
+                && fact.scoped_run.as_ref().is_some_and(|run| {
+                    run.work_item_id == work
+                        && run.invocation_fingerprint == *invocation_fingerprint
+                })
+        })
+        .peekable();
     let invocation = request.command_invocation.as_deref().ok_or_else(invalid)?;
     let command: TerminalCaptureInvocation =
         serde_json::from_str(invocation).map_err(|_| invalid())?;
     let descriptor = serde_json::to_vec(&(command.program, command.args)).map_err(|_| invalid())?;
-    if !attached
+    if attached.peek().is_none()
         || format!("sha256:{:x}", Sha256::digest(descriptor)) != *invocation_fingerprint
         || request.command_label.as_ref() != Some(command_label)
         || request.termination != Some(outcome.termination)
         || request.exit_code != outcome.exit_code
     {
         return Err(invalid());
+    }
+    if request.state == VerificationState::Passed
+        && !attached.any(|fact| fact.state == VerificationState::Passed)
+    {
+        return Err(Error::new(
+            "terminal verification can only report Passed for a captured check recorded as Passed",
+        ));
     }
     Ok(())
 }

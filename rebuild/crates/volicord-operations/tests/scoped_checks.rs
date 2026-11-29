@@ -142,6 +142,87 @@ fn captured_checkpoints_preserve_actual_assertions_targets_and_retest_across_res
 }
 
 #[test]
+fn scoped_assertion_readback_keeps_command_completion_distinct() -> Result<(), Box<dyn Error>> {
+    use volicord_operations::{
+        CommandVerificationDraft, GroundedCheckpointDraft, LocalOperations, RuntimeLayout,
+    };
+    let f = fixture()?;
+    let mut request = command(&f.ops, f.project, f.work)?;
+    request.program = "/bin/sh".into();
+    request.arguments = vec![
+        "-c".into(),
+        "sleep 10 & printf 'actual=7; expected=7\\n'".into(),
+    ];
+    let invocation =
+        serde_json::json!({"program":request.program,"args":request.arguments}).to_string();
+    let baseline = request.analysis_snapshot_id;
+    let execution = f.ops.run_work_check(request, declaration())?;
+    let receipt = f
+        .ops
+        .record_work_check(f.project, recording(f.work, execution.source_id, true))?;
+    assert_eq!(receipt.process_outcome.exit_code, Some(0));
+    assert_eq!(
+        receipt.process_outcome.process_tree_cleanup.as_deref(),
+        Some("Confirmed")
+    );
+    assert_eq!(receipt.process_outcome.operation_state, "indeterminate");
+    let before = f.ops.canonical_basis(f.project)?;
+    let checkpoint = before
+        .checkpoint_history
+        .iter()
+        .find(|row| row.id == receipt.checkpoint_id)
+        .ok_or("check")?;
+    let fact = &checkpoint.verification[0];
+    assert_eq!(fact.state, VerificationState::Partial);
+    assert_eq!(
+        fact.scoped_run.as_ref().ok_or("assertion")?.assertion_state,
+        AssertionState::Passed
+    );
+    let draft = GroundedCheckpointDraft {
+        project_id: f.project,
+        goal_context_id: f.work,
+        baseline_analysis_snapshot_id: baseline,
+        kind: CheckpointKind::Completion,
+        work_state: WorkState::Completed,
+        state_change: None,
+        applied_decisions: vec![],
+        decision_components: vec![],
+        work_contexts: vec![],
+        met_revisit_triggers: vec![],
+        verification_basis: volicord_inquiry::CheckpointVerificationBasis::OrdinaryChange,
+        verification: vec![CommandVerificationDraft {
+            captured_source_id: Some(execution.source_id),
+            state: VerificationState::Passed,
+            command_label: Some("value assertion".into()),
+            command_invocation: Some(invocation),
+            exit_code: Some(0),
+            termination: Some(CommandTermination::Exited),
+            outcome: None,
+        }],
+        known_limits: vec![],
+        non_goals: vec![],
+        open_questions: vec![],
+        next_step: "Review execution".into(),
+        handoff_to: None,
+    };
+    let error = f
+        .ops
+        .record_grounded_checkpoint(draft)
+        .expect_err("partial execution cannot be promoted");
+    assert!(error.message().contains("recorded as Passed"));
+    assert_eq!(f.ops.canonical_basis(f.project)?, before);
+    let bundle = f.temp.path().join("partial-check.json");
+    f.ops.export_bundle(f.project, &bundle)?;
+    let imported = LocalOperations::new(RuntimeLayout::new(f.temp.path().join("imported"))?);
+    imported.import_bundle(&bundle)?;
+    assert_eq!(
+        imported.canonical_basis(f.project)?.checkpoint_history,
+        before.checkpoint_history
+    );
+    Ok(())
+}
+
+#[test]
 fn terminal_checkpoint_cannot_replace_the_numeric_outcome_of_its_scoped_source(
 ) -> Result<(), Box<dyn Error>> {
     use volicord_operations::{CommandVerificationDraft, GroundedCheckpointDraft};
