@@ -4,8 +4,8 @@ use crate::{BriefDecision, UnderstandingWork, UnderstandingWorkState};
 use std::collections::{BTreeMap, BTreeSet};
 use volicord_context::{
     CanonicalReadBasis, CanonicalRecordKind, CheckpointId, ContextItemId, ContextItemRole,
-    DecisionId, DecisionWorkScope, SourceFreshness, SourceId, TimestampMicros, UserAcceptanceFact,
-    UserReviewFact, VerificationFact, WorkState,
+    DecisionId, DecisionWorkScope, SourceFreshness, SourceId, SourceReadBasis, TimestampMicros,
+    UserAcceptanceFact, UserReviewFact, VerificationFact, WorkState,
 };
 use volicord_repository_intelligence::{AnalysisSnapshotId, RepositorySnapshotId};
 
@@ -45,20 +45,43 @@ pub(crate) fn reading_sources(
     canonical: &CanonicalReadBasis,
     ids: &[SourceId],
 ) -> Vec<ReadingSourceStatus> {
+    match ids {
+        [] => Vec::new(),
+        [id] => vec![source_status(
+            *id,
+            canonical.sources.iter().find(|s| s.source.id == *id),
+        )],
+        _ => indexed_source_status(&index_sources(canonical), ids),
+    }
+}
+
+fn index_sources(canonical: &CanonicalReadBasis) -> BTreeMap<SourceId, &SourceReadBasis> {
+    let mut sources = BTreeMap::new();
+    for source in &canonical.sources {
+        sources.entry(source.source.id).or_insert(source);
+    }
+    sources
+}
+
+fn indexed_source_status(
+    sources: &BTreeMap<SourceId, &SourceReadBasis>,
+    ids: &[SourceId],
+) -> Vec<ReadingSourceStatus> {
     ids.iter()
-        .map(|id| {
-            let source = canonical.sources.iter().find(|s| s.source.id == *id);
-            ReadingSourceStatus {
-                source_id: *id,
-                availability: source.map(|s| s.availability),
-                freshness: source.map_or(SourceFreshness::Unknown, |s| s.freshness),
-                snapshot_basis: source.and_then(|s| s.snapshot_basis.clone()),
-                actor: source.map(|s| s.source.actor.clone()),
-                observer: source.and_then(|s| s.source.observer.clone()),
-                recorded_at: source.map(|s| s.source.recorded_at),
-            }
-        })
+        .map(|id| source_status(*id, sources.get(id).copied()))
         .collect()
+}
+
+fn source_status(source_id: SourceId, source: Option<&SourceReadBasis>) -> ReadingSourceStatus {
+    ReadingSourceStatus {
+        source_id,
+        availability: source.map(|s| s.availability),
+        freshness: source.map_or(SourceFreshness::Unknown, |s| s.freshness),
+        snapshot_basis: source.and_then(|s| s.snapshot_basis.clone()),
+        actor: source.map(|s| s.source.actor.clone()),
+        observer: source.and_then(|s| s.source.observer.clone()),
+        recorded_at: source.map(|s| s.source.recorded_at),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -203,24 +226,74 @@ pub(crate) fn reading_basis(
     field: &str,
     sources: Vec<SourceId>,
 ) -> ReadingBasis {
-    let (kind, identity) = match record {
+    let (kind, identity) = reading_record_key(&record);
+    let revisions = canonical
+        .revisions
+        .iter()
+        .find(|r| r.record_kind == kind && r.record_identity == identity)
+        .map(|r| r.revisions.as_slice());
+    let status = reading_sources(canonical, &sources);
+    build_reading_basis(record, revision, field, sources, status, revisions)
+}
+
+fn reading_record_key(record: &ReadingRecord) -> (CanonicalRecordKind, String) {
+    match record {
         ReadingRecord::ContextItem(id) => (CanonicalRecordKind::ContextItem, id.to_string()),
         ReadingRecord::Checkpoint(id) => (CanonicalRecordKind::Checkpoint, id.to_string()),
         ReadingRecord::Decision(id) => (CanonicalRecordKind::Decision, id.to_string()),
-    };
+    }
+}
+
+fn build_reading_basis(
+    record: ReadingRecord,
+    revision: u64,
+    field: &str,
+    sources: Vec<SourceId>,
+    source_status: Vec<ReadingSourceStatus>,
+    revisions: Option<&[u64]>,
+) -> ReadingBasis {
     ReadingBasis {
         record,
         revision,
-        available_revisions: canonical
-            .revisions
-            .iter()
-            .find(|r| r.record_kind == kind && r.record_identity == identity)
-            .map_or_else(|| vec![revision], |r| r.revisions.clone()),
+        available_revisions: revisions.map_or_else(|| vec![revision], <[u64]>::to_vec),
         field: field.into(),
-        source_status: reading_sources(canonical, &sources),
+        source_status,
         source_basis: sources,
         analysis_snapshot_basis: Vec::new(),
         repository_snapshot_basis: Vec::new(),
+    }
+}
+
+struct ReadingIndex<'a> {
+    sources: BTreeMap<SourceId, &'a SourceReadBasis>,
+    revisions: BTreeMap<(CanonicalRecordKind, &'a str), &'a [u64]>,
+}
+
+impl<'a> ReadingIndex<'a> {
+    fn new(canonical: &'a CanonicalReadBasis) -> Self {
+        let mut revisions = BTreeMap::new();
+        for record in &canonical.revisions {
+            revisions
+                .entry((record.record_kind, record.record_identity.as_str()))
+                .or_insert(record.revisions.as_slice());
+        }
+        Self {
+            sources: index_sources(canonical),
+            revisions,
+        }
+    }
+
+    fn basis(
+        &self,
+        record: ReadingRecord,
+        revision: u64,
+        field: &str,
+        sources: Vec<SourceId>,
+    ) -> ReadingBasis {
+        let (kind, id) = reading_record_key(&record);
+        let revisions = self.revisions.get(&(kind, id.as_str())).copied();
+        let source_status = indexed_source_status(&self.sources, &sources);
+        build_reading_basis(record, revision, field, sources, source_status, revisions)
     }
 }
 
@@ -442,6 +515,7 @@ impl WorkHistory<'_> {
     }
 
     pub fn materialize(&self, canonical: &CanonicalReadBasis) -> UnderstandingWork {
+        let index = ReadingIndex::new(canonical);
         let goal = self.goal;
         let checkpoints = &self.checkpoints;
         let latest = checkpoints.last().copied();
@@ -514,8 +588,7 @@ impl WorkHistory<'_> {
                 }
             })
             .collect();
-        let goal_basis = reading_basis(
-            canonical,
+        let goal_basis = index.basis(
             ReadingRecord::ContextItem(goal.id),
             goal.revision,
             "statement",
@@ -528,8 +601,7 @@ impl WorkHistory<'_> {
             .map(|cp| {
                 quoted_reading(
                     cp.state_change.as_deref(),
-                    reading_basis(
-                        canonical,
+                    index.basis(
                         ReadingRecord::Checkpoint(cp.id),
                         cp.revision,
                         "state_change",
@@ -563,8 +635,7 @@ impl WorkHistory<'_> {
             |cp| {
                 quoted_reading(
                     Some(&cp.next_step),
-                    reading_basis(
-                        canonical,
+                    index.basis(
                         ReadingRecord::Checkpoint(cp.id),
                         cp.revision,
                         "next_step",
@@ -633,7 +704,7 @@ impl WorkHistory<'_> {
             source_basis: source_basis.clone(),
             reading: WorkReading {
                 verification_report: crate::verification::verification_report(canonical, &states),
-                evidence_source_status: reading_sources(canonical, &source_basis),
+                evidence_source_status: indexed_source_status(&index.sources, &source_basis),
                 explanations: Vec::new(),
                 name_explanations: Vec::new(),
                 summary_explanations: Vec::new(),

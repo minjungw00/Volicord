@@ -166,6 +166,33 @@ fn repeated_reports_keep_one_execution_and_the_original_checkpoint_order(
             repeated.checkpoint_id.to_string()
         ]
     );
+    let basis = f.ops.canonical_basis(f.project)?;
+    let work = f
+        .ops
+        .project_projection_selected(
+            f.project,
+            volicord_projections::WorkSelector::ExactWork(f.work),
+        )?
+        .selected_work
+        .ok_or("selected Work")?;
+    assert_eq!(
+        work.reading
+            .evidence_source_status
+            .iter()
+            .map(|status| status.source_id)
+            .collect::<Vec<_>>(),
+        work.source_basis,
+    );
+    for status in &work.reading.evidence_source_status {
+        let original = basis
+            .sources
+            .iter()
+            .find(|source| source.source.id == status.source_id)
+            .ok_or("canonical Source")?;
+        assert_eq!(status.availability, Some(original.availability));
+        assert_eq!(status.freshness, original.freshness);
+        assert_eq!(status.recorded_at, Some(original.source.recorded_at));
+    }
     Ok(())
 }
 
