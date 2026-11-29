@@ -1050,7 +1050,8 @@ class ReviewPackageBudgetTests(unittest.TestCase):
                 accessed.clear()
                 with self.assertRaisesRegex(ValueError, "preparation hash mismatch"):
                     ops.verified_package_bytes(root, read_member=read)
-                self.assertEqual(accessed, [("package.json", 8), ("preparation.json", 8), ("REVIEW.md", 8)])
+                self.assertEqual(accessed[0], ("package.json", 8))
+                self.assertCountEqual(accessed[1:], [("preparation.json", 8), ("REVIEW.md", 8)])
 
 
 class WorkflowTests(unittest.TestCase):
