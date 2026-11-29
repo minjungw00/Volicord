@@ -353,6 +353,10 @@ never triggered by inspection, reading, rendering or export. Existing per-record
 cleanup/deletion receipts persist; repeated invocations continue remaining work.
 The two owner outcomes are independent: `completed` means that batch completed,
 not that all history was cleaned; `remaining_eligible` reports the current backlog.
+Cleanup verifies the Project identity and reads eligibility metadata from the two
+owner stores. Each owner shares its eligibility rule between batch selection and
+backlog inspection. Canonical history bodies, collection policies and provider
+history are outside these reads.
 An incomplete batch can have committed a prefix, so `removed_ids: null` means
 unknown, not zero. Inspect lifecycle metadata and retry. Each partition exposes
 independent `cleanup_diagnostic` and

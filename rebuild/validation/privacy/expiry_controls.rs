@@ -4,6 +4,8 @@ use volicord_context::{ProjectId, TimestampMicros};
 use volicord_operations::{LocalOperations, RuntimeLayout};
 use volicord_privacy::*;
 
+const UNREADABLE_ELIGIBLE_ID: [u8; 16] = [0xff; 16];
+
 pub struct ExpiryControl {
     _root: tempfile::TempDir,
     pub ops: LocalOperations,
@@ -42,9 +44,17 @@ impl ExpiryControl {
             conn.execute_batch("CREATE TRIGGER fail_expiry BEFORE UPDATE ON managed_derived BEGIN SELECT RAISE(FAIL,'private cleanup blocker'); END;")?;
         }
         if inspection_fails {
-            // Cleanup reads only managed records. Full remaining-count inspection
-            // independently reads authority observations and must reject corruption.
-            conn.execute("INSERT INTO authority_observations(project_id, observed_at, observation_json) VALUES (?1, 1, 'private invalid inspection record')", [project.as_bytes().as_slice()])?;
+            // The first eligible record fills the batch. The separate backlog
+            // read still encounters the following unreadable eligible record.
+            conn.execute(
+                "INSERT INTO managed_derived(id, project_id, created_at, record_json)
+                 SELECT ?1, project_id, created_at, json_set(record_json, '$.purpose', 0)
+                 FROM managed_derived WHERE id = ?2",
+                rusqlite::params![
+                    UNREADABLE_ELIGIBLE_ID.as_slice(),
+                    record.as_bytes().as_slice()
+                ],
+            )?;
         }
         Ok(Self {
             _root: root,
@@ -55,8 +65,10 @@ impl ExpiryControl {
     }
     pub fn repair(&self) -> Result<(), Box<dyn std::error::Error>> {
         let conn = rusqlite::Connection::open(self.ops.layout().privacy_store())?;
-        conn.execute_batch(
-            "DROP TRIGGER IF EXISTS fail_expiry; DELETE FROM authority_observations;",
+        conn.execute_batch("DROP TRIGGER IF EXISTS fail_expiry;")?;
+        conn.execute(
+            "DELETE FROM managed_derived WHERE id = ?1",
+            [UNREADABLE_ELIGIBLE_ID.as_slice()],
         )?;
         Ok(())
     }

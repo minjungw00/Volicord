@@ -944,29 +944,68 @@ impl PrivacyStore {
         limit: usize,
     ) -> Result<Vec<ManagedDerivedId>, Error> {
         let now = self.clock.now().map_err(clock_error)?;
+        let mut selected = Vec::new();
+        self.visit_expired_eligible(project_id, now, limit, |record| selected.push(record))?;
         let mut deleted = Vec::new();
-        let records = self.read_derived(project_id)?;
-        let deadlines = SourceObservationDeadlines::new(&records);
-        for record in &records {
-            if deleted.len() == limit {
-                break;
-            }
-            if record.state != ManagedDerivedState::Deleted
-                && record.retained_until.is_some_and(|expiry| expiry <= now)
-                && !deadlines.matches_explanation(record)
-            {
-                let mut record = record.clone();
-                record.content = None;
-                record.state = ManagedDerivedState::Deleted;
-                record.local_deletion = Some(LocalDeletion {
-                    deleted_at: now,
-                    basis: record.retention_basis.clone(),
-                });
-                self.update_derived(&record)?;
-                deleted.push(record.id);
-            }
+        for mut record in selected {
+            record.state = ManagedDerivedState::Deleted;
+            record.local_deletion = Some(LocalDeletion {
+                deleted_at: now,
+                basis: record.retention_basis.clone(),
+            });
+            self.update_derived(&record)?;
+            deleted.push(record.id);
         }
         Ok(deleted)
+    }
+
+    pub fn count_expired_eligible(
+        &self,
+        project_id: ProjectId,
+        now: TimestampMicros,
+    ) -> Result<usize, Error> {
+        self.visit_expired_eligible(project_id, now, usize::MAX, |_| {})
+    }
+
+    fn visit_expired_eligible(
+        &self,
+        project_id: ProjectId,
+        now: TimestampMicros,
+        limit: usize,
+        mut visit: impl FnMut(ManagedDerivedRecord),
+    ) -> Result<usize, Error> {
+        let project = project_id.as_bytes().as_slice();
+        let sources = read_json_rows(
+            &self.connection,
+            "SELECT json_set(record_json, '$.content', NULL) FROM managed_derived
+             WHERE project_id = ?1 AND json_extract(record_json, '$.kind') = 'source_observation'",
+            [project],
+        )?;
+        let deadlines = SourceObservationDeadlines::new(&sources);
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT json_set(record_json, '$.content', NULL) FROM managed_derived
+             WHERE project_id = ?1 AND json_extract(record_json, '$.state') != 'deleted'
+               AND json_extract(record_json, '$.retained_until') <= ?2
+             ORDER BY rowid",
+            )
+            .map_err(read_error)?;
+        let mut rows = statement
+            .query_map(params![project, now.as_unix_micros()], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(read_error)?;
+        let mut count = 0;
+        while count < limit {
+            let Some(row) = rows.next() else { break };
+            let record = decode(&row.map_err(read_error)?)?;
+            if !deadlines.matches_explanation(&record) {
+                count += 1;
+                visit(record);
+            }
+        }
+        Ok(count)
     }
 
     pub fn invalidate_snapshot(

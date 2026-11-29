@@ -26,7 +26,7 @@ use volicord_context::{
     ApplicabilityScope, CanonicalInvalidation, CanonicalReadBasis, CanonicalRecordId, Clock,
     IdGenerator, OperationId, OperationResult, ProjectId, Question, QuestionDispositionDraft,
     QuestionDraft, QuestionMateriality, QuestionResearchState, SourceId, Store as ContextStore,
-    SystemClock, SystemIdGenerator,
+    SystemClock, SystemIdGenerator, TimestampMicros,
 };
 use volicord_repository_intelligence::RepositoryChangeView;
 
@@ -36,6 +36,12 @@ pub const CANDIDATE_SCHEMA_VERSION: u32 = 25;
 const MAX_TEXT_BYTES: usize = 4_096;
 const MAX_LIST_ITEMS: usize = 64;
 const MAX_RECORD_BYTES: usize = 131_072;
+
+const EXPIRY_ELIGIBILITY: &str = "
+    FROM candidates WHERE project_id = ?1
+      AND json_type(record_json, '$.content') = 'object'
+      AND COALESCE(json_type(record_json, '$.cleanup'), 'null') = 'null'
+      AND json_extract(record_json, '$.retention.retained_until') <= ?2";
 
 pub struct CandidateStore {
     connection: Connection,
@@ -920,35 +926,57 @@ impl CandidateStore {
         limit: usize,
     ) -> Result<Vec<CandidateId>, Error> {
         let now = self.clock.now().map_err(clock_error)?;
-        let basis = self.read_basis(project_id)?;
+        let selected = {
+            let sql = format!(
+                "SELECT id, json_extract(record_json, '$.retention.basis')
+                 {EXPIRY_ELIGIBILITY} ORDER BY id LIMIT ?3"
+            );
+            let mut statement = self.connection.prepare(&sql).map_err(read_error)?;
+            let rows = statement
+                .query_map(
+                    params![
+                        project_id.as_bytes().as_slice(),
+                        now.as_unix_micros(),
+                        i64::try_from(limit).unwrap_or(i64::MAX)
+                    ],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+                )
+                .map_err(read_error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(read_error)?
+        };
         let mut cleaned = Vec::new();
-        for candidate in basis.candidates {
-            if cleaned.len() == limit {
-                break;
-            }
-            if candidate.content.is_some()
-                && candidate.cleanup.is_none()
-                && candidate
-                    .retention
-                    .retained_until
-                    .is_some_and(|expiry| expiry <= now)
-            {
-                let retention_basis = candidate.retention.basis.clone();
-                let (_, transitioned) = self.cleanup_candidate_content(
-                    project_id,
-                    candidate.id,
-                    CandidateCleanup {
-                        kind: CandidateCleanupKind::RetentionExpiry,
-                        basis: retention_basis,
-                        cleaned_at: now,
-                    },
-                )?;
-                if transitioned {
-                    cleaned.push(candidate.id);
-                }
+        for (id, basis) in selected {
+            let id = CandidateId::from_bytes(id.try_into().map_err(|_| {
+                Error::new(ErrorKind::CorruptState, "invalid Candidate expiry identity")
+            })?);
+            let (_, transitioned) = self.cleanup_candidate_content(
+                project_id,
+                id,
+                CandidateCleanup {
+                    kind: CandidateCleanupKind::RetentionExpiry,
+                    basis,
+                    cleaned_at: now,
+                },
+            )?;
+            if transitioned {
+                cleaned.push(id);
             }
         }
         Ok(cleaned)
+    }
+
+    pub fn count_expired_eligible(
+        &self,
+        project_id: ProjectId,
+        now: TimestampMicros,
+    ) -> Result<usize, Error> {
+        self.connection
+            .query_row(
+                &format!("SELECT COUNT(*) {EXPIRY_ELIGIBILITY}"),
+                params![project_id.as_bytes().as_slice(), now.as_unix_micros()],
+                |row| row.get(0),
+            )
+            .map_err(read_error)
     }
 
     /// Removes content only from Candidates whose recorded basis refers to a

@@ -35,6 +35,37 @@ fn expiry_cleanup_and_inspection_failures_remain_independent_through_cli(
     Ok(())
 }
 
+#[test]
+fn bounded_cleanup_is_independent_of_unrelated_project_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = expiry_controls::ExpiryControl::new(false, false)?;
+    let ops = &fixture.ops;
+    let project = fixture.project;
+    let canonical = rusqlite::Connection::open(ops.layout().canonical_store())?;
+    canonical.execute(
+        "INSERT INTO checkpoints
+             (id, project_id, revision, checkpoint_kind, goal, work_state, changed_paths,
+              user_review, user_acceptance, known_limits, non_goals, next_step, recorded_at)
+         VALUES (?1, ?2, 1, 'handoff', 'unrelated', 'paused', ?3, 'not_requested',
+                 'not_requested', ?4, ?3, 'review fixture', 1)",
+        rusqlite::params![
+            [0xc5_u8; 16].as_slice(),
+            project.as_bytes().as_slice(),
+            b"[]".as_slice(),
+            b"unreadable Checkpoint body".as_slice()
+        ],
+    )?;
+    assert!(ops.canonical_basis(project).is_err());
+    rusqlite::Connection::open(ops.layout().privacy_store())?.execute(
+        "INSERT INTO authority_observations(project_id, observed_at, observation_json)
+         VALUES (?1, 1, 'unreadable authority observation')",
+        [project.as_bytes().as_slice()],
+    )?;
+    let outcome = cli(ops, project, &["privacy", "cleanup", "--limit", "1"])?;
+    fixture.assert_outcome(&outcome["result"], false, false);
+    Ok(())
+}
+
 fn observation(project_id: ProjectId) -> CandidateDraft {
     CandidateDraft {
         project_id,

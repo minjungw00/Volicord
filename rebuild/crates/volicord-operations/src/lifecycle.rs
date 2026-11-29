@@ -2,7 +2,7 @@ use crate::{Error, LocalOperations};
 use serde_json::{json, Value};
 use volicord_context::{Clock, ProjectId, SystemClock};
 use volicord_inquiry::{CandidateKind, CandidateStore, CollectionOptOut, CollectionOptOutScope};
-use volicord_privacy::{ManagedDerivedState, PrivacyStore};
+use volicord_privacy::PrivacyStore;
 
 pub const COLLECTION_KINDS: &[&str] = &[
     "observation",
@@ -129,7 +129,7 @@ impl LocalOperations {
             return Err(Error::new("expiry cleanup limit must be 1..256 per store"));
         }
         let _mutation = self.layout().acquire_mutation_lock()?;
-        self.canonical_basis(project)?;
+        self.project_identity(project)?;
         let candidate_result = CandidateStore::open(self.layout().candidate_store())
             .and_then(|mut store| store.cleanup_expired_bounded(project, limit))
             .map_err(|error| {
@@ -150,34 +150,10 @@ impl LocalOperations {
             .now()
             .map_err(|error| Error::with_source("cleanup clock unavailable", error))?;
         let candidate_remaining = CandidateStore::open(self.layout().candidate_store())
-            .and_then(|store| store.read_basis(project))
-            .map(|basis| {
-                basis
-                    .candidates
-                    .iter()
-                    .filter(|c| {
-                        c.content.is_some()
-                            && c.cleanup.is_none()
-                            && c.retention.retained_until.is_some_and(|t| t <= now)
-                    })
-                    .count()
-            })
+            .and_then(|store| store.count_expired_eligible(project, now))
             .map_err(|error| Error::with_source("Candidate cleanup inspection failed", error));
         let managed_remaining = PrivacyStore::open(self.layout().privacy_store())
-            .and_then(|store| store.inspect_project(project))
-            .map(|basis| {
-                let deadlines =
-                    volicord_privacy::SourceObservationDeadlines::new(&basis.managed_derived);
-                basis
-                    .managed_derived
-                    .iter()
-                    .filter(|r| {
-                        r.state != ManagedDerivedState::Deleted
-                            && r.retained_until.is_some_and(|t| t <= now)
-                            && !deadlines.matches_explanation(r)
-                    })
-                    .count()
-            })
+            .and_then(|store| store.count_expired_eligible(project, now))
             .map_err(|error| Error::with_source("managed cleanup inspection failed", error));
         Ok(ExpiryCleanupOutcome {
             project_id: project.to_string(),
