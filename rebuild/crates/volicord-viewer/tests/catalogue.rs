@@ -585,8 +585,26 @@ fn single_summaryless_work_missing_dates_and_article_storage_stay_separate() -> 
     assert!(after.entries[0].summary.is_none());
     assert_eq!(after.cost.article_preparations, 0);
     assert_eq!(after.cost.source_body_reads, 0);
+    let work = f
+        .operations
+        .project_projection_selected(f.project, WorkSelector::ExactWork(id))?
+        .selected_work
+        .ok_or("exact Work")?;
+    let created_at = work
+        .creation_event
+        .ok_or("original Work creation event")?
+        .recorded_at_unix_micros;
+    assert_eq!(after.entries[0].created_at, Some(created_at));
     let mut canonical = f.operations.canonical_basis(f.project)?;
-    canonical.revisions.clear();
+    let revision = canonical
+        .revisions
+        .iter_mut()
+        .find(|revision| {
+            revision.record_kind == CanonicalRecordKind::ContextItem
+                && revision.record_identity == id.to_string()
+        })
+        .ok_or("Work revisions")?;
+    revision.revisions = vec![2];
     let no_dates = work_catalogue_metadata(&canonical);
     assert_eq!(no_dates[0].created_at, None);
     assert_eq!(no_dates[0].updated_at, None);

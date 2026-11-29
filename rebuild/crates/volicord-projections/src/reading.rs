@@ -8,9 +8,9 @@ use std::{
     sync::Arc,
 };
 use volicord_context::{
-    CanonicalReadBasis, CanonicalRecordKind, CheckpointId, ContextItemId, ContextItemRole,
-    DecisionId, DecisionWorkScope, SourceFreshness, SourceId, SourceReadBasis, TimestampMicros,
-    UserAcceptanceFact, UserReviewFact, VerificationFact, WorkState,
+    CanonicalReadBasis, CanonicalRecordKind, CanonicalRevisionBasis, CheckpointId, ContextItemId,
+    ContextItemRole, DecisionId, DecisionWorkScope, SourceFreshness, SourceId, SourceReadBasis,
+    TimestampMicros, UserAcceptanceFact, UserReviewFact, VerificationFact, WorkState,
 };
 use volicord_repository_intelligence::{AnalysisSnapshotId, RepositorySnapshotId};
 
@@ -311,22 +311,52 @@ fn build_reading_basis(
     }
 }
 
+struct IndexedRevision<'a> {
+    available: &'a [u64],
+    creation: Option<&'a CanonicalRevisionBasis>,
+}
+
+pub(crate) struct ReadingRevisions<'a>(
+    BTreeMap<(CanonicalRecordKind, &'a str), IndexedRevision<'a>>,
+);
+
+impl<'a> ReadingRevisions<'a> {
+    pub(crate) fn new(records: &'a [CanonicalRevisionBasis]) -> Self {
+        let mut revisions = BTreeMap::new();
+        for record in records {
+            let entry = revisions
+                .entry((record.record_kind, record.record_identity.as_str()))
+                .or_insert(IndexedRevision {
+                    available: &record.revisions,
+                    creation: None,
+                });
+            if record.record_kind == CanonicalRecordKind::ContextItem
+                && record.revisions.contains(&1)
+            {
+                entry.creation.get_or_insert(record);
+            }
+        }
+        Self(revisions)
+    }
+
+    pub(crate) fn work_created_at(&self, work: ContextItemId) -> Option<TimestampMicros> {
+        self.0
+            .get(&(CanonicalRecordKind::ContextItem, work.to_string().as_str()))?
+            .creation?
+            .first_recorded_at
+    }
+}
+
 pub(crate) struct ReadingIndex<'a> {
     sources: BTreeMap<SourceId, &'a SourceReadBasis>,
-    revisions: BTreeMap<(CanonicalRecordKind, &'a str), &'a [u64]>,
+    revisions: ReadingRevisions<'a>,
 }
 
 impl<'a> ReadingIndex<'a> {
     pub(crate) fn new(canonical: &'a CanonicalReadBasis) -> Self {
-        let mut revisions = BTreeMap::new();
-        for record in &canonical.revisions {
-            revisions
-                .entry((record.record_kind, record.record_identity.as_str()))
-                .or_insert(record.revisions.as_slice());
-        }
         Self {
             sources: index_sources(canonical),
-            revisions,
+            revisions: ReadingRevisions::new(&canonical.revisions),
         }
     }
 
@@ -338,7 +368,11 @@ impl<'a> ReadingIndex<'a> {
         sources: Vec<SourceId>,
     ) -> ReadingBasis {
         let (kind, id) = reading_record_key(&record);
-        let revisions = self.revisions.get(&(kind, id.as_str())).copied();
+        let revisions = self
+            .revisions
+            .0
+            .get(&(kind, id.as_str()))
+            .map(|entry| entry.available);
         let source_status = indexed_source_status(&self.sources, &sources);
         build_reading_basis(record, revision, field, sources, source_status, revisions)
     }
@@ -707,22 +741,15 @@ impl WorkHistory<'_> {
         let has_scope =
             !goal.applicability.paths.is_empty() || !goal.applicability.components.is_empty();
         UnderstandingWork {
-            creation_event: canonical
-                .revisions
-                .iter()
-                .find(|r| {
-                    r.record_kind == volicord_context::CanonicalRecordKind::ContextItem
-                        && r.record_identity == goal.id.to_string()
-                        && r.revisions.contains(&1)
-                })
-                .and_then(|r| r.first_recorded_at)
-                .map(|time| crate::understanding::WorkRecordEvent {
+            creation_event: index.revisions.work_created_at(goal.id).map(|time| {
+                crate::understanding::WorkRecordEvent {
                     kind: "goal_created",
                     recorded_at_unix_micros: time.as_unix_micros(),
                     record_kind: "context_item",
                     record_identity: goal.id.to_string(),
                     revision: 1,
-                }),
+                }
+            }),
             latest_work_record_event: explicit_state.map(|cp| {
                 crate::understanding::WorkRecordEvent {
                     kind: "checkpoint_recorded",

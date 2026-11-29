@@ -1,7 +1,7 @@
 //! Request-local catalogue metadata and bounded visible-row status. No Source body
 //! enters this projection; article admission and comparison belong to Operations.
 use crate::{ExplanationProvenance, RepositoryComparisonState, UnderstandingWorkState};
-use volicord_context::{CanonicalReadBasis, CanonicalRecordKind, ContextItemId};
+use volicord_context::{CanonicalReadBasis, ContextItemId};
 
 pub const WORK_CATALOGUE_PAGE_SIZE: usize = 8;
 pub const WORK_CATALOGUE_SEARCH_MAX_BYTES: usize = 128;
@@ -98,22 +98,15 @@ pub struct WorkCataloguePage {
     pub cost: WorkCatalogueCost,
 }
 
-/// Complete identity/state/date classification without materializing WorkReading
-/// or its quadratic later-change observations. Missing original dates stay absent.
+/// Classify Work identities, states and dates without materializing Work details.
 pub fn work_catalogue_metadata(canonical: &CanonicalReadBasis) -> Vec<WorkCatalogueEntry> {
+    let revisions = crate::reading::ReadingRevisions::new(&canonical.revisions);
     crate::reading::WorkHistoryIndex::new(canonical)
         .0
         .values()
         .map(|g| {
-            let creation = canonical
-                .revisions
-                .iter()
-                .find(|r| {
-                    r.record_kind == CanonicalRecordKind::ContextItem
-                        && r.record_identity == g.goal.id.to_string()
-                        && r.revisions.contains(&1)
-                })
-                .and_then(|r| r.first_recorded_at)
+            let creation = revisions
+                .work_created_at(g.goal.id)
                 .map(|t| t.as_unix_micros());
             let latest = g.checkpoints.last();
             let (unresolved_failure_references, has_pass_alongside_unresolved_failure) =

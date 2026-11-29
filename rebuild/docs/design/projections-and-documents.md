@@ -1583,6 +1583,8 @@ Catalog page, 각 Overview section, exact selection과 Recall에 필요한 ident
 생략하지 않는다. Canonical store read와 lightweight index는 전체 기록 크기에 비례하며,
 이 비용을 표시 항목 bound로 숨기지 않는다. `WorkReadCost`는 projection에서 분류한 Work,
 indexed/materialized Checkpoint, materialized Work와 evidence input byte 수를 구분한다.
+Work 목록과 상세는 최초 리비전의 기록 시각을 요청 범위의 공통 리비전 인덱스로 조회한다.
+최초 리비전이나 그 기록 시각이 없으면 생성일을 표시하지 않는다.
 Operations는 retained subject/language마다 한 번 수행하는 explanation freshness preparation
 횟수를 별도로 보고한다. 이는 allocation/RSS 또는 model generation latency 측정이 아니다.
 
