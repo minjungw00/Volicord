@@ -195,6 +195,36 @@ def capture_viewer_observations(campaign_root, output, *, input_fn=input, output
 DECLARED_OBSERVATION_PROMPT = "Declared direct human observation (lower-level JSON input)"
 
 
+def observation_responses(observations):
+    """Validate declared controls and resolve each locale to its effective response."""
+    review.require(isinstance(observations, list) and 1 <= len(observations) <= 2
+        and all(isinstance(item, dict) and item.get("surface") == "live_viewer_observation"
+            and item.get("locale") in ("en", "ko") for item in observations)
+        and len({item["locale"] for item in observations}) == len(observations),
+        "invalid observed Viewer locales")
+    responses = {}
+    referenced = False
+    for item in observations:
+        control = item.get("control")
+        response = item.get("response")
+        review.require(isinstance(control, dict) and set(control) == {"action", "reference_locale"}
+            and control["action"] in ("direct", "same_as_locale"), "invalid human observation control")
+        if control["action"] == "direct":
+            review.require(control["reference_locale"] is None and isinstance(response, dict)
+                and set(response) == {"observation", "limits"}
+                and all(authority.bounded_text(response[key]) for key in ("observation", "limits")),
+                "invalid grouped human observation")
+            responses[item["locale"]] = response
+        else:
+            review.require(item["locale"] == "ko" and control["reference_locale"] == "en"
+                and response is None, "human locale reference requires a direct English observation")
+            referenced = True
+    if referenced:
+        review.require("en" in responses, "human locale reference requires a direct English observation")
+        responses["ko"] = responses["en"]
+    return responses
+
+
 def observation_prompts(observations, scope):
     contexts = {item["locale"]: item["contexts"] for item in observations}
     return {(request["surface"], request["locale"]): request["prompt"]

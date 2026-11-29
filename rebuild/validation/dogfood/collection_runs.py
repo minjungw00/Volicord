@@ -18,7 +18,7 @@ import machine_findings as machine
 import evidence_paths
 from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, load_inventory, read_json_object, register_artifact,
-    verify_inventory, write_json,
+    validate_inventory, verify_inventory, write_json,
 )
 
 CONTRACT = "immutable-dogfood-collection-1"
@@ -284,7 +284,7 @@ def verify(root, manifest, *, publication_output=True, revision_proof=None, read
         or original["campaign_id"] != manifest["campaign_id"]
         or original["naturalistic_memory_evidence"] != manifest["naturalistic_memory_evidence"]):
         raise CampaignError("collection source/Product candidate or resource binding changed")
-    original_inventory = read_original('source/evidence-inventory.json')
+    original_inventory = validate_inventory(read_original('source/evidence-inventory.json'))
     if any(value['inputs'].get('source/' + name) != expected
             for name, expected in original_inventory['artifacts'].items()):
         raise CampaignError('collection omitted an inventoried source artifact')

@@ -3338,8 +3338,9 @@ Missing answer trace and reviewer/candidate tampering are rejected, with display
 controls in `viewer_observation_self_test` and receipt controls in `review_operations_self_test`.
 Conversational intake and copied-package verification check the affirmative direct-observation
 answer and both exact prompts against the retained displays and observation scope. They derive
-the recorded observation and limits from that same trace. Preparation consumes the observation
-and receipt bytes it verified. Declared standalone JSON retains its explicitly supplied limits.
+the recorded observation and limits from that same trace. Both verify the same declared controls
+and resolve a Korean reference only to the retained direct English response. Preparation consumes
+the observation and receipt bytes it verified. Declared standalone JSON retains its explicitly supplied limits.
 No authored support answer is a Human result or a new Naturalistic campaign.
 
 The maintained general browser driver checks current Work facts and the compact visible
@@ -6324,7 +6325,8 @@ with the artifact inventory before any evidence payload reads during verificatio
 Campaign and evidence-set metadata, machine evaluations, qualification and lineage metadata,
 review preparations, drafts, recorded judgments and receipts share one strict JSON decoder.
 Duplicate members and non-JSON constants are rejected before values are admitted.
-Campaign and copied-lineage verification share the evidence inventory kind and schema check.
+Campaign and copied-lineage verification check the same evidence inventory kind and schema,
+including the original inventory retained as a collection input.
 The deterministic conversation self-test resolves the candidate once. Synthetic
 descriptors and supporting summaries bind that commit, with authority bytes read
 from its Git tree. The same candidate is passed to the evidence evaluator.

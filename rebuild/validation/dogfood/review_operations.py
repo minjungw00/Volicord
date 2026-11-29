@@ -1006,11 +1006,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
             and observed["evidence_set_sha256"] == evidence_hash, "human observation candidate/evidence binding mismatch")
         review.validate_reviewer(observed["observer"], sessions)
         review.require(observed["observer"]["kind"] == "human", "agent authorship cannot claim direct human observation")
-        review.require(isinstance(observed["observations"], list) and 1 <= len(observed["observations"]) <= 2
-            and all(isinstance(item, dict) for item in observed["observations"])
-            and len({item.get("locale") for item in observed["observations"]}) == len(observed["observations"])
-            and all(item.get("surface") == "live_viewer_observation" and item.get("locale") in {"en", "ko"}
-                for item in observed["observations"]), "invalid observed Viewer locales")
+        responses = human_review.observation_responses(observed["observations"])
         import human_observation_plan
         import viewer_observation
         review.require(observed["scope"]["subjects"] == viewer_observation.load_subjects(root, manifest),
@@ -1019,34 +1015,13 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
             {item["locale"]: item["contexts"] for item in observed["observations"]},
             manifest["candidate_head"], manifest["candidate_artifacts"]["volicord-viewer"]["sha256"])
         for item in observed["observations"]:
-            review.require(isinstance(item, dict)
-                and set(item) == {"sample_id", "surface", "locale", "control", "response", "contexts", "personally_observed"}
-                and item["sample_id"] == c.journey_id("volicord")
-                and item["surface"] == "live_viewer_observation"
-                and item["locale"] in {"en", "ko"},
+            review.require(set(item) == {"sample_id", "surface", "locale", "control", "response", "contexts", "personally_observed"}
+                and item["sample_id"] == c.journey_id("volicord"),
                 "invalid direct human observation")
-            import viewer_observation
             review.require(item["personally_observed"] is True and isinstance(item["contexts"], list)
                 and 0 < len(item["contexts"]) <= 64, "human observation lacks displayed context")
             for context in item["contexts"]:
                 viewer_observation.for_manifest(manifest, context, item["locale"], observed["scope"]["subjects"])
-            control = item["control"]
-            review.require(isinstance(control, dict) and set(control) == {"action", "reference_locale"}
-                and control["action"] in {"direct", "same_as_locale"}, "invalid human observation control")
-            if control["action"] == "direct":
-                response = item["response"]
-                review.require(control["reference_locale"] is None and isinstance(response, dict)
-                    and set(response) == {"observation", "limits"}
-                    and all(authority.bounded_text(response[k]) for k in ("observation", "limits")),
-                    "invalid grouped human observation")
-            else:
-                review.require(item["surface"] == "live_viewer_observation"
-                    and item["locale"] == "ko" and control["reference_locale"] == "en"
-                    and item["response"] is None
-                    and any(previous["surface"] == "live_viewer_observation"
-                            and previous["locale"] == "en" and previous["control"]["action"] == "direct"
-                            for previous in observed["observations"]),
-                    "human locale reference requires a direct English observation")
             identity_key = c.journey_id("volicord") + "-live-" + item["locale"]
             review.require(identity_key not in index["evidence"], "duplicate human observation locale")
             journey = manifest["journeys"][c.journey_id("volicord")]
@@ -1064,8 +1039,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
                 "sample_ids": [item["sample_id"]],
                 "prepared_claims": human_observation_plan.prepared_claims(observed["scope"], item["locale"], item["contexts"]),
                 "answer_trace": human_review.observation_trace(item, receipt),
-                "observation_text": (item["response"]["observation"] if item["response"] is not None else
-                    next(previous["response"]["observation"] for previous in observed["observations"] if previous["locale"] == "en")),
+                "observation_text": responses[item["locale"]]["observation"],
                 "origin": {"kind": "declared_direct_human_observation", "sha256": digest(data)}, "locators": pointers, "line_count": count}
         unavailable = [u for u in unavailable if not (u["sample_id"] == c.journey_id("volicord")
             and u["surface"] == "live_viewer_observation"
@@ -1260,7 +1234,9 @@ def _load_package(root, *, read_member=None):
     live_by_path = {entry["path"]: decode_json_object(contents[entry["path"]], entry["path"])
         for entry in index["evidence"].values() if entry["surface"] == "live_viewer_observation"}
     live = list(live_by_path.values())
-    english = [value for value in live if value.get("locale") == "en"]
+    if live:
+        import human_review
+        responses = human_review.observation_responses(live)
     canonical_bundles = {}
     for entry in index["evidence"].values():
         content = contents[entry["path"]]
@@ -1291,10 +1267,8 @@ def _load_package(root, *, read_member=None):
                 observed["scope"], entry["locale"], observed["contexts"]), "copied prepared claim scope mismatch")
             review.validate_reviewer(observed["binding"]["observer"], preparation["evaluated_sessions"])
             review.require(observed["binding"]["observer"]["kind"] == "human", "copied observer must be Human")
-            actual_text = (observed["response"]["observation"] if observed["response"] is not None else
-                english[0]["response"]["observation"] if len(english) == 1 and english[0]["response"] is not None else None)
             review.require(entry.get("answer_trace") == observed["answer_trace"]
-                and entry.get("observation_text") == actual_text and actual_text is not None,
+                and entry.get("observation_text") == responses[observed["locale"]]["observation"],
                 "copied human observation text/trace binding mismatch")
             for display in observed["contexts"]:
                 viewer_observation.validate_capture(display, candidate_head=binding["candidate_head"],
@@ -1354,10 +1328,8 @@ def _load_package(root, *, read_member=None):
     for value in index["machine_findings"].values():
         machine.validate_finding(value["finding"])
     if live:
-        import human_review
         import viewer_observation
-        review.require(1 <= len(live) <= 2 and len({v["locale"] for v in live}) == len(live)
-            and all(v["scope"] == live[0]["scope"] for v in live), "locale scope mismatch")
+        review.require(all(v["scope"] == live[0]["scope"] for v in live), "locale scope mismatch")
         journey_id = index["live_viewer_sample"]
         bundle = canonical_bundles[journey_id]
         samples = [s for s in index["samples"] if s["journey_id"] == journey_id]

@@ -1085,6 +1085,29 @@ class WorkflowTests(unittest.TestCase):
         finally:
             path.write_bytes(original)
 
+    def test_retained_collection_inventory_requires_the_supported_schema(self):
+        import collection_runs
+        import machine_findings
+        copied = self.target()
+        shutil.copytree(self.root, copied)
+        manifest = c.load_evidence_set(self.root)
+        run_path = copied / "collection/run.json"
+        run = json.loads(run_path.read_bytes())
+        name = "source/evidence-inventory.json"
+        path = copied / "collection/inputs" / name
+        inventory = json.loads(path.read_bytes())
+        inventory["schema_version"] = 999
+        path.chmod(0o600)
+        path.write_bytes(ops.encoded(inventory))
+        run["inputs"][name] = collection_runs.binding(path)
+        run["run_id"] = machine_findings.digest({key: value for key, value in run.items() if key != "run_id"})
+        run_bytes = ops.encoded(run)
+        run_path.chmod(0o600)
+        run_path.write_bytes(run_bytes)
+        manifest["collection_run"] = {"path": "collection/run.json", "run_id": run["run_id"], "sha256": ops.digest(run_bytes)}
+        with self.assertRaisesRegex(ValueError, "unsupported evidence inventory schema version"):
+            collection_runs.verify(copied, manifest, publication_output=False)
+
     def test_selected_language_readers_are_complete_copied_inputs_without_runtime_or_raw(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind='agent', session_id='reader-languages')
@@ -2066,6 +2089,24 @@ class WorkflowTests(unittest.TestCase):
                 rehash_package(copied, identity, ops.encoded(evidence))
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     ops.load_package(copied)
+
+        copied = prepared.with_name("changed-locale-observation-review")
+        shutil.copytree(prepared, copied)
+        identity = "journey-volicord-live-ko"
+        evidence_path = preparation["index"]["evidence"][identity]["path"]
+        evidence = json.loads((copied / evidence_path).read_bytes())
+        evidence["control"]["reference_locale"] = "ja"
+        rehash_package(copied, identity, ops.encoded(evidence))
+        with self.assertRaisesRegex(ValueError, "human locale reference requires a direct English observation"):
+            ops.load_package(copied)
+
+        declared = prepared.with_name("changed-locale-declared-observation.json")
+        value = json.loads((observation_root / "observations.json").read_bytes())
+        value["observations"][1]["control"]["reference_locale"] = "ja"
+        declared.write_bytes(ops.encoded(value))
+        with self.assertRaisesRegex(ValueError, "human locale reference requires a direct English observation"):
+            ops.prepare(self.root, declared.with_name("rejected-locale-observation-review"),
+                reviewer_kind="human", human_observations=declared)
 
     def test_optional_evidence_respects_the_package_budget_before_publication(self):
         manifest = c.load_evidence_set(self.root)
