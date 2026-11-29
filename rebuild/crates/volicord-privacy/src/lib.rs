@@ -21,7 +21,8 @@ pub use model::{
     ProviderInvocation, ProviderInvocationSource, ProviderOptInEvent, ProviderOptInPolicy,
     ProviderOptInState, ProviderRequestId, ProviderRequestOutcome, ProviderRequestRecord,
     ProviderRetentionPolicy, ScopeOutcome, SecretFilteringPolicy, SemanticAnnotationDeletion,
-    SourceClass, SourceExclusionPolicy, SourceManifestEntry, TransmissionOutcome,
+    SourceClass, SourceExclusionPolicy, SourceManifestEntry, SourceObservationDeadlines,
+    TransmissionOutcome,
 };
 pub use store::{
     BackgroundDispatchStart, BackgroundSemanticProvider, ObservedProviderDispatch, PrivacyStore,

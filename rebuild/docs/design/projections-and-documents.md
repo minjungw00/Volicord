@@ -3623,8 +3623,11 @@ Direct links without a basis select the current dataset.
 Privacy's catalogue read returns dependency metadata and name/summary envelopes;
 article and Source payloads are removed in SQLite before application decoding.
 All card scopes are validated before filtering, then only the page and one
-actual InProgress item are retained. This scans canonical/metadata/card records and revalidates card preparations,
-not a constant-time indexed service; SQLite still scans stored JSON rows.
+actual InProgress item are retained. Work classification and card admission share
+the request's Work history index. Source, conflict, and withdrawal lookups reuse
+indexes over the same Canonical and Privacy read. Each card reconstructs its own
+publication basis with its original cutoff for scoped check reports. SQLite still
+scans stored JSON rows.
 After filtering and paging, the visible page and independent current-Work card
 (at most nine distinct Works) validate only their selected recorded article through
 the existing permitted-publication path. This may fetch those bounded article
@@ -3643,6 +3646,12 @@ It preserves missing Purpose and empty Work, and offers repository reading witho
 inventing repository prose or current activity. Static exports remain the bounded
 script-free publication path, with their existing inclusion/omission notices; they
 do not claim a live searchable complete dataset.
+
+The final local export check under the publication lock rereads Canonical and
+Privacy state once per Project. Repeated provenance is checked once when all
+fields agree, including the ephemeral fingerprint of cited Source availability.
+Distinct evidence bindings still undergo the exact publication and Source checks
+before any bytes are published.
 
 | Contract | Owner / consumer | Direct control |
 | --- | --- | --- |

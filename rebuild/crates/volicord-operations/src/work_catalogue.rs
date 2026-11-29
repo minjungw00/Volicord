@@ -1,9 +1,9 @@
 //! Authorized catalogue selection, before search, counts, sorting and paging.
-use crate::explanation::{check_publication_lifecycle, purpose, ExplanationRepositoryComparisons};
+use crate::explanation::{purpose, ExplanationRepositoryComparisons, PublicationRead};
 use crate::{Error, LocalOperations};
 use std::{cmp::Reverse, collections::BTreeMap};
 use volicord_context::{CanonicalReadBasis, ProjectId};
-use volicord_privacy::{ManagedDerivedKind, PrivacyStore};
+use volicord_privacy::PrivacyStore;
 use volicord_projections::*;
 
 impl LocalOperations {
@@ -35,7 +35,8 @@ impl LocalOperations {
     ) -> Result<WorkCataloguePage, Error> {
         let project = canonical.project.id;
         let invalidations = self.incomplete_committed_invalidations(project)?;
-        let mut entries = work_catalogue_metadata(canonical);
+        let canonical_read = CanonicalExplanationRead::new(canonical);
+        let mut entries = canonical_read.work_catalogue_metadata();
         let card_purposes = entries
             .iter()
             .flat_map(|entry| {
@@ -51,17 +52,10 @@ impl LocalOperations {
                 s.inspect_work_catalogue_with_invalidations(project, &card_purposes, &invalidations)
             })
             .map_err(|e| Error::with_source("catalogue authority unavailable", e))?;
-        let publications = records
-            .managed_derived
-            .iter()
-            .filter(|record| record.kind == ManagedDerivedKind::CachedSummary)
-            .map(|record| (record.purpose.as_str(), record))
-            .collect::<BTreeMap<_, _>>();
+        let read = PublicationRead::new(canonical_read, &records);
         let read_publication = |subject| {
-            let record = publications.get(purpose(subject, language).as_str());
-            record.map(|record| {
-                self.permitted_publication_record(canonical, &records, record, subject, language)
-            })
+            read.latest(&purpose(subject, language))
+                .map(|record| self.permitted_publication_record(&read, record, subject, language))
         };
         let mut cost = WorkCatalogueCost {
             classified_works: entries.len(),
@@ -99,8 +93,8 @@ impl LocalOperations {
                 }
             }
             let article = purpose(ExplanationSubject::Work(entry.id), language);
-            if let Some(record) = publications.get(article.as_str()) {
-                entry.article = if check_publication_lifecycle(record, &records).is_ok() {
+            if let Some(record) = read.latest(&article) {
+                entry.article = if read.check_lifecycle(record).is_ok() {
                     CatalogueArticle::Recorded
                 } else {
                     CatalogueArticle::Unavailable

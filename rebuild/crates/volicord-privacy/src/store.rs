@@ -8,7 +8,8 @@ use crate::{
     ProviderDeletionOutcome, ProviderDeletionRequest, ProviderExecution, ProviderIdentity,
     ProviderIntentProvenance, ProviderInvocation, ProviderInvocationSource, ProviderOptInEvent,
     ProviderOptInPolicy, ProviderOptInState, ProviderRequestId, ProviderRequestOutcome,
-    ProviderRequestRecord, ScopeOutcome, SourceManifestEntry, TransmissionOutcome,
+    ProviderRequestRecord, ScopeOutcome, SourceManifestEntry, SourceObservationDeadlines,
+    TransmissionOutcome,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet};
@@ -945,14 +946,16 @@ impl PrivacyStore {
         let now = self.clock.now().map_err(clock_error)?;
         let mut deleted = Vec::new();
         let records = self.read_derived(project_id)?;
-        for mut record in records.clone() {
+        let deadlines = SourceObservationDeadlines::new(&records);
+        for record in &records {
             if deleted.len() == limit {
                 break;
             }
             if record.state != ManagedDerivedState::Deleted
                 && record.retained_until.is_some_and(|expiry| expiry <= now)
-                && !record.source_computed_explanation_deadline(&records)
+                && !deadlines.matches_explanation(record)
             {
+                let mut record = record.clone();
                 record.content = None;
                 record.state = ManagedDerivedState::Deleted;
                 record.local_deletion = Some(LocalDeletion {

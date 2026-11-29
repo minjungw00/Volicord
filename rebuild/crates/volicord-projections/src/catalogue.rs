@@ -1,6 +1,9 @@
 //! Request-local catalogue metadata and bounded visible-row status. No Source body
 //! enters this projection; article admission and comparison belong to Operations.
-use crate::{ExplanationProvenance, RepositoryComparisonState, UnderstandingWorkState};
+use crate::{
+    CanonicalExplanationRead, ExplanationProvenance, RepositoryComparisonState,
+    UnderstandingWorkState,
+};
 use volicord_context::{CanonicalReadBasis, ContextItemId};
 
 pub const WORK_CATALOGUE_PAGE_SIZE: usize = 8;
@@ -100,32 +103,38 @@ pub struct WorkCataloguePage {
 
 /// Classify Work identities, states and dates without materializing Work details.
 pub fn work_catalogue_metadata(canonical: &CanonicalReadBasis) -> Vec<WorkCatalogueEntry> {
-    let revisions = crate::reading::ReadingRevisions::new(&canonical.revisions);
-    crate::reading::WorkHistoryIndex::new(canonical)
-        .0
-        .values()
-        .map(|g| {
-            let creation = revisions
-                .work_created_at(g.goal.id)
-                .map(|t| t.as_unix_micros());
-            let latest = g.checkpoints.last();
-            let (unresolved_failure_references, has_pass_alongside_unresolved_failure) =
-                crate::verification::unresolved_failed_report_status(&g.checkpoints);
-            WorkCatalogueEntry {
-                id: g.goal.id,
-                name: None,
-                summary: None,
-                publications: Vec::new(),
-                state: g.effective_state(),
-                created_at: creation,
-                updated_at: latest.map(|c| c.recorded_at.as_unix_micros()).or(creation),
-                checkpoint_count: g.checkpoints.len(),
-                unresolved_failed_reports: unresolved_failure_references.len(),
-                unresolved_failure_references,
-                has_pass_alongside_unresolved_failure,
-                article: CatalogueArticle::Missing,
-                repository_comparison: RepositoryComparisonState::NotChecked,
-            }
-        })
-        .collect()
+    CanonicalExplanationRead::new(canonical).work_catalogue_metadata()
+}
+
+impl CanonicalExplanationRead<'_> {
+    pub fn work_catalogue_metadata(&self) -> Vec<WorkCatalogueEntry> {
+        let revisions = self.reading_index().revisions();
+        self.works()
+            .0
+            .values()
+            .map(|g| {
+                let creation = revisions
+                    .work_created_at(g.goal.id)
+                    .map(|t| t.as_unix_micros());
+                let latest = g.checkpoints.last();
+                let (unresolved_failure_references, has_pass_alongside_unresolved_failure) =
+                    crate::verification::unresolved_failed_report_status(&g.checkpoints);
+                WorkCatalogueEntry {
+                    id: g.goal.id,
+                    name: None,
+                    summary: None,
+                    publications: Vec::new(),
+                    state: g.effective_state(),
+                    created_at: creation,
+                    updated_at: latest.map(|c| c.recorded_at.as_unix_micros()).or(creation),
+                    checkpoint_count: g.checkpoints.len(),
+                    unresolved_failed_reports: unresolved_failure_references.len(),
+                    unresolved_failure_references,
+                    has_pass_alongside_unresolved_failure,
+                    article: CatalogueArticle::Missing,
+                    repository_comparison: RepositoryComparisonState::NotChecked,
+                }
+            })
+            .collect()
+    }
 }

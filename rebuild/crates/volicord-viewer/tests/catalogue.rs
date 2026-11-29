@@ -612,6 +612,58 @@ fn single_summaryless_work_missing_dates_and_article_storage_stay_separate() -> 
 }
 
 #[test]
+fn snapshot_publication_rechecks_distinct_source_fingerprints_for_the_same_publication(
+) -> TestResult<()> {
+    let f = fixture(2)?;
+    let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+    let page = viewer.render_snapshot(
+        &ViewerRequest {
+            project_id: f.project,
+            locale: ViewerLocale::English,
+            requested_language: "en".into(),
+            view: ViewerView::Overview,
+            guarded_request: None,
+        },
+        SystemClock.now()?,
+    )?;
+    let admitted = page
+        .explanations
+        .iter()
+        .enumerate()
+        .find(|(index, provenance)| {
+            provenance.source_read_fingerprint.is_some()
+                && page.explanations[..*index].contains(provenance)
+        })
+        .map(|(_, provenance)| provenance)
+        .ok_or("duplicated publication with an availability fingerprint")?;
+    let out = tempfile::tempdir()?;
+    let publish = |path: &std::path::Path, explanations: &[ExplanationProvenance]| {
+        f.operations.publish_viewer_snapshot(
+            &page.html,
+            path,
+            page.project_id,
+            &page.canonical_read_fingerprint,
+            explanations,
+            &page.verification_basis,
+        )
+    };
+    let valid = out.path().join("valid.html");
+    publish(&valid, &page.explanations)?;
+    assert_eq!(std::fs::read_to_string(valid)?, page.html);
+
+    let mut wrong = admitted.clone();
+    wrong.source_read_fingerprint = Some(format!("sha256:{}", "0".repeat(64)));
+    let mut explanations = page.explanations;
+    explanations.push(wrong);
+    let rejected = out.path().join("rejected.html");
+    let error =
+        publish(&rejected, &explanations).expect_err("distinct fingerprint must be rechecked");
+    assert!(error.to_string().contains("explanation changed"));
+    assert!(!rejected.exists());
+    Ok(())
+}
+
+#[test]
 #[ignore = "explicit isolated browser seed; never writes the user's Runtime"]
 fn seed_catalogue_browser() -> TestResult<()> {
     let output = std::path::PathBuf::from(

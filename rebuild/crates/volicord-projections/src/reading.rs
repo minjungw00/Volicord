@@ -266,23 +266,6 @@ pub fn delegated_test_response_label(locale: crate::FixedLocale) -> &'static str
     }
 }
 
-pub(crate) fn reading_basis(
-    canonical: &CanonicalReadBasis,
-    record: ReadingRecord,
-    revision: u64,
-    field: &str,
-    sources: Vec<SourceId>,
-) -> ReadingBasis {
-    let (kind, identity) = reading_record_key(&record);
-    let revisions = canonical
-        .revisions
-        .iter()
-        .find(|r| r.record_kind == kind && r.record_identity == identity)
-        .map(|r| r.revisions.as_slice());
-    let status = reading_sources(canonical, &sources);
-    build_reading_basis(record, revision, field, sources, status, revisions)
-}
-
 fn reading_record_key(record: &ReadingRecord) -> (CanonicalRecordKind, String) {
     match record {
         ReadingRecord::ContextItem(id) => (CanonicalRecordKind::ContextItem, id.to_string()),
@@ -348,19 +331,34 @@ impl<'a> ReadingRevisions<'a> {
 }
 
 pub(crate) struct ReadingIndex<'a> {
-    sources: BTreeMap<SourceId, &'a SourceReadBasis>,
-    revisions: ReadingRevisions<'a>,
+    canonical: &'a CanonicalReadBasis,
+    sources: std::cell::OnceCell<BTreeMap<SourceId, &'a SourceReadBasis>>,
+    revisions: std::cell::OnceCell<ReadingRevisions<'a>>,
 }
 
 impl<'a> ReadingIndex<'a> {
     pub(crate) fn new(canonical: &'a CanonicalReadBasis) -> Self {
         Self {
-            sources: index_sources(canonical),
-            revisions: ReadingRevisions::new(&canonical.revisions),
+            canonical,
+            sources: std::cell::OnceCell::new(),
+            revisions: std::cell::OnceCell::new(),
         }
     }
 
-    fn basis(
+    fn sources(&self) -> &BTreeMap<SourceId, &'a SourceReadBasis> {
+        self.sources.get_or_init(|| index_sources(self.canonical))
+    }
+
+    pub(crate) fn source(&self, id: SourceId) -> Option<&'a SourceReadBasis> {
+        self.sources().get(&id).copied()
+    }
+
+    pub(crate) fn revisions(&self) -> &ReadingRevisions<'a> {
+        self.revisions
+            .get_or_init(|| ReadingRevisions::new(&self.canonical.revisions))
+    }
+
+    pub(crate) fn basis(
         &self,
         record: ReadingRecord,
         revision: u64,
@@ -369,11 +367,11 @@ impl<'a> ReadingIndex<'a> {
     ) -> ReadingBasis {
         let (kind, id) = reading_record_key(&record);
         let revisions = self
-            .revisions
+            .revisions()
             .0
             .get(&(kind, id.as_str()))
             .map(|entry| entry.available);
-        let source_status = indexed_source_status(&self.sources, &sources);
+        let source_status = indexed_source_status(self.sources(), &sources);
         build_reading_basis(record, revision, field, sources, source_status, revisions)
     }
 }
@@ -741,7 +739,7 @@ impl WorkHistory<'_> {
         let has_scope =
             !goal.applicability.paths.is_empty() || !goal.applicability.components.is_empty();
         UnderstandingWork {
-            creation_event: index.revisions.work_created_at(goal.id).map(|time| {
+            creation_event: index.revisions().work_created_at(goal.id).map(|time| {
                 crate::understanding::WorkRecordEvent {
                     kind: "goal_created",
                     recorded_at_unix_micros: time.as_unix_micros(),
@@ -784,7 +782,7 @@ impl WorkHistory<'_> {
             source_basis: source_basis.clone(),
             reading: WorkReading {
                 verification_report: crate::verification::verification_report(canonical, &states),
-                evidence_source_status: indexed_source_status(&index.sources, &source_basis),
+                evidence_source_status: indexed_source_status(index.sources(), &source_basis),
                 explanations: Vec::new(),
                 name_explanations: Vec::new(),
                 summary_explanations: Vec::new(),

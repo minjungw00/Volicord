@@ -2,6 +2,7 @@
 use crate::{operations::parse_identity, Error, LocalOperations};
 use serde_json::{json, Value};
 use volicord_context::{CanonicalReadBasis, ContextItemId, ProjectId, SourceId};
+use volicord_privacy::ProjectPrivacyInspection;
 use volicord_projections::{
     citation_page, citation_page_digests, explanation_text_hash, ExplanationRealization,
     ExplanationSourceUse, ExplanationSubject,
@@ -17,10 +18,14 @@ pub(crate) struct ValidatedExplanationSources {
 
 enum SourceRead<'a> {
     Live(Option<&'a crate::repository_explanation::RepositoryExplanationReadBasis>),
-    Retained {
-        metadata: &'a [volicord_repository_intelligence::AnalysisMetadata],
-        citation_pages: bool,
-    },
+    Retained(RetainedSourceRead<'a>),
+}
+
+#[derive(Default)]
+pub(crate) struct RetainedSourceRead<'a> {
+    pub inspection: Option<&'a ProjectPrivacyInspection>,
+    pub metadata: &'a [volicord_repository_intelligence::AnalysisMetadata],
+    pub citation_pages: bool,
 }
 
 impl LocalOperations {
@@ -183,27 +188,29 @@ impl LocalOperations {
         response: &ExplanationRealization,
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
     ) -> Result<ValidatedExplanationSources, Error> {
-        self.read_retained_sources_with_metadata(basis, subject, response, selection, &[], false)
+        self.read_retained_sources_in_read(
+            basis,
+            subject,
+            response,
+            selection,
+            RetainedSourceRead::default(),
+        )
     }
 
-    pub(crate) fn read_retained_sources_with_metadata(
+    pub(crate) fn read_retained_sources_in_read(
         &self,
         basis: &CanonicalReadBasis,
         subject: ExplanationSubject,
         response: &ExplanationRealization,
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
-        metadata: &[volicord_repository_intelligence::AnalysisMetadata],
-        citation_pages: bool,
+        read: RetainedSourceRead<'_>,
     ) -> Result<ValidatedExplanationSources, Error> {
         self.resolve_subject_sources(
             basis,
             subject,
             response,
             selection,
-            SourceRead::Retained {
-                metadata,
-                citation_pages,
-            },
+            SourceRead::Retained(read),
         )
     }
 
@@ -215,13 +222,10 @@ impl LocalOperations {
         selection: Option<(&volicord_projections::ExplanationCitation, usize)>,
         read: SourceRead<'_>,
     ) -> Result<ValidatedExplanationSources, Error> {
-        let historical = matches!(read, SourceRead::Retained { .. });
-        let (repository, retained_metadata, include_citation_pages) = match read {
-            SourceRead::Live(repository) => (repository, &[][..], false),
-            SourceRead::Retained {
-                metadata,
-                citation_pages,
-            } => (None, metadata, citation_pages),
+        let historical = matches!(read, SourceRead::Retained(_));
+        let (repository, retained) = match read {
+            SourceRead::Live(repository) => (repository, RetainedSourceRead::default()),
+            SourceRead::Retained(retained) => (None, retained),
         };
         if let Some(repository) = repository {
             if subject != ExplanationSubject::Repository(repository.analysis.identity)
@@ -235,13 +239,18 @@ impl LocalOperations {
         // All entries belong to this validation call. Nothing survives a page,
         // citation request, failure, deletion or forgetting operation. In
         // particular a previous successful read cannot bypass fresh inspection.
-        let inspection = response
-            .citations()
-            .next()
-            .map(|_| self.explanation_dependencies(basis.project.id))
-            .transpose()?;
+        let loaded_inspection;
+        let inspection = if response.citations().next().is_none() {
+            None
+        } else if let Some(inspection) = retained.inspection {
+            Some(inspection)
+        } else {
+            loaded_inspection = self.explanation_dependencies(basis.project.id)?;
+            Some(&loaded_inspection)
+        };
         let exact_metadata = match subject {
-            ExplanationSubject::Repository(id) => retained_metadata
+            ExplanationSubject::Repository(id) => retained
+                .metadata
                 .iter()
                 .find(|m| m.identity == id && m.project.identity() == basis.project.id),
             _ => None,
@@ -269,9 +278,7 @@ impl LocalOperations {
                 basis,
                 work,
                 source,
-                inspection
-                    .as_ref()
-                    .ok_or_else(|| Error::new("Source inspection unavailable"))?,
+                inspection.ok_or_else(|| Error::new("Source inspection unavailable"))?,
             ),
             ExplanationSubject::Repository(_) => self
                 .read_repository_explanation_source_with_basis(
@@ -281,9 +288,7 @@ impl LocalOperations {
                             volicord_projections::ExplanationFailureReason::Unavailable,
                         )
                     })?,
-                    inspection
-                        .as_ref()
-                        .ok_or_else(|| Error::new("Source inspection unavailable"))?,
+                    inspection.ok_or_else(|| Error::new("Source inspection unavailable"))?,
                     source,
                 ),
             ExplanationSubject::Decision(_) => {
@@ -547,7 +552,7 @@ impl LocalOperations {
                         ExplanationSubject::Work(work) | ExplanationSubject::WorkSummary(work)
                             if citation.use_kind == ExplanationSourceUse::ObservedExecution =>
                         {
-                            inspection.as_ref().and_then(|inspection| {
+                            inspection.and_then(|inspection| {
                                 self.verified_code_origin(basis, work, citation, inspection)
                             })
                         }
@@ -616,7 +621,7 @@ impl LocalOperations {
                     });
                     }
                 }
-                if include_citation_pages {
+                if retained.citation_pages {
                     citation_pages = page_digests
                         .entry(key)
                         .or_insert_with(|| citation_page_digests(range))

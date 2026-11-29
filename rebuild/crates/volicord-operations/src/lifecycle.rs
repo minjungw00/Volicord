@@ -166,13 +166,15 @@ impl LocalOperations {
         let managed_remaining = PrivacyStore::open(self.layout().privacy_store())
             .and_then(|store| store.inspect_project(project))
             .map(|basis| {
+                let deadlines =
+                    volicord_privacy::SourceObservationDeadlines::new(&basis.managed_derived);
                 basis
                     .managed_derived
                     .iter()
                     .filter(|r| {
                         r.state != ManagedDerivedState::Deleted
                             && r.retained_until.is_some_and(|t| t <= now)
-                            && !r.source_computed_explanation_deadline(&basis.managed_derived)
+                            && !deadlines.matches_explanation(r)
                     })
                     .count()
             })

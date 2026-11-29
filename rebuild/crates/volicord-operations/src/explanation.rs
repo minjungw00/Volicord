@@ -1,5 +1,6 @@
 //! Explicit interactive-host generation lifecycle, owned Derived storage, and
 //! read-time freshness. No read can generate, dispatch, or transmit anything.
+use crate::explanation_sources::RetainedSourceRead;
 use crate::operations::{now_micros, parse_identity};
 use crate::{AnalysisSnapshotId, Error, LocalOperations};
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,8 +8,9 @@ use volicord_context::{
     CanonicalReadBasis, CheckpointId, ContextItemId, DecisionId, ProjectId, QuestionId, SourceId,
 };
 use volicord_privacy::{
-    ManagedCanonicalLink, ManagedDerivedDraft, ManagedDerivedKind, ManagedDerivedRecord,
-    ManagedDerivedState, PrivacyStore, ProjectPrivacyInspection,
+    ManagedCanonicalLink, ManagedDerivedDraft, ManagedDerivedId, ManagedDerivedKind,
+    ManagedDerivedRecord, ManagedDerivedState, PrivacyStore, ProjectPrivacyInspection,
+    SourceObservationDeadlines,
 };
 use volicord_projections::*;
 use volicord_repository_intelligence::{AnalysisMetadata, CanonicalGrounding, RepositorySnapshot};
@@ -35,36 +37,88 @@ pub(crate) fn purpose(subject: ExplanationSubject, language: &str) -> String {
     format!("explanation:{}:{language}", subject.key())
 }
 
-pub(crate) fn check_publication_lifecycle(
-    record: &ManagedDerivedRecord,
-    records: &ProjectPrivacyInspection,
-) -> Result<(), Error> {
-    let failure = if records
-        .withheld_for_canonical_forgetting
-        .contains(&record.id)
-    {
-        Some(ExplanationFailureReason::Withheld)
-    } else if record.state == ManagedDerivedState::Deleted {
-        Some(ExplanationFailureReason::Deleted)
-    } else if !record.source_computed_explanation_deadline(&records.managed_derived)
-        && record
+/// One immutable Project read for publication selection and admission.
+pub(crate) struct PublicationRead<'a> {
+    canonical: CanonicalExplanationRead<'a>,
+    records: &'a ProjectPrivacyInspection,
+    latest: BTreeMap<&'a str, &'a ManagedDerivedRecord>,
+    withheld: BTreeSet<ManagedDerivedId>,
+    withdrawals: BTreeMap<&'a str, (usize, ManagedDerivedState)>,
+    deadlines: SourceObservationDeadlines<'a>,
+}
+
+impl<'a> PublicationRead<'a> {
+    pub(crate) fn new(
+        canonical: CanonicalExplanationRead<'a>,
+        records: &'a ProjectPrivacyInspection,
+    ) -> Self {
+        let withheld = records
+            .withheld_for_canonical_forgetting
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let mut latest = BTreeMap::new();
+        let mut withdrawals = BTreeMap::new();
+        for (position, record) in records.managed_derived.iter().enumerate() {
+            if record.kind == ManagedDerivedKind::CachedSummary
+                && record.purpose.starts_with("explanation:")
+            {
+                // Local insertion order remains authoritative even after deletion,
+                // on UTC ties or after clock rollback.
+                latest.insert(record.purpose.as_str(), record);
+            }
+            if record.kind == ManagedDerivedKind::SourceObservation
+                && ((record.state == ManagedDerivedState::Deleted && !record.expired_by_cleanup())
+                    || record.state == ManagedDerivedState::Invalidated
+                    || withheld.contains(&record.id))
+            {
+                if let Some(source) = record.purpose.rsplit(':').next() {
+                    withdrawals
+                        .entry(source)
+                        .or_insert((position, record.state));
+                }
+            }
+        }
+        Self {
+            canonical,
+            records,
+            latest,
+            withheld,
+            withdrawals,
+            deadlines: SourceObservationDeadlines::new(&records.managed_derived),
+        }
+    }
+
+    pub(crate) fn latest(&self, purpose: &str) -> Option<&'a ManagedDerivedRecord> {
+        self.latest.get(purpose).copied()
+    }
+
+    pub(crate) fn check_lifecycle(&self, record: &ManagedDerivedRecord) -> Result<(), Error> {
+        let failure = if self.withheld.contains(&record.id) {
+            Some(ExplanationFailureReason::Withheld)
+        } else if record.state == ManagedDerivedState::Deleted {
+            Some(ExplanationFailureReason::Deleted)
+        } else if record
             .retained_until
             .is_some_and(|t| now_micros().is_ok_and(|now| t <= now))
-    {
-        Some(ExplanationFailureReason::Expired)
-    } else if !matches!(
-        record.state,
-        ManagedDerivedState::Current | ManagedDerivedState::Stale
-    ) {
-        Some(ExplanationFailureReason::Changed)
-    } else {
-        None
-    };
-    match failure {
-        Some(reason) => {
-            Err(Error::new("publication is not current or permitted").with_reading_failure(reason))
+            && !self.deadlines.matches_explanation(record)
+        {
+            Some(ExplanationFailureReason::Expired)
+        } else if !matches!(
+            record.state,
+            ManagedDerivedState::Current | ManagedDerivedState::Stale
+        ) {
+            Some(ExplanationFailureReason::Changed)
+        } else {
+            None
+        };
+        match failure {
+            Some(reason) => {
+                Err(Error::new("publication is not current or permitted")
+                    .with_reading_failure(reason))
+            }
+            None => Ok(()),
         }
-        None => Ok(()),
     }
 }
 
@@ -264,46 +318,50 @@ impl LocalOperations {
         subject: ExplanationSubject,
         language: &str,
     ) -> Result<(RetainedExplanation, String), Error> {
+        let read = PublicationRead::new(CanonicalExplanationRead::new(canonical), records);
+        self.permitted_publication(&read, subject, language)
+    }
+
+    fn permitted_publication(
+        &self,
+        read: &PublicationRead<'_>,
+        subject: ExplanationSubject,
+        language: &str,
+    ) -> Result<(RetainedExplanation, String), Error> {
         let target = purpose(subject, language);
-        let record = records
-            .managed_derived
-            .iter()
-            .rfind(|r| r.kind == ManagedDerivedKind::CachedSummary && r.purpose == target)
-            .ok_or_else(|| {
-                Error::new("publication unavailable: missing")
-                    .with_reading_failure(ExplanationFailureReason::Missing)
-            })?;
-        self.permitted_publication_record(canonical, records, record, subject, language)
+        let record = read.latest(&target).ok_or_else(|| {
+            Error::new("publication unavailable: missing")
+                .with_reading_failure(ExplanationFailureReason::Missing)
+        })?;
+        self.permitted_publication_record(read, record, subject, language)
     }
 
     pub(crate) fn permitted_publication_record(
         &self,
-        canonical: &CanonicalReadBasis,
-        records: &ProjectPrivacyInspection,
+        read: &PublicationRead<'_>,
         record: &ManagedDerivedRecord,
         subject: ExplanationSubject,
         language: &str,
     ) -> Result<(RetainedExplanation, String), Error> {
-        let project = canonical.project.id;
-        check_publication_lifecycle(record, records)?;
+        let project = read.records.project_id;
+        read.check_lifecycle(record)?;
         // Select by insertion order and check lifecycle before fetching the exact
         // body. Never fall back to an older publication, including after deletion.
-        let stored;
+        let stored_content;
         let content = if let Some(content) = record.content.as_deref() {
             Some(content)
         } else {
-            stored = PrivacyStore::open(self.layout().privacy_store())
+            let mut stored = PrivacyStore::open(self.layout().privacy_store())
                 .and_then(|store| store.get_derived(project, record.id))
                 .map_err(|error| Error::with_source("selected publication unavailable", error))?;
-            let mut metadata = stored.clone();
-            metadata.content = None;
-            if &metadata != record {
+            stored_content = stored.content.take();
+            if &stored != record {
                 return Err(
                     Error::new("publication dependencies changed during selection")
                         .with_reading_failure(ExplanationFailureReason::Changed),
                 );
             }
-            stored.content.as_deref()
+            stored_content.as_deref()
         };
         let mut retained = decode_explanation(content).map_err(|(state, reason)| {
             Error::new(reason).with_reading_failure(
@@ -333,17 +391,18 @@ impl LocalOperations {
             required_sources.insert(citation.source_id.clone());
             required_sources.insert(citation.repository_source_id.clone());
         }
+        let included_source_ids = record
+            .included_sources
+            .iter()
+            .map(|source| source.identity().to_string())
+            .collect::<BTreeSet<_>>();
         if record.included_sources.iter().any(|source| {
             source.project() != project
                 || !record
                     .canonical_links
                     .contains(&ManagedCanonicalLink::Source(source.identity()))
-        }) || required_sources.iter().any(|id| {
-            !record
-                .included_sources
-                .iter()
-                .any(|source| source.identity().to_string() == *id)
-        }) {
+        }) || !required_sources.is_subset(&included_source_ids)
+        {
             return Err(corrupt());
         }
         for evidence in &retained.evidence {
@@ -369,10 +428,7 @@ impl LocalOperations {
         // Explicit body deletion/access withdrawal propagates to the explanation;
         // ordinary expiry removes only evidence bytes. No older-record fallback.
         for source in &record.included_sources {
-            let current = canonical
-                .sources
-                .iter()
-                .find(|s| s.source.id == source.identity());
+            let current = read.canonical.source(source.identity());
             let admitted_unavailable = current.is_some_and(|s| {
                 retained.source_status.iter().any(|status| {
                     status["identity"] == source.identity().to_string()
@@ -392,34 +448,23 @@ impl LocalOperations {
                     .with_reading_failure(ExplanationFailureReason::Withheld));
             }
         }
-        for dependency in &records.managed_derived {
-            if dependency.kind == ManagedDerivedKind::SourceObservation
-                && dependency.purpose.rsplit(':').next().is_some_and(|id| {
-                    record
-                        .included_sources
-                        .iter()
-                        .any(|s| s.identity().to_string() == id)
-                })
-                && ((dependency.state == ManagedDerivedState::Deleted
-                    && !dependency.expired_by_cleanup())
-                    || dependency.state == ManagedDerivedState::Invalidated
-                    || records
-                        .withheld_for_canonical_forgetting
-                        .contains(&dependency.id))
-            {
-                return Err(
-                    Error::new("publication evidence explicitly removed or withheld")
-                        .with_reading_failure(
-                            if dependency.state == ManagedDerivedState::Deleted {
-                                ExplanationFailureReason::Deleted
-                            } else {
-                                ExplanationFailureReason::Withheld
-                            },
-                        ),
-                );
-            }
+        // Keep the first blocking observation in the original storage order.
+        if let Some((_, state)) = included_source_ids
+            .iter()
+            .filter_map(|id| read.withdrawals.get(id.as_str()))
+            .min_by_key(|(position, _)| position)
+        {
+            let reason = if *state == ManagedDerivedState::Deleted {
+                ExplanationFailureReason::Deleted
+            } else {
+                ExplanationFailureReason::Withheld
+            };
+            return Err(
+                Error::new("publication evidence explicitly removed or withheld")
+                    .with_reading_failure(reason),
+            );
         }
-        let basis = self.retained_basis(canonical, &retained)?;
+        let basis = self.retained_basis(&read.canonical, &retained)?;
         if validate_retained_explanation(&basis, &retained).is_err() {
             return Err(
                 Error::new("publication basis changed; reopen the current explanation")
@@ -444,9 +489,20 @@ impl LocalOperations {
         if explanations.is_empty() {
             return Ok(());
         }
+        let records = self.explanation_dependencies(project)?;
+        let read = PublicationRead::new(CanonicalExplanationRead::new(&canonical), &records);
+        let mut checked = BTreeMap::<_, Vec<&ExplanationProvenance>>::new();
         for provenance in explanations {
-            let (_, retained, _) =
-                self.permitted_read_publication(project, provenance.subject, &provenance.language)?;
+            let checked = checked
+                .entry((provenance.subject.key(), provenance.language.as_str()))
+                .or_default();
+            // Full equality includes the ephemeral Source-read fingerprint,
+            // which is excluded from serialized provenance.
+            if checked.contains(&provenance) {
+                continue;
+            }
+            let (retained, _) =
+                self.permitted_publication(&read, provenance.subject, &provenance.language)?;
             let mut expected = ExplanationProvenance::from(&retained);
             if retained.realization.citations().next().is_some()
                 && provenance.source_read_fingerprint.is_none()
@@ -456,11 +512,15 @@ impl LocalOperations {
                 ));
             }
             if provenance.source_read_fingerprint.is_some() {
-                let sources = self.read_retained_sources(
+                let sources = self.read_retained_sources_in_read(
                     &canonical,
                     provenance.subject,
                     &retained.realization,
                     None,
+                    RetainedSourceRead {
+                        inspection: Some(read.records),
+                        ..Default::default()
+                    },
                 )?;
                 expected.source_read_fingerprint =
                     Some(source_availability_fingerprint(&sources.availability));
@@ -470,6 +530,7 @@ impl LocalOperations {
                     "explanation changed; render again before publication",
                 ));
             }
+            checked.push(provenance);
         }
         Ok(())
     }
@@ -836,16 +897,9 @@ impl LocalOperations {
         citation_pages: bool,
     ) -> usize {
         let records = self.explanation_dependencies(canonical.project.id);
-        let mut latest = std::collections::BTreeMap::new();
-        if let Ok(records) = &records {
-            for record in records.managed_derived.iter().filter(|r| {
-                r.kind == ManagedDerivedKind::CachedSummary && r.purpose.starts_with("explanation:")
-            }) {
-                // Privacy preserves local insertion order. UTC ties/rollback and
-                // random IDs cannot revive an older output or deleted content.
-                latest.insert(record.purpose.as_str(), record);
-            }
-        }
+        let read = records
+            .as_ref()
+            .map(|records| PublicationRead::new(CanonicalExplanationRead::new(canonical), records));
         let mut attached = std::collections::BTreeMap::<String, Vec<ExplanationReading>>::new();
         let mut preparations = 0;
         let mut attach = |subject: ExplanationSubject| -> Vec<ExplanationReading> {
@@ -853,8 +907,8 @@ impl LocalOperations {
             if let Some(readings) = attached.get(&key) {
                 return readings.clone();
             }
-            let records = match &records {
-                Ok(records) => records,
+            let read = match &read {
+                Ok(read) => read,
                 Err(e) => {
                     return vec![ExplanationReading {
                         language: "*".into(),
@@ -870,7 +924,8 @@ impl LocalOperations {
                 }
             };
             let prefix = format!("explanation:{key}:");
-            let readings = latest
+            let readings = read
+                .latest
                 .range(prefix.as_str()..)
                 .take_while(|(purpose, _)| purpose.starts_with(&prefix))
                 .map(|(_, record)| *record)
@@ -888,16 +943,17 @@ impl LocalOperations {
                         applicability,
                         source_excerpts,
                         omitted_source_excerpt_count,
-                    ) = match self.permitted_publication_record(
-                        canonical, records, record, subject, &language,
-                    ) {
-                        Ok((retained, _)) => match self.read_retained_sources_with_metadata(
+                    ) = match self.permitted_publication_record(read, record, subject, &language) {
+                        Ok((retained, _)) => match self.read_retained_sources_in_read(
                             canonical,
                             subject,
                             &retained.realization,
                             None,
-                            metadata,
-                            citation_pages,
+                            RetainedSourceRead {
+                                inspection: Some(read.records),
+                                metadata,
+                                citation_pages,
+                            },
                         ) {
                             Ok(sources) => {
                                 let applicability = self.retained_applicability_in_read(
@@ -1107,7 +1163,7 @@ impl LocalOperations {
     /// remains a separate authority boundary.
     fn retained_basis(
         &self,
-        canonical: &CanonicalReadBasis,
+        read: &CanonicalExplanationRead<'_>,
         retained: &RetainedExplanation,
     ) -> Result<ExplanationBasis, Error> {
         if let ExplanationSubject::Repository(id) = retained.subject {
@@ -1123,8 +1179,7 @@ impl LocalOperations {
                 .sources
                 .first()
                 .ok_or_else(|| Error::new("publication repository Source missing"))?;
-            volicord_projections::repository_explanation_basis(
-                canonical,
+            read.repository_basis(
                 id,
                 SourceId::from_bytes(parse_identity(source)?),
                 evidence.content.clone(),
@@ -1132,8 +1187,7 @@ impl LocalOperations {
             )
             .map_err(Error::new)
         } else {
-            volicord_projections::explanation_basis_at_publication(canonical, retained)
-                .map_err(Error::new)
+            read.at_publication(retained).map_err(Error::new)
         }
     }
 

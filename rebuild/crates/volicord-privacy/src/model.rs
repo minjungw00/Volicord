@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use volicord_context::{
     CanonicalInvalidation, CanonicalRecordId, CheckpointId, ContextItemId, DecisionId, Principal,
@@ -403,19 +404,10 @@ impl ManagedDerivedRecord {
             })
     }
 
-    /// The original explanation recorder computed this deadline from Source
-    /// bodies. Recognize only its exact receipt and matching dependency deadline witness;
-    /// an independent deadline is never silently renewed or ignored.
+    /// Retention witness for a single publication. Batch reads can share the
+    /// same index across records.
     pub fn source_computed_explanation_deadline(&self, records: &[Self]) -> bool {
-        self.kind == ManagedDerivedKind::CachedSummary
-            && self.purpose.starts_with("explanation:")
-            && self.retention_basis == "Explicit active-host explanation recording; local disposable Derived content; no provider invocation"
-            && self.retained_until.is_some()
-            && records.iter().any(|r| r.kind == ManagedDerivedKind::SourceObservation
-                && r.project_id == self.project_id
-                && r.retained_until == self.retained_until
-                && r.purpose.rsplit(':').next().is_some_and(|id|
-                    self.included_sources.iter().any(|source| source.identity().to_string() == id)))
+        SourceObservationDeadlines::new(records).matches_explanation(self)
     }
 
     pub fn semantic_annotation(&self) -> Option<SemanticAnnotation> {
@@ -437,6 +429,45 @@ impl ManagedDerivedRecord {
             retention_state: format!("{:?}", self.state).to_lowercase(),
             provenance_class: volicord_repository_intelligence::ProvenanceClass::SemanticAnnotation,
         })
+    }
+}
+
+/// Source deadline witnesses for the lifetime of one managed-record read.
+#[derive(Default)]
+pub struct SourceObservationDeadlines<'a>(
+    BTreeMap<(ProjectId, TimestampMicros), BTreeSet<&'a str>>,
+);
+
+impl<'a> SourceObservationDeadlines<'a> {
+    pub fn new(records: &'a [ManagedDerivedRecord]) -> Self {
+        let mut index = Self::default();
+        for record in records
+            .iter()
+            .filter(|r| r.kind == ManagedDerivedKind::SourceObservation)
+        {
+            if let Some((deadline, source)) =
+                record.retained_until.zip(record.purpose.rsplit(':').next())
+            {
+                index
+                    .0
+                    .entry((record.project_id, deadline))
+                    .or_default()
+                    .insert(source);
+            }
+        }
+        index
+    }
+
+    /// Recognize the recorder's exact receipt and a matching dependency
+    /// deadline witness. An independent deadline remains authoritative.
+    pub fn matches_explanation(&self, record: &ManagedDerivedRecord) -> bool {
+        record.kind == ManagedDerivedKind::CachedSummary
+            && record.purpose.starts_with("explanation:")
+            && record.retention_basis == "Explicit active-host explanation recording; local disposable Derived content; no provider invocation"
+            && record.retained_until
+                .and_then(|deadline| self.0.get(&(record.project_id, deadline)))
+                .is_some_and(|sources| record.included_sources.iter()
+                    .any(|source| sources.contains(source.identity().to_string().as_str())))
     }
 }
 

@@ -4,8 +4,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
-use volicord_context::{CanonicalReadBasis, ContextItemId, ContextItemRole, DecisionId};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use volicord_context::{
+    decode_hex_identity, Availability, CanonicalReadBasis, ContextItemId, ContextItemRole,
+    CurrentHostResponseOrigin, DecisionId, ReadRelationBasis, SourceId, SourceReadBasis,
+};
 
 pub const EXPLANATION_KIND: &str = "volicord_explanation";
 pub const EXPLANATION_VERSION: u32 = 10;
@@ -410,7 +414,12 @@ pub fn explanation_basis(
     subject: ExplanationSubject,
     language: &str,
 ) -> Result<ExplanationBasis, String> {
-    explanation_basis_with_publication(canonical, subject, language, None)
+    explanation_basis_with_publication(
+        &CanonicalExplanationRead::new(canonical),
+        subject,
+        language,
+        None,
+    )
 }
 
 /// Reconstruct the Work evidence the publication could have used. Later
@@ -419,16 +428,105 @@ pub fn explanation_basis_at_publication(
     canonical: &CanonicalReadBasis,
     publication: &RetainedExplanation,
 ) -> Result<ExplanationBasis, String> {
-    explanation_basis_with_publication(
-        canonical,
-        publication.subject,
-        &publication.realization.language,
-        Some(publication.generated_at_unix_micros),
-    )
+    CanonicalExplanationRead::new(canonical).at_publication(publication)
+}
+
+/// Request-local indexes for rebuilding admitted bases from one canonical read.
+pub struct CanonicalExplanationRead<'a> {
+    canonical: &'a CanonicalReadBasis,
+    works: OnceCell<crate::reading::WorkHistoryIndex<'a>>,
+    reading: crate::reading::ReadingIndex<'a>,
+    available_origins: OnceCell<BTreeMap<SourceId, CurrentHostResponseOrigin>>,
+    conflicts: OnceCell<BTreeMap<&'a str, Vec<usize>>>,
+}
+
+impl<'a> CanonicalExplanationRead<'a> {
+    pub fn new(canonical: &'a CanonicalReadBasis) -> Self {
+        Self {
+            canonical,
+            works: OnceCell::new(),
+            reading: crate::reading::ReadingIndex::new(canonical),
+            available_origins: OnceCell::new(),
+            conflicts: OnceCell::new(),
+        }
+    }
+
+    pub fn at_publication(
+        &self,
+        publication: &RetainedExplanation,
+    ) -> Result<ExplanationBasis, String> {
+        explanation_basis_with_publication(
+            self,
+            publication.subject,
+            &publication.realization.language,
+            Some(publication.generated_at_unix_micros),
+        )
+    }
+
+    pub fn source(&self, id: SourceId) -> Option<&'a SourceReadBasis> {
+        self.reading.source(id)
+    }
+
+    pub(crate) fn reading_index(&self) -> &crate::reading::ReadingIndex<'a> {
+        &self.reading
+    }
+
+    pub(crate) fn works(&self) -> &crate::reading::WorkHistoryIndex<'a> {
+        self.works
+            .get_or_init(|| crate::reading::WorkHistoryIndex::new(self.canonical))
+    }
+
+    fn response_origin(&self, id: SourceId) -> CurrentHostResponseOrigin {
+        let origins = self.available_origins.get_or_init(|| {
+            let mut origins = BTreeMap::new();
+            for source in &self.canonical.sources {
+                if source.source.project_id == self.canonical.project.id
+                    && source.availability == Availability::Available
+                {
+                    origins
+                        .entry(source.source.id)
+                        .or_insert_with(|| source.source.current_host_response_origin());
+                }
+            }
+            origins
+        });
+        origins.get(&id).copied().unwrap_or_default()
+    }
+
+    fn conflicts(
+        &self,
+        identities: BTreeSet<&str>,
+    ) -> impl Iterator<Item = &'a ReadRelationBasis> + '_ {
+        let index = self.conflicts.get_or_init(|| {
+            let mut index = BTreeMap::<&str, Vec<usize>>::new();
+            for (position, relation) in self.canonical.relations.iter().enumerate() {
+                if matches!(
+                    relation.relation_kind.as_str(),
+                    "contradicts" | "supersedes"
+                ) {
+                    for identity in [&relation.from_identity, &relation.to_identity] {
+                        index.entry(identity).or_default().push(position);
+                    }
+                }
+            }
+            index
+        });
+        // A conflict with two selected endpoints is still one record. Preserve
+        // the original canonical order for retained bases and their hashes.
+        let positions = identities
+            .into_iter()
+            .filter_map(|id| index.get(id))
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        positions
+            .into_iter()
+            .map(|position| &self.canonical.relations[position])
+    }
 }
 
 fn explanation_basis_with_publication(
-    canonical: &CanonicalReadBasis,
+    read: &CanonicalExplanationRead<'_>,
     subject: ExplanationSubject,
     language: &str,
     published_at: Option<i64>,
@@ -441,25 +539,37 @@ fn explanation_basis_with_publication(
         ExplanationSubject::Work(work)
         | ExplanationSubject::WorkName(work)
         | ExplanationSubject::WorkSummary(work) => work,
-        ExplanationSubject::Decision(decision) => {
-            return decision_basis(canonical, decision, language)
-        }
+        ExplanationSubject::Decision(decision) => return decision_basis(read, decision, language),
         ExplanationSubject::Repository(_) => {
             return Err(
                 "Repository explanation requires exact repository evidence from Operations".into(),
             )
         }
     };
-    let mut index = crate::reading::WorkHistoryIndex::new(canonical);
-    let history = index
+    let canonical = read.canonical;
+    let history = read
+        .works()
         .0
-        .get_mut(&work)
+        .get(&work)
         .ok_or("Work not found in this Project")?;
-    if let Some(published_at) = published_at {
-        history.checkpoints.retain(|cp| {
-            cp.recorded_at.as_unix_micros() <= published_at || !cp.is_scoped_check_report()
-        });
-    }
+    let name_only = matches!(subject, ExplanationSubject::WorkName(_));
+    let at_publication;
+    let history = if let Some(published_at) = published_at.filter(|_| !name_only) {
+        at_publication = crate::reading::WorkHistory {
+            goal: history.goal,
+            checkpoints: history
+                .checkpoints
+                .iter()
+                .copied()
+                .filter(|cp| {
+                    cp.recorded_at.as_unix_micros() <= published_at || !cp.is_scoped_check_report()
+                })
+                .collect(),
+        };
+        &at_publication
+    } else {
+        history
+    };
     if matches!(
         subject,
         ExplanationSubject::WorkName(_) | ExplanationSubject::WorkSummary(_)
@@ -473,11 +583,10 @@ fn explanation_basis_with_publication(
         } else {
             "work_summary"
         };
-        return Ok(finish_basis(
-            canonical, subject, question, language, evidence,
-        ));
+        return Ok(finish_basis(read, subject, question, language, evidence));
     }
-    let selected = history.materialize(canonical);
+    let index = read.reading_index();
+    let selected = history.materialize_indexed(canonical, index);
     let mut evidence = Vec::new();
     let mut add = |key: &str, basis: &crate::ReadingBasis, content: Value| {
         let (kind, identity) = match basis.record {
@@ -520,8 +629,7 @@ fn explanation_basis_with_publication(
                     .chain(s.user_acceptance.source_id)
                     .collect(),
             };
-            let basis = crate::reading::reading_basis(
-                canonical,
+            let basis = index.basis(
                 crate::ReadingRecord::Checkpoint(s.checkpoint_id),
                 s.checkpoint_revision,
                 match key {
@@ -555,8 +663,7 @@ fn explanation_basis_with_publication(
         );
     }
     for cp in &history.checkpoints {
-        let basis = crate::reading::reading_basis(
-            canonical,
+        let basis = index.basis(
             crate::ReadingRecord::Checkpoint(cp.id),
             cp.revision,
             "goal,kind,next_step,open_questions",
@@ -581,8 +688,7 @@ fn explanation_basis_with_publication(
             .as_deref()
             .is_some_and(|text| !text.trim().is_empty())
         {
-            let basis = crate::reading::reading_basis(
-                canonical,
+            let basis = index.basis(
                 crate::ReadingRecord::Checkpoint(cp.id),
                 cp.revision,
                 "state_change",
@@ -595,8 +701,7 @@ fn explanation_basis_with_publication(
             );
         }
         if !cp.changed_paths.is_empty() || !cp.changed_source_basis.is_empty() {
-            let basis = crate::reading::reading_basis(
-                canonical,
+            let basis = index.basis(
                 crate::ReadingRecord::Checkpoint(cp.id),
                 cp.revision,
                 "changed_paths,changed_source_basis",
@@ -609,8 +714,7 @@ fn explanation_basis_with_publication(
                 "source_ids":cp.changed_source_basis.iter().map(ToString::to_string).collect::<Vec<_>>() }),
             );
         }
-        let basis = crate::reading::reading_basis(
-            canonical,
+        let basis = index.basis(
             crate::ReadingRecord::Checkpoint(cp.id),
             cp.revision,
             "known_limits,non_goals",
@@ -625,8 +729,7 @@ fn explanation_basis_with_publication(
     for purpose in canonical.context_items.iter().filter(|c| {
         c.project_id == canonical.project.id && c.role == ContextItemRole::ProjectPurpose
     }) {
-        let basis = crate::reading::reading_basis(
-            canonical,
+        let basis = index.basis(
             crate::ReadingRecord::ContextItem(purpose.id),
             purpose.revision,
             "statement",
@@ -639,14 +742,14 @@ fn explanation_basis_with_publication(
         );
     }
     for decision_id in &selected.decision_ids {
-        let decision = decision_basis(canonical, *decision_id, language)?;
+        let decision = decision_basis(read, *decision_id, language)?;
         evidence.extend(decision.evidence.into_iter().map(|mut e| {
             e.key = format!("decision:{decision_id}:{}", e.key);
             e
         }));
     }
     Ok(finish_basis(
-        canonical,
+        read,
         subject,
         "work_outcome",
         language,
@@ -794,10 +897,11 @@ fn short_work_evidence(
 }
 
 fn decision_basis(
-    canonical: &CanonicalReadBasis,
+    read: &CanonicalExplanationRead<'_>,
     id: DecisionId,
     language: &str,
 ) -> Result<ExplanationBasis, String> {
+    let canonical = read.canonical;
     let lifecycle = canonical
         .active_decisions
         .iter()
@@ -853,7 +957,7 @@ fn decision_basis(
                 "reason":"Exact originating Question revision is unavailable; do not reconstruct its problem or history"}) },
     });
     Ok(finish_basis(
-        canonical,
+        read,
         ExplanationSubject::Decision(id),
         "decision_rationale",
         language,
@@ -888,45 +992,65 @@ pub fn repository_explanation_basis(
     basis: Value,
     language: &str,
 ) -> Result<ExplanationBasis, String> {
-    if language.trim().is_empty() || language.len() > 128 || language.chars().any(char::is_control)
-    {
-        return Err("a bounded nonempty requested language is required".into());
-    }
-    let mut evidence = vec![ExplanationEvidence {
-        key: "repository_basis".into(),
-        record_kind: "analysis_snapshot".into(),
-        identity: analysis.to_string(),
-        revision: 1,
-        field: "repository_scope".into(),
-        sources: vec![repository_source.to_string()],
-        content: basis,
-    }];
-    for item in canonical
-        .context_items
-        .iter()
-        .filter(|i| i.role == ContextItemRole::ProjectPurpose)
-    {
-        evidence.push(ExplanationEvidence {
-            key: format!("project_purpose:{}", item.id),
-            record_kind: "context_item".into(),
-            identity: item.id.to_string(),
-            revision: item.revision,
-            field: "statement".into(),
-            sources: item.source_basis.iter().map(ToString::to_string).collect(),
-            content: json!(item.statement),
-        });
-    }
-    Ok(finish_basis(
-        canonical,
-        ExplanationSubject::Repository(analysis),
-        "repository_understanding",
+    CanonicalExplanationRead::new(canonical).repository_basis(
+        analysis,
+        repository_source,
+        basis,
         language,
-        evidence,
-    ))
+    )
+}
+
+impl CanonicalExplanationRead<'_> {
+    pub fn repository_basis(
+        &self,
+        analysis: volicord_repository_intelligence::AnalysisSnapshotId,
+        repository_source: SourceId,
+        basis: Value,
+        language: &str,
+    ) -> Result<ExplanationBasis, String> {
+        if language.trim().is_empty()
+            || language.len() > 128
+            || language.chars().any(char::is_control)
+        {
+            return Err("a bounded nonempty requested language is required".into());
+        }
+        let mut evidence = vec![ExplanationEvidence {
+            key: "repository_basis".into(),
+            record_kind: "analysis_snapshot".into(),
+            identity: analysis.to_string(),
+            revision: 1,
+            field: "repository_scope".into(),
+            sources: vec![repository_source.to_string()],
+            content: basis,
+        }];
+        for item in self
+            .canonical
+            .context_items
+            .iter()
+            .filter(|i| i.role == ContextItemRole::ProjectPurpose)
+        {
+            evidence.push(ExplanationEvidence {
+                key: format!("project_purpose:{}", item.id),
+                record_kind: "context_item".into(),
+                identity: item.id.to_string(),
+                revision: item.revision,
+                field: "statement".into(),
+                sources: item.source_basis.iter().map(ToString::to_string).collect(),
+                content: json!(item.statement),
+            });
+        }
+        Ok(finish_basis(
+            self,
+            ExplanationSubject::Repository(analysis),
+            "repository_understanding",
+            language,
+            evidence,
+        ))
+    }
 }
 
 fn finish_basis(
-    canonical: &CanonicalReadBasis,
+    read: &CanonicalExplanationRead<'_>,
     subject: ExplanationSubject,
     question: &str,
     language: &str,
@@ -937,7 +1061,10 @@ fn finish_basis(
         .flat_map(|e| e.sources.iter())
         .collect::<std::collections::BTreeSet<_>>();
     let source_status = sources.into_iter().map(|id| {
-        match canonical.sources.iter().find(|s| s.source.id.to_string() == *id) {
+        let source = decode_hex_identity(id).ok().map(SourceId::from_bytes)
+            .filter(|_| !id.bytes().any(|b| b.is_ascii_uppercase()))
+            .and_then(|id| read.source(id));
+        match source {
             None => json!({"identity":id,"availability":"Unavailable","freshness":"Unknown",
                 "body":"historical_body_not_retained"}),
             Some(s) => json!({"identity":s.source.id.to_string(),"immutable":true,
@@ -948,7 +1075,7 @@ fn finish_basis(
                 "observation":match &s.source.payload {
                     volicord_context::SourcePayload::CurrentHostUserTurn { host, session, .. } => {
                         let mut observation = json!({"kind":"current_host_user_turn","host":host,"session":session,"body":"policy_withheld"});
-                        let origin = crate::reading::response_origin(canonical, s.source.id);
+                        let origin = read.response_origin(s.source.id);
                         if origin == volicord_context::CurrentHostResponseOrigin::DelegatedTestOperator {
                             observation["response_origin"] = json!(origin.as_str());
                         }
@@ -965,18 +1092,12 @@ fn finish_basis(
         .iter()
         .map(|e| e.identity.as_str())
         .collect::<std::collections::BTreeSet<_>>();
-    let conflicts = canonical
-        .relations
-        .iter()
-        .filter(|r| {
-            (identities.contains(r.from_identity.as_str())
-                || identities.contains(r.to_identity.as_str()))
-                && matches!(r.relation_kind.as_str(), "contradicts" | "supersedes")
-        })
+    let conflicts = read
+        .conflicts(identities)
         .map(|r| json!({"from":r.from_identity,"relation":r.relation_kind,"to":r.to_identity}))
         .collect();
     ExplanationBasis {
-        project_id: canonical.project.id.to_string(),
+        project_id: read.canonical.project.id.to_string(),
         subject,
         question: question.into(),
         requested_language: language.into(),
