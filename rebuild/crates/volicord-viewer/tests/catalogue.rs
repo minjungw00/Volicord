@@ -569,7 +569,7 @@ fn single_summaryless_work_missing_dates_and_article_storage_stay_separate() -> 
         realization,
     )?;
     let records = volicord_privacy::PrivacyStore::open(f.operations.layout().privacy_store())?
-        .inspect_work_catalogue_with_invalidations(f.project, &[])?;
+        .inspect_work_catalogue_with_invalidations(f.project, &[], &[])?;
     assert!(records
         .managed_derived
         .iter()
@@ -827,5 +827,67 @@ fn article_comparison_work_is_bounded_after_paging() -> TestResult<()> {
     assert_eq!(page.cost.repository_comparisons, 0);
     assert_eq!(page.cost.source_body_reads, 0);
     assert_eq!(page.cost.article_preparations, 0);
+    Ok(())
+}
+
+#[test]
+fn catalogue_reads_only_the_latest_body_for_the_exact_requested_card() -> TestResult<()> {
+    let f = fixture(1)?;
+    let work = f.goals["control-000"];
+    let subject = ExplanationSubject::WorkSummary(work);
+    for (language, text) in [
+        ("en", "Latest English summary."),
+        ("ko", "요청하지 않은 한국어 요약입니다."),
+        ("other:en", "A different content language ending with en."),
+    ] {
+        let plan = f
+            .operations
+            .prepare_explanation(f.project, subject, language)?;
+        let realization = f.operations.compose_subject_explanation(
+            f.project,
+            subject,
+            WorkExplanationDraft {
+                diagrams: Vec::new(),
+                plan_fingerprint: plan.fingerprint,
+                language: language.into(),
+                generator: ExplanationGenerator {
+                    host: "synthetic-control".into(),
+                    session: "catalogue-language".into(),
+                    agent: None,
+                    model: None,
+                },
+                paragraphs: vec![WorkReaderUnit {
+                    question: ExplanationQuestion::Synopsis,
+                    text: text.into(),
+                    evidence_keys: plan.evidence.into_iter().map(|entry| entry.key).collect(),
+                    sources: Vec::new(),
+                }],
+            },
+        )?;
+        f.operations
+            .record_explanation(f.project, subject, language, realization)?;
+    }
+    let requested = format!("explanation:{}:en", subject.key());
+    let store = volicord_privacy::PrivacyStore::open(f.operations.layout().privacy_store())?;
+    let records = store.inspect_work_catalogue_with_invalidations(
+        f.project,
+        std::slice::from_ref(&requested),
+        &[],
+    )?;
+    let retained_bodies = records
+        .managed_derived
+        .iter()
+        .filter_map(|record| record.content.as_ref().map(|body| (&record.purpose, body)))
+        .collect::<Vec<_>>();
+    assert_eq!(retained_bodies.len(), 1);
+    assert_eq!(retained_bodies[0].0, &requested);
+    assert!(retained_bodies[0].1.contains("Latest English summary."));
+    let page =
+        f.operations
+            .query_work_catalogue(f.project, &WorkCatalogueQuery::default(), "en")?;
+    assert_eq!(
+        page.entries[0].summary.as_deref(),
+        Some("Latest English summary.")
+    );
     Ok(())
 }

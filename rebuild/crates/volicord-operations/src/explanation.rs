@@ -7,8 +7,8 @@ use volicord_context::{
     CanonicalReadBasis, CheckpointId, ContextItemId, DecisionId, ProjectId, QuestionId, SourceId,
 };
 use volicord_privacy::{
-    ManagedCanonicalLink, ManagedDerivedDraft, ManagedDerivedKind, ManagedDerivedState,
-    PrivacyStore,
+    ManagedCanonicalLink, ManagedDerivedDraft, ManagedDerivedKind, ManagedDerivedRecord,
+    ManagedDerivedState, PrivacyStore, ProjectPrivacyInspection,
 };
 use volicord_projections::*;
 use volicord_repository_intelligence::{AnalysisMetadata, CanonicalGrounding, RepositorySnapshot};
@@ -31,9 +31,43 @@ pub struct ExplanationEvidencePage<'a> {
     pub expected_fingerprint: Option<&'a str>,
 }
 
-fn purpose(subject: ExplanationSubject, language: &str) -> String {
+pub(crate) fn purpose(subject: ExplanationSubject, language: &str) -> String {
     format!("explanation:{}:{language}", subject.key())
 }
+
+pub(crate) fn check_publication_lifecycle(
+    record: &ManagedDerivedRecord,
+    records: &ProjectPrivacyInspection,
+) -> Result<(), Error> {
+    let failure = if records
+        .withheld_for_canonical_forgetting
+        .contains(&record.id)
+    {
+        Some(ExplanationFailureReason::Withheld)
+    } else if record.state == ManagedDerivedState::Deleted {
+        Some(ExplanationFailureReason::Deleted)
+    } else if !record.source_computed_explanation_deadline(&records.managed_derived)
+        && record
+            .retained_until
+            .is_some_and(|t| now_micros().is_ok_and(|now| t <= now))
+    {
+        Some(ExplanationFailureReason::Expired)
+    } else if !matches!(
+        record.state,
+        ManagedDerivedState::Current | ManagedDerivedState::Stale
+    ) {
+        Some(ExplanationFailureReason::Changed)
+    } else {
+        None
+    };
+    match failure {
+        Some(reason) => {
+            Err(Error::new("publication is not current or permitted").with_reading_failure(reason))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Exact Analysis Snapshot comparisons for a single reader projection.
 #[derive(Default)]
 pub(crate) struct ExplanationRepositoryComparisons {
@@ -230,7 +264,6 @@ impl LocalOperations {
         subject: ExplanationSubject,
         language: &str,
     ) -> Result<(RetainedExplanation, String), Error> {
-        let project = canonical.project.id;
         let target = purpose(subject, language);
         let record = records
             .managed_derived
@@ -240,32 +273,19 @@ impl LocalOperations {
                 Error::new("publication unavailable: missing")
                     .with_reading_failure(ExplanationFailureReason::Missing)
             })?;
-        let failure = if records
-            .withheld_for_canonical_forgetting
-            .contains(&record.id)
-        {
-            Some(ExplanationFailureReason::Withheld)
-        } else if record.state == ManagedDerivedState::Deleted {
-            Some(ExplanationFailureReason::Deleted)
-        } else if !record.source_computed_explanation_deadline(&records.managed_derived)
-            && record
-                .retained_until
-                .is_some_and(|t| now_micros().is_ok_and(|now| t <= now))
-        {
-            Some(ExplanationFailureReason::Expired)
-        } else if !matches!(
-            record.state,
-            ManagedDerivedState::Current | ManagedDerivedState::Stale
-        ) {
-            Some(ExplanationFailureReason::Changed)
-        } else {
-            None
-        };
-        if let Some(failure) = failure {
-            return Err(
-                Error::new("publication is not current or permitted").with_reading_failure(failure)
-            );
-        }
+        self.permitted_publication_record(canonical, records, record, subject, language)
+    }
+
+    pub(crate) fn permitted_publication_record(
+        &self,
+        canonical: &CanonicalReadBasis,
+        records: &ProjectPrivacyInspection,
+        record: &ManagedDerivedRecord,
+        subject: ExplanationSubject,
+        language: &str,
+    ) -> Result<(RetainedExplanation, String), Error> {
+        let project = canonical.project.id;
+        check_publication_lifecycle(record, records)?;
         // Select by insertion order and check lifecycle before fetching the exact
         // body. Never fall back to an older publication, including after deletion.
         let stored;
@@ -868,9 +888,9 @@ impl LocalOperations {
                         applicability,
                         source_excerpts,
                         omitted_source_excerpt_count,
-                    ) = match self
-                        .permitted_publication_from(canonical, records, subject, &language)
-                    {
+                    ) = match self.permitted_publication_record(
+                        canonical, records, record, subject, &language,
+                    ) {
                         Ok((retained, _)) => match self.read_retained_sources_with_metadata(
                             canonical,
                             subject,

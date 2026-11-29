@@ -1081,7 +1081,7 @@ impl PrivacyStore {
             &self.connection,
             "SELECT json_set(record_json, '$.content', NULL)
              FROM managed_derived WHERE project_id = ?1 ORDER BY rowid",
-            project_id,
+            [project_id.as_bytes().as_slice()],
         )?;
         Ok(apply_read_invalidations(
             ProjectPrivacyInspection {
@@ -1098,12 +1098,11 @@ impl PrivacyStore {
         ))
     }
 
-    /// Work catalogue authority view: read all dependency metadata, but only
-    /// name/summary payloads. SQLite removes article/Source bodies before they
-    /// cross the storage boundary. No persistent cache or format change.
+    /// Read dependency metadata and only the latest body for each requested card.
     pub fn inspect_work_catalogue_with_invalidations(
         &self,
         project_id: ProjectId,
+        card_purposes: &[String],
         invalidations: &[CanonicalInvalidation],
     ) -> Result<ProjectPrivacyInspection, Error> {
         let current_opt_in = self.current_opt_in(project_id)?;
@@ -1115,11 +1114,19 @@ impl PrivacyStore {
         };
         let managed_derived = read_json_rows(
             &self.connection,
-            "SELECT CASE WHEN json_extract(record_json, '$.purpose') GLOB 'explanation:work_name:*'
-                         OR json_extract(record_json, '$.purpose') GLOB 'explanation:work_summary:*'
+            "WITH latest_card_rows AS (
+                SELECT MAX(rowid) FROM managed_derived WHERE project_id = ?1
+                    AND json_extract(record_json, '$.kind') = 'cached_summary'
+                    AND (json_extract(record_json, '$.purpose') GLOB 'explanation:work_name:*'
+                         OR json_extract(record_json, '$.purpose') GLOB 'explanation:work_summary:*')
+                    AND json_extract(record_json, '$.purpose') IN (SELECT value FROM json_each(?2))
+                GROUP BY json_extract(record_json, '$.purpose')
+             )
+             SELECT CASE WHEN rowid IN (SELECT * FROM latest_card_rows)
+                              AND json_extract(record_json, '$.state') IN ('current', 'stale')
                     THEN record_json ELSE json_set(record_json, '$.content', NULL) END
              FROM managed_derived WHERE project_id = ?1 ORDER BY rowid",
-            project_id,
+            params![project_id.as_bytes().as_slice(), encode(&card_purposes)?],
         )?;
         Ok(apply_read_invalidations(
             ProjectPrivacyInspection {
@@ -1333,7 +1340,7 @@ impl PrivacyStore {
             &self.connection,
             "SELECT observation_json FROM authority_observations
              WHERE project_id = ?1 ORDER BY observed_at, rowid",
-            project_id,
+            [project_id.as_bytes().as_slice()],
         )
     }
 
@@ -1342,7 +1349,7 @@ impl PrivacyStore {
             &self.connection,
             "SELECT record_json FROM provider_requests
              WHERE project_id = ?1 ORDER BY requested_at, id",
-            project_id,
+            [project_id.as_bytes().as_slice()],
         )
     }
 
@@ -1353,7 +1360,7 @@ impl PrivacyStore {
             &self.connection,
             "SELECT record_json FROM managed_derived
              WHERE project_id = ?1 ORDER BY rowid",
-            project_id,
+            [project_id.as_bytes().as_slice()],
         )
     }
 }
@@ -1834,13 +1841,11 @@ fn initialize_or_validate(connection: &mut Connection) -> Result<(), Error> {
 fn read_json_rows<T: serde::de::DeserializeOwned>(
     connection: &Connection,
     query: &str,
-    project_id: ProjectId,
+    params: impl rusqlite::Params,
 ) -> Result<Vec<T>, Error> {
     let mut statement = connection.prepare(query).map_err(read_error)?;
     let rows = statement
-        .query_map([project_id.as_bytes().as_slice()], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_map(params, |row| row.get::<_, String>(0))
         .map_err(read_error)?;
     let mut values = Vec::new();
     for row in rows {

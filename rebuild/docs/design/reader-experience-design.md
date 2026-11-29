@@ -1882,8 +1882,9 @@ authored Purpose unit supplies the introduction. Canonical Project Purpose stays
 separate. Missing, withheld or deleted introductions stay unavailable; no README read or authorship
 occurs on Overview. Its thin catalogue read attaches only the selected-language
 repository publication, with the same admission, bounded Source availability and
-publication revalidation as a repository read. It does not attach Work articles or
-other-language repository bodies. Work-list queries retain their card-only path.
+publication revalidation as a repository read. Work cards read the latest name
+and summary in the requested language. Visible article badges use the same
+admission check as the article detail and show unavailable for unreadable content.
 Native Overview shares the same introduction and its publication identity; an
 export does not revert to a purpose-missing message plus repository link alone.
 Both the introduction and article lead use the same escaped inline-code styling

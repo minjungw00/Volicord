@@ -45,7 +45,7 @@ impl WorkCatalogueQuery {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogueArticle {
     Missing,
-    /// Metadata only: admission and exact ranges are checked on opening.
+    /// A visible article passed the retained publication read checks.
     Recorded,
     Unavailable,
 }

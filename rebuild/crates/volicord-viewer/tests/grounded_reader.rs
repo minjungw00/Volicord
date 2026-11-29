@@ -2661,7 +2661,7 @@ fn authored_checks_and_caveats_have_a_separate_viewer_group() -> Result<(), Box<
 
 #[test]
 fn catalogue_and_detail_compare_the_same_permitted_article_basis() -> Result<(), Box<dyn Error>> {
-    for variant in ["matched", "changed", "unavailable", "deleted"] {
+    for variant in ["matched", "changed", "unavailable", "deleted", "corrupt"] {
         let temp = tempfile::tempdir()?;
         let f = seed(temp.path(), "no_change")?;
         record(&f, &mut HostAdapter::new(ops(&f)?))?;
@@ -2675,6 +2675,16 @@ fn catalogue_and_detail_compare_the_same_permitted_article_basis() -> Result<(),
             }
             "deleted" => {
                 ops(&f)?.delete_explanations(project(&f)?, ExplanationSubject::Work(work(&f)?))?;
+            }
+            "corrupt" => {
+                let operations = ops(&f)?;
+                let connection = rusqlite::Connection::open(operations.layout().privacy_store())?;
+                let purpose = format!("explanation:work:{}:en", work(&f)?);
+                assert_eq!(connection.execute(
+                    "UPDATE managed_derived SET record_json = json_set(record_json, '$.content', 'incomplete')
+                     WHERE json_extract(record_json, '$.purpose') = ?1",
+                    [&purpose],
+                )?, 1);
             }
             _ => {}
         }
@@ -2716,6 +2726,11 @@ fn catalogue_and_detail_compare_the_same_permitted_article_basis() -> Result<(),
             overview_entry.repository_comparison,
             entry.repository_comparison
         );
+        assert_eq!(overview_entry.article, entry.article);
+        if variant == "corrupt" {
+            assert_eq!(detail.explanation_state, ExplanationState::Corrupt);
+            assert_eq!(entry.article, CatalogueArticle::Unavailable);
+        }
         assert_eq!(page.cost.source_body_reads, 0);
         assert_eq!(page.cost.article_preparations, 0);
         assert!(page.cost.article_status_reads <= 1);

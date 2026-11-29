@@ -1,9 +1,9 @@
 //! Authorized catalogue selection, before search, counts, sorting and paging.
-use crate::explanation::ExplanationRepositoryComparisons;
+use crate::explanation::{check_publication_lifecycle, purpose, ExplanationRepositoryComparisons};
 use crate::{Error, LocalOperations};
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::BTreeMap};
 use volicord_context::{CanonicalReadBasis, ProjectId};
-use volicord_privacy::{ManagedDerivedKind, ManagedDerivedState, PrivacyStore};
+use volicord_privacy::{ManagedDerivedKind, PrivacyStore};
 use volicord_projections::*;
 
 impl LocalOperations {
@@ -35,10 +35,34 @@ impl LocalOperations {
     ) -> Result<WorkCataloguePage, Error> {
         let project = canonical.project.id;
         let invalidations = self.incomplete_committed_invalidations(project)?;
-        let records = PrivacyStore::open(self.layout().privacy_store())
-            .and_then(|s| s.inspect_work_catalogue_with_invalidations(project, &invalidations))
-            .map_err(|e| Error::with_source("catalogue authority unavailable", e))?;
         let mut entries = work_catalogue_metadata(canonical);
+        let card_purposes = entries
+            .iter()
+            .flat_map(|entry| {
+                [
+                    ExplanationSubject::WorkName(entry.id),
+                    ExplanationSubject::WorkSummary(entry.id),
+                ]
+            })
+            .map(|subject| purpose(subject, language))
+            .collect::<Vec<_>>();
+        let records = PrivacyStore::open(self.layout().privacy_store())
+            .and_then(|s| {
+                s.inspect_work_catalogue_with_invalidations(project, &card_purposes, &invalidations)
+            })
+            .map_err(|e| Error::with_source("catalogue authority unavailable", e))?;
+        let publications = records
+            .managed_derived
+            .iter()
+            .filter(|record| record.kind == ManagedDerivedKind::CachedSummary)
+            .map(|record| (record.purpose.as_str(), record))
+            .collect::<BTreeMap<_, _>>();
+        let read_publication = |subject| {
+            let record = publications.get(purpose(subject, language).as_str());
+            record.map(|record| {
+                self.permitted_publication_record(canonical, &records, record, subject, language)
+            })
+        };
         let mut cost = WorkCatalogueCost {
             classified_works: entries.len(),
             ..Default::default()
@@ -58,9 +82,7 @@ impl LocalOperations {
                 ),
             ] {
                 cost.card_publications_validated += 1;
-                if let Ok((retained, _)) =
-                    self.permitted_publication_from(canonical, &records, subject, language)
-                {
+                if let Some(Ok((retained, _))) = read_publication(subject) {
                     let value = retained
                         .realization
                         .generated_units()
@@ -76,22 +98,9 @@ impl LocalOperations {
                         .push(ExplanationProvenance::from(&retained));
                 }
             }
-            let purpose = format!("explanation:work:{}:{language}", entry.id);
-            if let Some(record) = records
-                .managed_derived
-                .iter()
-                .rfind(|r| r.kind == ManagedDerivedKind::CachedSummary && r.purpose == purpose)
-            {
-                entry.article = if matches!(
-                    record.state,
-                    ManagedDerivedState::Current | ManagedDerivedState::Stale
-                ) && !records
-                    .withheld_for_canonical_forgetting
-                    .contains(&record.id)
-                    && (record.source_computed_explanation_deadline(&records.managed_derived)
-                        || record.retained_until.is_none_or(|t| {
-                            crate::operations::now_micros().is_ok_and(|now| t > now)
-                        })) {
+            let article = purpose(ExplanationSubject::Work(entry.id), language);
+            if let Some(record) = publications.get(article.as_str()) {
+                entry.article = if check_publication_lifecycle(record, &records).is_ok() {
                     CatalogueArticle::Recorded
                 } else {
                     CatalogueArticle::Unavailable
@@ -146,31 +155,35 @@ impl LocalOperations {
         // Compare only visible publications, after filtering and paging. Reuse
         // the same admitted publication and inventory comparison as detail;
         // neither article production nor Source-body reading is requested.
-        let mut states = std::collections::BTreeMap::new();
+        let mut states = BTreeMap::new();
         let comparison_count = comparisons.len();
         for entry in entries.iter_mut().chain(current.iter_mut()) {
-            if let Some(state) = states.get(&entry.id) {
-                entry.repository_comparison = *state;
+            if let Some(&(article, comparison)) = states.get(&entry.id) {
+                entry.article = article;
+                entry.repository_comparison = comparison;
                 continue;
             }
             if entry.article != CatalogueArticle::Recorded {
                 continue;
             }
             cost.article_status_reads += 1;
-            if let Ok((retained, _)) = self.permitted_publication_from(
-                canonical,
-                &records,
-                ExplanationSubject::Work(entry.id),
-                language,
-            ) {
-                cost.article_status_publication_bytes += serde_json::to_vec(&retained)
-                    .map_err(|e| Error::with_source("article status encoding failed", e))?
-                    .len();
-                entry.repository_comparison = self
-                    .retained_applicability_in_read(canonical, &retained, Vec::new(), comparisons)
-                    .repository_comparison;
+            match read_publication(ExplanationSubject::Work(entry.id)) {
+                Some(Ok((retained, _))) => {
+                    cost.article_status_publication_bytes += serde_json::to_vec(&retained)
+                        .map_err(|e| Error::with_source("article status encoding failed", e))?
+                        .len();
+                    entry.repository_comparison = self
+                        .retained_applicability_in_read(
+                            canonical,
+                            &retained,
+                            Vec::new(),
+                            comparisons,
+                        )
+                        .repository_comparison;
+                }
+                _ => entry.article = CatalogueArticle::Unavailable,
             }
-            states.insert(entry.id, entry.repository_comparison);
+            states.insert(entry.id, (entry.article, entry.repository_comparison));
         }
         cost.repository_comparisons = comparisons.len() - comparison_count;
         Ok(WorkCataloguePage {

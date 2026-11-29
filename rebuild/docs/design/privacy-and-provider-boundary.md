@@ -1084,11 +1084,11 @@ The project-scoped Work catalogue is a reading destination, not the retired
 inspector. Operations applies the same permitted-publication barrier to each
 independent name/summary before literal search, counts, ordering and paging.
 Canonical Goal identities/state counts remain independent of denied derived text.
-The selective Privacy read carries all required dependency metadata and incomplete
-forgetting barriers, while SQL removes every article and Source payload. No cache,
-provider request, generation, Source refresh or lifetime extension is introduced.
-Article metadata is explicitly provisional until opened through the exact detail
-reader. Live GET forms preserve Host/Origin/fetch protections, no-store responses,
+The selective Privacy read carries dependency metadata and incomplete forgetting
+barriers. It returns only the latest name or summary body for each requested
+Work and exact language. After paging, visible article status uses the same
+retained publication admission as detail, including corruption and withholding.
+Source bodies and cited ranges remain part of the exact detail read. Live GET forms preserve Host/Origin/fetch protections, no-store responses,
 fixed locale and separate content language. Projection owns query semantics and
 refresh tokens; tokens confer no authority and bind no hidden text.
 
