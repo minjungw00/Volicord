@@ -137,7 +137,10 @@ def strict_json(value: str | bytes) -> Any:
 
     if isinstance(value, bytes):
         value = value.decode("utf-8")
-    return json.loads(value, object_pairs_hook=object_pairs, parse_constant=invalid_constant)
+    try:
+        return json.loads(value, object_pairs_hook=object_pairs, parse_constant=invalid_constant)
+    except RecursionError as error:
+        raise ValueError("JSON exceeds the decoder's nesting limit") from error
 
 
 def decode_json_object(data, label):

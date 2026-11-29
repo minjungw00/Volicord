@@ -235,6 +235,34 @@ class InteractionDiagnosticTests(unittest.TestCase):
                 self.assertIsNone(result["interaction_diagnostics"]["canonical_bundle_sha256"])
                 self.assertNotEqual(result["status"], "passed")
 
+    def test_resume_json_decoder_nesting_limit_preserves_verified_siblings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            descriptor, work, _, bundle = self.observed(root, "explicit_user_owned_decision",
+                "learning_collaborative")
+            descriptor.update(contract="naturalistic-observation-1", evidence_purpose="naturalistic")
+            reference = descriptor["evidence"]["captures"]["resume"]
+            path = root / reference["file"]
+            event = '{"type":"fixture","payload":{"nested":"decoder-limit-control"}}'
+            path.write_text(event + "\n", encoding="utf-8")
+            reference["sha256"] = h.sha256(path)
+            loads = json.loads
+
+            def decode(value, *args, **kwargs):
+                if isinstance(value, str) and value.strip() == event:
+                    raise RecursionError("fixture JSON decoder nesting limit")
+                return loads(value, *args, **kwargs)
+
+            with patch.object(json, "loads", side_effect=decode):
+                result = h.real_session_evidence(descriptor, kind="volicord", cycle="A",
+                    repository_revision="ab" * 20)
+            self.assertEqual(result["work_evidence_basis"]["invalid_inputs"], ["resume"])
+            diagnostics = result["interaction_diagnostics"]
+            start, = diagnostics["sessions"]
+            self.assertEqual(start["capture_sha256"], work.source_sha256)
+            self.assertEqual(diagnostics["canonical_bundle_sha256"], bundle.source_sha256)
+            self.assertNotEqual(result["status"], "passed")
+
     def test_decision_attempt_outcome_distinguishes_rejection_and_uncertain_recording(self):
         with tempfile.TemporaryDirectory() as directory:
             descriptor, work, resume, bundle = self.observed(
