@@ -1054,6 +1054,20 @@ class ReviewPackageBudgetTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_campaign_and_lineage_metadata_reject_duplicate_members(self):
+        from evidence_paths import decode_json_object
+        path = self.root / "campaign.json"
+        original = path.read_bytes()
+        duplicate = original.replace(b"{", b'{"candidate_head": "ambiguous",', 1)
+        with self.assertRaisesRegex(ValueError, "duplicate JSON member"):
+            decode_json_object(duplicate, path)
+        try:
+            path.write_bytes(duplicate)
+            with self.assertRaisesRegex(ValueError, "duplicate JSON member"):
+                c.load_evidence_set(self.root)
+        finally:
+            path.write_bytes(original)
+
     def test_selected_language_readers_are_complete_copied_inputs_without_runtime_or_raw(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind='agent', session_id='reader-languages')
@@ -2002,6 +2016,17 @@ class WorkflowTests(unittest.TestCase):
         captured = json.loads((observation_root / "observations.json").read_bytes())
         self.assertEqual(captured["observations"][1]["control"],
             {"action": "same_as_locale", "reference_locale": "en"})
+
+        # Copy the receipt with a valid new hash while leaving its exact answer alone.
+        changed = self.parent / (self._testMethodName + "-changed-limits")
+        captured["observations"][0]["response"]["limits"] = "All devices were inspected."
+        data = ops.encoded(captured)
+        receipt = json.loads((observation_root / "receipt.json").read_bytes())
+        receipt["observations_sha256"] = ops.digest(data)
+        ops.publish_directory(changed, {"observations.json": data, "receipt.json": ops.encoded(receipt)})
+        with self.assertRaisesRegex(ValueError, "direct human answer or limits changed"):
+            ops.prepare(self.root, changed.with_name("rejected-observation-review"),
+                reviewer_kind="human", human_observations=changed)
 
     def test_optional_evidence_respects_the_package_budget_before_publication(self):
         manifest = c.load_evidence_set(self.root)

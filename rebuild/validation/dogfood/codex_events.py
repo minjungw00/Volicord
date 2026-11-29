@@ -21,7 +21,7 @@ import shlex
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
-from evidence_paths import MAX_CAPTURE_BYTES, bounded_read
+from evidence_paths import MAX_CAPTURE_BYTES, bounded_read, strict_json
 
 # Mirrors the maintained portable writer; direct Product round trips and the
 # explanation evidence self-test challenge drift. No historical decoder.
@@ -417,22 +417,6 @@ class UserTurn:
     turn_id: str
     user_turn_id: str
     text: str
-
-
-def strict_json(value: str) -> Any:
-    """Reject duplicate object members and non-JSON constants as ambiguous evidence."""
-    def object_pairs(pairs):
-        result = {}
-        for key, item in pairs:
-            if key in result:
-                raise ValueError("duplicate JSON member")
-            result[key] = item
-        return result
-
-    def invalid_constant(_value):
-        raise ValueError("non-JSON constant")
-
-    return json.loads(value, object_pairs_hook=object_pairs, parse_constant=invalid_constant)
 
 
 @dataclass(frozen=True)

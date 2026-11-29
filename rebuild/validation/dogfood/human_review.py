@@ -191,14 +191,44 @@ def capture_viewer_observations(campaign_root, output, *, input_fn=input, output
         "evidence_set_sha256": evidence_hash, "observations_sha256": ops.digest(data)}
 
 
+DECLARED_OBSERVATION_PROMPT = "Declared direct human observation (lower-level JSON input)"
+
+
+def validate_observation_trace(item, turns, *, require_conversation=False):
+    review.require(isinstance(turns, list) and all(isinstance(turn, dict) for turn in turns),
+        "invalid human observation answer trace")
+    conversational = len(turns) == 2
+    declared = len(turns) == 1 and turns[0].get("prompt") == DECLARED_OBSERVATION_PROMPT
+    review.require(conversational or (declared and not require_conversation),
+        "human observation requires its original answer trace")
+    answer = turns[-1].get("answer")
+    review.require(authority.bounded_text(answer), "human observation answer must be bounded")
+    if item.get("control", {}).get("action") == "same_as_locale":
+        review.require(answer.casefold() == "same as english" and item.get("response") is None,
+            "locale reference answer trace changed")
+    elif conversational:
+        observation, limits = _split_observation_and_limits(answer)
+        review.require(item.get("response") == {"observation": observation, "limits": limits},
+            "direct human answer or limits changed")
+    else:
+        review.require(answer == item.get("response", {}).get("observation"),
+            "declared human observation answer changed")
+
+
 def load_viewer_observations(path):
-    """Load a conversational observation directory or direct current-schema JSON."""
+    """Return the exact bytes and parsed inputs from one bounded read per file."""
     ops = _ops()
-    if path.is_file():
-        return path
-    data = ops.bounded_read(path / "observations.json")
-    receipt = json.loads(ops.bounded_read(path / "receipt.json"))
-    value = json.loads(data)
+    directory = path.is_dir()
+    observations_path = path / "observations.json" if directory else path
+    receipt_path = observations_path.with_name("receipt.json")
+    data = ops.bounded_read(observations_path)
+    ops.require_review_artifact_safe(data, "human observations contain sensitive payload")
+    value = ops.decode_review_json(data)
+    if not directory and (path.name != "observations.json" or not receipt_path.is_file()):
+        return data, value, None
+    receipt_data = ops.bounded_read(receipt_path)
+    ops.require_review_artifact_safe(receipt_data, "human observation receipt contains sensitive payload")
+    receipt = ops.decode_review_json(receipt_data)
     contexts = {locale: next((item["contexts"] for item in value["observations"]
         if item["locale"] == locale), []) for locale in ("en", "ko")}
     requests = {(item["surface"], item["locale"]): item
@@ -210,14 +240,8 @@ def load_viewer_observations(path):
         surface, locale = item.get("surface"), item.get("locale")
         request = requests.get((surface, locale), {"prompt": ""})
         turns = retained.get("turns", [])
-        review.require(len(turns) == 2, "human observation requires its original answer trace")
-        answer = turns[-1].get("answer")
-        if item.get("control", {}).get("action") == "same_as_locale":
-            review.require(isinstance(answer, str) and answer.casefold() == "same as english",
-                "locale reference answer trace changed")
-        else:
-            review.require(answer == item.get("response", {}).get("observation"),
-                "direct human answer text changed")
+        validate_observation_trace(item, turns, require_conversation=True)
+        answer = turns[-1]["answer"]
         confirmation_answer = turns[0].get("answer")
         review.require(isinstance(confirmation_answer, str), "personal confirmation must preserve its literal answer")
         try:
@@ -236,14 +260,14 @@ def load_viewer_observations(path):
         "observations_sha256": ops.digest(data), "answer_trace": expected_trace}
     review.require(receipt == expected,
         "human observation receipt or answer trace mismatch")
-    return path / "observations.json"
+    return data, value, receipt
 
 
 def observation_trace(item, receipt=None):
     if receipt is not None:
         return next(t["turns"] for t in receipt["answer_trace"]
             if t["surface"] == item["surface"] and t["locale"] == item["locale"])
-    return [{"prompt": "Declared direct human observation (lower-level JSON input)",
+    return [{"prompt": DECLARED_OBSERVATION_PROMPT,
         "answer": (item["response"]["observation"] if item["response"] is not None else "SAME AS ENGLISH")}]
 
 

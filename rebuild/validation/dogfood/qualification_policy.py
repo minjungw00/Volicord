@@ -1,5 +1,4 @@
 """Single Phase 8 qualification policy, independent of technical gate execution."""
-import json
 import evidence_purpose
 import resource_observer
 from collections import Counter
@@ -7,6 +6,7 @@ from pathlib import Path
 import secrets
 
 import evaluation_runs
+from evidence_paths import decode_json_object
 import machine_findings as machine
 import qualitative_review as review
 import review_operations as operations
@@ -266,7 +266,7 @@ def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifac
     capsule_checker = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/check-validation-report"))
     verification = verifier["verify"](archive_path, candidate)
     data = operations.bounded_read(capsule_path)
-    capsule = json.loads(data)
+    capsule = decode_json_object(data, capsule_path)
     review.require(not capsule_checker["capsule_contract_errors"](capsule), "candidate gate capsule contract failed")
     review.require(capsule.get("validated_candidate_head") == candidate, "technical gate Product candidate mismatch")
     evidence = capsule["evidence_archive"]
@@ -275,7 +275,8 @@ def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifac
         and evidence["member_count"] == verification["member_count"]
         and evidence["verification_status"] == "passed", "technical capsule/archive binding mismatch")
     with tarfile.open(archive_path) as archive:
-        prior = json.load(archive.extractfile("validation-evidence/capsule.json"))
+        archived_name = "validation-evidence/capsule.json"
+        prior = decode_json_object(archive.extractfile(archived_name).read(), archived_name)
     # The final capsule differs from its archived pre-verification snapshot only
     # by archive completion and, when ready, one successful publication check.
     gate = runpy.run_path(str(campaign.ROOT / "rebuild/validation/end-to-end/multi-repository/gate.py"))
@@ -459,7 +460,6 @@ def verify_qualification(path):
 
 
 def read_qualification(path):
-    from evidence_paths import decode_json_object
     data = operations.bounded_read(path)
     value = decode_json_object(data, path)
     validate_result(value)
@@ -481,7 +481,6 @@ def verify_approval(path, qualification_path):
 
 
 def read_approval(path, qualified, data):
-    from evidence_paths import decode_json_object
     approval_data = operations.bounded_read(path)
     value = decode_json_object(approval_data, path)
     review.require(qualified["replacement_qualification"] == "qualified", "approval cannot replace qualification")

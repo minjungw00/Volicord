@@ -122,9 +122,27 @@ def encoded(value):
     return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
 
 
+def strict_json(value: str | bytes) -> Any:
+    """Decode UTF-8 evidence without choosing between duplicate JSON members."""
+    def object_pairs(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON member")
+            result[key] = item
+        return result
+
+    def invalid_constant(_value):
+        raise ValueError("non-JSON constant")
+
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    return json.loads(value, object_pairs_hook=object_pairs, parse_constant=invalid_constant)
+
+
 def decode_json_object(data, label):
     try:
-        value = json.loads(data)
+        value = strict_json(data)
     except (UnicodeError, json.JSONDecodeError) as error:
         raise ValueError(f"cannot read JSON: {label}") from error
     _require_artifact(isinstance(value, dict), f"expected a JSON metadata object: {label}")

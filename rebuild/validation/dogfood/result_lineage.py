@@ -1,7 +1,6 @@
 """Durable, self-contained discovery lineage for immutable Dogfood results."""
 from __future__ import annotations
 
-import json
 import evidence_purpose
 from pathlib import Path
 import re
@@ -412,7 +411,7 @@ def _verify(root):
             content = contents[entry['path']]
             if entry['surface'] == 'live_viewer_observation':
                 import viewer_observation
-                observed = json.loads(content)
+                observed = decode_json_object(content, entry['path'])
                 for display in observed['contexts']:
                     viewer_observation.for_manifest(evidence_set, display, entry['locale'], observed['scope']['subjects'])
             if entry['surface'] == review_explanations.SURFACE:

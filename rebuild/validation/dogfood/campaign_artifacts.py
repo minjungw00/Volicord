@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from evidence_paths import sha256, valid_capture_sha256
+from evidence_paths import sha256, strict_json, valid_capture_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -19,9 +19,9 @@ class CampaignError(ValueError):
 
 def read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise CampaignError(f"cannot read JSON: {path}") from error
+        return strict_json(path.read_bytes())
+    except (OSError, ValueError) as error:
+        raise CampaignError(f"cannot read JSON: {path}: {error}") from error
 
 
 def read_json_object(path: Path) -> dict[str, Any]:

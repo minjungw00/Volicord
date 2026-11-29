@@ -3336,6 +3336,9 @@ file consumer and source-independent copied lineage. Every maintained live claim
 in both locales; historical snapshot/conversation claims stay independently unresolved.
 Missing answer trace and reviewer/candidate tampering are rejected, with display/subject/locale
 controls in `viewer_observation_self_test` and receipt controls in `review_operations_self_test`.
+Conversational observation scope and limits are derived from the exact answer trace at intake
+and checked again in the package and copied lineage. Preparation consumes the same observation
+and receipt bytes it verified. Declared standalone JSON retains its explicitly supplied limits.
 No authored support answer is a Human result or a new Naturalistic campaign.
 
 The maintained general browser driver checks current Work facts and the compact visible
@@ -6317,9 +6320,9 @@ Campaign evidence, Git code attachments, and direct observations share the same 
 budget. Preparation checks the complete inventory, manifest, and draft before publishing.
 Preparation and verification reconcile each indexed path, byte count and digest
 with the artifact inventory before any evidence payload reads during verification.
-Package metadata, preparation, review drafts, recorded judgments and review receipts
-share one strict JSON decoder. Duplicate members and non-JSON constants are rejected
-before a draft can be interpreted or recorded.
+Campaign and evidence-set metadata, machine evaluations, qualification and lineage metadata,
+review preparations, drafts, recorded judgments and receipts share one strict JSON decoder.
+Duplicate members and non-JSON constants are rejected before values are admitted.
 Each read uses the member's declared size and verifies the receipt and digest.
 Directory staging, installation and final
 synchronization share the same opened parent. A moved destination after install

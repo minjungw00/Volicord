@@ -8,6 +8,7 @@ from __future__ import annotations
 from publication import publish_directory
 from evidence_paths import (ArtifactSizeError, MAX_FILE_BYTES, bounded_read, digest, encoded, require_artifact_name, safe_path,
                             valid_capture_sha256)
+from evidence_paths import strict_json as decode_review_json
 
 import copy
 import base64
@@ -605,10 +606,6 @@ No review result grants final replacement or Phase 9 approval.
 """
 
 
-def decode_review_json(data):
-    return codex_events.strict_json(data.decode("utf-8"))
-
-
 def inspect_agent_criterion(root, criterion_number):
     """Present one criterion from a fresh verified byte snapshot."""
     return inspect_agent_batch(root, [criterion_number])["criteria"][0]
@@ -1002,15 +999,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
     if human_observations is not None:
         import human_review
         review.require(reviewer_kind == "human", "agent preparation cannot supply direct human live observations")
-        human_observations = human_review.load_viewer_observations(human_observations)
-        data = bounded_read(human_observations)
-        require_review_artifact_safe(data, "human observations contain sensitive payload")
-        observed = json.loads(data)
-        capture_receipt = human_observations.with_name("receipt.json")
-        receipt = (json.loads(bounded_read(capture_receipt))
-            if human_observations.name == "observations.json" and capture_receipt.is_file() else None)
-        if receipt is not None:
-            human_review.load_viewer_observations(human_observations.parent)
+        data, observed, receipt = human_review.load_viewer_observations(human_observations)
         review.require(isinstance(observed, dict) and set(observed) == {"kind", "schema_version", "candidate_head", "evidence_set_sha256", "observer", "observations", "scope"}
             and observed["kind"] == "dogfood_human_observations" and observed["schema_version"] == 7
             and observed["candidate_head"] == manifest["candidate_head"]
@@ -1277,8 +1266,9 @@ def _load_package(root, *, read_member=None):
             review.require(entry['origin'].get('kind') in {'evidence_set_member',
                 'recorded_git_code_witness', 'recorded_git_code_body'}, 'unknown repository code origin')
         if entry["surface"] == "live_viewer_observation":
+            import human_review
             import viewer_observation
-            observed = json.loads(content)
+            observed = decode_review_json(content)
             review.require(set(observed) == {"binding", "sample_id", "surface", "locale", "control", "response", "contexts", "personally_observed", "answer_trace", "scope"}
                 and isinstance(observed.get("answer_trace"), list) and observed["answer_trace"]
                 and all(isinstance(turn, dict) and set(turn) == {"prompt", "answer"}
@@ -1298,17 +1288,14 @@ def _load_package(root, *, read_member=None):
                 observed["scope"], entry["locale"], observed["contexts"]), "copied prepared claim scope mismatch")
             review.validate_reviewer(observed["binding"]["observer"], preparation["evaluated_sessions"])
             review.require(observed["binding"]["observer"]["kind"] == "human", "copied observer must be Human")
-            english = [json.loads(contents[e["path"]]) for e in index["evidence"].values()
+            english = [decode_review_json(contents[e["path"]]) for e in index["evidence"].values()
                 if e["surface"] == "live_viewer_observation" and e["locale"] == "en"]
             actual_text = (observed["response"]["observation"] if observed["response"] is not None else
                 english[0]["response"]["observation"] if len(english) == 1 and english[0]["response"] is not None else None)
             review.require(entry.get("answer_trace") == observed["answer_trace"]
                 and entry.get("observation_text") == actual_text and actual_text is not None,
                 "copied human observation text/trace binding mismatch")
-            answer = observed["answer_trace"][-1]["answer"]
-            review.require((observed["response"] is not None and answer == observed["response"]["observation"])
-                or (observed["response"] is None and answer.casefold() == "same as english"),
-                "copied human answer trace differs from recorded experience")
+            human_review.validate_observation_trace(observed, observed["answer_trace"])
             for display in observed["contexts"]:
                 viewer_observation.validate_capture(display, candidate_head=binding["candidate_head"],
                     viewer_sha256=observed["binding"]["display"]["viewer_sha256"],
