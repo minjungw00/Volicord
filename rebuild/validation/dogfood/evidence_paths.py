@@ -72,13 +72,18 @@ def _require_artifact(condition, message):
         raise ValueError(message)
 
 
+class ArtifactSizeError(ValueError):
+    """A regular artifact exceeds the allowed byte size."""
+
+
 def check_regular(path, maximum):
     try:
         metadata = path.lstat()
     except FileNotFoundError as error:
         raise ValueError("missing, symlink or oversized review artifact") from error
-    _require_artifact(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= maximum,
-                      "missing, symlink or oversized review artifact")
+    _require_artifact(stat.S_ISREG(metadata.st_mode), "missing, symlink or oversized review artifact")
+    if metadata.st_size > maximum:
+        raise ArtifactSizeError("missing, symlink or oversized review artifact")
 
 
 def _open_artifact(path, flags):
@@ -142,8 +147,10 @@ def bounded_read(path, maximum=MAX_FILE_BYTES):
     check_regular(path, maximum)
     with open(path, "rb", opener=_open_artifact) as source:
         metadata = os.fstat(source.fileno())
-        _require_artifact(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= maximum,
-                          "oversized review artifact")
+        _require_artifact(stat.S_ISREG(metadata.st_mode), "expected a regular review artifact")
+        if metadata.st_size > maximum:
+            raise ArtifactSizeError("oversized review artifact")
         data = source.read(maximum + 1)
-    _require_artifact(len(data) <= maximum, "review artifact exceeds bound")
+    if len(data) > maximum:
+        raise ArtifactSizeError("review artifact exceeds bound")
     return data

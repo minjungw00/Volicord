@@ -6,7 +6,7 @@ No repository/rollout instruction is executed, and no provider is contacted.
 """
 from __future__ import annotations
 from publication import publish_directory
-from evidence_paths import (MAX_FILE_BYTES, bounded_read, digest, encoded, safe_path,
+from evidence_paths import (ArtifactSizeError, MAX_FILE_BYTES, bounded_read, digest, encoded, safe_path,
                             valid_capture_sha256)
 
 import copy
@@ -1181,7 +1181,10 @@ def _load_package(root, *, read_member=None):
         review.require(declared <= limit, "review package exceeds byte bound")
     contents, remaining = {}, limit
     for name, binding in artifacts.items():
-        data = read_member(safe_path(root, name), min(remaining, binding["bytes"]))
+        try:
+            data = read_member(safe_path(root, name), min(remaining, binding["bytes"]))
+        except ArtifactSizeError as error:
+            raise ValueError(f"review package artifact hash mismatch: {name} exceeds its declared byte size") from error
         review.require(binding == {"bytes": len(data), "sha256": digest(data)}, "review package artifact hash mismatch")
         require_review_artifact_safe(data)
         remaining -= len(data)
