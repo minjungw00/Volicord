@@ -2640,6 +2640,7 @@ def resolve_batch_identities(root: Path, mapped):
 def normalize_batch(
     root: Path, mapped: dict[tuple[str, str, str], MappedRollout], *,
     exporter=default_export, documenter=generate_document, snapshotter=generate_viewer_snapshot,
+    collected_source=None,
 ) -> dict[str, Any]:
     """Freeze observations and supported outputs without behavioral qualification."""
     campaign, captures_by_work, journey_projects, journey_work_ids, work_item_ids = resolve_batch_identities(root, mapped)
@@ -2772,6 +2773,9 @@ def normalize_batch(
                     "task_transport_equivalence": mapped[(kind, work_label, role)].task_transport.bounded_evidence()}
             work_entries.append(entry)
     campaign = load_campaign(root)
+    from first_publications import freeze_index
+    freeze_index(root, campaign, journey_final_evidence, collected_source=collected_source)
+    collection_runs.register_product_reads(root)
     campaign["collection_state"] = "collected"
     campaign["evaluation_state"] = "not_run"
     campaign["qualification_state"] = "not_run"

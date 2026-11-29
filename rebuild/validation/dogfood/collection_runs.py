@@ -56,6 +56,13 @@ def record_product_read(meta, stdout, stderr):
         write_json(directory / "process.json", {**meta, "phase": "post_session_collection"})
 
 
+def register_product_reads(root):
+    artifacts = load_inventory(root)["artifacts"]
+    for path in (root / "collection/post-session-processes").rglob("*"):
+        if path.is_file() and path.relative_to(root).as_posix() not in artifacts:
+            register_artifact(root, path)
+
+
 @dataclass(frozen=True)
 class CollectionPublication:
     data: bytes
@@ -432,6 +439,8 @@ def verify_collected(root, manifest, evidence_sha, receipt, *, revision_proof=No
             raise CampaignError("collection publication output identity changed")
     from repository_state import verify_final_repository_states
     verify_final_repository_states(root, manifest, live=False, read_member=read_member)
+    from first_publications import read_index
+    read_index(root, manifest, read_member=read_member)
     return run
 
 

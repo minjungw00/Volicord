@@ -122,7 +122,12 @@ class CollectionTests(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 db.execute("CREATE TABLE privacy_metadata(singleton, schema_kind, schema_version)")
                 db.execute("INSERT INTO privacy_metadata VALUES (1, 'volicord-project-privacy', 2)")
-        self.collect_original()
+        def privacy_status(_binary, _runtime, project, args):
+            self.assertEqual(args, ['privacy', 'status'])
+            return {'operation': 'privacy_status', 'project_id': project, 'managed_records': []}, None
+        with patch.object(first_publications.explanation_evidence, 'invoke', privacy_status):
+            self.collect_original()
+        self.before = runs.tree_identity(self.source)
         replay, _ = self.process()
         for root, publication_id in ((self.source, None), (self.output, replay['publication_id'])):
             with self.subTest(root=root.name):
@@ -144,22 +149,96 @@ class CollectionTests(unittest.TestCase):
                 self.assertTrue(all('snapshot_sha256' in row for row in reading['rows']))
 
                 archive = self.parent / (root.name + '-first.zip')
-                def privacy_status(_binary, _runtime, project, args):
-                    self.assertEqual(args, ['privacy', 'status'])
-                    return {'operation': 'privacy_status', 'project_id': project, 'managed_records': []}, None
-                with patch.object(first_publications.explanation_evidence, 'invoke', privacy_status):
-                    first_publications.export(root, archive)
+                first_publications.export(root, archive)
                 with zipfile.ZipFile(archive) as output:
                     self.assertIsNone(output.testzip())
                     first = json.loads(output.read('first-publications.json'))
                 self.assertEqual(first['collection_run_id'], receipt['collection_run_id'])
                 self.assertEqual(first['collection_publication'], publication_id)
+                self.assertEqual(first['first_publication_index_sha256'],
+                    evidence['artifacts'][first_publications.INDEX_PATH]['sha256'])
                 self.assertEqual(set(first['journeys']), {
                     journey['journey_id'] for journey in evidence['journey_final_evidence']})
                 copied = self.parent / (root.name + '-reader-copy')
                 shutil.copytree(root, copied)
                 from reader_delivery import verify
                 self.assertEqual(verify(copied, ('en', 'ko')), reading)
+
+    def test_first_publication_zip_remains_bound_to_editions_observed_at_collection(self):
+        capture = c.load_codex_capture(self.raw[0])
+        project, = c.observed_project_ids(capture)
+        work, = c.observed_work_item_ids(capture, 'start')
+        campaign = c.load_campaign(self.source)
+        identity = c.journey_id('volicord')
+        database = Path(campaign['journeys'][identity]['runtime_home']) / 'privacy.sqlite3'
+        with sqlite3.connect(database) as db:
+            db.execute("CREATE TABLE privacy_metadata(singleton, schema_kind, schema_version)")
+            db.execute("INSERT INTO privacy_metadata VALUES (1, 'volicord-project-privacy', 2)")
+            db.execute("CREATE TABLE managed_derived(id BLOB, project_id BLOB, record_json TEXT)")
+
+        def record(publication, language, text):
+            body = {'subject': {'kind': 'work', 'identity': work}, 'project_id': project,
+                    'realization': {'language': language, 'diagrams': [],
+                                    'paragraphs': [{'question': 'narrative', 'text': text}]}}
+            with sqlite3.connect(database) as db:
+                db.execute('INSERT INTO managed_derived VALUES (?,?,?)', (
+                    bytes.fromhex(publication), bytes.fromhex(project), json.dumps({
+                        'id': publication, 'kind': 'cached_summary', 'state': 'current',
+                        'purpose': f'explanation:work:{work}:{language}',
+                        'created_at_unix_micros': 1, 'content': json.dumps(body),
+                    })))
+
+        def lifecycle(_binary, runtime, project, args):
+            self.assertEqual(args, ['privacy', 'status'])
+            self.assertNotEqual(runtime, database.parent)
+            with sqlite3.connect(runtime / 'privacy.sqlite3') as db:
+                records = [{k: v for k, v in json.loads(row[0]).items() if k != 'content'}
+                    for row in db.execute('SELECT record_json FROM managed_derived ORDER BY rowid')]
+            status = {'operation': 'privacy_status', 'project_id': project, 'managed_records': records}
+            runs.record_product_read({'command': args, 'authored_fixture': True}, c.json_bytes(status), b'')
+            return status, None
+
+        record('a1' * 16, 'ko', 'original Korean publication')
+        with patch.object(first_publications.explanation_evidence, 'invoke', lifecycle):
+            self.before = runs.tree_identity(self.source)
+            self.output = self.parent / 'pending-reprocessed'
+            self.process()
+            pending_reprocessed = self.output
+            pending_evidence = c.load_evidence_set(pending_reprocessed)
+            receipts = {path for path in pending_evidence['artifacts']
+                        if path.startswith('collection/post-session-processes/')}
+            self.assertTrue(any(path.endswith('/process.json') for path in receipts))
+            self.collect_original()
+            record('a2' * 16, 'ko', 'later Korean revision')
+            record('a3' * 16, 'en', 'first English edition after collection')
+            self.before = runs.tree_identity(self.source)
+            self.output = self.parent / 'collected-reprocessed'
+            self.process()
+            self.assertEqual((self.source / first_publications.INDEX_PATH).read_bytes(),
+                             (self.output / first_publications.INDEX_PATH).read_bytes())
+            for root in (self.source, pending_reprocessed, self.output):
+                with self.subTest(root=root.name):
+                    destination = self.parent / (root.name + '.zip')
+                    first_publications.export(root, destination)
+                    with zipfile.ZipFile(destination) as package:
+                        archived = json.loads(package.read('first-publications.json'))
+                    entries = {row['language']: row for row in archived['journeys'][identity]['entries']
+                               if row['kind'] == 'work' and row['subject'] == work}
+                    self.assertEqual(entries['ko']['publication'], 'a1' * 16)
+                    self.assertEqual(entries['ko']['paragraphs'][0]['text'], 'original Korean publication')
+                    self.assertEqual(entries['en']['state'], 'not_observed')
+                    self.assertNotIn('publication', entries['en'])
+            with sqlite3.connect(database) as db:
+                db.execute("UPDATE managed_derived SET record_json=json_set(record_json, '$.state', 'deleted', '$.content', NULL) WHERE id=?",
+                           (bytes.fromhex('a1' * 16),))
+            destination = self.parent / 'withheld-first.zip'
+            first_publications.export(self.source, destination)
+            with zipfile.ZipFile(destination) as package:
+                archived = json.loads(package.read('first-publications.json'))
+            withheld = next(row for row in archived['journeys'][identity]['entries']
+                            if row.get('publication') == 'a1' * 16)
+            self.assertEqual(withheld['state'], 'unavailable')
+            self.assertNotIn('paragraphs', withheld)
 
     def test_first_reader_command_checks_both_snapshots_and_preserves_the_first_turn(self):
         from reader_delivery import first_completed_capture, verify_first_completion
@@ -556,6 +635,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
+        CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),
         CollectionTests('test_collection_readers_reject_unsealed_repository_state_members'),
         CollectionTests('test_reader_verifies_each_requested_language_with_unavailable_snapshot_rows'),

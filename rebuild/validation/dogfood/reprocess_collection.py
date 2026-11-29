@@ -22,7 +22,7 @@ def reprocessing_basis(source, campaign, raw_paths):
         raise CampaignError('reprocessing requires an immutable non-stopped source')
     if campaign['collection_state'] == 'pending':
         c.verify_frozen_campaign(source, campaign, verify_executables=False)
-        return source, campaign, load_inventory(source)
+        return source, campaign, load_inventory(source), None
     if campaign['collection_state'] != 'collected':
         raise CampaignError('reprocessing requires a pending or collected source')
     previous = c.load_evidence_set(source)
@@ -41,7 +41,7 @@ def reprocessing_basis(source, campaign, raw_paths):
     # Only the new staging tree uses the retained pending input as its basis.
     c.verify_frozen_campaign(source, frozen, verify_executables=False)
     verify_inventory(inputs)
-    return inputs, frozen, load_inventory(inputs)
+    return inputs, frozen, load_inventory(inputs), (source, previous)
 
 
 def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
@@ -54,7 +54,7 @@ def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
     campaign = c.load_campaign(source)
     if evidence_paths.sha256(source / "campaign.json") != source_sha256:
         raise CampaignError("source campaign hash mismatch")
-    basis_root, basis_campaign, basis_inventory = reprocessing_basis(source, campaign, raw_paths)
+    basis_root, basis_campaign, basis_inventory, collected_source = reprocessing_basis(source, campaign, raw_paths)
     value, files, producers = runs.request(source, raw_paths, campaign, mode="reprocess", rejected=rejected)
     runs.verify_collector_revision(value)
     mapped = c.map_batch_rollouts(source, raw_paths)
@@ -112,12 +112,10 @@ def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
                 c.explanation_evidence.require_ready(stage, campaign, mapped)
                 # Frozen document binding uses the original campaign bytes.
                 c.document_realization.require_batch_ready(source, campaign, mapped)
-                for path in (stage / "collection/post-session-processes").rglob("*"):
-                    if path.is_file():
-                        register_artifact(stage, path)
                 with c.candidate_artifact_use(campaign):
                     summary = c.normalize_batch(stage, mapped, exporter=exporter or runs.observed_export,
-                        documenter=documenter or c.generate_document, snapshotter=snapshotter or runs.observed_snapshot)
+                        documenter=documenter or c.generate_document, snapshotter=snapshotter or runs.observed_snapshot,
+                        collected_source=collected_source)
             c.verify_final_repository_states_for_publication(stage)
         except (ValueError, OSError) as error:
             blocker = {"kind": type(error).__name__, "detail": str(error),
@@ -133,9 +131,7 @@ def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
             c.repository_state.verify(Path(campaign["journeys"][identity]["repository_path"]), state)
         c.require_current_candidate(value["collector_revision"])
         shutil.rmtree(stage / ".capabilities", ignore_errors=True)
-        for path in (stage / "collection/post-session-processes").rglob("*"):
-            if path.is_file() and c.relative(stage, path) not in load_inventory(stage)["artifacts"]:
-                register_artifact(stage, path)
+        runs.register_product_reads(stage)
         publication = {"kind": "dogfood_collection_publication", "schema_version": 1,
             "collection_run_id": value["run_id"], "candidate_head": campaign["candidate_head"],
             "collector_revision": value["collector_revision"], "blocker": blocker,

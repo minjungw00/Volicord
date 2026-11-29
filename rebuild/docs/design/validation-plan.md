@@ -1745,6 +1745,14 @@ the verdict records its byte hash. Recheck the same prefix against the final rol
 Keep missing editions or recovery evidence visible in the first-turn result
 even if a later turn supplies them.
 
+Collection seals a metadata-only index of the first admitted publication IDs
+per Journey, subject and language in committed storage order. A reprocessing run
+with a collected source copies that exact index. An older collection without
+the index records unavailable first-publication evidence. The original-publishing
+archive reads only the indexed identities and applies current retention state
+before reading their bodies. New editions or later repairs cannot fill a
+previously absent scope in that archive.
+
 Current capture admission is Codex-only and recognizes the maintained JSONL rollout
 schema: one leading `session_meta`, consistent nonempty `id`/`session_id`, absolute
 cwd, typed source/originator/client-version/thread metadata and task lifecycle.
