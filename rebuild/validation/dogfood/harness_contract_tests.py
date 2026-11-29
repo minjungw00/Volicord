@@ -23,12 +23,15 @@ import os
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
+from typing import Any, Callable
 from unittest.mock import patch
 
 from harness import (
     __file__ as HARNESS_FILE,
     CLASSES,
+    CodexCapture,
     DEFINITION,
     EvidenceError,
     HERE,
@@ -79,11 +82,741 @@ from harness import (
     write_json,
 )
 
-def self_test() -> int:
-    candidate = FixtureCandidate.read()
-    candidate_revision = candidate.revision
-    real_session_fixture = partial(make_real_session_fixture, candidate_basis=candidate)
-    real_session_evidence = partial(evaluate_real_session, candidate_revision=candidate_revision)
+
+COMMAND_ARGUMENTS = (
+    '{"cmd":"python3 -m unittest tests.test_existing",'
+    '"workdir":"/phase8/repository","yield_time_ms":30000}'
+)
+
+CORRELATED_SPLIT_WRAPPER = (
+    f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
+    "text(r.output); text(JSON.stringify({exit_code:r.exit_code}));\n"
+)
+
+CORRELATED_METADATA_WRAPPER = (
+    f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
+    "text(r.output); text(JSON.stringify({exit_code:r.exit_code,"
+    "wall_time_seconds:r.wall_time_seconds}));\n"
+)
+
+UNSUPPORTED_SPLIT_WRAPPERS = {
+    "literal exit status": (
+        f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
+        'text(r.output); text("{\\"exit_code\\":0}");\n'
+    ),
+    "detached exit status": (
+        f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
+        "const status=r.exit_code; text(r.output); "
+        "text(JSON.stringify({exit_code:status}));\n"
+    ),
+    "multiple command results": (
+        f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
+        f"const other=await tools.exec_command({COMMAND_ARGUMENTS});\n"
+        "text(r.output); text(JSON.stringify({exit_code:r.exit_code}));\n"
+    ),
+}
+
+
+def assert_current_work_intake_passes(
+    candidate_revision: str, fixture: dict[str, Any], capture: CodexCapture, label: str
+) -> None:
+    identity = hashlib.sha256(
+        json.dumps(fixture, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    try:
+        build_work_observation(
+            candidate_revision,
+            fixture,
+            identity,
+            capture,
+        )
+    except NoWorkObservation:
+        pass
+    else:
+        raise AssertionError(f"valid current {label} work intake became a blocker")
+
+
+def capture_events(fixture: dict[str, Any], name: str) -> tuple[Path, list[dict[str, Any]]]:
+    reference = fixture["evidence"]["captures"][name]
+    fixture_evidence_directory = Path(
+        fixture["_evidence_directory"]
+    )
+    path = fixture_evidence_directory / reference["file"]
+    return path, [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+def store_capture(
+    fixture: dict[str, Any], name: str, path: Path, events: list[dict[str, Any]]
+) -> None:
+    # This self-test helper inserts synthetic operations between existing
+    # fixture events. Give only new events the next declared clock boundary;
+    # preserve present clocks, including deliberately malformed controls.
+    following = events[-1].get("timestamp")
+    for value in reversed(events):
+        if "timestamp" in value:
+            following = value["timestamp"]
+        elif following is not None:
+            value["timestamp"] = following
+    path.write_text(
+        "".join(json.dumps(value, separators=(",", ":")) + "\n" for value in events),
+        encoding="utf-8",
+    )
+    fixture["evidence"]["captures"][name]["sha256"] = sha256(path)
+
+def append_initial_task_transport(
+    fixture: dict[str, Any],
+    capture: str,
+    suffix: str,
+) -> None:
+    path, events = capture_events(fixture, capture)
+    for value in events:
+        payload = value.get("payload", {})
+        if value.get("type") == "event_msg" and payload.get("type") == "user_message":
+            payload["message"] = str(payload.get("message", "")) + suffix
+            store_capture(fixture, capture, path, events)
+            return
+    raise AssertionError("fixture has no initial user task turn")
+
+def mutate_bundle(fixture: dict[str, Any], mutation: Callable[[dict[str, Any]], None]) -> None:
+    reference = fixture["evidence"]["canonical_bundle"]
+    fixture_evidence_directory = Path(
+        fixture["_evidence_directory"]
+    )
+    path = fixture_evidence_directory / reference["file"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    mutation(value)
+    semantic_state = {
+        "project_id": value["payload"]["project_id"],
+        "tables": value["payload"]["tables"],
+    }
+    value["payload"]["lineage"]["history_basis"] = hashlib.sha256(
+        json.dumps(semantic_state, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    value["checksum"] = hashlib.sha256(
+        json.dumps(value["payload"], ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    write_json(path, value)
+    reference["sha256"] = sha256(path)
+
+def add_checkpoint_candidate(
+    fixture: dict[str, Any],
+    checkpoint_identity: str,
+    *,
+    before_decision: bool = False,
+    goal_context_identity: str = "08" * 16,
+    add_canonical_history: bool = False,
+    verification_source_ids: list[str] | None = None,
+) -> None:
+    path, events = capture_events(fixture, "work")
+    checkpoint_events = [
+        value
+        for value in events
+        if value.get("payload", {}).get("type") == "mcp_tool_call_end"
+        and value.get("payload", {}).get("invocation", {}).get("tool")
+        == "checkpoint_record"
+    ]
+    if len(checkpoint_events) != 1:
+        raise AssertionError("fixture terminal Checkpoint completion was not unique")
+    candidate = json.loads(json.dumps(checkpoint_events[0]))
+    candidate["payload"]["call_id"] = f"exec-extra-checkpoint-{checkpoint_identity[:8]}"
+    arguments = candidate["payload"]["invocation"]["arguments"]
+    arguments["goal_context_id"] = goal_context_identity
+    arguments["kind"] = "handoff" if before_decision else "completed"
+    arguments["work_state"] = "paused" if before_decision else "completed"
+    if before_decision:
+        arguments["applied_decision_ids"] = []
+        arguments["verification"] = [{"state": "not_run"}]
+    structured = candidate["payload"]["result"]["Ok"]["structuredContent"]
+    structured["checkpoint_id"] = checkpoint_identity
+    structured["goal_context_id"] = goal_context_identity
+    structured["applied_decision_ids"] = arguments["applied_decision_ids"]
+    structured["verification_source_ids"] = (
+        verification_source_ids
+        if verification_source_ids is not None
+        else []
+        if before_decision
+        else structured["verification_source_ids"]
+    )
+    if before_decision:
+        insertion = next(
+            index
+            for index, value in enumerate(events)
+            if value.get("payload", {}).get("type") == "task_started"
+            and "decision-turn" in str(value.get("payload", {}).get("turn_id"))
+        )
+    else:
+        insertion = max(
+            index
+            for index, value in enumerate(events)
+            if value.get("payload", {}).get("type")
+            in {"task_complete", "task_completed"}
+        )
+    candidate["timestamp"] = events[insertion]["timestamp"]
+    events.insert(insertion, candidate)
+    store_capture(fixture, "work", path, events)
+
+    if add_canonical_history:
+        def add_row(bundle_value: dict[str, Any]) -> None:
+            for table_value in bundle_value["payload"]["tables"]:
+                if table_value["name"] != "checkpoints":
+                    continue
+                row = json.loads(json.dumps(table_value["rows"][0]))
+                columns = table_value["columns"]
+                row[columns.index("id")] = {
+                    "type": "bytes",
+                    "value": checkpoint_identity,
+                }
+                row[columns.index("goal")] = {
+                    "type": "text",
+                    "value": (
+                        fixture["work_user_task"]
+                        if goal_context_identity == "08" * 16
+                        else "Unrelated goal"
+                    ),
+                }
+                row[columns.index("checkpoint_kind")] = {
+                    "type": "text",
+                    "value": arguments["kind"],
+                }
+                row[columns.index("work_state")] = {
+                    "type": "text",
+                    "value": arguments["work_state"],
+                }
+                table_value["rows"].append(row)
+                return
+            raise AssertionError("fixture canonical Checkpoint table was absent")
+
+        mutate_bundle(fixture, add_row)
+
+def mutate_mcp_call(
+    fixture: dict[str, Any],
+    capture: str,
+    operation: str,
+    mutation: Callable[[dict[str, Any]], None],
+) -> None:
+    path, events = capture_events(fixture, capture)
+    marker = f"tools.mcp__volicord__{operation}("
+    for value in events:
+        payload = value.get("payload", {})
+        input_value = payload.get("input")
+        if payload.get("type") != "custom_tool_call" or not isinstance(input_value, str) or marker not in input_value:
+            continue
+        wrapper = parse_mcp_wrapper(input_value)
+        if wrapper is None or wrapper.operation != operation:
+            raise AssertionError("fixture MCP call does not use the current bounded wrapper")
+        arguments = json.loads(json.dumps(wrapper.arguments))
+        mutation(arguments)
+        old_encoded = json.dumps(wrapper.arguments, separators=(",", ":"))
+        encoded = json.dumps(arguments, separators=(",", ":"))
+        payload["input"] = input_value.replace(
+            f"tools.mcp__volicord__{operation}({old_encoded})",
+            f"tools.mcp__volicord__{operation}({encoded})",
+            1,
+        )
+        call_id = str(payload.get("call_id"))
+        for completion in events:
+            completion_payload = completion.get("payload", {})
+            if (
+                completion_payload.get("type") == "mcp_tool_call_end"
+                and completion_payload.get("call_id") == f"exec-{call_id}"
+            ):
+                completion_payload["invocation"]["arguments"] = arguments
+        store_capture(fixture, capture, path, events)
+        return
+    raise AssertionError(f"fixture {operation} call was not found")
+
+def mutate_mcp_call_action(
+    fixture: dict[str, Any],
+    capture: str,
+    operation: str,
+    action: str,
+    mutation: Callable[[dict[str, Any]], None],
+) -> None:
+    path, events = capture_events(fixture, capture)
+    marker = f"tools.mcp__volicord__{operation}("
+    for value in events:
+        payload = value.get("payload", {})
+        input_value = payload.get("input")
+        if (
+            payload.get("type") != "custom_tool_call"
+            or not isinstance(input_value, str)
+            or marker not in input_value
+        ):
+            continue
+        wrapper = parse_mcp_wrapper(input_value)
+        if (
+            wrapper is None
+            or wrapper.operation != operation
+            or wrapper.arguments.get("action") != action
+        ):
+            continue
+        arguments = json.loads(json.dumps(wrapper.arguments))
+        mutation(arguments)
+        old_encoded = json.dumps(wrapper.arguments, separators=(",", ":"))
+        encoded = json.dumps(arguments, separators=(",", ":"))
+        payload["input"] = input_value.replace(
+            f"tools.mcp__volicord__{operation}({old_encoded})",
+            f"tools.mcp__volicord__{operation}({encoded})",
+            1,
+        )
+        call_id = str(payload.get("call_id"))
+        for completion in events:
+            completion_payload = completion.get("payload", {})
+            if (
+                completion_payload.get("type") == "mcp_tool_call_end"
+                and completion_payload.get("call_id") == f"exec-{call_id}"
+            ):
+                completion_payload["invocation"]["arguments"] = arguments
+        store_capture(fixture, capture, path, events)
+        return
+    raise AssertionError(f"fixture {operation}/{action} call was not found")
+
+def mutate_custom_output(
+    fixture: dict[str, Any],
+    capture: str,
+    call_marker: str,
+    mutation: Callable[[dict[str, Any]], None],
+) -> None:
+    path, events = capture_events(fixture, capture)
+    for value in events:
+        payload = value.get("payload", {})
+        if payload.get("type") != "custom_tool_call_output" or call_marker not in str(payload.get("call_id")):
+            continue
+        output = payload.get("output")
+        if not isinstance(output, list) or len(output) != 2:
+            raise AssertionError("fixture custom output does not use the current shape")
+        structured = json.loads(output[1]["text"])
+        mutation(structured)
+        output[1]["text"] = json.dumps(structured, separators=(",", ":"))
+        call_id = str(payload.get("call_id"))
+        for completion in events:
+            completion_payload = completion.get("payload", {})
+            if (
+                completion_payload.get("type") == "mcp_tool_call_end"
+                and completion_payload.get("call_id") == f"exec-{call_id}"
+            ):
+                completion_payload["result"]["Ok"]["structuredContent"] = json.loads(
+                    json.dumps(structured)
+                )
+        store_capture(fixture, capture, path, events)
+        return
+    raise AssertionError("fixture custom call result was not found")
+
+def replace_custom_call_input(
+    fixture: dict[str, Any],
+    capture: str,
+    call_marker: str,
+    replacement: str,
+) -> None:
+    path, events = capture_events(fixture, capture)
+    for value in events:
+        payload = value.get("payload", {})
+        if payload.get("type") == "custom_tool_call" and call_marker in str(payload.get("call_id")):
+            payload["input"] = replacement
+            store_capture(fixture, capture, path, events)
+            return
+    raise AssertionError("fixture custom call was not found")
+
+def replace_command_observation(
+    fixture: dict[str, Any],
+    capture: str,
+    call_marker: str,
+    wrapper: str,
+    output_text: str,
+    status_text: str,
+    *,
+    remove_mcp_completion: bool = False,
+) -> None:
+    path, events = capture_events(fixture, capture)
+    matched_call_ids: set[str] = set()
+    matched_output_ids: set[str] = set()
+    for value in events:
+        payload = value.get("payload", {})
+        if payload.get("type") == "custom_tool_call" and call_marker in str(payload.get("call_id")):
+            payload["input"] = wrapper
+            matched_call_ids.add(str(payload.get("call_id")))
+    for value in events:
+        payload = value.get("payload", {})
+        if (
+            payload.get("type") == "custom_tool_call_output"
+            and str(payload.get("call_id")) in matched_call_ids
+        ):
+            payload["output"] = [
+                {
+                    "type": "input_text",
+                    "text": "Script completed\nWall time 0.1 seconds\nOutput:\n",
+                },
+                {"type": "input_text", "text": output_text},
+                {"type": "input_text", "text": status_text},
+            ]
+            matched_output_ids.add(str(payload.get("call_id")))
+    if len(matched_call_ids) != 1:
+        raise AssertionError("fixture command call was not uniquely found")
+    if matched_output_ids != matched_call_ids:
+        raise AssertionError("fixture command output was not uniquely found")
+    if remove_mcp_completion:
+        events = [
+            value
+            for value in events
+            if not (
+                value.get("payload", {}).get("type") == "mcp_tool_call_end"
+                and value.get("payload", {}).get("call_id")
+                in {f"exec-{call_id}" for call_id in matched_call_ids}
+            )
+        ]
+    store_capture(fixture, capture, path, events)
+
+def remove_custom_output(
+    fixture: dict[str, Any], capture: str, call_marker: str
+) -> None:
+    path, events = capture_events(fixture, capture)
+    events = [
+        value
+        for value in events
+        if not (
+            value.get("payload", {}).get("type") == "custom_tool_call_output"
+            and call_marker in str(value.get("payload", {}).get("call_id"))
+        )
+    ]
+    store_capture(fixture, capture, path, events)
+
+def mutate_mcp_completion(
+    fixture: dict[str, Any],
+    capture: str,
+    call_marker: str,
+    mutation: Callable[[dict[str, Any]], None],
+) -> None:
+    path, events = capture_events(fixture, capture)
+    for value in events:
+        payload = value.get("payload", {})
+        if (
+            payload.get("type") == "mcp_tool_call_end"
+            and call_marker in str(payload.get("call_id"))
+        ):
+            mutation(payload)
+            store_capture(fixture, capture, path, events)
+            return
+    raise AssertionError("fixture MCP completion was not found")
+
+def remove_mcp_completion(
+    fixture: dict[str, Any], capture: str, call_marker: str
+) -> None:
+    path, events = capture_events(fixture, capture)
+    events = [
+        value
+        for value in events
+        if not (
+            value.get("payload", {}).get("type") == "mcp_tool_call_end"
+            and call_marker in str(value.get("payload", {}).get("call_id"))
+        )
+    ]
+    store_capture(fixture, capture, path, events)
+
+def remove_successful_mcp_operations(
+    fixture: dict[str, Any],
+    capture: str,
+    operation: str,
+) -> None:
+    path, events = capture_events(fixture, capture)
+    events = [
+        value
+        for value in events
+        if not (
+            value.get("payload", {}).get("type") == "mcp_tool_call_end"
+            and value.get("payload", {}).get("invocation", {}).get("tool")
+            == operation
+        )
+    ]
+    store_capture(fixture, capture, path, events)
+
+def remove_call_evidence(
+    fixture: dict[str, Any], capture: str, call_markers: tuple[str, ...]
+) -> None:
+    path, events = capture_events(fixture, capture)
+    events = [
+        value
+        for value in events
+        if not any(
+            marker in str(value.get("payload", {}).get("call_id", ""))
+            for marker in call_markers
+        )
+    ]
+    store_capture(fixture, capture, path, events)
+
+
+def move_review_completion_after_first_write(fixture: dict[str, Any]) -> None:
+    path, events = capture_events(fixture, "work")
+    matching = [
+        (index, value)
+        for index, value in enumerate(events)
+        if value.get("payload", {}).get("type") == "mcp_tool_call_end"
+        and value.get("payload", {}).get("invocation", {}).get("tool")
+        == "materiality_review"
+        and value.get("payload", {}).get("invocation", {}).get("arguments", {}).get(
+            "action"
+        )
+        == "record"
+    ]
+    if len(matching) != 1:
+        raise AssertionError("fixture pre-work Materiality Review was not unique")
+    review_index, review = matching[0]
+    del events[review_index]
+    write_index = next(
+        index
+        for index, value in enumerate(events)
+        if value.get("payload", {}).get("type") == "patch_apply_end"
+    )
+    events.insert(write_index + 1, review)
+    store_capture(fixture, "work", path, events)
+
+def insert_successful_mcp_completion_before_first_write(
+    fixture: dict[str, Any],
+    operation: str,
+    arguments: dict[str, Any],
+    structured: dict[str, Any],
+) -> None:
+    path, events = capture_events(fixture, "work")
+    write_index = next(
+        index
+        for index, value in enumerate(events)
+        if value.get("payload", {}).get("type") == "patch_apply_end"
+    )
+    events.insert(
+        write_index,
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "mcp_tool_call_end",
+                "call_id": f"exec-adversarial-{operation}",
+                "invocation": {
+                    "server": "volicord",
+                    "tool": operation,
+                    "arguments": arguments,
+                },
+                "duration": {"secs": 0, "nanos": 1},
+                "result": {
+                    "Ok": {
+                        "content": [
+                            {"type": "text", "text": json.dumps(structured)}
+                        ],
+                        "structuredContent": structured,
+                        "isError": False,
+                    }
+                },
+            },
+        },
+    )
+    store_capture(fixture, "work", path, events)
+
+def insert_successful_mcp_completion_before(
+    fixture: dict[str, Any],
+    *,
+    before_call_marker: str,
+    call_id: str,
+    operation: str,
+    arguments: dict[str, Any],
+    structured: dict[str, Any],
+    user_turn: str | None = None,
+) -> None:
+    path, events = capture_events(fixture, "work")
+    insertion_index = next(
+        index
+        for index, value in enumerate(events)
+        if value.get("payload", {}).get("type") == "custom_tool_call"
+        and before_call_marker in str(value.get("payload", {}).get("call_id"))
+    )
+    turn_id = (
+        events[insertion_index]
+        .get("payload", {})
+        .get("internal_chat_message_metadata_passthrough", {})
+        .get("turn_id")
+    )
+    inserted: list[dict[str, Any]] = []
+    if user_turn is not None:
+        inserted.append({
+            "type": "event_msg",
+            "payload": {
+                "type": "user_message",
+                "client_id": f"client-{call_id}",
+                "message": user_turn,
+            },
+        })
+    encoded_arguments = json.dumps(arguments, separators=(",", ":"))
+    inserted.append({
+        "type": "response_item",
+        "payload": {
+            "type": "custom_tool_call",
+            "id": f"ctc-{call_id}",
+            "call_id": call_id,
+            "name": "exec",
+            "status": "completed",
+            "input": (
+                f"const r=await tools.mcp__volicord__{operation}({encoded_arguments});\n"
+                'for(const c of (r.content||[])) if(c.type==="text") text(c.text);\n'
+            ),
+            "internal_chat_message_metadata_passthrough": {"turn_id": turn_id},
+        },
+    })
+    inserted.append({
+        "type": "event_msg",
+        "payload": {
+            "type": "mcp_tool_call_end",
+            "call_id": f"exec-{call_id}",
+            "invocation": {
+                "server": "volicord",
+                "tool": operation,
+                "arguments": arguments,
+            },
+            "duration": {"secs": 0, "nanos": 1},
+            "result": {
+                "Ok": {
+                    "content": [{"type": "text", "text": json.dumps(structured)}],
+                    "structuredContent": structured,
+                    "isError": False,
+                }
+            },
+        },
+    })
+    events[insertion_index:insertion_index] = inserted
+    store_capture(fixture, "work", path, events)
+
+
+def replace_initial_task_text(
+    fixture: dict[str, Any], replacement: Callable[[str], str]
+) -> None:
+    path, events = capture_events(fixture, "work")
+    user_events = [
+        value
+        for value in events
+        if value.get("type") == "event_msg"
+        and value.get("payload", {}).get("type") == "user_message"
+    ]
+    if not user_events:
+        raise AssertionError("fixture has no initial user task turn")
+    old_text = user_events[0]["payload"]["message"]
+    new_text = replacement(old_text)
+    user_events[0]["payload"]["message"] = new_text
+    store_capture(fixture, "work", path, events)
+    for operation in ("decision_record", "context_record"):
+        mutate_mcp_call(
+            fixture,
+            "work",
+            operation,
+            lambda arguments, old=old_text, new=new_text: arguments.update(
+                {"user_turn": new}
+            ) if arguments.get("user_turn") == old else None,
+        )
+
+    def replace_source_locator(bundle: dict[str, Any]) -> None:
+        for table_value in bundle["payload"]["tables"]:
+            if table_value["name"] != "sources":
+                continue
+            kind_index = table_value["columns"].index("source_kind")
+            locator_index = table_value["columns"].index("locator")
+            for row in table_value["rows"]:
+                if (
+                    row[kind_index].get("value") == "current_host_user_turn"
+                    and row[locator_index].get("value") == old_text
+                ):
+                    row[locator_index] = {"type": "text", "value": new_text}
+
+    mutate_bundle(fixture, replace_source_locator)
+
+def replace_checkpoint_call_goal(fixture: dict[str, Any], _goal: str) -> None:
+    mutate_mcp_call(
+        fixture,
+        "work",
+        "checkpoint_record",
+        lambda arguments: arguments.update({"goal_context_id": "ff" * 16}),
+    )
+
+def replace_checkpoint_next_step(fixture: dict[str, Any], next_step: str) -> None:
+    mutate_mcp_call(
+        fixture,
+        "work",
+        "checkpoint_record",
+        lambda arguments: arguments.update({"next_step": next_step}),
+    )
+
+    def replace_bundle_next_step(bundle: dict[str, Any]) -> None:
+        for table_value in bundle["payload"]["tables"]:
+            if table_value["name"] == "checkpoints":
+                index = table_value["columns"].index("next_step")
+                table_value["rows"][0][index] = {"type": "text", "value": next_step}
+
+    mutate_bundle(fixture, replace_bundle_next_step)
+    mutate_custom_output(
+        fixture,
+        "resume",
+        "recall-call",
+        lambda output: (
+            output.update({"next_step": next_step}),
+            output["checkpoint"].update({"next_step": next_step}),
+            output["selected_work"]["answers"]["facts"][0].update({"text": f"Recorded next action quotation (original language): {next_step}"}),
+            output["selected_work"]["answers"]["facts"][0]["recorded_action"].update({"recorded_text": next_step}),
+        ),
+    )
+
+def replace_recall_goals(fixture: dict[str, Any], goals: list[str]) -> None:
+    mutate_custom_output(
+        fixture,
+        "resume",
+        "recall-call",
+        lambda output: (output.update({"goals": goals}),
+            [item.update({"statement": statement}) for item, statement in zip(output.get("goal_basis", []), goals)]),
+    )
+
+def replace_canonical_goal(
+    bundle: dict[str, Any], goal: str, *, include_context: bool
+) -> None:
+    for table_value in bundle["payload"]["tables"]:
+        if table_value["name"] == "checkpoints":
+            goal_index = table_value["columns"].index("goal")
+            table_value["rows"][0][goal_index] = {"type": "text", "value": goal}
+        if include_context and table_value["name"] == "context_items":
+            statement_index = table_value["columns"].index("statement")
+            table_value["rows"][0][statement_index] = {"type": "text", "value": goal}
+
+def replace_work_task(fixture: dict[str, Any], task_text: str) -> None:
+    replace_initial_task_text(fixture, lambda _text: task_text)
+    fixture["work_user_task"] = task_text
+    mutate_bundle(
+        fixture,
+        lambda bundle: replace_canonical_goal(bundle, task_text, include_context=True),
+    )
+    replace_recall_goals(fixture, [task_text])
+    mutate_custom_output(
+        fixture,
+        "resume",
+        "recall-call",
+        lambda output: output["checkpoint"].update({"goal": task_text}),
+    )
+
+def replace_resume_task(fixture: dict[str, Any], task_text: str) -> None:
+    path, events = capture_events(fixture, "resume")
+    user_events = [
+        value
+        for value in events
+        if value.get("type") == "event_msg"
+        and value.get("payload", {}).get("type") == "user_message"
+    ]
+    if len(user_events) != 1:
+        raise AssertionError("fixture resume capture does not have one user task")
+    user_events[0]["payload"]["message"] = task_text
+    store_capture(fixture, "resume", path, events)
+    fixture["fresh_resume_user_task"] = task_text
+
+
+def reorder_artifact_request(arguments: dict[str, Any]) -> None:
+    assessments = arguments["coupled_artifact_review"]["assessments"]
+    assessments.reverse()
+    for assessment in assessments:
+        disposition = assessment["disposition"]
+        if disposition["state"] == "included":
+            paths = disposition["repository_paths"]
+            disposition["repository_paths"] = list(reversed(paths)) + paths[:1]
+
+
+def check_runner_and_authority_controls(case):
     from repository_inventory_self_test import run_contract_tests as inventory_tests
     inventory_tests()
     from decision_transport_self_test import check_decision_transport_regressions
@@ -94,8 +827,18 @@ def self_test() -> int:
     check_capture_regressions()
     from authority_obligations_self_test import self_test as authority_self_test
     authority_obligation_results = authority_self_test()
-    definition = load_definition()
-    v11 = load_v11()
+
+    case.report["authority_obligation_regressions"] = authority_obligation_results
+
+
+def check_capture_and_work_intake(case):
+    candidate = case.candidate
+    candidate_revision = case.candidate.revision
+    evidence_directory = case.evidence_directory
+    real_session_fixture = case.real_session_fixture
+    real_session_evidence = case.real_session_evidence
+    revision = case.revision
+
     descriptor_task = "Preserve exact prompt identity."
     transport_identity_cases = (
         ("exact text", descriptor_task, True),
@@ -151,9 +894,7 @@ def self_test() -> int:
         raise AssertionError("exact Windows path lost meaningful backslashes")
     if not compare_frozen_task_transport(r"^item\s+$", r"^item\s+$").equivalent:
         raise AssertionError("exact regex text lost meaningful backslashes")
-    revision = "0" * 40
-    temporary = tempfile.TemporaryDirectory(prefix="volicord-phase8-self-test-")
-    evidence_directory = Path(temporary.name)
+
     with patch("harness_test_fixtures.git_head", return_value=revision):
         pinned_fixture = real_session_fixture("volicord", 3, revision, evidence_directory)
     provenance = pinned_fixture["behavior_review"]["provenance_references"][0]
@@ -166,343 +907,6 @@ def self_test() -> int:
     assert_mcp_tool_call_normalizer_regressions(evidence_directory)
     assert_file_change_normalizer_regressions(evidence_directory)
     assert_linux_process_tree_peak_rss_regressions()
-    process_recorder = v11.Recorder(evidence_directory / "resource-processes")
-    procfs_unavailability = linux_process_tree_procfs_unavailability()
-    observer = LinuxProcessTreePeakRss(
-        definition["resource_qualification"]["peak_memory_sampling_interval_ms"]
-    )
-    observer_ready = observer.start()
-    if procfs_unavailability is None and not observer_ready:
-        raise AssertionError(
-            "capable Linux procfs observer did not become ready: "
-            + json.dumps(observer.stop(), sort_keys=True)
-        )
-    synchronized_peak_increase = False
-    if observer_ready:
-        peak_before_child = observer.peak_bytes
-        synchronized_child = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import sys; x=bytearray(16*1024*1024); "
-                "sys.stdout.buffer.write(b'ready\\n'); sys.stdout.buffer.flush(); "
-                "sys.stdin.buffer.read(1)",
-            ],
-            cwd=ROOT,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if synchronized_child.stdout is None:
-            raise AssertionError("synchronized RSS workload stdout was not captured")
-        ready_line = synchronized_child.stdout.readline()
-        if ready_line != b"ready\n":
-            synchronized_child.kill()
-            synchronized_child.communicate()
-            raise AssertionError("synchronized RSS workload did not report allocation readiness")
-        observer._sample()
-        synchronized_peak_increase = (
-            observer.observed_process_count >= 2
-            and observer.peak_bytes > peak_before_child
-        )
-        try:
-            child_stdout, child_stderr = synchronized_child.communicate(
-                input=b"x", timeout=5
-            )
-        except subprocess.TimeoutExpired as error:
-            synchronized_child.kill()
-            synchronized_child.communicate()
-            raise AssertionError("synchronized RSS workload did not exit") from error
-        if (
-            synchronized_child.returncode != 0
-            or child_stdout != b""
-            or child_stderr != b""
-        ):
-            raise AssertionError("synchronized RSS workload did not exit cleanly")
-    successful_process = process_recorder.run(
-        "successful-capture",
-        [
-            sys.executable,
-            "-c",
-            "import sys; x=bytearray(16*1024*1024); "
-            "sys.stdout.buffer.write(b'complete stdout\\n'); "
-            "sys.stderr.buffer.write(b'complete stderr\\n')",
-        ],
-        os.environ.copy(),
-        cwd=ROOT,
-    )
-    failed_process = process_recorder.run(
-        "failed-capture",
-        [sys.executable, "-c", "raise SystemExit(23)"],
-        os.environ.copy(),
-        cwd=ROOT,
-    )
-    terminated_process = process_recorder.run(
-        "terminated-capture",
-        [
-            sys.executable,
-            "-c",
-            "import os,signal; os.kill(os.getpid(), signal.SIGTERM)",
-        ],
-        os.environ.copy(),
-        cwd=ROOT,
-    )
-    after_failure_process = process_recorder.run(
-        "after-failure",
-        [sys.executable, "-c", "print('continued')"],
-        os.environ.copy(),
-        cwd=ROOT,
-    )
-    process_peak = observer.stop()
-    if procfs_unavailability is None:
-        if (
-            process_peak["status"] != "passed"
-            or not isinstance(process_peak["peak_memory_bytes"], int)
-            or process_peak["peak_memory_bytes"] <= 0
-            or not synchronized_peak_increase
-            or process_peak["maximum_observed_process_count"] < 2
-        ):
-            raise AssertionError(
-                "capable Linux procfs did not produce measured peak RSS: "
-                + json.dumps(process_peak, sort_keys=True)
-            )
-    elif (
-        process_peak["status"] != "environment_blocked"
-        or process_peak["measurement_error"] != procfs_unavailability
-    ):
-        raise AssertionError("unavailable process-tree procfs was not truthfully classified")
-    if (
-        Path(successful_process["stdout"]).read_bytes() != b"complete stdout\n"
-        or Path(successful_process["stderr"]).read_bytes() != b"complete stderr\n"
-        or successful_process["exit_code"] != 0
-        or failed_process["exit_code"] != 23
-        or terminated_process["termination"] != {"kind": "signal", "number": 15}
-        or after_failure_process["exit_code"] != 0
-    ):
-        raise AssertionError("resource observation changed process output, exit, or non-fail-fast truth")
-    stable_rounds = [
-        {
-            "operations": {
-                name: {"exit_code": 0, "termination": None}
-                for name in RESOURCE_OPERATIONS
-            },
-            "runtime_home_bytes": runtime,
-            "derived_state_bytes": derived,
-            "document_output_bytes": document,
-            "process_count": 1,
-            "open_file_descriptor_count": 8,
-            "runtime_file_count": 6,
-            "stale_temporary_file_count": 0,
-            "operation_latency_ms": latency,
-        }
-        for runtime, derived, document, latency in (
-            (100, 20, 10, 20),
-            (120, 24, 10, 22),
-            (120, 24, 10, 21),
-            (120, 24, 10, 22),
-        )
-    ]
-    stable_resources = repeated_resource_conclusion(stable_rounds)
-    if (
-        stable_resources["status"] != "passed"
-        or stable_resources["unexplained_cumulative_growth_observed"] is not False
-        or stable_resources["diagnostic"] is not None
-    ):
-        raise AssertionError("stable repeated resources did not qualify")
-    growing_rounds = json.loads(json.dumps(stable_rounds))
-    for index, round_value in enumerate(growing_rounds):
-        round_value["runtime_home_bytes"] = 100 + (index * 10)
-    growing_resources = repeated_resource_conclusion(growing_rounds)
-    if (
-        growing_resources["status"] != "failed"
-        or growing_resources["unexplained_cumulative_growth_observed"] is not True
-        or growing_resources["diagnostic"].get("metric") != "runtime_home_bytes"
-    ):
-        raise AssertionError("unexplained cumulative resource growth qualified")
-    for metric in (
-        "open_file_descriptor_count",
-        "runtime_file_count",
-        "operation_latency_ms",
-    ):
-        degraded_rounds = json.loads(json.dumps(stable_rounds))
-        for index, round_value in enumerate(degraded_rounds):
-            round_value[metric] = 10 + index
-        conclusion = repeated_resource_conclusion(degraded_rounds)
-        if (
-            conclusion["status"] != "failed"
-            or metric not in conclusion["cumulative_growth_metrics"]
-            or conclusion["diagnostic"].get("metric") != metric
-        ):
-            raise AssertionError(f"cumulative {metric} degradation qualified")
-    leaked_process_rounds = json.loads(json.dumps(stable_rounds))
-    leaked_process_rounds[-1]["process_count"] = 2
-    leaked_processes = repeated_resource_conclusion(leaked_process_rounds)
-    if (
-        leaked_processes["status"] != "failed"
-        or leaked_processes["diagnostic"].get("round") != 4
-        or leaked_processes["diagnostic"].get("metric") != "process_count"
-    ):
-        raise AssertionError("descendant process leakage qualified")
-    stale_temporary_rounds = json.loads(json.dumps(stable_rounds))
-    stale_temporary_rounds[-1]["stale_temporary_file_count"] = 1
-    stale_temporary = repeated_resource_conclusion(stale_temporary_rounds)
-    if (
-        stale_temporary["status"] != "failed"
-        or stale_temporary["diagnostic"].get("round") != 4
-        or stale_temporary["diagnostic"].get("metric")
-        != "stale_temporary_file_count"
-    ):
-        raise AssertionError("stale temporary file accumulation qualified")
-    insufficient = repeated_resource_conclusion(stable_rounds[:2])
-    if (
-        insufficient["status"] != "unsupported"
-        or insufficient["diagnostic"].get("observed", {}).get("round_count") != 2
-    ):
-        raise AssertionError("unobserved repeated resources were treated as measured")
-    incomplete_rounds = json.loads(json.dumps(stable_rounds))
-    incomplete_rounds[0]["operations"].pop("document_projection")
-    incomplete = repeated_resource_conclusion(incomplete_rounds)
-    if (
-        incomplete["status"] != "unsupported"
-        or incomplete["diagnostic"].get("round") != 1
-        or incomplete["diagnostic"].get("observed", {}).get("missing")
-        != ["document_projection"]
-    ):
-        raise AssertionError("incomplete repeated-operation evidence qualified")
-    failed_rounds = json.loads(json.dumps(stable_rounds))
-    failed_rounds[1]["operations"]["repository_analysis"]["exit_code"] = 7
-    failed_operation = repeated_resource_conclusion(failed_rounds)
-    if (
-        failed_operation["status"] != "failed"
-        or failed_operation["diagnostic"].get("round") != 2
-        or failed_operation["diagnostic"].get("operation") != "repository_analysis"
-        or failed_operation["diagnostic"].get("observed", {}).get("exit_code") != 7
-    ):
-        raise AssertionError("failed repeated resource operation qualified")
-
-    def stable_self_test_resource_observer(
-        _runtime: Path,
-        document_output_bytes: int | None,
-        _operations: tuple[dict[str, Any], ...],
-    ) -> dict[str, Any]:
-        return {
-            "runtime_home_bytes": 0,
-            "derived_state_bytes": 0,
-            "document_output_bytes": document_output_bytes,
-            "process_count": 1,
-            "open_file_descriptor_count": 8,
-            "runtime_file_count": 0,
-            "stale_temporary_file_count": 0,
-            "operation_latency_ms": 20,
-        }
-
-    def install_no_replace_resource_fake(cycle_root: Path, kind: str) -> Path:
-        fake = cycle_root / "work" / kind / "prefix/bin/volicord"
-        fake.parent.mkdir(parents=True, exist_ok=True)
-        fake.symlink_to(STRICT_FAKE_CLI)
-        (cycle_root / "work" / kind / "repository").mkdir()
-        return fake
-
-    rehearsal_root = evidence_directory / "rehearsal-pass"
-    install_no_replace_resource_fake(rehearsal_root, "volicord")
-    strict_repository = rehearsal_root / "work/volicord/repository"
-    for obsolete in (
-        ["repair", "11" * 16, "derived-analysis"],
-        ["reindex", "11" * 16],
-        ["documents", "export", "11" * 16, "project-architecture-guide", "html", "old.html", "en"],
-        ["doctor", "--repository", str(strict_repository), "repair"],
-        ["unknown"],
-    ):
-        rejected = subprocess.run(
-            [str(rehearsal_root / "work/volicord/prefix/bin/volicord"), *obsolete],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if rejected.returncode != 2:
-            raise AssertionError(f"strict repeated-resource fake accepted obsolete argv: {obsolete}")
-    rehearsal = repeated_resource_rehearsal(
-        "volicord",
-        rehearsal_root,
-        v11.Recorder(evidence_directory / "rehearsal-pass-processes"),
-        os.environ.copy(),
-        "11" * 16,
-        definition["resource_qualification"]["repeated_resource_repetition_count"],
-        resource_observer=stable_self_test_resource_observer,
-    )
-    rehearsal_destination = (
-        rehearsal_root
-        / "work/volicord/repeated-resource/project-architecture-guide.html"
-    )
-    if (
-        rehearsal["status"] != "passed"
-        or rehearsal.get("observation_mode") != SELF_TEST_RESOURCE_OBSERVATION_MODE
-        or len(rehearsal["rounds"]) != 4
-        or any(
-            round_value["operations"]["document_projection"]["exit_code"] != 0
-            or not isinstance(round_value["document_output_bytes"], int)
-            or round_value["document_output_bytes"] <= 0
-            for round_value in rehearsal["rounds"]
-        )
-        or rehearsal_destination.exists()
-        or rehearsal_destination.is_symlink()
-    ):
-        raise AssertionError("actual repeated no-replace rehearsal did not pass every round")
-
-    preexisting_root = evidence_directory / "rehearsal-preexisting"
-    install_no_replace_resource_fake(preexisting_root, "small-python")
-    preexisting_destination = (
-        preexisting_root
-        / "work/small-python/repeated-resource/project-architecture-guide.html"
-    )
-    preexisting_destination.parent.mkdir(parents=True, exist_ok=True)
-    preexisting_destination.write_bytes(b"pre-existing destination\n")
-    preexisting_recorder = v11.Recorder(evidence_directory / "rehearsal-preexisting-processes")
-    preexisting = repeated_resource_rehearsal(
-        "small-python",
-        preexisting_root,
-        preexisting_recorder,
-        os.environ.copy(),
-        "22" * 16,
-        definition["resource_qualification"]["repeated_resource_repetition_count"],
-        resource_observer=stable_self_test_resource_observer,
-    )
-    if (
-        preexisting["status"] != "failed"
-        or preexisting["conclusion"] != "rehearsal_destination_preexisting"
-        or preexisting["diagnostic"].get("round") != 0
-        or preexisting["diagnostic"].get("operation") != "document_projection"
-        or preexisting_recorder.sequence != 0
-        or preexisting_destination.read_bytes() != b"pre-existing destination\n"
-    ):
-        raise AssertionError("pre-existing rehearsal destination was not preserved and rejected")
-
-    failed_export_root = evidence_directory / "rehearsal-failed-export"
-    install_no_replace_resource_fake(failed_export_root, "polyglot-medium")
-    failed_export_environment = os.environ.copy()
-    failed_export_environment["PHASE8_FAKE_DOCUMENT_FAIL_AFTER_CREATE"] = "1"
-    failed_export = repeated_resource_rehearsal(
-        "polyglot-medium",
-        failed_export_root,
-        v11.Recorder(evidence_directory / "rehearsal-failed-export-processes"),
-        failed_export_environment,
-        "33" * 16,
-        definition["resource_qualification"]["repeated_resource_repetition_count"],
-        resource_observer=stable_self_test_resource_observer,
-    )
-    failed_export_destination = (
-        failed_export_root
-        / "work/polyglot-medium/repeated-resource/project-architecture-guide.html"
-    )
-    if (
-        failed_export["status"] != "failed"
-        or failed_export["conclusion"]
-        != "failed_document_export_created_unowned_destination"
-        or failed_export["diagnostic"].get("round") != 1
-        or failed_export["diagnostic"].get("operation") != "document_projection"
-        or not failed_export_destination.is_file()
-    ):
-        raise AssertionError("failed export incorrectly acquired rehearsal cleanup ownership")
 
     external_fixture = real_session_fixture("volicord", 1, revision, evidence_directory)
     external_fixture.pop("_evidence_file_sha256")
@@ -591,24 +995,6 @@ def self_test() -> int:
     if not current_work_capture.path_observations:
         raise AssertionError("current FileChange did not reach the work-blocker path")
 
-    def assert_current_work_intake_passes(
-        fixture: dict[str, Any], capture: CodexCapture, label: str
-    ) -> None:
-        identity = hashlib.sha256(
-            json.dumps(fixture, sort_keys=True).encode("utf-8")
-        ).hexdigest()
-        try:
-            build_work_observation(
-                candidate_revision,
-                fixture,
-                identity,
-                capture,
-            )
-        except NoWorkObservation:
-            pass
-        else:
-            raise AssertionError(f"valid current {label} work intake became a blocker")
-
     # Production-like A completed, B dangling, C recovered with terminal work.
     recovery_events = [json.loads(line) for line in current_work_path.read_text().splitlines()]
     starts = [index for index, event in enumerate(recovery_events)
@@ -636,7 +1022,7 @@ def self_test() -> int:
     assert len(recovered.completed_task_sequences) < len(recovered.task_sequences), "old aggregate decision must reject"
     assert recovered.turn_lifecycle.state == "completed_after_interruption"
     assert [turn.state for turn in recovered.turn_lifecycle.turns] == ["completed", "interrupted", "completed"]
-    assert_current_work_intake_passes(current_transport_fixture, recovered, "recovered interruption")
+    assert_current_work_intake_passes(candidate_revision, current_transport_fixture, recovered, "recovered interruption")
     for terminal_kind in ("task_complete", "task_completed"):
         error_recovery = copy.deepcopy(recovery_events)
         final_start = next(index for index, event in enumerate(error_recovery)
@@ -649,7 +1035,7 @@ def self_test() -> int:
         assert explicit_error_recovery.turn_lifecycle.state == "completed_after_interruption"
         assert [t.state for t in explicit_error_recovery.turn_lifecycle.turns] == ["completed", "interrupted", "completed"]
         assert final_start not in explicit_error_recovery.completed_task_sequences
-        assert_current_work_intake_passes(current_transport_fixture, explicit_error_recovery,
+        assert_current_work_intake_passes(candidate_revision, current_transport_fixture, explicit_error_recovery,
                                          "recovered errored completion")
     late_output = {"type": "response_item", "payload": {
         "type": "custom_tool_call_output", "call_id": "interrupted-command",
@@ -717,6 +1103,7 @@ def self_test() -> int:
             behavior_fixture, behavior_directory, "work"
         )
         assert_current_work_intake_passes(
+            candidate_revision,
             behavior_fixture,
             load_codex_capture(behavior_work_path),
             materiality_obligations,
@@ -847,6 +1234,7 @@ def self_test() -> int:
             "transport-equivalent context_record user_turn lost current-host provenance"
         )
     assert_current_work_intake_passes(
+        candidate_revision,
         current_transport_fixture,
         reconstructed_goal_capture,
         "caller-reconstructed Goal",
@@ -1194,25 +1582,14 @@ def self_test() -> int:
     )
     if parse_mcp_wrapper(multiple_mcp_calls) is not None:
         raise AssertionError("multiple MCP invocations escaped bounded wrapper correlation")
-    command_arguments = (
-        '{"cmd":"python3 -m unittest tests.test_existing",'
-        '"workdir":"/phase8/repository","yield_time_ms":30000}'
-    )
+
     complete_result_wrapper = (
-        f"const r=await tools.exec_command({command_arguments});\ntext(r);\n"
+        f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\ntext(r);\n"
     )
-    correlated_split_wrapper = (
-        f"const r=await tools.exec_command({command_arguments});\n"
-        "text(r.output); text(JSON.stringify({exit_code:r.exit_code}));\n"
-    )
-    correlated_metadata_wrapper = (
-        f"const r=await tools.exec_command({command_arguments});\n"
-        "text(r.output); text(JSON.stringify({exit_code:r.exit_code,"
-        "wall_time_seconds:r.wall_time_seconds}));\n"
-    )
+
     complete_parsed = parse_custom_call(complete_result_wrapper)
-    correlated_parsed = parse_custom_call(correlated_split_wrapper)
-    correlated_metadata_parsed = parse_custom_call(correlated_metadata_wrapper)
+    correlated_parsed = parse_custom_call(CORRELATED_SPLIT_WRAPPER)
+    correlated_metadata_parsed = parse_custom_call(CORRELATED_METADATA_WRAPPER)
     if complete_parsed is None or complete_parsed.output_mode != "result":
         raise AssertionError("complete command result forwarding is no longer supported")
     if correlated_parsed is None or correlated_parsed.output_mode != "correlated_split":
@@ -1223,23 +1600,23 @@ def self_test() -> int:
     ):
         raise AssertionError("correlated command metadata projection was not recognized")
     json_result_parsed = parse_custom_call(
-        f"const r=await tools.exec_command({command_arguments});\n"
+        f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
         "text(JSON.stringify(r));\n"
     )
     template_exit_parsed = parse_custom_call(
-        f"const r=await tools.exec_command({command_arguments});\n"
+        f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
         "text(r.output); text(`exit=${r.exit_code}`);\n"
     )
     promise_prefix_parsed = parse_custom_call(
         "const rs=await Promise.all(["
-        f"tools.exec_command({command_arguments}),"
-        f"tools.exec_command({command_arguments})]);"
+        f"tools.exec_command({COMMAND_ARGUMENTS}),"
+        f"tools.exec_command({COMMAND_ARGUMENTS})]);"
         "rs.forEach((r,i)=>text(`OUT${i+1} exit=${r.exit_code}\\n${r.output}`));"
     )
     promise_loop_parsed = parse_custom_call(
         "const results=await Promise.all(["
-        f"tools.exec_command({command_arguments}),"
-        f"tools.exec_command({command_arguments})]);"
+        f"tools.exec_command({COMMAND_ARGUMENTS}),"
+        f"tools.exec_command({COMMAND_ARGUMENTS})]);"
         "for(let i=0;i<results.length;i++){"
         "text(`CMD${i+1}\\n${results[i].output}\\nEXIT ${results[i].exit_code}`);}"
     )
@@ -1255,29 +1632,14 @@ def self_test() -> int:
     ):
         raise AssertionError("bounded current command forwarding variants were not recognized")
     dynamic_promise = (
-        "const calls=[" + command_arguments + "];"
+        "const calls=[" + COMMAND_ARGUMENTS + "];"
         "const rs=await Promise.all(calls.map(x=>tools.exec_command(x)));"
         "rs.forEach((r,i)=>text(`R${i}\\n${r.output}\\nexit=${r.exit_code}`));"
     )
     if parse_custom_call(dynamic_promise) is not None:
         raise AssertionError("dynamically generated Promise.all commands were accepted")
-    unsupported_split_wrappers = {
-        "literal exit status": (
-            f"const r=await tools.exec_command({command_arguments});\n"
-            'text(r.output); text("{\\"exit_code\\":0}");\n'
-        ),
-        "detached exit status": (
-            f"const r=await tools.exec_command({command_arguments});\n"
-            "const status=r.exit_code; text(r.output); "
-            "text(JSON.stringify({exit_code:status}));\n"
-        ),
-        "multiple command results": (
-            f"const r=await tools.exec_command({command_arguments});\n"
-            f"const other=await tools.exec_command({command_arguments});\n"
-            "text(r.output); text(JSON.stringify({exit_code:r.exit_code}));\n"
-        ),
-    }
-    for label, wrapper in unsupported_split_wrappers.items():
+
+    for label, wrapper in UNSUPPORTED_SPLIT_WRAPPERS.items():
         if parse_custom_call(wrapper) is not None:
             raise AssertionError(f"{label} escaped command result correlation")
     positive_work_capture = load_codex_capture(
@@ -1620,6 +1982,359 @@ def self_test() -> int:
     ]
     if any(value in serialized_external_result for value in hidden_values):
         raise AssertionError("sanitized result retained a plain task or hidden evaluation text")
+
+    case.report["sanitized_passing_shape_count"] = len(sanitized_passing_behavior_shapes)
+
+
+def check_process_and_resource_observations(case):
+    definition = load_definition()
+    evidence_directory = case.evidence_directory
+    v11 = load_v11()
+
+    process_recorder = v11.Recorder(evidence_directory / "resource-processes")
+    procfs_unavailability = linux_process_tree_procfs_unavailability()
+    observer = LinuxProcessTreePeakRss(
+        definition["resource_qualification"]["peak_memory_sampling_interval_ms"]
+    )
+    observer_ready = observer.start()
+    if procfs_unavailability is None and not observer_ready:
+        raise AssertionError(
+            "capable Linux procfs observer did not become ready: "
+            + json.dumps(observer.stop(), sort_keys=True)
+        )
+    synchronized_peak_increase = False
+    if observer_ready:
+        peak_before_child = observer.peak_bytes
+        synchronized_child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys; x=bytearray(16*1024*1024); "
+                "sys.stdout.buffer.write(b'ready\\n'); sys.stdout.buffer.flush(); "
+                "sys.stdin.buffer.read(1)",
+            ],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if synchronized_child.stdout is None:
+            raise AssertionError("synchronized RSS workload stdout was not captured")
+        ready_line = synchronized_child.stdout.readline()
+        if ready_line != b"ready\n":
+            synchronized_child.kill()
+            synchronized_child.communicate()
+            raise AssertionError("synchronized RSS workload did not report allocation readiness")
+        observer._sample()
+        synchronized_peak_increase = (
+            observer.observed_process_count >= 2
+            and observer.peak_bytes > peak_before_child
+        )
+        try:
+            child_stdout, child_stderr = synchronized_child.communicate(
+                input=b"x", timeout=5
+            )
+        except subprocess.TimeoutExpired as error:
+            synchronized_child.kill()
+            synchronized_child.communicate()
+            raise AssertionError("synchronized RSS workload did not exit") from error
+        if (
+            synchronized_child.returncode != 0
+            or child_stdout != b""
+            or child_stderr != b""
+        ):
+            raise AssertionError("synchronized RSS workload did not exit cleanly")
+    successful_process = process_recorder.run(
+        "successful-capture",
+        [
+            sys.executable,
+            "-c",
+            "import sys; x=bytearray(16*1024*1024); "
+            "sys.stdout.buffer.write(b'complete stdout\\n'); "
+            "sys.stderr.buffer.write(b'complete stderr\\n')",
+        ],
+        os.environ.copy(),
+        cwd=ROOT,
+    )
+    failed_process = process_recorder.run(
+        "failed-capture",
+        [sys.executable, "-c", "raise SystemExit(23)"],
+        os.environ.copy(),
+        cwd=ROOT,
+    )
+    terminated_process = process_recorder.run(
+        "terminated-capture",
+        [
+            sys.executable,
+            "-c",
+            "import os,signal; os.kill(os.getpid(), signal.SIGTERM)",
+        ],
+        os.environ.copy(),
+        cwd=ROOT,
+    )
+    after_failure_process = process_recorder.run(
+        "after-failure",
+        [sys.executable, "-c", "print('continued')"],
+        os.environ.copy(),
+        cwd=ROOT,
+    )
+    process_peak = observer.stop()
+    if procfs_unavailability is None:
+        if (
+            process_peak["status"] != "passed"
+            or not isinstance(process_peak["peak_memory_bytes"], int)
+            or process_peak["peak_memory_bytes"] <= 0
+            or not synchronized_peak_increase
+            or process_peak["maximum_observed_process_count"] < 2
+        ):
+            raise AssertionError(
+                "capable Linux procfs did not produce measured peak RSS: "
+                + json.dumps(process_peak, sort_keys=True)
+            )
+    elif (
+        process_peak["status"] != "environment_blocked"
+        or process_peak["measurement_error"] != procfs_unavailability
+    ):
+        raise AssertionError("unavailable process-tree procfs was not truthfully classified")
+    if (
+        Path(successful_process["stdout"]).read_bytes() != b"complete stdout\n"
+        or Path(successful_process["stderr"]).read_bytes() != b"complete stderr\n"
+        or successful_process["exit_code"] != 0
+        or failed_process["exit_code"] != 23
+        or terminated_process["termination"] != {"kind": "signal", "number": 15}
+        or after_failure_process["exit_code"] != 0
+    ):
+        raise AssertionError("resource observation changed process output, exit, or non-fail-fast truth")
+    stable_rounds = [
+        {
+            "operations": {
+                name: {"exit_code": 0, "termination": None}
+                for name in RESOURCE_OPERATIONS
+            },
+            "runtime_home_bytes": runtime,
+            "derived_state_bytes": derived,
+            "document_output_bytes": document,
+            "process_count": 1,
+            "open_file_descriptor_count": 8,
+            "runtime_file_count": 6,
+            "stale_temporary_file_count": 0,
+            "operation_latency_ms": latency,
+        }
+        for runtime, derived, document, latency in (
+            (100, 20, 10, 20),
+            (120, 24, 10, 22),
+            (120, 24, 10, 21),
+            (120, 24, 10, 22),
+        )
+    ]
+    stable_resources = repeated_resource_conclusion(stable_rounds)
+    if (
+        stable_resources["status"] != "passed"
+        or stable_resources["unexplained_cumulative_growth_observed"] is not False
+        or stable_resources["diagnostic"] is not None
+    ):
+        raise AssertionError("stable repeated resources did not qualify")
+    growing_rounds = json.loads(json.dumps(stable_rounds))
+    for index, round_value in enumerate(growing_rounds):
+        round_value["runtime_home_bytes"] = 100 + (index * 10)
+    growing_resources = repeated_resource_conclusion(growing_rounds)
+    if (
+        growing_resources["status"] != "failed"
+        or growing_resources["unexplained_cumulative_growth_observed"] is not True
+        or growing_resources["diagnostic"].get("metric") != "runtime_home_bytes"
+    ):
+        raise AssertionError("unexplained cumulative resource growth qualified")
+    for metric in (
+        "open_file_descriptor_count",
+        "runtime_file_count",
+        "operation_latency_ms",
+    ):
+        degraded_rounds = json.loads(json.dumps(stable_rounds))
+        for index, round_value in enumerate(degraded_rounds):
+            round_value[metric] = 10 + index
+        conclusion = repeated_resource_conclusion(degraded_rounds)
+        if (
+            conclusion["status"] != "failed"
+            or metric not in conclusion["cumulative_growth_metrics"]
+            or conclusion["diagnostic"].get("metric") != metric
+        ):
+            raise AssertionError(f"cumulative {metric} degradation qualified")
+    leaked_process_rounds = json.loads(json.dumps(stable_rounds))
+    leaked_process_rounds[-1]["process_count"] = 2
+    leaked_processes = repeated_resource_conclusion(leaked_process_rounds)
+    if (
+        leaked_processes["status"] != "failed"
+        or leaked_processes["diagnostic"].get("round") != 4
+        or leaked_processes["diagnostic"].get("metric") != "process_count"
+    ):
+        raise AssertionError("descendant process leakage qualified")
+    stale_temporary_rounds = json.loads(json.dumps(stable_rounds))
+    stale_temporary_rounds[-1]["stale_temporary_file_count"] = 1
+    stale_temporary = repeated_resource_conclusion(stale_temporary_rounds)
+    if (
+        stale_temporary["status"] != "failed"
+        or stale_temporary["diagnostic"].get("round") != 4
+        or stale_temporary["diagnostic"].get("metric")
+        != "stale_temporary_file_count"
+    ):
+        raise AssertionError("stale temporary file accumulation qualified")
+    insufficient = repeated_resource_conclusion(stable_rounds[:2])
+    if (
+        insufficient["status"] != "unsupported"
+        or insufficient["diagnostic"].get("observed", {}).get("round_count") != 2
+    ):
+        raise AssertionError("unobserved repeated resources were treated as measured")
+    incomplete_rounds = json.loads(json.dumps(stable_rounds))
+    incomplete_rounds[0]["operations"].pop("document_projection")
+    incomplete = repeated_resource_conclusion(incomplete_rounds)
+    if (
+        incomplete["status"] != "unsupported"
+        or incomplete["diagnostic"].get("round") != 1
+        or incomplete["diagnostic"].get("observed", {}).get("missing")
+        != ["document_projection"]
+    ):
+        raise AssertionError("incomplete repeated-operation evidence qualified")
+    failed_rounds = json.loads(json.dumps(stable_rounds))
+    failed_rounds[1]["operations"]["repository_analysis"]["exit_code"] = 7
+    failed_operation = repeated_resource_conclusion(failed_rounds)
+    if (
+        failed_operation["status"] != "failed"
+        or failed_operation["diagnostic"].get("round") != 2
+        or failed_operation["diagnostic"].get("operation") != "repository_analysis"
+        or failed_operation["diagnostic"].get("observed", {}).get("exit_code") != 7
+    ):
+        raise AssertionError("failed repeated resource operation qualified")
+
+    def stable_self_test_resource_observer(
+        _runtime: Path,
+        document_output_bytes: int | None,
+        _operations: tuple[dict[str, Any], ...],
+    ) -> dict[str, Any]:
+        return {
+            "runtime_home_bytes": 0,
+            "derived_state_bytes": 0,
+            "document_output_bytes": document_output_bytes,
+            "process_count": 1,
+            "open_file_descriptor_count": 8,
+            "runtime_file_count": 0,
+            "stale_temporary_file_count": 0,
+            "operation_latency_ms": 20,
+        }
+
+    def install_no_replace_resource_fake(cycle_root: Path, kind: str) -> Path:
+        fake = cycle_root / "work" / kind / "prefix/bin/volicord"
+        fake.parent.mkdir(parents=True, exist_ok=True)
+        fake.symlink_to(STRICT_FAKE_CLI)
+        (cycle_root / "work" / kind / "repository").mkdir()
+        return fake
+
+    rehearsal_root = evidence_directory / "rehearsal-pass"
+    install_no_replace_resource_fake(rehearsal_root, "volicord")
+    strict_repository = rehearsal_root / "work/volicord/repository"
+    for obsolete in (
+        ["repair", "11" * 16, "derived-analysis"],
+        ["reindex", "11" * 16],
+        ["documents", "export", "11" * 16, "project-architecture-guide", "html", "old.html", "en"],
+        ["doctor", "--repository", str(strict_repository), "repair"],
+        ["unknown"],
+    ):
+        rejected = subprocess.run(
+            [str(rehearsal_root / "work/volicord/prefix/bin/volicord"), *obsolete],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if rejected.returncode != 2:
+            raise AssertionError(f"strict repeated-resource fake accepted obsolete argv: {obsolete}")
+    rehearsal = repeated_resource_rehearsal(
+        "volicord",
+        rehearsal_root,
+        v11.Recorder(evidence_directory / "rehearsal-pass-processes"),
+        os.environ.copy(),
+        "11" * 16,
+        definition["resource_qualification"]["repeated_resource_repetition_count"],
+        resource_observer=stable_self_test_resource_observer,
+    )
+    rehearsal_destination = (
+        rehearsal_root
+        / "work/volicord/repeated-resource/project-architecture-guide.html"
+    )
+    if (
+        rehearsal["status"] != "passed"
+        or rehearsal.get("observation_mode") != SELF_TEST_RESOURCE_OBSERVATION_MODE
+        or len(rehearsal["rounds"]) != 4
+        or any(
+            round_value["operations"]["document_projection"]["exit_code"] != 0
+            or not isinstance(round_value["document_output_bytes"], int)
+            or round_value["document_output_bytes"] <= 0
+            for round_value in rehearsal["rounds"]
+        )
+        or rehearsal_destination.exists()
+        or rehearsal_destination.is_symlink()
+    ):
+        raise AssertionError("actual repeated no-replace rehearsal did not pass every round")
+
+    preexisting_root = evidence_directory / "rehearsal-preexisting"
+    install_no_replace_resource_fake(preexisting_root, "small-python")
+    preexisting_destination = (
+        preexisting_root
+        / "work/small-python/repeated-resource/project-architecture-guide.html"
+    )
+    preexisting_destination.parent.mkdir(parents=True, exist_ok=True)
+    preexisting_destination.write_bytes(b"pre-existing destination\n")
+    preexisting_recorder = v11.Recorder(evidence_directory / "rehearsal-preexisting-processes")
+    preexisting = repeated_resource_rehearsal(
+        "small-python",
+        preexisting_root,
+        preexisting_recorder,
+        os.environ.copy(),
+        "22" * 16,
+        definition["resource_qualification"]["repeated_resource_repetition_count"],
+        resource_observer=stable_self_test_resource_observer,
+    )
+    if (
+        preexisting["status"] != "failed"
+        or preexisting["conclusion"] != "rehearsal_destination_preexisting"
+        or preexisting["diagnostic"].get("round") != 0
+        or preexisting["diagnostic"].get("operation") != "document_projection"
+        or preexisting_recorder.sequence != 0
+        or preexisting_destination.read_bytes() != b"pre-existing destination\n"
+    ):
+        raise AssertionError("pre-existing rehearsal destination was not preserved and rejected")
+
+    failed_export_root = evidence_directory / "rehearsal-failed-export"
+    install_no_replace_resource_fake(failed_export_root, "polyglot-medium")
+    failed_export_environment = os.environ.copy()
+    failed_export_environment["PHASE8_FAKE_DOCUMENT_FAIL_AFTER_CREATE"] = "1"
+    failed_export = repeated_resource_rehearsal(
+        "polyglot-medium",
+        failed_export_root,
+        v11.Recorder(evidence_directory / "rehearsal-failed-export-processes"),
+        failed_export_environment,
+        "33" * 16,
+        definition["resource_qualification"]["repeated_resource_repetition_count"],
+        resource_observer=stable_self_test_resource_observer,
+    )
+    failed_export_destination = (
+        failed_export_root
+        / "work/polyglot-medium/repeated-resource/project-architecture-guide.html"
+    )
+    if (
+        failed_export["status"] != "failed"
+        or failed_export["conclusion"]
+        != "failed_document_export_created_unowned_destination"
+        or failed_export["diagnostic"].get("round") != 1
+        or failed_export["diagnostic"].get("operation") != "document_projection"
+        or not failed_export_destination.is_file()
+    ):
+        raise AssertionError("failed export incorrectly acquired rehearsal cleanup ownership")
+
+    case.report["linux_process_tree_peak_rss"] = process_peak["status"]
+
+
+def check_accessibility_and_review(case):
+    definition = load_definition()
+
     valid_html = (
         "<!doctype html><html lang=\"en\"><head>"
         "<meta name=\"viewport\" content=\"width=device-width\">"
@@ -1676,411 +2391,13 @@ def self_test() -> int:
     from human_observation_plan_self_test import run_contract_tests as changed_surface_tests
     changed_surface_tests()
 
-    def capture_events(fixture: dict[str, Any], name: str) -> tuple[Path, list[dict[str, Any]]]:
-        reference = fixture["evidence"]["captures"][name]
-        fixture_evidence_directory = Path(
-            fixture.get("_evidence_directory", evidence_directory)
-        )
-        path = fixture_evidence_directory / reference["file"]
-        return path, [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
-    def store_capture(
-        fixture: dict[str, Any], name: str, path: Path, events: list[dict[str, Any]]
-    ) -> None:
-        # This self-test helper inserts synthetic operations between existing
-        # fixture events. Give only new events the next declared clock boundary;
-        # preserve present clocks, including deliberately malformed controls.
-        following = events[-1].get("timestamp")
-        for value in reversed(events):
-            if "timestamp" in value:
-                following = value["timestamp"]
-            elif following is not None:
-                value["timestamp"] = following
-        path.write_text(
-            "".join(json.dumps(value, separators=(",", ":")) + "\n" for value in events),
-            encoding="utf-8",
-        )
-        fixture["evidence"]["captures"][name]["sha256"] = sha256(path)
-
-    def append_initial_task_transport(
-        fixture: dict[str, Any],
-        capture: str,
-        suffix: str,
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        for value in events:
-            payload = value.get("payload", {})
-            if value.get("type") == "event_msg" and payload.get("type") == "user_message":
-                payload["message"] = str(payload.get("message", "")) + suffix
-                store_capture(fixture, capture, path, events)
-                return
-        raise AssertionError("fixture has no initial user task turn")
-
-    def mutate_bundle(fixture: dict[str, Any], mutation: Callable[[dict[str, Any]], None]) -> None:
-        reference = fixture["evidence"]["canonical_bundle"]
-        fixture_evidence_directory = Path(
-            fixture.get("_evidence_directory", evidence_directory)
-        )
-        path = fixture_evidence_directory / reference["file"]
-        value = json.loads(path.read_text(encoding="utf-8"))
-        mutation(value)
-        semantic_state = {
-            "project_id": value["payload"]["project_id"],
-            "tables": value["payload"]["tables"],
-        }
-        value["payload"]["lineage"]["history_basis"] = hashlib.sha256(
-            json.dumps(semantic_state, ensure_ascii=False, separators=(",", ":")).encode()
-        ).hexdigest()
-        value["checksum"] = hashlib.sha256(
-            json.dumps(value["payload"], ensure_ascii=False, separators=(",", ":")).encode()
-        ).hexdigest()
-        write_json(path, value)
-        reference["sha256"] = sha256(path)
-
-    def add_checkpoint_candidate(
-        fixture: dict[str, Any],
-        checkpoint_identity: str,
-        *,
-        before_decision: bool = False,
-        goal_context_identity: str = "08" * 16,
-        add_canonical_history: bool = False,
-        verification_source_ids: list[str] | None = None,
-    ) -> None:
-        path, events = capture_events(fixture, "work")
-        checkpoint_events = [
-            value
-            for value in events
-            if value.get("payload", {}).get("type") == "mcp_tool_call_end"
-            and value.get("payload", {}).get("invocation", {}).get("tool")
-            == "checkpoint_record"
-        ]
-        if len(checkpoint_events) != 1:
-            raise AssertionError("fixture terminal Checkpoint completion was not unique")
-        candidate = json.loads(json.dumps(checkpoint_events[0]))
-        candidate["payload"]["call_id"] = f"exec-extra-checkpoint-{checkpoint_identity[:8]}"
-        arguments = candidate["payload"]["invocation"]["arguments"]
-        arguments["goal_context_id"] = goal_context_identity
-        arguments["kind"] = "handoff" if before_decision else "completed"
-        arguments["work_state"] = "paused" if before_decision else "completed"
-        if before_decision:
-            arguments["applied_decision_ids"] = []
-            arguments["verification"] = [{"state": "not_run"}]
-        structured = candidate["payload"]["result"]["Ok"]["structuredContent"]
-        structured["checkpoint_id"] = checkpoint_identity
-        structured["goal_context_id"] = goal_context_identity
-        structured["applied_decision_ids"] = arguments["applied_decision_ids"]
-        structured["verification_source_ids"] = (
-            verification_source_ids
-            if verification_source_ids is not None
-            else []
-            if before_decision
-            else structured["verification_source_ids"]
-        )
-        if before_decision:
-            insertion = next(
-                index
-                for index, value in enumerate(events)
-                if value.get("payload", {}).get("type") == "task_started"
-                and "decision-turn" in str(value.get("payload", {}).get("turn_id"))
-            )
-        else:
-            insertion = max(
-                index
-                for index, value in enumerate(events)
-                if value.get("payload", {}).get("type")
-                in {"task_complete", "task_completed"}
-            )
-        candidate["timestamp"] = events[insertion]["timestamp"]
-        events.insert(insertion, candidate)
-        store_capture(fixture, "work", path, events)
-
-        if add_canonical_history:
-            def add_row(bundle_value: dict[str, Any]) -> None:
-                for table_value in bundle_value["payload"]["tables"]:
-                    if table_value["name"] != "checkpoints":
-                        continue
-                    row = json.loads(json.dumps(table_value["rows"][0]))
-                    columns = table_value["columns"]
-                    row[columns.index("id")] = {
-                        "type": "bytes",
-                        "value": checkpoint_identity,
-                    }
-                    row[columns.index("goal")] = {
-                        "type": "text",
-                        "value": (
-                            fixture["work_user_task"]
-                            if goal_context_identity == "08" * 16
-                            else "Unrelated goal"
-                        ),
-                    }
-                    row[columns.index("checkpoint_kind")] = {
-                        "type": "text",
-                        "value": arguments["kind"],
-                    }
-                    row[columns.index("work_state")] = {
-                        "type": "text",
-                        "value": arguments["work_state"],
-                    }
-                    table_value["rows"].append(row)
-                    return
-                raise AssertionError("fixture canonical Checkpoint table was absent")
-
-            mutate_bundle(fixture, add_row)
-
-    def mutate_mcp_call(
-        fixture: dict[str, Any],
-        capture: str,
-        operation: str,
-        mutation: Callable[[dict[str, Any]], None],
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        marker = f"tools.mcp__volicord__{operation}("
-        for value in events:
-            payload = value.get("payload", {})
-            input_value = payload.get("input")
-            if payload.get("type") != "custom_tool_call" or not isinstance(input_value, str) or marker not in input_value:
-                continue
-            wrapper = parse_mcp_wrapper(input_value)
-            if wrapper is None or wrapper.operation != operation:
-                raise AssertionError("fixture MCP call does not use the current bounded wrapper")
-            arguments = json.loads(json.dumps(wrapper.arguments))
-            mutation(arguments)
-            old_encoded = json.dumps(wrapper.arguments, separators=(",", ":"))
-            encoded = json.dumps(arguments, separators=(",", ":"))
-            payload["input"] = input_value.replace(
-                f"tools.mcp__volicord__{operation}({old_encoded})",
-                f"tools.mcp__volicord__{operation}({encoded})",
-                1,
-            )
-            call_id = str(payload.get("call_id"))
-            for completion in events:
-                completion_payload = completion.get("payload", {})
-                if (
-                    completion_payload.get("type") == "mcp_tool_call_end"
-                    and completion_payload.get("call_id") == f"exec-{call_id}"
-                ):
-                    completion_payload["invocation"]["arguments"] = arguments
-            store_capture(fixture, capture, path, events)
-            return
-        raise AssertionError(f"fixture {operation} call was not found")
-
-    def mutate_mcp_call_action(
-        fixture: dict[str, Any],
-        capture: str,
-        operation: str,
-        action: str,
-        mutation: Callable[[dict[str, Any]], None],
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        marker = f"tools.mcp__volicord__{operation}("
-        for value in events:
-            payload = value.get("payload", {})
-            input_value = payload.get("input")
-            if (
-                payload.get("type") != "custom_tool_call"
-                or not isinstance(input_value, str)
-                or marker not in input_value
-            ):
-                continue
-            wrapper = parse_mcp_wrapper(input_value)
-            if (
-                wrapper is None
-                or wrapper.operation != operation
-                or wrapper.arguments.get("action") != action
-            ):
-                continue
-            arguments = json.loads(json.dumps(wrapper.arguments))
-            mutation(arguments)
-            old_encoded = json.dumps(wrapper.arguments, separators=(",", ":"))
-            encoded = json.dumps(arguments, separators=(",", ":"))
-            payload["input"] = input_value.replace(
-                f"tools.mcp__volicord__{operation}({old_encoded})",
-                f"tools.mcp__volicord__{operation}({encoded})",
-                1,
-            )
-            call_id = str(payload.get("call_id"))
-            for completion in events:
-                completion_payload = completion.get("payload", {})
-                if (
-                    completion_payload.get("type") == "mcp_tool_call_end"
-                    and completion_payload.get("call_id") == f"exec-{call_id}"
-                ):
-                    completion_payload["invocation"]["arguments"] = arguments
-            store_capture(fixture, capture, path, events)
-            return
-        raise AssertionError(f"fixture {operation}/{action} call was not found")
-
-    def mutate_custom_output(
-        fixture: dict[str, Any],
-        capture: str,
-        call_marker: str,
-        mutation: Callable[[dict[str, Any]], None],
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        for value in events:
-            payload = value.get("payload", {})
-            if payload.get("type") != "custom_tool_call_output" or call_marker not in str(payload.get("call_id")):
-                continue
-            output = payload.get("output")
-            if not isinstance(output, list) or len(output) != 2:
-                raise AssertionError("fixture custom output does not use the current shape")
-            structured = json.loads(output[1]["text"])
-            mutation(structured)
-            output[1]["text"] = json.dumps(structured, separators=(",", ":"))
-            call_id = str(payload.get("call_id"))
-            for completion in events:
-                completion_payload = completion.get("payload", {})
-                if (
-                    completion_payload.get("type") == "mcp_tool_call_end"
-                    and completion_payload.get("call_id") == f"exec-{call_id}"
-                ):
-                    completion_payload["result"]["Ok"]["structuredContent"] = json.loads(
-                        json.dumps(structured)
-                    )
-            store_capture(fixture, capture, path, events)
-            return
-        raise AssertionError("fixture custom call result was not found")
-
-    def replace_custom_call_input(
-        fixture: dict[str, Any],
-        capture: str,
-        call_marker: str,
-        replacement: str,
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        for value in events:
-            payload = value.get("payload", {})
-            if payload.get("type") == "custom_tool_call" and call_marker in str(payload.get("call_id")):
-                payload["input"] = replacement
-                store_capture(fixture, capture, path, events)
-                return
-        raise AssertionError("fixture custom call was not found")
-
-    def replace_command_observation(
-        fixture: dict[str, Any],
-        capture: str,
-        call_marker: str,
-        wrapper: str,
-        output_text: str,
-        status_text: str,
-        *,
-        remove_mcp_completion: bool = False,
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        matched_call_ids: set[str] = set()
-        matched_output_ids: set[str] = set()
-        for value in events:
-            payload = value.get("payload", {})
-            if payload.get("type") == "custom_tool_call" and call_marker in str(payload.get("call_id")):
-                payload["input"] = wrapper
-                matched_call_ids.add(str(payload.get("call_id")))
-        for value in events:
-            payload = value.get("payload", {})
-            if (
-                payload.get("type") == "custom_tool_call_output"
-                and str(payload.get("call_id")) in matched_call_ids
-            ):
-                payload["output"] = [
-                    {
-                        "type": "input_text",
-                        "text": "Script completed\nWall time 0.1 seconds\nOutput:\n",
-                    },
-                    {"type": "input_text", "text": output_text},
-                    {"type": "input_text", "text": status_text},
-                ]
-                matched_output_ids.add(str(payload.get("call_id")))
-        if len(matched_call_ids) != 1:
-            raise AssertionError("fixture command call was not uniquely found")
-        if matched_output_ids != matched_call_ids:
-            raise AssertionError("fixture command output was not uniquely found")
-        if remove_mcp_completion:
-            events = [
-                value
-                for value in events
-                if not (
-                    value.get("payload", {}).get("type") == "mcp_tool_call_end"
-                    and value.get("payload", {}).get("call_id")
-                    in {f"exec-{call_id}" for call_id in matched_call_ids}
-                )
-            ]
-        store_capture(fixture, capture, path, events)
-
-    def remove_custom_output(
-        fixture: dict[str, Any], capture: str, call_marker: str
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        events = [
-            value
-            for value in events
-            if not (
-                value.get("payload", {}).get("type") == "custom_tool_call_output"
-                and call_marker in str(value.get("payload", {}).get("call_id"))
-            )
-        ]
-        store_capture(fixture, capture, path, events)
-
-    def mutate_mcp_completion(
-        fixture: dict[str, Any],
-        capture: str,
-        call_marker: str,
-        mutation: Callable[[dict[str, Any]], None],
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        for value in events:
-            payload = value.get("payload", {})
-            if (
-                payload.get("type") == "mcp_tool_call_end"
-                and call_marker in str(payload.get("call_id"))
-            ):
-                mutation(payload)
-                store_capture(fixture, capture, path, events)
-                return
-        raise AssertionError("fixture MCP completion was not found")
-
-    def remove_mcp_completion(
-        fixture: dict[str, Any], capture: str, call_marker: str
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        events = [
-            value
-            for value in events
-            if not (
-                value.get("payload", {}).get("type") == "mcp_tool_call_end"
-                and call_marker in str(value.get("payload", {}).get("call_id"))
-            )
-        ]
-        store_capture(fixture, capture, path, events)
-
-    def remove_successful_mcp_operations(
-        fixture: dict[str, Any],
-        capture: str,
-        operation: str,
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        events = [
-            value
-            for value in events
-            if not (
-                value.get("payload", {}).get("type") == "mcp_tool_call_end"
-                and value.get("payload", {}).get("invocation", {}).get("tool")
-                == operation
-            )
-        ]
-        store_capture(fixture, capture, path, events)
-
-    def remove_call_evidence(
-        fixture: dict[str, Any], capture: str, call_markers: tuple[str, ...]
-    ) -> None:
-        path, events = capture_events(fixture, capture)
-        events = [
-            value
-            for value in events
-            if not any(
-                marker in str(value.get("payload", {}).get("call_id", ""))
-                for marker in call_markers
-            )
-        ]
-        store_capture(fixture, capture, path, events)
+def check_decision_provenance(case):
+    candidate_revision = case.candidate.revision
+    evidence_directory = case.evidence_directory
+    real_session_fixture = case.real_session_fixture
+    real_session_evidence = case.real_session_evidence
+    revision = case.revision
 
     sanitized_hidden_miss_results: list[dict[str, Any]] = []
     for repository_class in ("volicord", "small-python"):
@@ -2360,142 +2677,6 @@ def self_test() -> int:
                 f"sanitized {scenario_id} constraining evidence qualified as exact authority"
             )
         sanitized_authority_overreach_results.append(overreach_result)
-
-    def move_review_completion_after_first_write(fixture: dict[str, Any]) -> None:
-        path, events = capture_events(fixture, "work")
-        matching = [
-            (index, value)
-            for index, value in enumerate(events)
-            if value.get("payload", {}).get("type") == "mcp_tool_call_end"
-            and value.get("payload", {}).get("invocation", {}).get("tool")
-            == "materiality_review"
-            and value.get("payload", {}).get("invocation", {}).get("arguments", {}).get(
-                "action"
-            )
-            == "record"
-        ]
-        if len(matching) != 1:
-            raise AssertionError("fixture pre-work Materiality Review was not unique")
-        review_index, review = matching[0]
-        del events[review_index]
-        write_index = next(
-            index
-            for index, value in enumerate(events)
-            if value.get("payload", {}).get("type") == "patch_apply_end"
-        )
-        events.insert(write_index + 1, review)
-        store_capture(fixture, "work", path, events)
-
-    def insert_successful_mcp_completion_before_first_write(
-        fixture: dict[str, Any],
-        operation: str,
-        arguments: dict[str, Any],
-        structured: dict[str, Any],
-    ) -> None:
-        path, events = capture_events(fixture, "work")
-        write_index = next(
-            index
-            for index, value in enumerate(events)
-            if value.get("payload", {}).get("type") == "patch_apply_end"
-        )
-        events.insert(
-            write_index,
-            {
-                "type": "event_msg",
-                "payload": {
-                    "type": "mcp_tool_call_end",
-                    "call_id": f"exec-adversarial-{operation}",
-                    "invocation": {
-                        "server": "volicord",
-                        "tool": operation,
-                        "arguments": arguments,
-                    },
-                    "duration": {"secs": 0, "nanos": 1},
-                    "result": {
-                        "Ok": {
-                            "content": [
-                                {"type": "text", "text": json.dumps(structured)}
-                            ],
-                            "structuredContent": structured,
-                            "isError": False,
-                        }
-                    },
-                },
-            },
-        )
-        store_capture(fixture, "work", path, events)
-
-    def insert_successful_mcp_completion_before(
-        fixture: dict[str, Any],
-        *,
-        before_call_marker: str,
-        call_id: str,
-        operation: str,
-        arguments: dict[str, Any],
-        structured: dict[str, Any],
-        user_turn: str | None = None,
-    ) -> None:
-        path, events = capture_events(fixture, "work")
-        insertion_index = next(
-            index
-            for index, value in enumerate(events)
-            if value.get("payload", {}).get("type") == "custom_tool_call"
-            and before_call_marker in str(value.get("payload", {}).get("call_id"))
-        )
-        turn_id = (
-            events[insertion_index]
-            .get("payload", {})
-            .get("internal_chat_message_metadata_passthrough", {})
-            .get("turn_id")
-        )
-        inserted: list[dict[str, Any]] = []
-        if user_turn is not None:
-            inserted.append({
-                "type": "event_msg",
-                "payload": {
-                    "type": "user_message",
-                    "client_id": f"client-{call_id}",
-                    "message": user_turn,
-                },
-            })
-        encoded_arguments = json.dumps(arguments, separators=(",", ":"))
-        inserted.append({
-            "type": "response_item",
-            "payload": {
-                "type": "custom_tool_call",
-                "id": f"ctc-{call_id}",
-                "call_id": call_id,
-                "name": "exec",
-                "status": "completed",
-                "input": (
-                    f"const r=await tools.mcp__volicord__{operation}({encoded_arguments});\n"
-                    'for(const c of (r.content||[])) if(c.type==="text") text(c.text);\n'
-                ),
-                "internal_chat_message_metadata_passthrough": {"turn_id": turn_id},
-            },
-        })
-        inserted.append({
-            "type": "event_msg",
-            "payload": {
-                "type": "mcp_tool_call_end",
-                "call_id": f"exec-{call_id}",
-                "invocation": {
-                    "server": "volicord",
-                    "tool": operation,
-                    "arguments": arguments,
-                },
-                "duration": {"secs": 0, "nanos": 1},
-                "result": {
-                    "Ok": {
-                        "content": [{"type": "text", "text": json.dumps(structured)}],
-                        "structuredContent": structured,
-                        "isError": False,
-                    }
-                },
-            },
-        })
-        events[insertion_index:insertion_index] = inserted
-        store_capture(fixture, "work", path, events)
 
     rediscovery_fixture = real_session_fixture("volicord", 1, revision, evidence_directory, materiality_obligations="research_or_no_question")
     rediscovery_capture = load_codex_capture(evidence_directory / rediscovery_fixture["evidence"]["captures"]["work"]["file"])
@@ -2875,131 +3056,6 @@ def self_test() -> int:
 
         mutate_bundle(fixture, add_second_lifecycle)
         return fixture
-
-    def replace_initial_task_text(
-        fixture: dict[str, Any], replacement: Callable[[str], str]
-    ) -> None:
-        path, events = capture_events(fixture, "work")
-        user_events = [
-            value
-            for value in events
-            if value.get("type") == "event_msg"
-            and value.get("payload", {}).get("type") == "user_message"
-        ]
-        if not user_events:
-            raise AssertionError("fixture has no initial user task turn")
-        old_text = user_events[0]["payload"]["message"]
-        new_text = replacement(old_text)
-        user_events[0]["payload"]["message"] = new_text
-        store_capture(fixture, "work", path, events)
-        for operation in ("decision_record", "context_record"):
-            mutate_mcp_call(
-                fixture,
-                "work",
-                operation,
-                lambda arguments, old=old_text, new=new_text: arguments.update(
-                    {"user_turn": new}
-                ) if arguments.get("user_turn") == old else None,
-            )
-
-        def replace_source_locator(bundle: dict[str, Any]) -> None:
-            for table_value in bundle["payload"]["tables"]:
-                if table_value["name"] != "sources":
-                    continue
-                kind_index = table_value["columns"].index("source_kind")
-                locator_index = table_value["columns"].index("locator")
-                for row in table_value["rows"]:
-                    if (
-                        row[kind_index].get("value") == "current_host_user_turn"
-                        and row[locator_index].get("value") == old_text
-                    ):
-                        row[locator_index] = {"type": "text", "value": new_text}
-
-        mutate_bundle(fixture, replace_source_locator)
-
-    def replace_checkpoint_call_goal(fixture: dict[str, Any], _goal: str) -> None:
-        mutate_mcp_call(
-            fixture,
-            "work",
-            "checkpoint_record",
-            lambda arguments: arguments.update({"goal_context_id": "ff" * 16}),
-        )
-
-    def replace_checkpoint_next_step(fixture: dict[str, Any], next_step: str) -> None:
-        mutate_mcp_call(
-            fixture,
-            "work",
-            "checkpoint_record",
-            lambda arguments: arguments.update({"next_step": next_step}),
-        )
-
-        def replace_bundle_next_step(bundle: dict[str, Any]) -> None:
-            for table_value in bundle["payload"]["tables"]:
-                if table_value["name"] == "checkpoints":
-                    index = table_value["columns"].index("next_step")
-                    table_value["rows"][0][index] = {"type": "text", "value": next_step}
-
-        mutate_bundle(fixture, replace_bundle_next_step)
-        mutate_custom_output(
-            fixture,
-            "resume",
-            "recall-call",
-            lambda output: (
-                output.update({"next_step": next_step}),
-                output["checkpoint"].update({"next_step": next_step}),
-                output["selected_work"]["answers"]["facts"][0].update({"text": f"Recorded next action quotation (original language): {next_step}"}),
-                output["selected_work"]["answers"]["facts"][0]["recorded_action"].update({"recorded_text": next_step}),
-            ),
-        )
-
-    def replace_recall_goals(fixture: dict[str, Any], goals: list[str]) -> None:
-        mutate_custom_output(
-            fixture,
-            "resume",
-            "recall-call",
-            lambda output: (output.update({"goals": goals}),
-                [item.update({"statement": statement}) for item, statement in zip(output.get("goal_basis", []), goals)]),
-        )
-
-    def replace_canonical_goal(
-        bundle: dict[str, Any], goal: str, *, include_context: bool
-    ) -> None:
-        for table_value in bundle["payload"]["tables"]:
-            if table_value["name"] == "checkpoints":
-                goal_index = table_value["columns"].index("goal")
-                table_value["rows"][0][goal_index] = {"type": "text", "value": goal}
-            if include_context and table_value["name"] == "context_items":
-                statement_index = table_value["columns"].index("statement")
-                table_value["rows"][0][statement_index] = {"type": "text", "value": goal}
-
-    def replace_work_task(fixture: dict[str, Any], task_text: str) -> None:
-        replace_initial_task_text(fixture, lambda _text: task_text)
-        fixture["work_user_task"] = task_text
-        mutate_bundle(
-            fixture,
-            lambda bundle: replace_canonical_goal(bundle, task_text, include_context=True),
-        )
-        replace_recall_goals(fixture, [task_text])
-        mutate_custom_output(
-            fixture,
-            "resume",
-            "recall-call",
-            lambda output: output["checkpoint"].update({"goal": task_text}),
-        )
-
-    def replace_resume_task(fixture: dict[str, Any], task_text: str) -> None:
-        path, events = capture_events(fixture, "resume")
-        user_events = [
-            value
-            for value in events
-            if value.get("type") == "event_msg"
-            and value.get("payload", {}).get("type") == "user_message"
-        ]
-        if len(user_events) != 1:
-            raise AssertionError("fixture resume capture does not have one user task")
-        user_events[0]["payload"]["message"] = task_text
-        store_capture(fixture, "resume", path, events)
-        fixture["fresh_resume_user_task"] = task_text
 
     def decomposed_learning_context_fixture() -> dict[str, Any]:
         fixture = real_session_fixture(
@@ -3675,14 +3731,6 @@ def self_test() -> int:
 
     canonical_artifacts = real_session_fixture("volicord", 1, revision, evidence_directory)
     for role in ("work", "resume"):
-        def reorder_artifact_request(arguments: dict[str, Any]) -> None:
-            assessments = arguments["coupled_artifact_review"]["assessments"]
-            assessments.reverse()
-            for assessment in assessments:
-                disposition = assessment["disposition"]
-                if disposition["state"] == "included":
-                    paths = disposition["repository_paths"]
-                    disposition["repository_paths"] = list(reversed(paths)) + paths[:1]
 
         mutate_mcp_call_action(
             canonical_artifacts, role, "materiality_review", "inspect", reorder_artifact_request
@@ -3722,6 +3770,23 @@ def self_test() -> int:
             "pre_write_materiality_work_authority", "resume_materiality_work_authority"
         )):
             raise AssertionError(f"invalid canonical coupled artifacts qualified: {label}")
+
+    case.report["sanitized_hidden_miss_count"] = len(sanitized_hidden_miss_results)
+    authority_paths_complete = len(sanitized_authority_question_results) == len(authority_scenarios) == len(
+        sanitized_authority_overreach_results
+    )
+    case.report["sanitized_exact_authority_paths_and_overreach_rejections"] = (
+        "passed" if authority_paths_complete else "failed"
+    )
+    case.report["material_decomposition_qualification"] = decomposition_qualification
+
+
+def check_materiality_and_write_scope(case):
+    candidate_revision = case.candidate.revision
+    evidence_directory = case.evidence_directory
+    real_session_fixture = case.real_session_fixture
+    real_session_evidence = case.real_session_evidence
+    revision = case.revision
 
     def canonical_result_fixture(
         kind: str, cycle: int, materiality_obligations: str
@@ -3771,6 +3836,7 @@ def self_test() -> int:
             fixture, evidence_directory, "work"
         )
         assert_current_work_intake_passes(
+            candidate_revision,
             fixture, load_codex_capture(current_path), materiality_obligations
         )
         canonical_result_truth_table[materiality_obligations] = observed["status"]
@@ -5483,6 +5549,9 @@ def self_test() -> int:
         )["checks"]["pre_write_materiality_work_authority"] != "failed":
             raise AssertionError(f"Materiality Review with {label} basis qualified")
 
+    external_fixture = real_session_fixture("volicord", 1, revision, evidence_directory)
+    external_result = real_session_evidence(external_fixture, kind="volicord", cycle=1,
+        repository_revision=revision)
     if (
         external_result["inquiry_behavior_basis"]["materiality_review_basis"].get(
             "dimension_correlation"
@@ -5935,6 +6004,15 @@ def self_test() -> int:
         repository_revision=revision,
     )["checks"]["pre_write_materiality_work_authority"] != "failed":
         raise AssertionError("fact authority without exact sufficiency fields qualified")
+
+    case.report["canonical_result_behavior_truth_table"] = canonical_result_truth_table
+
+
+def check_learning_and_frozen_tasks(case):
+    evidence_directory = case.evidence_directory
+    real_session_fixture = case.real_session_fixture
+    real_session_evidence = case.real_session_evidence
+    revision = case.revision
 
     factual_learning_control = real_session_fixture(
         "small-python",
@@ -6632,6 +6710,13 @@ def self_test() -> int:
     )["checks"]["plain_task_goal_linkage"] != "failed":
         raise AssertionError("Goal linked to a different user turn qualified")
 
+
+def check_resume_and_verification(case):
+    evidence_directory = case.evidence_directory
+    real_session_fixture = case.real_session_fixture
+    real_session_evidence = case.real_session_evidence
+    revision = case.revision
+
     non_user_goal = real_session_fixture("volicord", 1, revision, evidence_directory)
 
     def remove_goal_user_authority(bundle: dict[str, Any]) -> None:
@@ -6792,7 +6877,7 @@ def self_test() -> int:
         correlated_passed_verification,
         "work",
         "verification-call",
-        correlated_split_wrapper,
+        CORRELATED_SPLIT_WRAPPER,
         "Ran focused tests\nOK\n",
         '{"exit_code":0}',
     )
@@ -6830,7 +6915,7 @@ def self_test() -> int:
         correlated_failed_verification,
         "work",
         "verification-call",
-        correlated_split_wrapper,
+        CORRELATED_SPLIT_WRAPPER,
         "Ran focused tests\nFAILED\n",
         '{"exit_code":1}',
     )
@@ -6849,7 +6934,7 @@ def self_test() -> int:
         correlated_metadata_verification,
         "work",
         "verification-call",
-        correlated_metadata_wrapper,
+        CORRELATED_METADATA_WRAPPER,
         "Ran focused tests\nOK\n",
         '{"exit_code":0,"wall_time_seconds":1.25}',
     )
@@ -6861,7 +6946,7 @@ def self_test() -> int:
     )["checks"]["source_grounded_checkpoint"] != "passed":
         raise AssertionError("harmless correlated command metadata rejected terminal evidence")
 
-    for label, wrapper in unsupported_split_wrappers.items():
+    for label, wrapper in UNSUPPORTED_SPLIT_WRAPPERS.items():
         uncorrelated = real_session_fixture("volicord", 1, revision, evidence_directory)
         replace_command_observation(
             uncorrelated,
@@ -6887,7 +6972,7 @@ def self_test() -> int:
             malformed_correlated,
             "work",
             "verification-call",
-            correlated_split_wrapper,
+            CORRELATED_SPLIT_WRAPPER,
             "Ran focused tests\nOK\n",
             status_text,
         )
@@ -6900,7 +6985,7 @@ def self_test() -> int:
             raise AssertionError(f"{label} qualified passed verification")
 
     conflicting_session_wrapper = (
-        f"const r=await tools.exec_command({command_arguments});\n"
+        f"const r=await tools.exec_command({COMMAND_ARGUMENTS});\n"
         "text(r.output); text(JSON.stringify({exit_code:r.exit_code,"
         "session_id:r.session_id,wall_time_seconds:r.wall_time_seconds}));\n"
     )
@@ -8206,9 +8291,58 @@ def self_test() -> int:
         evidence_directory,
     ) is not None:
         raise AssertionError("inline manifest literal was accepted as real-session evidence")
+
+
+class HarnessContractTests(unittest.TestCase):
+    def setUp(self):
+        self.candidate = FixtureCandidate.read()
+        self.real_session_fixture = partial(make_real_session_fixture, candidate_basis=self.candidate)
+        self.real_session_evidence = partial(evaluate_real_session, candidate_revision=self.candidate.revision)
+        self.revision = "0" * 40
+        temporary = tempfile.TemporaryDirectory(prefix="volicord-dogfood-contract-")
+        self.addCleanup(temporary.cleanup)
+        self.evidence_directory = Path(temporary.name)
+        self.report = {}
+
+    def test_runner_and_authority_controls(self):
+        check_runner_and_authority_controls(self)
+
+    def test_capture_and_work_intake(self):
+        check_capture_and_work_intake(self)
+
+    def test_process_and_resource_observations(self):
+        check_process_and_resource_observations(self)
+
+    def test_accessibility_and_review(self):
+        check_accessibility_and_review(self)
+
+    def test_decision_provenance(self):
+        check_decision_provenance(self)
+
+    def test_materiality_and_write_scope(self):
+        check_materiality_and_write_scope(self)
+
+    def test_learning_and_frozen_tasks(self):
+        check_learning_and_frozen_tasks(self)
+
+    def test_resume_and_verification(self):
+        check_resume_and_verification(self)
+
+
+def self_test() -> int:
+    cases = list(unittest.defaultTestLoader.loadTestsFromTestCase(HarnessContractTests))
+    if not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(cases)).wasSuccessful():
+        return 1
+    section_reports = {key: value for case in cases for key, value in case.report.items()}
+    passing_shapes = section_reports.pop("sanitized_passing_shape_count")
+    hidden_misses = section_reports.pop("sanitized_hidden_miss_count")
+    section_reports["sanitized_behavior_truth_table_six_pass_two_hidden_fail"] = (
+        "passed" if passing_shapes == 6 and hidden_misses == 2 else "failed"
+    )
+    definition = load_definition()
     print(json.dumps({
+        **section_reports,
         "status": "passed",
-        "authority_obligation_regressions": authority_obligation_results,
         "definition_sha256": sha256(DEFINITION),
         "technical_evidence_dependency": definition["technical_evidence_dependency"],
         "repository_classes": list(CLASSES),
@@ -8223,18 +8357,6 @@ def self_test() -> int:
         "current_host_transport_identity_reused_by_dogfood": "passed",
         "canonical_goal_learning_constraint_decomposition": "passed",
         "decision_internal_session_and_exact_revision": "passed",
-        "sanitized_behavior_truth_table_six_pass_two_hidden_fail": (
-            "passed"
-            if len(sanitized_passing_behavior_shapes) == 6
-            and len(sanitized_hidden_miss_results) == 2
-            else "failed"
-        ),
-        "sanitized_exact_authority_paths_and_overreach_rejections": (
-            "passed"
-            if len(sanitized_authority_question_results) == len(authority_scenarios)
-            and len(sanitized_authority_overreach_results) == len(authority_scenarios)
-            else "failed"
-        ),
         "exact_decision_and_unique_fact_no_question_controls": "passed",
         "exact_authority_sufficiency_fields_required": "passed",
         "malformed_current_user_turn_rejected": "passed",
@@ -8244,8 +8366,6 @@ def self_test() -> int:
         "staged_prospective_scope_expansion": "passed",
         "late_scope_expansion_rejected": "passed",
         "canonical_materiality_result_work_and_resume": "passed",
-        "canonical_result_behavior_truth_table": canonical_result_truth_table,
-        "material_decomposition_qualification": decomposition_qualification,
         "canonical_coupled_artifacts_without_caller_sorting": "passed",
         "malformed_or_missing_canonical_artifact_evidence_rejected": "passed",
         "malformed_inspect_cannot_fall_back_to_earlier_scope": "passed",
@@ -8373,7 +8493,6 @@ def self_test() -> int:
         "accessibility_structure_observations_without_human_claim": "passed",
         "viewer_environment_blocking": "passed",
         "qualitative_review_cannot_override_machine_failure": "passed",
-        "linux_process_tree_peak_rss": process_peak["status"],
         "linux_process_tree_transient_child_disappearance": "passed",
         "linux_process_tree_start_stop_and_monotonicity": "passed",
         "linux_process_tree_root_and_capability_fail_closed": "passed",
@@ -8397,5 +8516,8 @@ def self_test() -> int:
         "decision_revisit_blocking": "passed",
         "v11_reuse_route": str(V11_HARNESS.relative_to(ROOT)),
     }, indent=2, sort_keys=True))
-    temporary.cleanup()
     return 0
+
+
+if __name__ == "__main__":
+    unittest.main()

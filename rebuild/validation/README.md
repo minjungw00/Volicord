@@ -1153,6 +1153,11 @@ document realization and real-Git repository-state tests remain separate
 deterministic support. A changed Product candidate requires fresh sessions
 and a new qualification.
 
+The Dogfood evaluator contract checks run independently under `harness.py
+self-test` and emit the aggregate report after every case finishes. To run a
+single case, pass its unittest name to `harness_contract_tests.py`, for
+example `HarnessContractTests.test_resume_and_verification`.
+
 
 The purpose-oriented Viewer route/CLI/snapshot contract is maintained in
 [its README](../crates/volicord-viewer/README.md), with fixture identities and
