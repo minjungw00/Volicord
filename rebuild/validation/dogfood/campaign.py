@@ -32,7 +32,7 @@ import harness
 from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, inventory_path, json_bytes, load_inventory,
     publication_repair_required, read_json, read_json_object, register_artifact, relative,
-    require_publication_clear, verify_inventory, write_json,
+    require_publication_clear, verify_evidence_set_artifacts, verify_inventory, write_json,
 )
 import evidence_purpose
 import workload_intents
@@ -2884,7 +2884,6 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
     from evidence_paths import bounded_read, decode_json_object, digest
     campaign = load_campaign(root)
     publication = collection_runs.require_collected_publication(root)
-    verify_inventory(root, inventory)
     reference = campaign.get("evidence_set")
     if (campaign.get("collection_state") != "collected" or not isinstance(reference, dict)
         or reference.get("path") != "evidence-set.json"):
@@ -2895,7 +2894,6 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
     if reference.get("sha256") != evidence_sha:
         raise CampaignError("campaign has no intact immutable evidence set")
     manifest = decode_json_object(data, path)
-    evidence_purpose.require_same(campaign, manifest, read_json(root / "preparation.json"))
     if (manifest.get("kind") != "dogfood_evidence_set"
         or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 9
         or manifest.get("candidate_head") != campaign["candidate_head"]
@@ -2907,6 +2905,8 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
         or len(manifest.get("journey_final_evidence", [])) != len(CLASSES)
         or len(manifest.get("raw_inputs", [])) != BATCH_CAPTURE_COUNT):
         raise CampaignError("evidence-set identity or candidate binding mismatch")
+    verify_evidence_set_artifacts(root, manifest, inventory)
+    evidence_purpose.require_same(campaign, manifest, read_json(root / "preparation.json"))
     if (manifest.get("naturalistic_memory_evidence")
             != campaign.get("naturalistic_memory_evidence")):
         raise CampaignError("evidence-set naturalistic memory classification changed")
@@ -2921,11 +2921,6 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
             raise CampaignError("resource artifact/manifest disagreement")
     elif manifest["naturalistic_memory_evidence"] != resource_observer.initial(manifest["candidate_artifacts"], purpose=manifest["evidence_purpose"]):
         raise CampaignError("attached resource evidence lacks immutable artifact")
-    for name, binding in manifest["artifacts"].items():
-        path = root / name
-        if relative(root, path) != name or not path.is_file() or binding != {
-            "bytes": path.stat().st_size, "sha256": harness.sha256(path)}:
-            raise CampaignError("immutable evidence-set artifact changed")
     expected_slots = set(harness.current_session_slots())
     if {tuple(item.get("session_slot", [])) for item in manifest["raw_inputs"]} != expected_slots:
         raise CampaignError("evidence-set rollout coverage changed")

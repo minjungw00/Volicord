@@ -19,7 +19,7 @@ import machine_findings as machine
 import evidence_paths
 from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, load_inventory, read_json_object, register_artifact,
-    require_publication_clear, validate_inventory, verify_inventory, write_json,
+    require_publication_clear, validate_inventory, verify_evidence_set_artifacts, verify_inventory, write_json,
 )
 
 CONTRACT = "immutable-dogfood-collection-1"
@@ -106,7 +106,6 @@ def read_verified_publication(root):
     """Verify a direct collection or separate publication using retained files."""
     require_publication_clear(root)
     receipt = read_publication(root)
-    verify_inventory(root)
     if receipt is None or receipt.value['collection_state'] == 'collected':
         path = root / 'evidence-set.json'
         evidence = evidence_paths.bounded_read(path)
@@ -114,6 +113,7 @@ def read_verified_publication(root):
         if (manifest.get('kind') != 'dogfood_evidence_set'
             or type(manifest.get('schema_version')) is not int or manifest['schema_version'] != 9):
             raise CampaignError('unsupported collection evidence-set schema')
+        verify_evidence_set_artifacts(root, manifest)
         evidence_sha = evidence_paths.digest(evidence)
         run = verify_collected(root, manifest, evidence_sha, receipt)
         if receipt is None:
@@ -127,6 +127,7 @@ def read_verified_publication(root):
         verify_final_repository_states(root, manifest, live=False)
         state = 'collected'
     else:
+        verify_inventory(root)
         manifest = None
         run_path = root / 'collection/run.json'
         run_data = evidence_paths.bounded_read(run_path)

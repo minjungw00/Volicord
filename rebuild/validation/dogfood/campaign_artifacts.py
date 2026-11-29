@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from evidence_paths import sha256, strict_json, valid_capture_sha256
+from evidence_paths import bounded_read, digest, safe_path, sha256, strict_json, valid_capture_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
 INVENTORY_KIND = "phase8_dogfood_evidence_inventory"
@@ -101,6 +101,39 @@ def verify_inventory(root: Path, inventory: dict[str, Any] | None = None) -> Non
             or sha256(path) != expected.get("sha256")
         ):
             raise CampaignError(f"evidence hash mismatch: {name}")
+
+
+def verify_evidence_set_artifacts(root: Path, manifest: dict[str, Any], inventory: dict[str, Any] | None = None) -> None:
+    inventory = load_inventory(root) if inventory is None else validate_inventory(inventory)
+    artifacts = manifest.get("artifacts")
+    if not isinstance(artifacts, dict):
+        raise CampaignError("immutable evidence set has no artifact bindings")
+    for name, binding in artifacts.items():
+        if (not isinstance(binding, dict) or set(binding) != {"bytes", "sha256"}
+            or type(binding["bytes"]) is not int or binding != inventory["artifacts"].get(name)):
+            raise CampaignError(f"immutable evidence-set artifact changed: {name}")
+    verify_inventory(root, inventory)
+
+
+def read_evidence_set_artifact(
+    root: Path, manifest: dict[str, Any], name: str, *,
+    expected_sha256: str, expected_size: int | None = None,
+) -> bytes:
+    """Return the exact sealed bytes that a consumer is about to interpret."""
+    binding = manifest["artifacts"].get(name) if isinstance(name, str) else None
+    if (not isinstance(binding, dict) or not valid_capture_sha256(expected_sha256)
+        or binding.get("sha256") != expected_sha256
+        or type(binding.get("bytes")) is not int or binding["bytes"] < 0
+        or (expected_size is not None and (
+            type(expected_size) is not int or expected_size != binding["bytes"]))):
+        raise CampaignError(f"immutable evidence-set artifact binding changed: {name}")
+    try:
+        data = bounded_read(safe_path(root, name), binding["bytes"])
+    except (ValueError, OSError) as error:
+        raise CampaignError(f"cannot read immutable evidence-set artifact: {name}") from error
+    if len(data) != binding["bytes"] or digest(data) != expected_sha256:
+        raise CampaignError(f"immutable evidence-set artifact changed: {name}")
+    return data
 
 
 def register_artifact(root: Path, path: Path, *, replace: bool = False) -> None:

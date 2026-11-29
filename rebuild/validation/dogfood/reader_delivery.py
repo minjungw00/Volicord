@@ -2,13 +2,12 @@
 from html.parser import HTMLParser
 from pathlib import Path
 import hashlib
-import json
 import re
 
-from campaign_artifacts import CampaignError
+from campaign_artifacts import CampaignError, read_evidence_set_artifact
 from codex_events import capture_events, normalize_turn_lifecycle, parse_codex_capture
 from collection_runs import read_verified_publication
-from document_realization import bound_bytes
+from evidence_paths import decode_json_object
 import harness
 
 
@@ -138,7 +137,12 @@ def verify_first_completion(rollout: bytes, bundle, snapshots: dict[str, bytes],
     capture = first_completed_capture(rollout)
     if observed_project_ids(capture) != [bundle.project_id]:
         raise CampaignError('first completion has a different Project from its canonical bundle')
-    work, = observed_work_item_ids(capture, role)
+    works = observed_work_item_ids(capture, role)
+    if len(works) != 1:
+        raise CampaignError('first completion does not identify one exact Work')
+    work, = works
+    if bundle.one('context_items', id=work, project_id=bundle.project_id, role='goal') is None:
+        raise CampaignError('first completion Work Goal is missing from its canonical bundle')
     if set(snapshots) != {'en', 'ko'}:
         raise CampaignError('first completion requires English and Korean Viewer snapshots')
     rows = []
@@ -168,6 +172,7 @@ def verify_first_completion(rollout: bytes, bundle, snapshots: dict[str, bytes],
             recovery.update(checkpoint_id=checkpoint_id, verification=verification)
     return {'kind': 'campaign_first_completion_reader_delivery', 'session_id': capture.session_id,
             'project_id': bundle.project_id, 'work_item_id': work, 'role': role,
+            'canonical_bundle_sha256': bundle.source_sha256,
             'rollout_prefix_sha256': capture.source_sha256,
             'lifecycle': capture.turn_lifecycle.bounded_evidence(), 'recovery': recovery, 'rows': rows,
             'state': 'incomplete' if recovery['state'] == 'incomplete' or any(row['missing'] for row in rows)
@@ -182,7 +187,9 @@ def verify(root: Path, languages):
     rows = []
     for journey in evidence['journey_final_evidence']:
         binding = journey['artifact_inventory']['viewer_snapshot']
-        summary = json.loads(bound_bytes(root, root / binding['file']))
+        name = binding['file']
+        summary = decode_json_object(read_evidence_set_artifact(
+            root, evidence, name, expected_sha256=binding['sha256']), name)
         if (summary['candidate_head'] != evidence['candidate_head']
                 or summary['project_id'] != journey['project_id']):
             raise CampaignError('reader snapshot summary has the wrong candidate or Project')
@@ -192,10 +199,12 @@ def verify(root: Path, languages):
             if not snapshot or snapshot.get('status') != 'passed':
                 rows.append(row | {'missing': [{'work': None, 'scope': 'localized_snapshot'}]})
                 continue
-            content = bound_bytes(root, root / snapshot['relative_evidence_path'])
-            if (snapshot['requested_language'] != language or len(content) != snapshot['bytes']
-                    or hashlib.sha256(content).hexdigest() != snapshot['sha256']):
+            if snapshot['requested_language'] != language or type(snapshot.get('bytes')) is not int:
                 raise CampaignError('reader snapshot differs from its exact language binding')
+            content = read_evidence_set_artifact(
+                root, evidence, snapshot['relative_evidence_path'],
+                expected_sha256=snapshot['sha256'], expected_size=snapshot['bytes'],
+            )
             paths = ReadingPaths(language, journey['ordered_work_item_ids'])
             paths.feed(content.decode('utf-8'))
             paths.close()

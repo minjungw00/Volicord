@@ -1740,7 +1740,8 @@ the two Viewer exports and the canonical bundle together with the raw rollout.
 `verify-first-reader-delivery` binds the original turn to its Project and Work,
 checks the exact-language Work name, synopsis, body and Repository reading path,
 and verifies any recovered completion against the original interruption and
-fresh execution receipts. Recheck the same prefix against the final rollout.
+fresh execution receipts. The bundle must contain the observed Work Goal and
+the verdict records its byte hash. Recheck the same prefix against the final rollout.
 Keep missing editions or recovery evidence visible in the first-turn result
 even if a later turn supplies them.
 
@@ -1913,8 +1914,11 @@ missing/inconsistent identities; there is no old/new production decoder.
 Direct collection binds the successful evidence-set bytes through the campaign
 metadata and retained run. Reprocessed collections additionally require the
 separate publication receipt. Current evidence readers and copied lineage use
-the same receipt format, schema, run and evidence-set binding checks. Reader
-delivery retains the run ID and reports the separate publication ID when present.
+the same receipt format, schema, run and evidence-set binding checks. Live and
+independent collected-evidence verification match the frozen artifact bindings
+against the verified inventory. Reader delivery rechecks the exact summary and
+snapshot bytes it interprets against the frozen evidence set. It retains the run
+ID and reports the separate publication ID when present.
 
 Raw identity/execution normalization is separate from candidate-dependent export,
 explanation readback, document and Viewer materialization. The latter require the

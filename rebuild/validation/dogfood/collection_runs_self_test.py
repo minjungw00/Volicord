@@ -162,7 +162,7 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(verify(copied, ('en', 'ko')), reading)
 
     def test_first_reader_command_checks_both_snapshots_and_preserves_the_first_turn(self):
-        from reader_delivery import first_completed_capture
+        from reader_delivery import first_completed_capture, verify_first_completion
         rollout = self.raw[0]
         capture = first_completed_capture(rollout.read_bytes())
         bundle_path = next(iter(self.bundles.values()))
@@ -183,7 +183,63 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(result['project_id'], bundle.project_id)
         self.assertEqual(result['work_item_id'], work)
         self.assertEqual(result['rollout_prefix_sha256'], capture.source_sha256)
+        self.assertEqual(result['canonical_bundle_sha256'], bundle.source_sha256)
         self.assertEqual([row['language'] for row in result['rows']], ['en', 'ko'])
+        same_project = [harness.load_canonical_bundle(path) for path in self.bundles.values()]
+        other_work = next(earlier for earlier in same_project if earlier.project_id == bundle.project_id
+            and earlier.one('context_items', id=work, project_id=bundle.project_id, role='goal') is None)
+        with self.assertRaisesRegex(c.CampaignError, 'first completion Work Goal is missing'):
+            verify_first_completion(rollout.read_bytes(), other_work,
+                {language: Path(path).read_bytes() for language, path in snapshots.items()}, 'start')
+
+    def test_viewer_reads_reject_inventory_that_differs_from_the_frozen_evidence_set(self):
+        from reader_delivery import verify
+
+        self.collect_original()
+        self.process()
+        for root in (self.source, self.output):
+            manifest = c.load_evidence_set(root)
+            journey = manifest['journey_final_evidence'][0]
+            summary_path = root / journey['artifact_inventory']['viewer_snapshot']['file']
+            summary = c.read_json(summary_path)
+            snapshot_path = root / summary['reader_snapshots']['ko']['relative_evidence_path']
+            inventory = c.inventory_path(root)
+            inventory.chmod(0o600)
+            original_inventory = inventory.read_bytes()
+            for path in (summary_path, snapshot_path):
+                with self.subTest(root=root.name, artifact=path.name):
+                    original = path.read_bytes()
+                    path.chmod(0o600)
+                    path.write_bytes(original + b'\n')
+                    c.register_artifact(root, path, replace=True)
+                    try:
+                        for read in (c.load_evidence_set, runs.verify_publication):
+                            with self.assertRaisesRegex(c.CampaignError, 'immutable evidence-set artifact changed'):
+                                read(root)
+                        with self.assertRaisesRegex(c.CampaignError, 'immutable evidence-set artifact changed'):
+                            verify(root, ('en', 'ko'))
+                    finally:
+                        path.write_bytes(original)
+                        inventory.write_bytes(original_inventory)
+
+    def test_reader_rechecks_snapshot_bytes_after_collection_verification(self):
+        import reader_delivery
+
+        self.collect_original()
+        verified = runs.read_verified_publication
+
+        def read_then_change_snapshot(root):
+            result, evidence = verified(root)
+            name = evidence['journey_final_evidence'][0]['artifact_inventory']['viewer_snapshot']['file']
+            summary = c.read_json(root / name)
+            path = root / summary['reader_snapshots']['ko']['relative_evidence_path']
+            path.chmod(0o600)
+            path.write_bytes(path.read_bytes() + b'\n')
+            return result, evidence
+
+        with patch.object(reader_delivery, 'read_verified_publication', read_then_change_snapshot):
+            with self.assertRaisesRegex(c.CampaignError, 'cannot read immutable evidence-set artifact'):
+                reader_delivery.verify(self.source, ('en', 'ko'))
 
     def test_unsupported_and_missing_reprocessing_receipts_fail_at_collection_read_boundaries(self):
         self.process()
