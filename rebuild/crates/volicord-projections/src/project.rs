@@ -1385,14 +1385,6 @@ pub fn build_project_projection(
         limit,
         &mut issues,
     );
-    let mut decision_context_code = build_decision_links(
-        reading_canonical,
-        &inputs.applicability,
-        &current_work_topology.entities,
-        &repository_map.entities,
-        usize::MAX,
-        &mut issues,
-    );
     let checkpoint_timeline = build_timeline(reading_canonical, limit, &mut issues);
     let memory = if inputs.requirements.inspection {
         build_memory_inspection_selected(
@@ -1640,15 +1632,46 @@ pub fn build_project_projection(
                 .map(|s| s.freshness.clone())
                 .collect();
         }
-        for link in &mut decision_context_code {
-            link.missing_or_uncertain_links.retain(|gap| {
-                gap != "No snapshot-bound Code Entity matches the declared Decision scope"
-            });
-            link.missing_or_uncertain_links.push(
-                "Code links were not requested; open Code Understanding for stored evidence".into(),
-            );
-        }
     }
+    let mut decision_lifecycles = reading_canonical
+        .active_decisions
+        .iter()
+        .chain(&reading_canonical.superseded_decisions)
+        .collect::<Vec<_>>();
+    decision_lifecycles.sort_by_key(|l| l.decision.id);
+    let decision_count = decision_lifecycles.len();
+    let page_start = inputs
+        .detail
+        .decision_page
+        .saturating_mul(limit)
+        .min(decision_count);
+    let decision_page =
+        &decision_lifecycles[page_start..page_start.saturating_add(limit).min(decision_count)];
+    let selected_work_lifecycles = scoped.as_ref().into_iter().flat_map(|basis| {
+        basis
+            .active_decisions
+            .iter()
+            .chain(&basis.superseded_decisions)
+    });
+    let link_ids = decision_lifecycles
+        .iter()
+        .take(limit)
+        .chain(decision_page)
+        .map(|lifecycle| lifecycle.decision.id)
+        .chain(inputs.detail.decision)
+        .chain(selected_work_lifecycles.map(|lifecycle| lifecycle.decision.id))
+        .collect::<BTreeSet<_>>();
+    let mut decision_links = build_decision_links(
+        reading_canonical,
+        &inputs.applicability,
+        &current_work_topology.entities,
+        &repository_map.entities,
+        decision_lifecycles
+            .iter()
+            .copied()
+            .filter(|lifecycle| link_ids.contains(&lifecycle.decision.id)),
+        inputs.requirements.code,
+    );
     let selected_decision = inputs.detail.decision.and_then(|id| {
         inputs
             .canonical
@@ -1662,9 +1685,7 @@ pub fn build_project_projection(
                     lifecycle,
                     &inputs.applicability,
                 );
-                let link = decision_context_code
-                    .iter()
-                    .find(|link| link.decision_id == id);
+                let link = decision_links.get(&id);
                 crate::understanding::decision_understanding(&decision, link)
             })
     });
@@ -1676,19 +1697,11 @@ pub fn build_project_projection(
             .map(|lifecycle| {
                 let decision =
                     crate::recall::brief_decision(basis, lifecycle, &inputs.applicability);
-                let link = decision_context_code
-                    .iter()
-                    .find(|link| link.decision_id == decision.decision_id);
+                let link = decision_links.get(&decision.decision_id);
                 crate::understanding::decision_understanding(&decision, link)
             })
             .collect()
     });
-    bound(
-        &mut decision_context_code,
-        limit,
-        "decision_context_code",
-        &mut issues,
-    );
     if let Some(selected) = &selected_work {
         materialized.insert(selected.work_item_id, selected.clone());
     }
@@ -1701,28 +1714,25 @@ pub fn build_project_projection(
     if omitted > 0 && !inputs.detail.catalogue_only {
         issues.push(bound_issue("work_history", omitted));
     }
-    let mut decision_lifecycles = reading_canonical
-        .active_decisions
+    let decision_catalog = decision_page
         .iter()
-        .chain(&reading_canonical.superseded_decisions)
-        .collect::<Vec<_>>();
-    decision_lifecycles.sort_by_key(|l| l.decision.id);
-    let decision_count = decision_lifecycles.len();
-    let decision_catalog = decision_lifecycles
-        .into_iter()
-        .skip(inputs.detail.decision_page.saturating_mul(limit))
-        .take(limit)
         .map(|lifecycle| {
             let decision =
                 crate::recall::brief_decision(reading_canonical, lifecycle, &inputs.applicability);
             crate::understanding::decision_understanding(
                 &decision,
-                decision_context_code
-                    .iter()
-                    .find(|l| l.decision_id == decision.decision_id),
+                decision_links.get(&decision.decision_id),
             )
         })
         .collect();
+    let decision_context_code = decision_lifecycles
+        .iter()
+        .take(limit)
+        .filter_map(|lifecycle| decision_links.remove(&lifecycle.decision.id))
+        .collect::<Vec<_>>();
+    if decision_count > limit {
+        issues.push(bound_issue("decision_context_code", decision_count - limit));
+    }
     sort_projection_issues(&mut issues);
     let health = health_from_issues(&issues);
     let answer_sources = if let Some(work) = &selected_work {
@@ -2179,29 +2189,38 @@ fn build_repository_map(
     }
 }
 
-fn build_decision_links(
+fn build_decision_links<'a>(
     canonical: &CanonicalReadBasis,
     applicability: &ApplicabilityQuery,
     current_work_entities: &[MapEntity],
     repository_entities: &[MapEntity],
-    limit: usize,
-    issues: &mut Vec<ProjectionIssue>,
-) -> Vec<DecisionContextCodeLink> {
-    let mut historical_entities = repository_entities.to_vec();
-    historical_entities.extend_from_slice(current_work_entities);
+    decisions: impl Iterator<Item = &'a DecisionLifecycle>,
+    code_requested: bool,
+) -> BTreeMap<DecisionId, DecisionContextCodeLink> {
+    let work_entities = current_work_entities.iter().collect::<Vec<_>>();
+    let mut historical_entities = repository_entities
+        .iter()
+        .chain(current_work_entities)
+        .collect::<Vec<_>>();
     historical_entities.sort_by(|a, b| a.identity.cmp(&b.identity));
     historical_entities.dedup_by(|a, b| a.identity == b.identity);
-    let mut values = canonical
-        .active_decisions
-        .iter()
-        .map(|lifecycle| decision_link(canonical, lifecycle, current_work_entities, applicability))
-        .chain(canonical.superseded_decisions.iter().map(|lifecycle| {
-            decision_link(canonical, lifecycle, &historical_entities, applicability)
-        }))
-        .collect::<Vec<_>>();
-    values.sort_by_key(|value| value.decision_id);
-    bound(&mut values, limit, "decision_context_code", issues);
-    values
+    decisions
+        .map(|lifecycle| {
+            let entities = if lifecycle.superseded_by.is_some() {
+                &historical_entities
+            } else {
+                &work_entities
+            };
+            let link = decision_link(
+                canonical,
+                lifecycle,
+                entities,
+                applicability,
+                code_requested,
+            );
+            (lifecycle.decision.id, link)
+        })
+        .collect()
 }
 
 fn build_current_work_code_links(
@@ -2308,8 +2327,9 @@ fn map_entity_matches_scope(entity: &MapEntity, paths: &[String], components: &[
 fn decision_link(
     canonical: &CanonicalReadBasis,
     lifecycle: &DecisionLifecycle,
-    entities: &[MapEntity],
+    entities: &[&MapEntity],
     applicability: &ApplicabilityQuery,
+    code_requested: bool,
 ) -> DecisionContextCodeLink {
     let decision = &lifecycle.decision;
     let mut related_context_items = canonical
@@ -2375,7 +2395,7 @@ fn decision_link(
     supporting_sources.sort();
     supporting_sources.dedup();
     let mut missing_or_uncertain_links = Vec::new();
-    if related_code_entities.is_empty() {
+    if code_requested && related_code_entities.is_empty() {
         missing_or_uncertain_links
             .push("No snapshot-bound Code Entity matches the declared Decision scope".to_owned());
     }
@@ -2385,6 +2405,11 @@ fn decision_link(
     if lifecycle.superseded_by.is_some() {
         missing_or_uncertain_links
             .push("Decision is superseded and retained as history".to_owned());
+    }
+    if !code_requested {
+        missing_or_uncertain_links.push(
+            "Code links were not requested; open Code Understanding for stored evidence".into(),
+        );
     }
     DecisionContextCodeLink {
         decision_id: decision.id,

@@ -1597,6 +1597,9 @@ return not-found without falling back or revealing another Project. If the graph
 basis is unavailable, requested entity identity is explicitly unverifiable; canonical
 remainder remains readable without claiming entity existence or absence. Reads retain canonical identity,
 revision, Source/range, evidence class, freshness and unresolved-target meaning.
+Decision catalogue pages select their own identities before resolving the associated
+canonical scope and code links. The separate bounded relationship list does not
+determine which Decisions in a catalogue page can show their recorded scope.
 Snapshot navigation allows only existing unambiguous internal fragments and native
 `details`; omitted detail produces an explanation rather than a broken link.
 

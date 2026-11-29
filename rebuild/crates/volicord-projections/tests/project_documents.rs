@@ -122,10 +122,24 @@ fn build_projection_fixture(
     project_id: ProjectId,
     bound: ProjectionBound,
 ) -> ProjectProjection {
+    build_projection_page(canonical, candidates, analysis, project_id, bound, 0)
+}
+
+fn build_projection_page(
+    canonical: &CanonicalReadBasis,
+    candidates: &CandidateReadBasis,
+    analysis: &AnalysisSnapshot,
+    project_id: ProjectId,
+    bound: ProjectionBound,
+    decision_page: usize,
+) -> ProjectProjection {
     let projection = build_project_projection(ProjectProjectionInputs {
         requirements: volicord_projections::ProjectionReadRequirements::default(),
         metadata: &[],
-        detail: volicord_projections::ProjectionDetail::default(),
+        detail: volicord_projections::ProjectionDetail {
+            decision_page,
+            ..Default::default()
+        },
         selection: volicord_projections::WorkSelector::LatestWork,
         analysis_issues: &[],
         canonical,
@@ -878,6 +892,30 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
         )
     );
     assert_eq!(projection.overview.project_id, project.id);
+    let second_page = build_projection_page(
+        &canonical,
+        &candidates,
+        &analysis,
+        project.id,
+        ProjectionBound {
+            max_items_per_section: 1,
+        },
+        1,
+    );
+    assert_eq!(second_page.decision_catalog.len(), 1);
+    let item = &second_page.decision_catalog[0];
+    let full_item = projection
+        .decision_catalog
+        .iter()
+        .find(|decision| decision.decision.decision_id == item.decision.decision_id)
+        .ok_or("same second-page Decision in the full catalogue")?;
+    assert!(!full_item.declared_paths.is_empty());
+    assert_eq!(item.declared_paths, full_item.declared_paths);
+    assert_eq!(item.declared_components, full_item.declared_components);
+    assert_eq!(
+        item.declared_work_contexts,
+        full_item.declared_work_contexts
+    );
     assert_ne!(projection.health, ProjectionHealth::Complete);
     assert!(!projection.repository_map.entities.is_empty());
     assert!(projection
