@@ -985,21 +985,27 @@ impl PrivacyStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT json_set(record_json, '$.content', NULL) FROM managed_derived
-             WHERE project_id = ?1 AND json_extract(record_json, '$.state') != 'deleted'
-               AND json_extract(record_json, '$.retained_until') <= ?2
-             ORDER BY rowid",
+                "SELECT record_json -> '$.state', record_json -> '$.retained_until',
+                        json_set(record_json, '$.content', NULL)
+                 FROM managed_derived WHERE project_id = ?1 ORDER BY rowid",
             )
             .map_err(read_error)?;
-        let mut rows = statement
-            .query_map(params![project, now.as_unix_micros()], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(read_error)?;
+        let mut rows = statement.query([project]).map_err(read_error)?;
         let mut count = 0;
         while count < limit {
-            let Some(row) = rows.next() else { break };
-            let record = decode(&row.map_err(read_error)?)?;
+            let Some(row) = rows.next().map_err(read_error)? else {
+                break;
+            };
+            let state: ManagedDerivedState = decode(&row.get::<_, String>(0).map_err(read_error)?)?;
+            if state == ManagedDerivedState::Deleted {
+                continue;
+            }
+            let stored: Option<String> = row.get(1).map_err(read_error)?;
+            let deadline: Option<TimestampMicros> = decode(stored.as_deref().unwrap_or("null"))?;
+            if !deadline.is_some_and(|deadline| deadline <= now) {
+                continue;
+            }
+            let record = decode(&row.get::<_, String>(2).map_err(read_error)?)?;
             if !deadlines.matches_explanation(&record) {
                 count += 1;
                 visit(record);

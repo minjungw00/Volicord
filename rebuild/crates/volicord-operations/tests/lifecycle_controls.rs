@@ -66,6 +66,61 @@ fn bounded_cleanup_is_independent_of_unrelated_project_history(
     Ok(())
 }
 
+#[test]
+fn corrupt_deadline_metadata_never_reports_an_empty_expiry_backlog(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (owner, other) in [("candidates", "managed"), ("managed", "candidates")] {
+        let fixture = expiry_controls::ExpiryControl::new(false, false)?;
+        let ops = &fixture.ops;
+        let project = fixture.project;
+        let mut draft = observation(project);
+        draft.retention.retained_until = Some(TimestampMicros::from_unix_micros(2));
+        ops.submit_candidate(draft)?;
+        let (path, table, field) = if owner == "candidates" {
+            (
+                ops.layout().candidate_store(),
+                "candidates",
+                "$.retention.retained_until",
+            )
+        } else {
+            (
+                ops.layout().privacy_store(),
+                "managed_derived",
+                "$.retained_until",
+            )
+        };
+        let db = rusqlite::Connection::open(path)?;
+        let sql = format!("UPDATE {table} SET record_json = json_set(record_json, ?1, ?2)");
+        db.execute(&sql, rusqlite::params![field, "2"])?;
+        let output = cli(ops, project, &["privacy", "cleanup", "--limit", "1"])?;
+        let result = &output["result"];
+        assert_eq!(result[owner]["state"], "incomplete");
+        assert!(result[owner]["removed_ids"].is_null());
+        assert!(result[owner]["remaining_eligible"].is_null());
+        assert!(result[owner]["cleanup_diagnostic"].is_string());
+        assert!(result[owner]["inspection_diagnostic"].is_string());
+        assert_eq!(result[other]["state"], "completed");
+        assert_eq!(
+            result[other]["removed_ids"]
+                .as_array()
+                .ok_or("healthy owner receipt")?
+                .len(),
+            1
+        );
+        db.execute(&sql, rusqlite::params![field, 2_i64])?;
+        let retry = cli(ops, project, &["privacy", "cleanup", "--limit", "1"])?;
+        assert_eq!(retry["result"][owner]["state"], "completed");
+        assert_eq!(
+            retry["result"][owner]["removed_ids"]
+                .as_array()
+                .ok_or("repaired owner receipt")?
+                .len(),
+            1
+        );
+    }
+    Ok(())
+}
+
 fn observation(project_id: ProjectId) -> CandidateDraft {
     CandidateDraft {
         project_id,

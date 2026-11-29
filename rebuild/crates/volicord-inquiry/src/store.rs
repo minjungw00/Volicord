@@ -13,11 +13,12 @@ pub(crate) use materiality::{
 use crate::{
     CandidateCleanup, CandidateCleanupKind, CandidateCollectionMode, CandidateDisposition,
     CandidateDraft, CandidateId, CandidateKind, CandidateReadBasis, CandidateRecord,
-    CollectionOptOut, CollectionOptOutScope, CoupledArtifactCategory, CoupledArtifactDisposition,
-    CoupledArtifactReview, DuplicateAssessment, EngineeringChoiceDiscovery, Error, ErrorKind,
-    LateWorkAuthorityRevision, LearningDeliberationState, LearningInitialResponse,
-    LearningRecommendation, MaterialityAssessment, MaterialityDisposition, MaterialityReview,
-    MaterialityStatus, PromotionResult, RepositoryResearchBasis, SubmissionOutcome,
+    CandidateRetention, CollectionOptOut, CollectionOptOutScope, CoupledArtifactCategory,
+    CoupledArtifactDisposition, CoupledArtifactReview, DuplicateAssessment,
+    EngineeringChoiceDiscovery, Error, ErrorKind, LateWorkAuthorityRevision,
+    LearningDeliberationState, LearningInitialResponse, LearningRecommendation,
+    MaterialityAssessment, MaterialityDisposition, MaterialityReview, MaterialityStatus,
+    PromotionResult, RepositoryResearchBasis, SubmissionOutcome,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::BTreeSet;
@@ -36,12 +37,6 @@ pub const CANDIDATE_SCHEMA_VERSION: u32 = 25;
 const MAX_TEXT_BYTES: usize = 4_096;
 const MAX_LIST_ITEMS: usize = 64;
 const MAX_RECORD_BYTES: usize = 131_072;
-
-const EXPIRY_ELIGIBILITY: &str = "
-    FROM candidates WHERE project_id = ?1
-      AND json_type(record_json, '$.content') = 'object'
-      AND COALESCE(json_type(record_json, '$.cleanup'), 'null') = 'null'
-      AND json_extract(record_json, '$.retention.retained_until') <= ?2";
 
 pub struct CandidateStore {
     connection: Connection,
@@ -926,29 +921,12 @@ impl CandidateStore {
         limit: usize,
     ) -> Result<Vec<CandidateId>, Error> {
         let now = self.clock.now().map_err(clock_error)?;
-        let selected = {
-            let sql = format!(
-                "SELECT id, json_extract(record_json, '$.retention.basis')
-                 {EXPIRY_ELIGIBILITY} ORDER BY id LIMIT ?3"
-            );
-            let mut statement = self.connection.prepare(&sql).map_err(read_error)?;
-            let rows = statement
-                .query_map(
-                    params![
-                        project_id.as_bytes().as_slice(),
-                        now.as_unix_micros(),
-                        i64::try_from(limit).unwrap_or(i64::MAX)
-                    ],
-                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
-                )
-                .map_err(read_error)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(read_error)?
-        };
+        let mut selected = Vec::new();
+        self.visit_expired_eligible(project_id, now, limit, |id, basis| {
+            selected.push((id, basis));
+        })?;
         let mut cleaned = Vec::new();
         for (id, basis) in selected {
-            let id = CandidateId::from_bytes(id.try_into().map_err(|_| {
-                Error::new(ErrorKind::CorruptState, "invalid Candidate expiry identity")
-            })?);
             let (_, transitioned) = self.cleanup_candidate_content(
                 project_id,
                 id,
@@ -970,13 +948,66 @@ impl CandidateStore {
         project_id: ProjectId,
         now: TimestampMicros,
     ) -> Result<usize, Error> {
-        self.connection
-            .query_row(
-                &format!("SELECT COUNT(*) {EXPIRY_ELIGIBILITY}"),
-                params![project_id.as_bytes().as_slice(), now.as_unix_micros()],
-                |row| row.get(0),
+        self.visit_expired_eligible(project_id, now, usize::MAX, |_, _| {})
+    }
+
+    fn visit_expired_eligible(
+        &self,
+        project_id: ProjectId,
+        now: TimestampMicros,
+        limit: usize,
+        mut visit: impl FnMut(CandidateId, String),
+    ) -> Result<usize, Error> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, json_type(record_json, '$.content'), json_type(record_json, '$.cleanup'),
+                    record_json -> '$.retention'
+             FROM candidates WHERE project_id = ?1 ORDER BY id"
+        ).map_err(read_error)?;
+        let mut rows = statement
+            .query([project_id.as_bytes().as_slice()])
+            .map_err(read_error)?;
+        let mut count = 0;
+        while count < limit {
+            let Some(row) = rows.next().map_err(read_error)? else {
+                break;
+            };
+            let content: Option<String> = row.get(1).map_err(read_error)?;
+            let cleanup: Option<String> = row.get(2).map_err(read_error)?;
+            let absent = |kind: Option<&str>| matches!(kind, None | Some("null"));
+            if (!absent(content.as_deref()) && content.as_deref() != Some("object"))
+                || (!absent(cleanup.as_deref()) && cleanup.as_deref() != Some("object"))
+            {
+                return Err(Error::new(
+                    ErrorKind::CorruptState,
+                    "invalid Candidate expiry state",
+                ));
+            }
+            if absent(content.as_deref()) || !absent(cleanup.as_deref()) {
+                continue;
+            }
+            let retention: CandidateRetention = serde_json::from_str(
+                &row.get::<_, String>(3).map_err(read_error)?,
             )
-            .map_err(read_error)
+            .map_err(|error| {
+                Error::with_source(
+                    ErrorKind::CorruptState,
+                    "invalid Candidate retention metadata",
+                    error,
+                )
+            })?;
+            if retention
+                .retained_until
+                .is_some_and(|deadline| deadline <= now)
+            {
+                let id: Vec<u8> = row.get(0).map_err(read_error)?;
+                let id = CandidateId::from_bytes(id.try_into().map_err(|_| {
+                    Error::new(ErrorKind::CorruptState, "invalid Candidate expiry identity")
+                })?);
+                count += 1;
+                visit(id, retention.basis);
+            }
+        }
+        Ok(count)
     }
 
     /// Removes content only from Candidates whose recorded basis refers to a

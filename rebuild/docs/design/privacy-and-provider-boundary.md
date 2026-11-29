@@ -357,6 +357,8 @@ Cleanup verifies the Project identity and reads eligibility metadata from the tw
 owner stores. Each owner shares its eligibility rule between batch selection and
 backlog inspection. Canonical history bodies, collection policies and provider
 history are outside these reads.
+Eligibility fields are decoded as typed metadata before filtering. Corrupt
+eligibility metadata leaves the affected batch or backlog inspection incomplete.
 An incomplete batch can have committed a prefix, so `removed_ids: null` means
 unknown, not zero. Inspect lifecycle metadata and retry. Each partition exposes
 independent `cleanup_diagnostic` and
