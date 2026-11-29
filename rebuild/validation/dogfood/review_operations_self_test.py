@@ -1606,8 +1606,8 @@ class WorkflowTests(unittest.TestCase):
         check = "recorded_decision_integrity"
         evaluate_works = c.evaluate_works
 
-        def works_with_controlled_findings(root, manifest):
-            works = evaluate_works(root, manifest)
+        def works_with_controlled_findings(root, manifest, **options):
+            works = evaluate_works(root, manifest, **options)
             for work, (status, basis) in zip(works[:2], (
                 ("indeterminate", {"decision_transport_issues": [{"session_role": "resume"}]}),
                 ("confirmed_violation", {"successful_decision_calls": 1}),
