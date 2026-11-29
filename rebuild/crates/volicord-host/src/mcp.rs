@@ -3767,7 +3767,7 @@ impl ToolContract {
                     "materiality_review_candidate_id":arguments.get("review_candidate_id"),
                 },
                 "missing_or_invalid":"See exact field paths in problems; bounded enum failures include allowed values.",
-                "allowed_dispositions":["repository_or_environment_fact","settled_authority","agent_owned_implementation_choice","delegated_implementation_choice","exploratory_uncertainty","unresolved_user_owned_outcome"],
+                "allowed_dispositions":JudgmentDisposition::ALL.map(JudgmentDisposition::wire_name),
                 "next_supported_action":{"tool":"materiality_review","action":"draft","requires":["project_id","engineering_choice_discovery_candidate_id"]},
             }));
             HostError::with_details(
@@ -4594,14 +4594,53 @@ fn learning_authority_schema() -> Value {
     ]})
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JudgmentDisposition {
+    RepositoryOrEnvironmentFact,
+    SettledAuthority,
+    AgentOwnedImplementationChoice,
+    DelegatedImplementationChoice,
+    ExploratoryUncertainty,
+    UnresolvedUserOwnedOutcome,
+}
+
+impl JudgmentDisposition {
+    const ALL: [Self; 6] = [
+        Self::RepositoryOrEnvironmentFact,
+        Self::SettledAuthority,
+        Self::AgentOwnedImplementationChoice,
+        Self::DelegatedImplementationChoice,
+        Self::ExploratoryUncertainty,
+        Self::UnresolvedUserOwnedOutcome,
+    ];
+
+    const fn wire_name(self) -> &'static str {
+        match self {
+            Self::RepositoryOrEnvironmentFact => "repository_or_environment_fact",
+            Self::SettledAuthority => "settled_authority",
+            Self::AgentOwnedImplementationChoice => "agent_owned_implementation_choice",
+            Self::DelegatedImplementationChoice => "delegated_implementation_choice",
+            Self::ExploratoryUncertainty => "exploratory_uncertainty",
+            Self::UnresolvedUserOwnedOutcome => "unresolved_user_owned_outcome",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, HostError> {
+        Self::ALL
+            .into_iter()
+            .find(|disposition| disposition.wire_name() == value)
+            .ok_or_else(|| HostError::new("unknown Materiality Review disposition"))
+    }
+}
+
 fn materiality_judgment_schema(
-    disposition: &'static str,
+    disposition: JudgmentDisposition,
     mut fields: Vec<(&'static str, Value)>,
     required_fields: &[&'static str],
 ) -> Value {
     // Only the two pending research variants can honestly have no discovered
     // alternatives yet. Inquiry still checks exact accounting against Discovery.
-    let pending_exploration = disposition == "exploratory_uncertainty"
+    let pending_exploration = disposition == JudgmentDisposition::ExploratoryUncertainty
         && fields.iter().any(|(name, schema)| {
             *name == "exploratory_disposition"
                 && matches!(schema["enum"].as_array().map(Vec::as_slice),
@@ -4614,7 +4653,7 @@ fn materiality_judgment_schema(
         ),
         (
             "disposition",
-            enum_schema("Authority disposition", &[disposition]),
+            enum_schema("Authority disposition", &[disposition.wire_name()]),
         ),
         (
             "basis_summary",
@@ -4712,7 +4751,7 @@ fn materiality_judgment_schema(
     // This disposition always needs the agent-owned proof. Other dispositions
     // may have either ownership assessment; their conditional semantic checks
     // remain with Inquiry.
-    if disposition == "agent_owned_implementation_choice" {
+    if disposition == JudgmentDisposition::AgentOwnedImplementationChoice {
         required.extend([
             "bounded_implementation_discretion_rationale",
             "discretion_counterfactuals",
@@ -4839,7 +4878,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "repository_or_environment_fact",
             materiality_judgment_schema(
-                "repository_or_environment_fact",
+                JudgmentDisposition::RepositoryOrEnvironmentFact,
                 exact_authority_fields(),
                 &["authority_coverage", "unique_outcome_rationale"],
             ),
@@ -4847,7 +4886,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "settled_authority_by_contract",
             materiality_judgment_schema(
-                "settled_authority",
+                JudgmentDisposition::SettledAuthority,
                 exact_authority_fields()
                     .into_iter()
                     .chain([("contract_basis", contract_basis())])
@@ -4862,7 +4901,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "settled_authority_by_decision",
             materiality_judgment_schema(
-                "settled_authority",
+                JudgmentDisposition::SettledAuthority,
                 exact_authority_fields()
                     .into_iter()
                     .chain([("decision_ids", decision_ids())])
@@ -4877,7 +4916,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "settled_authority_by_contract_and_decision",
             materiality_judgment_schema(
-                "settled_authority",
+                JudgmentDisposition::SettledAuthority,
                 exact_authority_fields()
                     .into_iter()
                     .chain([
@@ -4896,19 +4935,23 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "settled_authority_by_current_goal_user_specification",
             materiality_judgment_schema(
-                "settled_authority",
+                JudgmentDisposition::SettledAuthority,
                 exact_authority_fields(),
                 &["authority_coverage", "unique_outcome_rationale"],
             ),
         ),
         contract(
             "agent_owned_implementation_choice",
-            materiality_judgment_schema("agent_owned_implementation_choice", vec![], &[]),
+            materiality_judgment_schema(
+                JudgmentDisposition::AgentOwnedImplementationChoice,
+                vec![],
+                &[],
+            ),
         ),
         contract(
             "delegated_implementation_choice_current_task",
             materiality_judgment_schema(
-                "delegated_implementation_choice",
+                JudgmentDisposition::DelegatedImplementationChoice,
                 vec![
                     ("delegation_statement", delegation_statement()),
                     ("delegated_scope", delegated_scope()),
@@ -4919,7 +4962,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "delegated_implementation_choice_inquiry_time",
             materiality_judgment_schema(
-                "delegated_implementation_choice",
+                JudgmentDisposition::DelegatedImplementationChoice,
                 vec![("decision_ids", decision_ids())],
                 &["decision_ids"],
             ),
@@ -4927,7 +4970,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "exploratory_uncertainty_research_required",
             materiality_judgment_schema(
-                "exploratory_uncertainty",
+                JudgmentDisposition::ExploratoryUncertainty,
                 vec![
                     (
                         "exploratory_disposition",
@@ -4941,7 +4984,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "exploratory_uncertainty_prototype_required",
             materiality_judgment_schema(
-                "exploratory_uncertainty",
+                JudgmentDisposition::ExploratoryUncertainty,
                 vec![
                     (
                         "exploratory_disposition",
@@ -4955,7 +4998,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "exploratory_uncertainty_deferred_with_revisit",
             materiality_judgment_schema(
-                "exploratory_uncertainty",
+                JudgmentDisposition::ExploratoryUncertainty,
                 vec![
                     (
                         "exploratory_disposition",
@@ -4969,7 +5012,7 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         contract(
             "exploratory_uncertainty_resolved_by_research",
             materiality_judgment_schema(
-                "exploratory_uncertainty",
+                JudgmentDisposition::ExploratoryUncertainty,
                 vec![
                     (
                         "exploratory_disposition",
@@ -4982,12 +5025,16 @@ fn materiality_judgment_contracts() -> Vec<MaterialityJudgmentContract> {
         ),
         contract(
             "unresolved_user_owned_outcome",
-            materiality_judgment_schema("unresolved_user_owned_outcome", vec![], &[]),
+            materiality_judgment_schema(
+                JudgmentDisposition::UnresolvedUserOwnedOutcome,
+                vec![],
+                &[],
+            ),
         ),
         contract(
             "resolved_user_owned_outcome",
             materiality_judgment_schema(
-                "unresolved_user_owned_outcome",
+                JudgmentDisposition::UnresolvedUserOwnedOutcome,
                 vec![(
                     "resolution_decision_id",
                     identity_schema("Exact applicable current-host Decision resolving this choice"),
@@ -6976,13 +7023,15 @@ fn materiality_dimension_from_judgment(
     let mut research_basis = string_array(value, "research_basis")?;
     research_basis.extend(string_array(value, "evidence_completion_basis")?);
     let mut explicit_delegation = None;
-    let disposition = match required_str(value, "disposition")? {
-        "repository_or_environment_fact" => MaterialityDisposition::RepositoryOrEnvironmentFact,
-        "settled_authority" => MaterialityDisposition::SettledAuthority,
-        "agent_owned_implementation_choice" => {
+    let disposition = match JudgmentDisposition::parse(required_str(value, "disposition")?)? {
+        JudgmentDisposition::RepositoryOrEnvironmentFact => {
+            MaterialityDisposition::RepositoryOrEnvironmentFact
+        }
+        JudgmentDisposition::SettledAuthority => MaterialityDisposition::SettledAuthority,
+        JudgmentDisposition::AgentOwnedImplementationChoice => {
             MaterialityDisposition::AgentOwnedImplementationChoice
         }
-        "delegated_implementation_choice" => {
+        JudgmentDisposition::DelegatedImplementationChoice => {
             if let Some(statement) = optional_string(value, "delegation_statement")? {
                 let (goal, user_turn_source_id) = exact_current_goal_user_source(
                     canonical,
@@ -7004,16 +7053,18 @@ fn materiality_dimension_from_judgment(
             }
             MaterialityDisposition::DelegatedImplementationChoice
         }
-        "exploratory_uncertainty" => MaterialityDisposition::ExploratoryUncertainty {
-            disposition: match required_str(value, "exploratory_disposition")? {
-                "research_required" => ExploratoryDisposition::ResearchRequired,
-                "prototype_required" => ExploratoryDisposition::PrototypeRequired,
-                "deferred_with_revisit" => ExploratoryDisposition::DeferredWithRevisit,
-                "resolved_by_research" => ExploratoryDisposition::ResolvedByResearch,
-                _ => return Err(HostError::new("unknown exploratory disposition")),
-            },
-        },
-        "unresolved_user_owned_outcome" => {
+        JudgmentDisposition::ExploratoryUncertainty => {
+            MaterialityDisposition::ExploratoryUncertainty {
+                disposition: match required_str(value, "exploratory_disposition")? {
+                    "research_required" => ExploratoryDisposition::ResearchRequired,
+                    "prototype_required" => ExploratoryDisposition::PrototypeRequired,
+                    "deferred_with_revisit" => ExploratoryDisposition::DeferredWithRevisit,
+                    "resolved_by_research" => ExploratoryDisposition::ResolvedByResearch,
+                    _ => return Err(HostError::new("unknown exploratory disposition")),
+                },
+            }
+        }
+        JudgmentDisposition::UnresolvedUserOwnedOutcome => {
             let resolution_decision_id = value
                 .get("resolution_decision_id")
                 .and_then(Value::as_str)
@@ -7026,7 +7077,6 @@ fn materiality_dimension_from_judgment(
                 resolution_decision_id,
             }
         }
-        _ => return Err(HostError::new("unknown Materiality Review disposition")),
     };
     let exact_authority = if matches!(
         disposition,
@@ -8463,17 +8513,19 @@ fn learning_initial_response_json(response: &LearningInitialResponse) -> Value {
 fn materiality_disposition_json(disposition: &MaterialityDisposition) -> Value {
     match disposition {
         MaterialityDisposition::RepositoryOrEnvironmentFact => {
-            json!({"state":"repository_or_environment_fact"})
+            json!({"state":JudgmentDisposition::RepositoryOrEnvironmentFact.wire_name()})
         }
-        MaterialityDisposition::SettledAuthority => json!({"state":"settled_authority"}),
+        MaterialityDisposition::SettledAuthority => {
+            json!({"state":JudgmentDisposition::SettledAuthority.wire_name()})
+        }
         MaterialityDisposition::AgentOwnedImplementationChoice => {
-            json!({"state":"agent_owned_implementation_choice"})
+            json!({"state":JudgmentDisposition::AgentOwnedImplementationChoice.wire_name()})
         }
         MaterialityDisposition::DelegatedImplementationChoice => {
-            json!({"state":"delegated_implementation_choice"})
+            json!({"state":JudgmentDisposition::DelegatedImplementationChoice.wire_name()})
         }
         MaterialityDisposition::ExploratoryUncertainty { disposition } => json!({
-            "state":"exploratory_uncertainty",
+            "state":JudgmentDisposition::ExploratoryUncertainty.wire_name(),
             "exploratory_disposition":match disposition {
                 ExploratoryDisposition::ResearchRequired => "research_required",
                 ExploratoryDisposition::PrototypeRequired => "prototype_required",
@@ -8484,7 +8536,7 @@ fn materiality_disposition_json(disposition: &MaterialityDisposition) -> Value {
         MaterialityDisposition::UnresolvedUserOwnedOutcome {
             resolution_decision_id,
         } => json!({
-            "state":"unresolved_user_owned_outcome",
+            "state":JudgmentDisposition::UnresolvedUserOwnedOutcome.wire_name(),
             "resolution_decision_id":resolution_decision_id.map(|identity| identity.to_string()),
         }),
     }

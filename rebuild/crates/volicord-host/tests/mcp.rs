@@ -2507,6 +2507,35 @@ fn materiality_validation_reports_exact_correction_context() {
         forbidden["details"]["materiality_context"]["next_supported_action"]["action"],
         "draft"
     );
+    let definition = volicord_host::tool_definition("materiality_review").unwrap();
+    let record_schema = definition["inputSchema"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|schema| schema["properties"]["action"]["enum"] == json!(["record"]))
+        .unwrap();
+    let schema_dispositions: BTreeSet<_> = record_schema["properties"]["judgments"]["items"]
+        ["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|schema| {
+            schema["properties"]["disposition"]["enum"][0]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    let recovery_dispositions = forbidden["details"]["materiality_context"]["allowed_dispositions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(recovery_dispositions.len(), schema_dispositions.len());
+    assert_eq!(
+        recovery_dispositions
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<BTreeSet<_>>(),
+        schema_dispositions
+    );
 
     for (disposition, forbidden_field, judgment) in [
         (
