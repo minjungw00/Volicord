@@ -1259,6 +1259,46 @@ fn unsupported_analysis_bodies_participate_only_in_verified_snapshot_ordering(
 }
 
 #[test]
+fn analysis_publication_reports_both_blob_and_cache_maintenance_failures(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Independent storage maintenance", Some(&fixture.repository))?
+        .project
+        .id;
+    let old = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("old Analysis")?;
+    let directory = old.stored_at.parent().ok_or("Analysis directory")?;
+    let cache_entry =
+        directory
+            .join("cache")
+            .join(format!("{}-{}.snapshot", "b".repeat(64), "c".repeat(64)));
+    fs::create_dir(&cache_entry)?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&old.stored_at)?)?;
+    manifest["format_version"] = serde_json::json!(999);
+    fs::write(&old.stored_at, serde_json::to_vec(&manifest)?)?;
+
+    let published = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("new Analysis")?;
+    let warning = published
+        .storage_maintenance_diagnostic
+        .ok_or("maintenance diagnostic")?;
+    assert!(warning.contains("cannot establish Analysis blob reachability"));
+    assert!(warning.contains("cannot collect Analysis files") && warning.contains("/cache"));
+    assert!(cache_entry.is_dir());
+    assert_eq!(
+        operations.recall(project)?.snapshots[0].analysis_snapshot,
+        published.analysis.identity
+    );
+    Ok(())
+}
+
+#[test]
 fn latest_snapshot_selection_is_bounded_and_health_still_audits_history(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture()?;

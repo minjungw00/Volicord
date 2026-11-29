@@ -613,7 +613,8 @@ retained baseline의 매니페스트가 지정한 정확한 파일만 유지한�
 durable payload를 직접 읽는다. 캐시 쓰기와 정리 실패에도 영구 분석은 게시할 수 있다.
 본문을 읽을 수 없는 매니페스트가 남으면 공유 blob 정리를 보류하고 해당 식별자의
 캐시를 보존한다. 다른 식별자의 읽기 캐시는 검증된 순서와 파일명으로 독립적으로
-정리한다. 캐시 정리 뒤에도 원본 blob의 도달 가능성을 확인하지 못한 진단은 유지한다.
+정리한다. 원본 blob과 읽기 캐시의 정리 문제가 함께 발생하면 게시 결과에 두 진단을
+모두 표시한다.
 Normal request의 cache miss와 explicit health/repair는 같은 verified normalized
 shape/value reader를 사용한다. Container punctuation과 scalar references를 직접
 순회하고 기존 typed domain decoder에 값을 전달하며, 전체 JSON 복사본을 만들지 않는다.

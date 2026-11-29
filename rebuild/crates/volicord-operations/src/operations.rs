@@ -4482,14 +4482,16 @@ impl LocalOperations {
         let quarantine = destination.join("quarantine");
         publish_analysis(&path, analysis, Some(&quarantine))?;
         let mut detached_manifests = 0;
-        let maintenance = Self::detach_invalid_analyses(
+        let maintenance = match Self::detach_invalid_analyses(
             &destination,
             &path,
             project_id,
             known_problem_manifests,
             &mut detached_manifests,
-        )
-        .and_then(|()| collect_orphan_analysis_files(&destination, project_id));
+        ) {
+            Ok(()) => collect_orphan_analysis_files(&destination, project_id),
+            Err(error) => vec![error],
+        };
         Ok(StoredAnalysis::after_publication(
             path,
             detached_manifests,
@@ -5309,30 +5311,35 @@ struct StoredAnalysis {
 }
 
 impl StoredAnalysis {
-    fn after_publication(
-        path: PathBuf,
-        detached_manifests: u64,
-        maintenance: Result<(), Error>,
-    ) -> Self {
+    fn after_publication(path: PathBuf, detached_manifests: u64, maintenance: Vec<Error>) -> Self {
+        let maintenance_diagnostic = (!maintenance.is_empty()).then(|| {
+            let failures = maintenance
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            format!(
+                "Analysis published with incomplete storage maintenance: {}",
+                failures.join("\n")
+            )
+        });
         Self {
             path,
             detached_manifests,
-            maintenance_diagnostic: maintenance.err().map(|error| {
-                format!("Analysis published with incomplete storage maintenance: {error}")
-            }),
+            maintenance_diagnostic,
         }
     }
 }
 
-fn collect_orphan_analysis_files(
-    project_directory: &Path,
-    project_id: ProjectId,
-) -> Result<(), Error> {
+fn collect_orphan_analysis_files(project_directory: &Path, project_id: ProjectId) -> Vec<Error> {
     let mut reachable = BTreeSet::new();
     let mut cached = BTreeMap::new();
     let mut uncertain_cache_owners = BTreeSet::new();
     let mut reachability_error = None;
-    for path in analysis_manifest_paths(project_directory)? {
+    let paths = match analysis_manifest_paths(project_directory) {
+        Ok(paths) => paths,
+        Err(error) => return vec![error],
+    };
+    for path in paths {
         match read_project_manifest(&path, project_id) {
             Ok(manifest) => {
                 cached.insert(
@@ -5377,7 +5384,10 @@ fn collect_orphan_analysis_files(
             .is_some_and(|(owner, _)| uncertain_cache_owners.contains(owner))
             && !retained_caches.contains(&cache_directory.join(name))
     });
-    blobs.and(caches)
+    [blobs, caches]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect()
 }
 
 fn collect_managed_analysis_files(
