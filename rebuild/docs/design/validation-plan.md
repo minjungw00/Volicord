@@ -6323,6 +6323,9 @@ with the artifact inventory before any evidence payload reads during verificatio
 Campaign and evidence-set metadata, machine evaluations, qualification and lineage metadata,
 review preparations, drafts, recorded judgments and receipts share one strict JSON decoder.
 Duplicate members and non-JSON constants are rejected before values are admitted.
+The deterministic conversation self-test resolves the candidate once. Synthetic
+descriptors and supporting summaries bind that commit, with authority bytes read
+from its Git tree. The same candidate is passed to the evidence evaluator.
 Each read uses the member's declared size and verifies the receipt and digest.
 Directory staging, installation and final
 synchronization share the same opened parent. A moved destination after install

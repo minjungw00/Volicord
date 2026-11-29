@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import json
@@ -13,7 +14,7 @@ from codex_events import (CURRENT_BUNDLE_FORMAT_VERSION, EvidenceError,
 from evidence_paths import sha256
 from harness import (
     ENGINEERING_EFFECT_CATEGORIES, HERE, ROOT, codex_user_turn_transport_identity_matches,
-    git_head, has_obligation, is_user_owned_behavior, meaningful_work_path_observations,
+    git_blob_bytes, git_head, has_obligation, is_user_owned_behavior, meaningful_work_path_observations,
     normalized_work_label, selected_checkpoint_baseline_call, terminal_checkpoint_call,
     work_blocker_behavior_observations, write_json,
 )
@@ -22,6 +23,23 @@ from work_scope import journey_id, session_roles, work_slot_id
 
 CURRENT_MCP_FIXTURE = HERE / "fixtures/current-codex-mcp-completion.jsonl"
 CURRENT_EXECUTION_FIXTURE = HERE / "fixtures/current-codex-execution-evidence.jsonl"
+FIXTURE_AUTHORITY_PATH = "rebuild/docs/design/inquiry-and-decision.md"
+
+
+@dataclass(frozen=True)
+class FixtureCandidate:
+    revision: str
+    authority_sha256: str
+
+    @classmethod
+    def read(cls, root: Path = ROOT):
+        revision = git_head(root)
+        if revision is None:
+            raise AssertionError("Dogfood self-test could not resolve the candidate commit")
+        authority = git_blob_bytes(root, revision, FIXTURE_AUTHORITY_PATH)
+        if authority is None:
+            raise AssertionError("Dogfood self-test could not read the candidate authority document")
+        return cls(revision, hashlib.sha256(authority).hexdigest())
 
 
 def fixture_coupled_artifact_review(paths: list[str]) -> dict[str, Any]:
@@ -186,16 +204,16 @@ def fixture_evaluation_basis(materiality_obligations: str) -> dict[str, Any]:
     }
 
 
-def fixture_behavior_review(materiality_obligations: str) -> dict[str, Any]:
+def fixture_behavior_review(materiality_obligations: str, candidate: FixtureCandidate) -> dict[str, Any]:
     """Synthetic authority data for technical fixture evaluation only."""
     return {
         "kind": "phase8_behavior_review",
         "classification": materiality_obligations,
         "provenance_references": [{
             "scope": "volicord_active_owner",
-            "path": "rebuild/docs/design/inquiry-and-decision.md",
-            "sha256": sha256(ROOT / "rebuild/docs/design/inquiry-and-decision.md"),
-            "repository_revision": git_head(ROOT),
+            "path": FIXTURE_AUTHORITY_PATH,
+            "sha256": candidate.authority_sha256,
+            "repository_revision": candidate.revision,
         }],
         "outcome_rationale": "Fixture evidence defines the authority branch under test.",
         "user_ownership_assessment": "Typed fixture authority is checked against its provenance.",
@@ -214,7 +232,9 @@ def real_session_fixture(
     materiality_obligations: str = "explicit_user_owned_decision",
     evaluation_behavior_class: str | None = None,
     question_expression: str | None = None,
+    candidate_basis: FixtureCandidate | None = None,
 ) -> dict[str, Any]:
+    candidate_basis = candidate_basis or FixtureCandidate.read()
     work_label = normalized_work_label(kind, cycle)
     project = "01" * 16
     user_source = "02" * 16
@@ -2003,7 +2023,7 @@ def real_session_fixture(
         "kind": "phase8_generated_document_evidence_summary",
         "schema_version": 1,
         "project_id": project,
-        "candidate_head": git_head(ROOT),
+        "candidate_head": candidate_basis.revision,
         "repository_class": kind,
         "work": work_label,
         "locale": "en",
@@ -2023,7 +2043,7 @@ def real_session_fixture(
         "schema_version": 1,
         "status": "passed",
         "project_id": project,
-        "candidate_head": git_head(ROOT),
+        "candidate_head": candidate_basis.revision,
         "repository_class": kind,
         "work": work_label,
         "locale": "en",
@@ -2077,7 +2097,7 @@ def real_session_fixture(
             "boundary_kind": "component",
         },
         "evaluation_basis": evaluation_basis,
-        "behavior_review": fixture_behavior_review(challenge),
+        "behavior_review": fixture_behavior_review(challenge, candidate_basis),
         "evidence": {
             "captures": {
                 "work": {"file": work_capture.name, "sha256": sha256(work_capture)},

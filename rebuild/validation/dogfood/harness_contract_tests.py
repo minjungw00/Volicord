@@ -4,6 +4,7 @@ from __future__ import annotations
 from harness_test_fixtures import (
     CURRENT_EXECUTION_FIXTURE,
     CURRENT_MCP_FIXTURE,
+    FixtureCandidate,
     assert_file_change_normalizer_regressions,
     assert_mcp_tool_call_normalizer_regressions,
     assert_user_turn_normalizer_regressions,
@@ -11,10 +12,11 @@ from harness_test_fixtures import (
     fixture_coupled_artifact_review,
     fixture_evaluation_basis,
     fixture_work_user_task,
-    real_session_fixture,
+    real_session_fixture as make_real_session_fixture,
 )
 
 import copy
+from functools import partial
 import hashlib
 import json
 import os
@@ -22,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from harness import (
     __file__ as HARNESS_FILE,
@@ -47,7 +50,6 @@ from harness import (
     command_is_repository_inspection,
     compare_frozen_task_transport,
     executable_scope_chronology,
-    git_head,
     goal_facts,
     is_user_owned_behavior,
     linux_process_tree_procfs_unavailability,
@@ -61,7 +63,7 @@ from harness import (
     parse_accessibility_html,
     parse_custom_call,
     parse_mcp_wrapper,
-    real_session_evidence,
+    real_session_evidence as evaluate_real_session,
     repeated_resource_conclusion,
     repeated_resource_rehearsal,
     require_completed_work,
@@ -78,6 +80,10 @@ from harness import (
 )
 
 def self_test() -> int:
+    candidate = FixtureCandidate.read()
+    candidate_revision = candidate.revision
+    real_session_fixture = partial(make_real_session_fixture, candidate_basis=candidate)
+    real_session_evidence = partial(evaluate_real_session, candidate_revision=candidate_revision)
     from repository_inventory_self_test import run_contract_tests as inventory_tests
     inventory_tests()
     from decision_transport_self_test import check_decision_transport_regressions
@@ -146,11 +152,16 @@ def self_test() -> int:
     if not compare_frozen_task_transport(r"^item\s+$", r"^item\s+$").equivalent:
         raise AssertionError("exact regex text lost meaningful backslashes")
     revision = "0" * 40
-    candidate_revision = git_head(ROOT)
-    if candidate_revision is None:
-        raise AssertionError("dogfood self-test could not resolve the current candidate")
     temporary = tempfile.TemporaryDirectory(prefix="volicord-phase8-self-test-")
     evidence_directory = Path(temporary.name)
+    with patch("harness_test_fixtures.git_head", return_value=revision):
+        pinned_fixture = real_session_fixture("volicord", 3, revision, evidence_directory)
+    provenance = pinned_fixture["behavior_review"]["provenance_references"][0]
+    assert provenance["repository_revision"] == candidate_revision
+    assert provenance["sha256"] == candidate.authority_sha256
+    for key in ("generated_documents", "viewer_snapshot"):
+        summary = json.loads((evidence_directory / pinned_fixture["evidence"][key]["file"]).read_bytes())
+        assert summary["candidate_head"] == candidate_revision
     assert_user_turn_normalizer_regressions(evidence_directory)
     assert_mcp_tool_call_normalizer_regressions(evidence_directory)
     assert_file_change_normalizer_regressions(evidence_directory)
@@ -1482,9 +1493,6 @@ def self_test() -> int:
     blocker_descriptor_path = evidence_directory / "work-blocker-descriptor.json"
     blocker_output_path = evidence_directory / "work-blocker-result.json"
     write_json(blocker_descriptor_path, external_fixture)
-    current_candidate = git_head(ROOT)
-    if current_candidate is None:
-        raise AssertionError("work-blocker CLI self-test could not resolve current candidate")
     # The standalone CLI has an explicit repository binding too. Generate its
     # SessionStart via production instead of pairing synthetic cwd with ROOT.
     from activation_fixture import production_context
@@ -1515,7 +1523,7 @@ def self_test() -> int:
             str(Path(HARNESS_FILE).resolve()),
             "inspect-work",
             "--candidate-head",
-            current_candidate,
+            candidate_revision,
             "--descriptor",
             str(blocker_descriptor_path),
             "--repository",

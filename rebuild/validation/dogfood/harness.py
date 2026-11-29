@@ -28,8 +28,8 @@ import machine_findings
 import workload_intents
 import interaction_diagnostics
 import authority_obligations
-from evidence_paths import (MAX_CAPTURE_BYTES, nonempty_string, read_verified_evidence, sha256,
-                            valid_capture_sha256)
+from evidence_paths import (MAX_CAPTURE_BYTES, bounded_read, decode_json_object, digest,
+                            nonempty_string, read_verified_evidence, sha256, valid_capture_sha256)
 from work_scope import (
     CLASSES, QUALIFICATION_JOURNEY_COUNT, QUALIFICATION_RESUME_PAIR_COUNT,
     QUALIFICATION_SESSION_COUNT, QUALIFICATION_WORK_COUNT, RESUME_WORK_SLOT_BY_REPOSITORY,
@@ -1060,7 +1060,7 @@ def load_v11() -> Any:
 
 
 def load_definition() -> dict[str, Any]:
-    value = json.loads(DEFINITION.read_text(encoding="utf-8"))
+    value = decode_json_object(bounded_read(DEFINITION), DEFINITION)
     if value.get("kind") != "phase8_dogfood_evaluation_definition":
         raise ValueError("unexpected Phase 8 evaluation definition kind")
     if set(value.get("status_values", [])) != ALLOWED_STATUS:
@@ -1246,7 +1246,7 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
 
 
 def load_repository_specs(path: Path, candidate_head: str, definition: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = decode_json_object(bounded_read(path), path)
     repositories = value.get("repositories")
     if not isinstance(repositories, list):
         raise ValueError("repository manifest requires a repositories list")
@@ -1269,10 +1269,9 @@ def load_real_session_cycle(reference: Any, manifest_directory: Path) -> dict[st
         evidence_path.relative_to(manifest_directory.resolve())
     except ValueError as error:
         raise ValueError("real-session evidence escaped the manifest directory") from error
-    value = json.loads(evidence_path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError("real-session evidence must be a JSON object")
-    value["_evidence_file_sha256"] = sha256(evidence_path)
+    data = bounded_read(evidence_path)
+    value = decode_json_object(data, evidence_path)
+    value["_evidence_file_sha256"] = digest(data)
     value["_evidence_directory"] = str(manifest_directory.resolve())
     return value
 
@@ -1343,10 +1342,10 @@ def verified_json_evidence(
     if member is None:
         return None, None
     try:
-        value = json.loads(member.data)
-    except (UnicodeError, json.JSONDecodeError):
+        value = decode_json_object(member.data, member.path)
+    except ValueError:
         return member.path, None
-    return member.path, value if isinstance(value, dict) else None
+    return member.path, value
 
 
 def generated_document_summary_valid(
@@ -5169,10 +5168,10 @@ def inspect_work(args: argparse.Namespace) -> int:
     if output_path.exists():
         raise RuntimeError("work-blocker output path must not already exist")
     try:
-        descriptor_bytes = descriptor_path.read_bytes()
-        descriptor = json.loads(descriptor_bytes)
+        descriptor_bytes = bounded_read(descriptor_path)
+        descriptor = decode_json_object(descriptor_bytes, descriptor_path)
         capture = load_codex_capture(capture_path)
-    except (OSError, json.JSONDecodeError, EvidenceError) as error:
+    except (OSError, ValueError, EvidenceError) as error:
         raise ValueError("work-blocker input evidence is invalid") from error
     result = build_work_observation(
         candidate_head,
