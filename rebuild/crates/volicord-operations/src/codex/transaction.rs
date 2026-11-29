@@ -438,9 +438,7 @@ impl IntegrationFiles<'_> {
         })?;
         if pending.kind != FORMAT
             || pending.version != VERSION
-            || pending.repository != self.repository
-            || pending.worktree != self.worktree()?
-            || pending.git.as_ref() != self.git
+            || !pending.repository.is_absolute()
             || pending.exclusion_path.as_deref() != self.exclude
             || pending.changes.len() != self.targets().count()
             || !pending.changes.iter().all(FileChange::validate)
@@ -448,6 +446,18 @@ impl IntegrationFiles<'_> {
             return Err(conflict(
                 "pending change does not match the active Codex worktree and integration files",
             ));
+        }
+        let same_git = pending.git.as_ref() == self.git;
+        let same_worktree = pending.worktree == self.worktree()?;
+        if !same_worktree
+            || !same_git
+            || (self.git.is_none() && pending.repository != self.repository)
+        {
+            return Err(conflict(format!(
+                "pending change does not match the active Codex worktree; retry from the worktree that started the change (recorded at {}), or inspect the preserved recovery record at {} if that worktree is unavailable",
+                pending.repository.display(),
+                self.pending.display(),
+            )));
         }
         for (path, change) in self.targets().zip(&pending.changes) {
             if change.has_effect() {
@@ -725,6 +735,92 @@ mod tests {
             .contains("does not match the active Codex worktree"));
         assert_eq!(fs::read(&config)?, b"same settings");
         assert_eq!(fs::read(&pending)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_linked_integration_recovers_from_its_current_git_location(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = tempfile::tempdir()?;
+        let primary = fixture.path().join("primary");
+        let linked = fixture.path().join("linked");
+        let moved = fixture.path().join("moved");
+        let state = fixture.path().join("state");
+        fs::create_dir(&primary)?;
+        let git = || {
+            let mut command = std::process::Command::new("git");
+            command.current_dir(&primary);
+            command
+        };
+        assert!(git().args(["init", "-q"]).status()?.success());
+        assert!(git()
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "fixture",
+            ])
+            .status()?
+            .success());
+        assert!(git()
+            .args(["worktree", "add", "-q", "-b", "linked"])
+            .arg(&linked)
+            .status()?
+            .success());
+        let config = linked.join(".codex/config.toml");
+        fs::create_dir_all(config.parent().ok_or("config directory")?)?;
+        let before = "model = \"before\"\n";
+        let after = "model = \"after\"\n";
+        fs::write(&config, before)?;
+        let exclude = primary.join(".git/info/exclude");
+        let original_exclude = fs::read(&exclude)?;
+        let binding = GitRecoveryBinding::observe(&linked)?.ok_or("Git binding")?;
+        let pending = integration_pending_path(&state, &linked, Some(&binding))?;
+        let change = PendingChange {
+            kind: FORMAT.into(),
+            version: VERSION,
+            repository: linked.clone(),
+            worktree: WorktreeIdentity::from(&fs::metadata(&linked)?),
+            git: Some(binding),
+            exclusion_path: Some(exclude.clone()),
+            changes: vec![
+                FileChange::new(
+                    FileState::read(&exclude)?,
+                    Some("# interrupted edit\n".into()),
+                ),
+                FileChange::new(FileState::read(&config)?, Some(after.into())),
+                FileChange::unchanged(None),
+            ],
+        };
+        let bytes = serde_json::to_vec(&change)?;
+        write_atomic(&pending, &bytes, 0o600, false)?;
+        for (path, change) in [&exclude, &config].into_iter().zip(&change.changes) {
+            apply_change(path, &change.before, &change.after)?;
+        }
+        assert!(git()
+            .args(["worktree", "move"])
+            .arg(&linked)
+            .arg(&moved)
+            .status()?
+            .success());
+        let wrong_worktree = super::super::disable(&primary, &state).unwrap_err();
+        assert!(wrong_worktree
+            .to_string()
+            .contains("retry from the worktree"));
+        assert_eq!(fs::read(&pending)?, bytes);
+        assert_eq!(fs::read(&exclude)?, b"# interrupted edit\n");
+        assert_eq!(fs::read_to_string(moved.join(".codex/config.toml"))?, after);
+        assert_eq!(super::super::disable(&moved, &state)?["recovered"], true);
+        assert!(!pending.exists());
+        assert_eq!(fs::read(&exclude)?, original_exclude);
+        assert_eq!(
+            fs::read_to_string(moved.join(".codex/config.toml"))?,
+            before
+        );
         Ok(())
     }
 

@@ -833,7 +833,9 @@ impl GitRepository {
                 "cannot establish Git worktree registrations for exclusions",
             ));
         }
-        let mut registered = BTreeSet::new();
+        // rev-parse already verified the active root. Git can list its
+        // metadata directory instead when the main worktree uses a gitfile.
+        let mut registered_paths = BTreeSet::from([exclusion::path_owner(&self.root)]);
         for raw in output
             .split(|byte| *byte == 0)
             .filter_map(|part| part.strip_prefix(b"worktree "))
@@ -842,26 +844,26 @@ impl GitRepository {
             if !path.is_absolute() {
                 return Err(conflict("registered Git worktree path is not absolute"));
             }
-            registered.insert(exclusion::path_owner(path));
+            registered_paths.insert(exclusion::path_owner(path));
             if let Ok(canonical) = fs::canonicalize(path) {
-                registered.insert(exclusion::path_owner(&canonical));
+                registered_paths.insert(exclusion::path_owner(&canonical));
             }
         }
-        if !registered.contains(&exclusion::path_owner(&self.root)) {
-            return Err(conflict(
-                "requested Git worktree is missing from the exclusion inventory",
-            ));
-        }
-        registered.extend(self.binding.registered_exclusion_owners()?);
+        let registered_owners = self
+            .binding
+            .registered_exclusion_owners()?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
         let current = self.binding.exclusion_owner();
-        if !registered.contains(&current) {
+        if !registered_owners.contains(&current) {
             return Err(conflict(
                 "requested Git worktree control directory is missing from the exclusion inventory",
             ));
         }
         Ok(exclusion::WorktreeClaims {
             current,
-            registered,
+            registered_paths,
+            registered_owners,
         })
     }
 }
@@ -1096,6 +1098,37 @@ mod tests {
     }
 
     #[test]
+    fn separate_git_directory_uses_the_verified_worktree_root(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = TempDir::new()?;
+        let root = fixture.path().join("worktree");
+        let metadata = fixture.path().join("git-metadata");
+        fs::create_dir(&root)?;
+        assert!(Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q", "--separate-git-dir"])
+            .arg(&metadata)
+            .status()?
+            .success());
+        let (cli, _) = executable_pair(fixture.path());
+        let runtime = fixture.path().join("runtime");
+        let state = fixture.path().join("state");
+        let exclude = metadata.join("info/exclude");
+        let original = fs::read(&exclude)?;
+        enable(&root, &runtime, &cli, &state)?;
+        assert!(root.join(".codex/config.toml").is_file());
+        assert!(Command::new("git")
+            .current_dir(&root)
+            .args(["check-ignore", "-q", "--", ".codex/config.toml"])
+            .status()?
+            .success());
+        assert_eq!(disable(&root, &state)?["changed"], true);
+        assert!(!root.join(".codex/config.toml").exists());
+        assert_eq!(fs::read(&exclude)?, original);
+        Ok(())
+    }
+
+    #[test]
     fn shared_exclusions_follow_moved_worktrees_and_release_removed_ones(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let fixture = TempDir::new()?;
@@ -1162,6 +1195,40 @@ mod tests {
         assert_eq!(disable(&primary, &state)?["changed"], true);
         assert_eq!(fs::read(&exclude)?, original);
         assert_eq!(disable(&primary, &state)?["changed"], false);
+
+        // Earlier installations used only a path hash in the shared file.
+        assert!(git()
+            .args(["worktree", "add", "-q"])
+            .arg(&linked)
+            .arg("linked")
+            .status()?
+            .success());
+        enable(&linked, &runtime, &cli, &state)?;
+        let manifest_path = linked.join(".codex").join(MANIFEST_NAME);
+        let mut manifest: OwnershipManifest = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+        let stable = manifest.git_owner.take().ok_or("linked worktree owner")?;
+        fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
+        let shared = fs::read_to_string(&exclude)?;
+        assert!(shared.contains(&stable));
+        fs::write(
+            &exclude,
+            shared.replace(&stable, &exclusion::path_owner(&linked)),
+        )?;
+        assert!(git()
+            .args(["worktree", "move"])
+            .arg(&linked)
+            .arg(&moved)
+            .status()?
+            .success());
+        disable(&primary, &state)?;
+        assert!(fs::read_to_string(&exclude)?.contains(&exclusion::path_owner(&linked)));
+        enable(&moved, &runtime, &cli, &state)?;
+        let rebound: OwnershipManifest =
+            serde_json::from_slice(&fs::read(moved.join(".codex").join(MANIFEST_NAME))?)?;
+        assert_eq!(rebound.git_owner.as_deref(), Some(stable.as_str()));
+        assert_eq!(rebound.repository, moved);
+        disable(&moved, &state)?;
+        assert_eq!(fs::read(&exclude)?, original);
         Ok(())
     }
 

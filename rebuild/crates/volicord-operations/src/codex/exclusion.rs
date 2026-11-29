@@ -21,7 +21,8 @@ const VERSION: u32 = 1;
 
 pub(super) struct WorktreeClaims {
     pub current: String,
-    pub registered: BTreeSet<String>,
+    pub registered_paths: BTreeSet<String>,
+    pub registered_owners: BTreeSet<String>,
 }
 
 pub(super) fn path_owner(path: &Path) -> String {
@@ -150,7 +151,7 @@ impl SharedExclusion {
                 .get(&old_key)
                 .is_some_and(|paths| paths == prior)
                 && (at_recorded_path
-                    || (!worktrees.registered.contains(&old_key)
+                    || (!worktrees.registered_paths.contains(&old_key)
                         && std::fs::symlink_metadata(&manifest.repository)
                             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)))
             {
@@ -162,8 +163,10 @@ impl SharedExclusion {
                 return Err(changed());
             }
         }
+        // A missing path hash can belong to a moved worktree. Keep it until
+        // its matching manifest proves ownership and completes the update.
         self.owners
-            .retain(|key, _| worktrees.registered.contains(key));
+            .retain(|key, _| !key.starts_with("git-") || worktrees.registered_owners.contains(key));
         if paths.is_empty() {
             self.owners.remove(owner);
         } else {
