@@ -105,7 +105,10 @@ class RepositoryStateTests(unittest.TestCase):
         lineage = {"repository_state": captured, "final_revision": captured["final_head"]}
         evidence = self.root / "retained"
         evidence.mkdir()
-        binding = {"state": "repository-state.json", "staged": "staged.patch", "unstaged": "unstaged.patch"}
+        binding = {"state": "repository-state.json", "staged": "staged.patch", "unstaged": "unstaged.patch",
+            "git_observations": "git-observations.json"}
+        (evidence / binding["git_observations"]).write_bytes(state.encoded(
+            state.journey_git_projection("journey-volicord", lineage)))
         (evidence / binding["state"]).write_bytes(state.encoded(retained))
         for key, patch in patches.items():
             (evidence / binding[key]).write_bytes(patch)
@@ -295,7 +298,10 @@ class RepositoryStateTests(unittest.TestCase):
         lineage = {"repository_state": captured, "final_revision": captured["final_head"]}
         evidence = self.root / "retained"
         evidence.mkdir()
-        binding = {"state": "repository-state.json", "staged": "staged.patch", "unstaged": "unstaged.patch"}
+        binding = {"state": "repository-state.json", "staged": "staged.patch", "unstaged": "unstaged.patch",
+            "git_observations": "git-observations.json"}
+        (evidence / binding["git_observations"]).write_bytes(state.encoded(
+            state.journey_git_projection("journey-volicord", lineage)))
         (evidence / binding["state"]).write_bytes(state.encoded(captured))
         for key, patch in patches.items():
             (evidence / binding[key]).write_bytes(patch)

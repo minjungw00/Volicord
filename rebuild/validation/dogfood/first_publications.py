@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Export originally admitted campaign prose for local first-publication review."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import hashlib
 from html import escape
 import json
 from pathlib import Path
 import re
 import shutil
-import sqlite3
 import tempfile
 import zipfile
 
@@ -19,9 +18,9 @@ import explanation_evidence
 
 
 SCOPE = re.compile(r'explanation:(work_name|work_summary|work|decision|repository):([0-9a-f]+):(en|ko)')
-LIMIT = 164_864  # Product's retained explanation envelope limit.
 INDEX_PATH = 'collection/first-publication-index.json'
 INDEX_KIND = 'dogfood_first_publication_index'
+INDEX_VERSION = 2
 PUBLICATION_FIELDS = ('id', 'kind', 'purpose', 'created_at_unix_micros')
 
 
@@ -72,40 +71,55 @@ def edition_basis(key, record):
     return result
 
 
-def retained_prose(connection, project, key, record):
-    result = edition_basis(key, record)
-    if record is None:
-        return result
-    kind, _, language = key
-    publication = record['id']
-    purpose = record['purpose']
-    if record['state'] not in ('current', 'stale'):
-        return result | {'state': 'unavailable', 'retention_state': record['state']}
-    row = connection.execute(
-        """SELECT json_extract(record_json, '$.content') FROM managed_derived
-           WHERE id=? AND project_id=? AND json_extract(record_json, '$.purpose')=?
-             AND json_extract(record_json, '$.state') IN ('current', 'stale')
-             AND length(CAST(json_extract(record_json, '$.content') AS BLOB)) BETWEEN 1 AND ?""",
-        (bytes.fromhex(publication), bytes.fromhex(project), purpose, LIMIT),
-    ).fetchone()
-    if row is None:
-        return result | {'state': 'unavailable', 'reason': 'original bounded body unavailable'}
-    body = row[0].encode()
-    stored = json.loads(body)
-    subject = SCOPE.fullmatch(purpose).group(2)
-    bound_subject = stored['subject']
-    identity = bound_subject['identity']
-    if isinstance(identity, list):
-        identity = bytes(identity).hex()
-    realization = stored['realization']
-    if (stored['project_id'] != project or bound_subject['kind'] != kind
-            or identity != subject or realization['language'] != language):
-        raise CampaignError('first publication body disagrees with exact identity')
-    return result | {
-        'state': 'preserved', 'subject': subject, 'original_sha256': hashlib.sha256(body).hexdigest(),
-        'paragraphs': [{'question': unit['question'], 'text': unit['text']} for unit in realization['paragraphs']],
-        'diagrams': realization['diagrams'],
-    }
+def valid_body_digest(value):
+    return isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value) is not None
+
+
+def product_first_publications(binary, runtime, project, requests):
+    """Send bounded batches to the candidate's local publication admission."""
+    observed = {}
+    with tempfile.TemporaryDirectory(prefix='volicord-first-publication-input-') as directory:
+        path = Path(directory) / 'editions.json'
+        for start in range(0, len(requests), 16):
+            batch = requests[start:start + 16]
+            write_json(path, batch)
+            status, _ = explanation_evidence.invoke(binary, runtime, project,
+                ['advanced', 'first-publication-evidence', '--input', str(path)])
+            if (not isinstance(status, dict) or status.get('operation') != 'first_publication_evidence'
+                    or type(status.get('schema_version')) is not int or status['schema_version'] != 1
+                    or status.get('project_id') != project or not isinstance(status.get('records'), list)
+                    or len(status['records']) != len(batch)):
+                raise CampaignError('Product first publication receipt has the wrong scope')
+            for request, result in zip(batch, status['records']):
+                if not isinstance(result, dict) or result.get('id') != request['id']:
+                    raise CampaignError('Product first publication receipt has the wrong identity')
+                expected = request.get('body_sha256')
+                state = result.get('state')
+                if state == 'unavailable':
+                    if (set(result) != {'id', 'state', 'reason'} or not isinstance(result['reason'], str)
+                            or not result['reason']):
+                        raise CampaignError('invalid Product first publication unavailability')
+                elif state == 'available':
+                    fields = {'id', 'state', 'body_sha256'} | ({'body_json'} if expected is not None else set())
+                    if set(result) != fields or not valid_body_digest(result['body_sha256']):
+                        raise CampaignError('invalid Product first publication body proof')
+                    if expected is not None:
+                        body = result['body_json']
+                        if (result['body_sha256'] != expected or not isinstance(body, str)
+                                or 'sha256:' + digest(body.encode()) != expected):
+                            raise CampaignError('Product first publication body differs from the sealed digest')
+                        projection = decode_json_object(body.encode(), 'first publication body')
+                        if (set(projection) != {'paragraphs', 'diagrams'} or not isinstance(projection['diagrams'], list)
+                                or not isinstance(projection['paragraphs'], list) or any(
+                                    not isinstance(unit, dict) or set(unit) != {'question', 'text'}
+                                    or not all(isinstance(value, str) for value in unit.values())
+                                    for unit in projection['paragraphs'])):
+                            raise CampaignError('invalid Product first publication body projection')
+                        result = result | {'body': projection}
+                else:
+                    raise CampaignError('invalid Product first publication state')
+                observed[request['id']] = result
+    return observed
 
 
 @contextmanager
@@ -131,7 +145,7 @@ def private_lifecycle(binary, runtime, project):
         status, _ = explanation_evidence.invoke(binary, clone, project, ['privacy', 'status'])
         if not isinstance(status, dict) or status.get('project_id') != project or status.get('operation') != 'privacy_status':
             raise CampaignError('first publication metadata is not bound to this Project')
-        yield lifecycle_records(status.get('managed_records')), clone / 'privacy.sqlite3'
+        yield lifecycle_records(status.get('managed_records')), clone
 
 
 def journey_scope(journey):
@@ -139,20 +153,23 @@ def journey_scope(journey):
 
 
 def unavailable_index(manifest, reason):
-    return {'kind': INDEX_KIND, 'schema_version': 1, 'candidate_head': manifest['candidate_head'],
+    return {'kind': INDEX_KIND, 'schema_version': INDEX_VERSION, 'candidate_head': manifest['candidate_head'],
         'campaign_id': manifest['campaign_id'], 'journeys': {
             j['journey_id']: journey_scope(j) | {'state': 'unavailable', 'reason': reason, 'records': []}
             for j in manifest['journey_final_evidence']
         }}
 
 
-def read_index(root, manifest, *, read_member=bounded_read):
+def read_index(root, manifest, *, read_member=bounded_read, minimum_version=0):
     if INDEX_PATH not in manifest['artifacts']:
+        if minimum_version:
+            raise CampaignError('collection is missing its required sealed first publication index')
         return None
     data = read_evidence_set_artifact(root, manifest, INDEX_PATH, read_member=read_member)
     index = decode_json_object(data, INDEX_PATH)
     if (index.get('kind') != INDEX_KIND or type(index.get('schema_version')) is not int
-            or index['schema_version'] != 1
+            or index['schema_version'] not in (1, INDEX_VERSION)
+            or index['schema_version'] < minimum_version
             or any(index.get(key) != manifest[key] for key in ('candidate_head', 'campaign_id'))
             or not isinstance(index.get('journeys'), dict)
             or index['journeys'].keys() != manifest['journeys'].keys()):
@@ -169,6 +186,13 @@ def read_index(root, manifest, *, read_member=bounded_read):
         first = select_first(records, set(entry['work_item_ids']))
         if len(records) != sum(record is not None for record in first.values()):
             raise CampaignError('first publication index contains an unknown or repeated edition scope')
+        if index['schema_version'] == INDEX_VERSION and any(
+            'body_sha256' not in record or (
+                record['body_sha256'] is not None and not valid_body_digest(record['body_sha256'])
+            ) or (record['body_sha256'] is None and (
+                not isinstance(record.get('unavailable_reason'), str) or not record['unavailable_reason']
+            )) for record in records):
+            raise CampaignError('first publication index has an invalid body digest or unavailable state')
     return data, index
 
 
@@ -177,12 +201,18 @@ def freeze_index(root, campaign, journeys, *, collected_source=None):
     target = root / INDEX_PATH
     if collected_source is not None:
         previous = read_index(*collected_source)
-        if previous is not None:
+        if previous is None:
+            write_json(target, unavailable_index(campaign | {'journey_final_evidence': journeys},
+                'original collection has no frozen first publication index'))
+        elif previous[1]['schema_version'] == INDEX_VERSION:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(previous[0])
         else:
-            write_json(target, unavailable_index(campaign | {'journey_final_evidence': journeys},
-                'original collection has no frozen first publication index'))
+            index = previous[1] | {'schema_version': INDEX_VERSION}
+            for entry in index['journeys'].values():
+                for record in entry['records']:
+                    record.update(body_sha256=None, unavailable_reason='original collection lacked an admitted body digest')
+            write_json(target, index)
     else:
         index = unavailable_index(campaign | {'journey_final_evidence': journeys},
             'original Runtime lifecycle evidence was unavailable during collection')
@@ -190,13 +220,24 @@ def freeze_index(root, campaign, journeys, *, collected_source=None):
             label = journey['journey_id']
             runtime = campaign['journeys'][label]['runtime_home']
             project = journey['project_id']
+            binary = Path(campaign['candidate_binary'])
             try:
-                with private_lifecycle(Path(campaign['candidate_binary']), runtime, project) as (records, _):
+                with private_lifecycle(binary, runtime, project) as (records, clone):
                     first = select_first(records, set(journey['ordered_work_item_ids']))
                     selections = [
                         {field: record[field] for field in (*PUBLICATION_FIELDS, 'state')}
                         for _, record in sorted(first.items()) if record is not None
                     ]
+                    try:
+                        proofs = product_first_publications(binary, clone, project,
+                            [{'id': record['id']} for record in selections])
+                    except (OSError, CampaignError):
+                        proofs = {}
+                    for record in selections:
+                        proof = proofs.get(record['id'], {})
+                        record['body_sha256'] = proof.get('body_sha256')
+                        if record['body_sha256'] is None:
+                            record['unavailable_reason'] = proof.get('reason', 'Product first publication proof unavailable')
             except (OSError, CampaignError):
                 continue
             index['journeys'][label] = journey_scope(journey) | {'state': 'observed', 'records': selections}
@@ -209,29 +250,33 @@ def export_entries(binary, runtime, entry):
     if entry['state'] == 'unavailable':
         return [edition_basis(key, record) | {'state': 'unavailable', 'reason': entry['reason']}
                 for key, record in sorted(selected.items())]
-    if not entry['records']:
-        return [edition_basis(key, record) for key, record in sorted(selected.items())]
-    project = entry['project_id']
-    with private_lifecycle(binary, runtime, project) as (records, database):
-        current = {record['id']: record for record in records}
-        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
-            schema = db.execute('SELECT schema_kind, schema_version FROM privacy_metadata WHERE singleton=1').fetchone()
-            if schema != ('volicord-project-privacy', 2):
-                raise CampaignError('first publication capture requires the verified Privacy schema')
-            result = []
-            for key, frozen in sorted(selected.items()):
-                if frozen is None or frozen['state'] not in ('current', 'stale'):
-                    result.append(retained_prose(db, project, key, frozen))
-                    continue
+    proven = [record for record in entry['records'] if record.get('body_sha256')]
+    proofs = {}
+    if proven:
+        project = entry['project_id']
+        with private_lifecycle(binary, runtime, project) as (records, clone):
+            current = {record['id']: record for record in records}
+            requests = []
+            for frozen in proven:
                 record = current.get(frozen['id'])
-                if record is None:
-                    result.append(edition_basis(key, frozen) | {'state': 'unavailable',
-                        'reason': 'frozen publication identity is absent from the retained Runtime'})
-                    continue
-                if any(record.get(field) != frozen[field] for field in PUBLICATION_FIELDS):
+                if record is not None and any(record.get(field) != frozen[field] for field in PUBLICATION_FIELDS):
                     raise CampaignError('retained first publication identity changed')
-                result.append(retained_prose(db, project, key, record))
-            return result
+                requests.append({'id': frozen['id'], 'body_sha256': frozen['body_sha256']})
+            proofs = product_first_publications(binary, clone, project, requests)
+    result = []
+    for key, frozen in sorted(selected.items()):
+        basis = edition_basis(key, frozen)
+        if frozen is None:
+            result.append(basis)
+            continue
+        proof = proofs.get(frozen['id'], {})
+        if proof.get('state') == 'available':
+            result.append(basis | proof['body'] | {'state': 'preserved',
+                'subject': SCOPE.fullmatch(frozen['purpose']).group(2), 'body_sha256': proof['body_sha256']})
+        else:
+            result.append(basis | {'state': 'unavailable',
+                'reason': proof.get('reason', frozen.get('unavailable_reason', 'collection lacked an admitted body digest'))})
+    return result
 
 
 def document(title, content, language='ko'):
@@ -271,7 +316,7 @@ def export(root, destination):
     sealed = read_index(root, evidence)
     index = sealed[1] if sealed is not None else unavailable_index(evidence,
         'original collection has no frozen first publication index')
-    if any(journey['records'] for journey in index['journeys'].values()):
+    if any(record.get('body_sha256') for journey in index['journeys'].values() for record in journey['records']):
         campaign.verify_candidate_artifacts(state)
     binary = Path(state['candidate_binary'])
     manifest = {'candidate': state['candidate_head'],

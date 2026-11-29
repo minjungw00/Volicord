@@ -40,11 +40,11 @@ evidence links on the rendered surfaces as separate qualitative checks.
 For the separate original-publishing archive, use
 `dogfood/first_publications.py --campaign-root COLLECTION --archive FIRST.zip`
 after direct or reprocessed immutable collection. The extractor uses the
-collection's sealed first-edition identities. The original candidate executable
-and Runtime supply the retained prose and diagrams for those identities under
-current retention rules. The archive reports unobserved scopes and unavailable
-editions explicitly. Collections without the sealed index report unavailable
-first-publication evidence. The ZIP
+collection's sealed first-edition identities and admitted body digests. The
+original candidate executable checks current retention and Source authority
+before reading a matching body from the original Runtime. The archive reports
+unobserved scopes and unavailable editions explicitly, including historical
+collections with first-edition identities that lack body digests. The ZIP
 contains escaped reviewing HTML and exact publication IDs and text; its entries
 reflect their individual publication times. It supplies neither a reconstruction
 of unseen drafts nor a native Viewer capture at the time of initial publishing.

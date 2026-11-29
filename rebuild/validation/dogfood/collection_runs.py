@@ -23,6 +23,8 @@ from campaign_artifacts import (
 )
 
 CONTRACT = "immutable-dogfood-collection-1"
+RUN_SCHEMA_VERSION = 2
+FIRST_PUBLICATION_PRODUCER = "rebuild/validation/dogfood/first_publications.py"
 PUBLICATION_PATH = "collection/publication.json"
 RUNTIMES = ContextVar("collection_runtimes", default={})
 PROCESS_ROOT = ContextVar("collection_process_root", default=None)
@@ -241,7 +243,7 @@ def request(root, raw_paths, campaign, *, mode, rejected=()):
     for path in [*files.values(), *producers.values()]:
         if path.is_symlink() or not path.is_file():
             raise CampaignError("collection input must be a retained regular file: " + str(path))
-    value = {"kind": "dogfood_collection_run", "schema_version": 1, "contract": CONTRACT,
+    value = {"kind": "dogfood_collection_run", "schema_version": RUN_SCHEMA_VERSION, "contract": CONTRACT,
         "mode": mode, "source_campaign": {"campaign_id": campaign["campaign_id"],
             "root": str(root.resolve()), "sha256": evidence_paths.sha256(root / "campaign.json")},
         "candidate_head": campaign["candidate_head"], "candidate_artifacts": campaign["candidate_artifacts"],
@@ -301,7 +303,7 @@ def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_path
         'candidate_artifacts', 'collector_revision', 'run_nonce', 'started_at', 'inputs',
         'rejected_attempts', 'producers', 'policy', 'run_id'}
     if (set(value) != fields or value.get("kind") != "dogfood_collection_run"
-        or type(value.get('schema_version')) is not int or value.get("schema_version") != 1
+        or type(value.get('schema_version')) is not int or value["schema_version"] not in (1, RUN_SCHEMA_VERSION)
         or value.get("contract") != CONTRACT or value.get("mode") not in {"live", "reprocess"}
         or value.get("run_id") != machine.digest({k: v for k, v in value.items() if k != "run_id"})
         or manifest.get("collection_run") != {"path": "collection/run.json", "run_id": value["run_id"],
@@ -438,9 +440,13 @@ def verify_collected(root, manifest, evidence_sha, receipt, *, revision_proof=No
             or publication.get("evidence_set") != {"path": "evidence-set.json", "sha256": evidence_sha}):
             raise CampaignError("collection publication output identity changed")
     from repository_state import verify_final_repository_states
-    verify_final_repository_states(root, manifest, live=False, read_member=read_member)
-    from first_publications import read_index
-    read_index(root, manifest, read_member=read_member)
+    from first_publications import INDEX_VERSION, read_index
+    # The early issuer that sealed first identities already wrote Git observations.
+    minimum_index_version = (INDEX_VERSION if run['schema_version'] == RUN_SCHEMA_VERSION
+        else int(FIRST_PUBLICATION_PRODUCER in run['producers']))
+    verify_final_repository_states(root, manifest, live=False, read_member=read_member,
+        require_git_observations=bool(minimum_index_version))
+    read_index(root, manifest, read_member=read_member, minimum_version=minimum_index_version)
     return run
 
 

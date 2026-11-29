@@ -1745,13 +1745,14 @@ the verdict records its byte hash. Recheck the same prefix against the final rol
 Keep missing editions or recovery evidence visible in the first-turn result
 even if a later turn supplies them.
 
-Collection seals a metadata-only index of the first admitted publication IDs
-per Journey, subject and language in committed storage order. A reprocessing run
-with a collected source copies that exact index. An older collection without
-the index records unavailable first-publication evidence. The original-publishing
-archive reads only the indexed identities and applies current retention state
-before reading their bodies. New editions or later repairs cannot fill a
-previously absent scope in that archive.
+Collection seals a metadata-only index of first publication IDs per Journey,
+subject and language in committed order. Index schema 2 binds each permitted
+prose and diagram projection to its exact Product-computed body digest.
+The candidate applies its publication and Source authority checks at collection
+and again at ZIP export. Export includes a body only with the sealed digest.
+Reprocessing a collected source preserves these original bindings. Historical
+first-edition identifiers without a sealed body digest remain unavailable for
+body export. A candidate without the Product read reports unavailable evidence.
 
 Current capture admission is Codex-only and recognizes the maintained JSONL rollout
 schema: one leading `session_meta`, consistent nonempty `id`/`session_id`, absolute
@@ -1917,6 +1918,11 @@ reprocessing. `collection/run.json` owns source campaign/root/hash, observed
 candidate and all three executable identities, exact input and producer hashes,
 collector Git revision, bounded policy identity, nonce, run ID and rejected-attempt
 references. Reprocessing verifies producer bytes against that exact Git revision.
+Collection run schema 2 requires the sealed first publication index in its current
+format and every Journey's Git-observation reference. The earlier run issuer
+that recorded first-edition IDs also requires its index and Git observation.
+Historical verification derives these requirements from the verified run and
+its retained producer inventory.
 Live collection still requires the current clean candidate; its collector and
 observed candidate are identical. A historical collection keeps these identities
 separate. Retained producer files and source metadata permit independent copied

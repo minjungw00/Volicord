@@ -1,6 +1,7 @@
 """Authored old-candidate support; never measured user evidence."""
 import copy
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -189,12 +190,32 @@ class CollectionTests(unittest.TestCase):
                     })))
 
         def lifecycle(_binary, runtime, project, args):
-            self.assertEqual(args, ['privacy', 'status'])
             self.assertNotEqual(runtime, database.parent)
             with sqlite3.connect(runtime / 'privacy.sqlite3') as db:
-                records = [{k: v for k, v in json.loads(row[0]).items() if k != 'content'}
-                    for row in db.execute('SELECT record_json FROM managed_derived ORDER BY rowid')]
-            status = {'operation': 'privacy_status', 'project_id': project, 'managed_records': records}
+                records = [json.loads(row[0]) for row in db.execute('SELECT record_json FROM managed_derived ORDER BY rowid')]
+            if args == ['privacy', 'status']:
+                status = {'operation': 'privacy_status', 'project_id': project,
+                          'managed_records': [{k: v for k, v in row.items() if k != 'content'} for row in records]}
+            else:
+                self.assertEqual(args[:3], ['advanced', 'first-publication-evidence', '--input'])
+                requests = json.loads(Path(args[3]).read_bytes())
+                results = []
+                for request in requests:
+                    identity = request['id']
+                    row = next(r for r in records if r['id'] == identity)
+                    if row['state'] == 'deleted':
+                        results.append({'id': identity, 'state': 'unavailable', 'reason': 'deleted'})
+                        continue
+                    realization = json.loads(row['content'])['realization']
+                    body = json.dumps({key: realization[key] for key in ('paragraphs', 'diagrams')})
+                    digest = 'sha256:' + hashlib.sha256(body.encode()).hexdigest()
+                    proof = {'id': identity, 'state': 'available', 'body_sha256': digest}
+                    if 'body_sha256' in request:
+                        proof = (proof | {'body_json': body} if request['body_sha256'] == digest
+                                 else {'id': identity, 'state': 'unavailable', 'reason': 'body_changed'})
+                    results.append(proof)
+                status = {'operation': 'first_publication_evidence', 'schema_version': 1,
+                          'project_id': project, 'records': results}
             runs.record_product_read({'command': args, 'authored_fixture': True}, c.json_bytes(status), b'')
             return status, None
 
@@ -226,8 +247,21 @@ class CollectionTests(unittest.TestCase):
                                if row['kind'] == 'work' and row['subject'] == work}
                     self.assertEqual(entries['ko']['publication'], 'a1' * 16)
                     self.assertEqual(entries['ko']['paragraphs'][0]['text'], 'original Korean publication')
+                    self.assertTrue(first_publications.valid_body_digest(entries['ko']['body_sha256']))
                     self.assertEqual(entries['en']['state'], 'not_observed')
                     self.assertNotIn('publication', entries['en'])
+            with sqlite3.connect(database) as db:
+                db.execute("UPDATE managed_derived SET record_json=replace(record_json, ?, ?) WHERE id=?",
+                           ('original Korean publication', 'same identity with a changed body', bytes.fromhex('a1' * 16)))
+            destination = self.parent / 'changed-first.zip'
+            first_publications.export(self.source, destination)
+            with zipfile.ZipFile(destination) as package:
+                archived = json.loads(package.read('first-publications.json'))
+            changed = next(row for row in archived['journeys'][identity]['entries']
+                           if row.get('publication') == 'a1' * 16)
+            self.assertEqual(changed['state'], 'unavailable')
+            self.assertEqual(changed['reason'], 'body_changed')
+            self.assertNotIn('paragraphs', changed)
             with sqlite3.connect(database) as db:
                 db.execute("UPDATE managed_derived SET record_json=json_set(record_json, '$.state', 'deleted', '$.content', NULL) WHERE id=?",
                            (bytes.fromhex('a1' * 16),))
@@ -397,6 +431,41 @@ class CollectionTests(unittest.TestCase):
                 for read in (c.load_evidence_set, runs.verify_publication):
                     with self.assertRaisesRegex(c.CampaignError, 'immutable evidence-set artifact binding changed'):
                         read(root)
+
+    def test_current_collection_requires_first_index_and_git_observation_reference(self):
+        self.collect_original()
+        self.process()
+        for root in (self.source, self.output):
+            path = root / 'evidence-set.json'
+            manifest = c.load_evidence_set(root)
+            campaign = c.load_campaign(root)
+            receipt = runs.read_publication(root)
+            for member in (path, root / 'campaign.json', c.inventory_path(root)):
+                member.chmod(0o600)
+            if receipt is not None:
+                (root / runs.PUBLICATION_PATH).chmod(0o600)
+            for kind, diagnostic in (
+                ('git', 'missing required members'), ('first', 'required sealed first publication index'),
+            ):
+                with self.subTest(root=root.name, missing=kind):
+                    revised = copy.deepcopy(manifest)
+                    if kind == 'git':
+                        revised['journey_final_evidence'][0]['repository_revision_lineage'][
+                            'attestation_artifacts'].pop('git_observations')
+                    else:
+                        revised['artifacts'].pop(first_publications.INDEX_PATH)
+                    c.write_json(path, revised)
+                    c.register_artifact(root, path, replace=True)
+                    reference = {'path': path.name, 'sha256': harness.sha256(path)}
+                    c.save_campaign(root, campaign | {'evidence_set': reference})
+                    if receipt is not None:
+                        value = {k: v for k, v in receipt.value.items() if k != 'publication_id'}
+                        value['evidence_set'] = reference
+                        value['publication_id'] = machine.digest(value)
+                        c.write_json(root / runs.PUBLICATION_PATH, value)
+                    for read in (c.load_evidence_set, runs.verify_publication):
+                        with self.assertRaisesRegex(c.CampaignError, diagnostic):
+                            read(root)
 
     def test_reader_verifies_each_requested_language_with_unavailable_snapshot_rows(self):
         from reader_delivery import verify
@@ -636,6 +705,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
+        CollectionTests('test_current_collection_requires_first_index_and_git_observation_reference'),
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),
         CollectionTests('test_collection_readers_reject_unsealed_repository_state_members'),
         CollectionTests('test_reader_verifies_each_requested_language_with_unavailable_snapshot_rows'),

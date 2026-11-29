@@ -225,11 +225,17 @@ def verify_retained(value, patches):
 
 def verify_final_repository_states(
     root: Path, manifest: dict[str, Any], *, live: bool, read_member=bounded_read,
+    require_git_observations: bool = False,
 ) -> None:
     """Live recheck only at publication; historical consumers verify retained bytes."""
     for entry in manifest["journey_final_evidence"]:
         lineage = entry["repository_revision_lineage"]
-        binding = lineage["attestation_artifacts"]
+        binding = lineage.get("attestation_artifacts")
+        required = {"state", "staged", "unstaged"}
+        if require_git_observations:
+            required.add("git_observations")
+        if not isinstance(binding, dict) or not required.issubset(binding):
+            raise CampaignError("journey repository attestation is missing required members")
         def read(name):
             return read_evidence_set_artifact(root, manifest, binding[name], read_member=read_member)
 

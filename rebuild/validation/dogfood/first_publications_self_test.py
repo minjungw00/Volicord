@@ -1,14 +1,16 @@
 from harness_test_fixtures import real_session_fixture
 import hashlib
 import json
-import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-import campaign
+from campaign_artifacts import CampaignError, json_bytes
 from codex_events import capture_events, parse_codex_capture
-from first_publications import reading_html, retained_prose, select_first
+from first_publications import (
+    INDEX_KIND, INDEX_PATH, export_entries, freeze_index, product_first_publications, reading_html, select_first,
+)
 from reader_delivery import first_completed_capture
 
 
@@ -76,28 +78,53 @@ class FirstPublicationTests(unittest.TestCase):
         self.assertIsNone(selected['work_summary', self.work, 'en'])
         self.assertEqual(len(selected), 8)
 
-    def test_retention_and_escaped_text(self):
-        with sqlite3.connect(':memory:') as connection:
-            connection.execute('CREATE TABLE managed_derived(id BLOB, project_id BLOB, record_json TEXT)')
-            key = 'work', self.work, 'ko'
-            publication = {'id': 'ab' * 16, 'created_at_unix_micros': 1, 'state': 'current',
-                           'purpose': f'explanation:work:{self.work}:ko'}
-            body = json.dumps({'subject': {'kind': 'work', 'identity': list(bytes.fromhex(self.work))},
-                'project_id': self.project, 'realization': {'language': 'ko', 'diagrams': [],
-                    'paragraphs': [{'question': 'narrative', 'text': '<script>원문</script>', 'citations': []}],
-                    'citation_sources': ['must not be exported']}})
-            connection.execute('INSERT INTO managed_derived VALUES(?,?,?)', (
-                bytes.fromhex(publication['id']), bytes.fromhex(self.project),
-                json.dumps({'state': 'current', 'purpose': publication['purpose'], 'content': body})))
-            preserved = retained_prose(connection, self.project, key, publication)
-            self.assertEqual(preserved['original_sha256'], hashlib.sha256(body.encode()).hexdigest())
-            self.assertEqual(preserved['paragraphs'], [{'question': 'narrative', 'text': '<script>원문</script>'}])
-            self.assertIn('&lt;script&gt;원문&lt;/script&gt;', reading_html([preserved], 'ko'))
-            self.assertNotIn('must not be exported', json.dumps(preserved))
-            withheld = retained_prose(connection, self.project, key, publication | {'state': 'invalidated'})
-            self.assertEqual(withheld['state'], 'unavailable')
-            self.assertNotIn('paragraphs', withheld)
-            self.assertEqual(retained_prose(connection, 'ef' * 16, key, publication)['state'], 'unavailable')
+    def test_product_body_proof_and_escaped_text(self):
+        publication = 'ab' * 16
+        body = json.dumps({'paragraphs': [{'question': 'narrative', 'text': '<script>원문</script>'}],
+            'diagrams': []}, ensure_ascii=False)
+        digest = 'sha256:' + hashlib.sha256(body.encode()).hexdigest()
+        proof = {'id': publication, 'state': 'available', 'body_sha256': digest, 'body_json': body}
+        response = {'operation': 'first_publication_evidence', 'schema_version': 1,
+                    'project_id': self.project, 'records': [proof]}
+        requests = [{'id': publication, 'body_sha256': digest}]
+        with patch('first_publications.explanation_evidence.invoke', return_value=(response, None)):
+            preserved = product_first_publications(None, None, self.project, requests)[publication]
+        entry = preserved['body'] | {'language': 'ko', 'publication': publication, 'kind': 'work',
+                                     'state': 'preserved'}
+        self.assertIn('&lt;script&gt;원문&lt;/script&gt;', reading_html([entry], 'ko'))
+        proof['body_json'] = body.replace('원문', '변경된 본문')
+        with patch('first_publications.explanation_evidence.invoke', return_value=(response, None)):
+            with self.assertRaisesRegex(CampaignError, 'sealed digest'):
+                product_first_publications(None, None, self.project, requests)
+
+    def test_reprocessing_an_identity_only_index_cannot_capture_a_later_body(self):
+        record = {'id': 'a1' * 16, 'kind': 'cached_summary', 'state': 'current',
+                  'purpose': f'explanation:work:{self.work}:ko', 'created_at_unix_micros': 1}
+        journey = {'journey_id': 'journey-fixture', 'project_id': self.project,
+                   'ordered_work_item_ids': [self.work]}
+        original = {'candidate_head': '1' * 40, 'campaign_id': 'authored-fixture',
+                    'journeys': {'journey-fixture': {}}, 'journey_final_evidence': [journey]}
+        index = {'kind': INDEX_KIND, 'schema_version': 1, 'candidate_head': original['candidate_head'],
+                 'campaign_id': original['campaign_id'], 'journeys': {'journey-fixture': {
+                     'project_id': self.project, 'work_item_ids': [self.work], 'state': 'observed',
+                     'records': [record],
+                 }}}
+        data = json_bytes(index)
+        original['artifacts'] = {INDEX_PATH: {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}}
+        with tempfile.TemporaryDirectory() as directory:
+            source, destination = Path(directory) / 'original', Path(directory) / 'reprocessed'
+            path = source / INDEX_PATH
+            path.parent.mkdir(parents=True)
+            path.write_bytes(data)
+            with patch('first_publications.private_lifecycle', side_effect=AssertionError('live read')):
+                freeze_index(destination, original, [journey], collected_source=(source, original))
+                revised = json.loads((destination / INDEX_PATH).read_bytes())
+                self.assertEqual(revised['schema_version'], 2)
+                entries = export_entries(None, None, revised['journeys']['journey-fixture'])
+            self.assertEqual(path.read_bytes(), data)
+        retained = next(entry for entry in entries if entry.get('publication') == record['id'])
+        self.assertEqual(retained['state'], 'unavailable')
+        self.assertNotIn('paragraphs', retained)
 
 
 if __name__ == '__main__':

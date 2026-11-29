@@ -484,7 +484,8 @@ def collect_journey_git_evidence(
 
 
 def verify_final_repository_states_for_publication(root: Path) -> None:
-    verify_final_repository_states(root, read_json(root / "evidence-set.json"), live=True)
+    verify_final_repository_states(root, read_json(root / "evidence-set.json"), live=True,
+        require_git_observations=True)
 
 
 
