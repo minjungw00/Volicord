@@ -1194,19 +1194,21 @@ mod tests {
         assert_eq!(fs::read(&pending)?, orphan);
         assert_eq!(fs::read_to_string(&exclude)?, staged);
 
-        fs::write(&exclude, b"# unrelated edit\n")?;
+        let unrelated = b"# BEGIN Volicord Codex integration\n# edited incomplete block\n";
+        fs::write(&exclude, unrelated)?;
+        let conflict_status = exclusions(&primary, Some(&state), ExclusionAction::Inspect)?;
         assert_eq!(
-            exclusions(&primary, Some(&state), ExclusionAction::Inspect)?["shared_recovery"]
-                ["state"],
+            conflict_status["shared_recovery"]["state"],
             "conflicting_contents"
         );
+        assert!(conflict_status["inspection_diagnostic"].as_str().is_some());
         assert!(exclusions(
             &primary,
             Some(&state),
             ExclusionAction::RecoverShared(digest)
         )
         .is_err());
-        assert_eq!(fs::read(&exclude)?, b"# unrelated edit\n");
+        assert_eq!(fs::read(&exclude)?, unrelated);
         assert_eq!(fs::read(&pending)?, orphan);
 
         fs::write(&exclude, staged)?;

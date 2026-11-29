@@ -405,6 +405,7 @@ fn exclusions(
     let mut changed = false;
     let mut recovered = false;
     let mut outcome = None;
+    let read_only = matches!(&action, ExclusionAction::Inspect);
     match action {
         ExclusionAction::Inspect => {}
         ExclusionAction::Release(previous_path) => {
@@ -458,7 +459,7 @@ fn exclusions(
             inspection.unattributed_patterns,
             None,
         ),
-        Err(error) if changed || outcome.is_some() => {
+        Err(error) if read_only || changed || outcome.is_some() => {
             (Vec::new(), Vec::new(), Some(error.to_string()))
         }
         Err(error) => return Err(error),
