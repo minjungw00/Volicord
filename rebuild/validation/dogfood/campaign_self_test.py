@@ -992,10 +992,11 @@ def main() -> int:
     from answer_observations_self_test import AnswerTests
     from delivery_checks_self_test import DeliveryChecksTests
     from first_publications_self_test import FirstPublicationTests
+    from interaction_diagnostics_self_test import InteractionDiagnosticTests
     from latest_work_self_test import LatestWorkTests
     import unittest
     checked = unittest.TextTestRunner().run(unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
-        for case in (AnswerTests, LatestWorkTests, FirstPublicationTests, DeliveryChecksTests)))
+        for case in (AnswerTests, LatestWorkTests, FirstPublicationTests, DeliveryChecksTests, InteractionDiagnosticTests)))
     if not checked.wasSuccessful():
         raise AssertionError("shared answer consumer regressions failed")
     from explanation_evidence_self_test import LifecycleTests, MeasuredExecutionTests

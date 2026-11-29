@@ -163,6 +163,47 @@ class InteractionDiagnosticTests(unittest.TestCase):
                     summary = diagnostics.work_summary(descriptor, work, resumed, captured_bundle)
                     self.assertEqual(summary["counts"]["current_host_response_count"], count)
 
+    def test_malformed_evidence_preserves_other_bound_inputs(self):
+        for role, expected_sessions in (("start", ["resume"]), ("resume", ["start"]),
+                                        ("canonical_bundle", ["start", "resume"])):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                descriptor, _, _, bundle = self.observed(root, "explicit_user_owned_decision",
+                    "learning_collaborative")
+                descriptor.update(contract="naturalistic-observation-1", evidence_purpose="naturalistic")
+                evidence = descriptor["evidence"]
+                reference = (evidence["canonical_bundle"] if role == "canonical_bundle"
+                             else evidence["captures"]["work" if role == "start" else "resume"])
+                member = root / reference["file"]
+                member.write_bytes(b'{"incomplete"\n')
+                reference["sha256"] = h.sha256(member)
+
+                observed = h.real_session_evidence(descriptor, kind="volicord", cycle="A",
+                    repository_revision="ab" * 20)
+                summary = observed["interaction_diagnostics"]
+                self.assertEqual([session["role"] for session in summary["sessions"]], expected_sessions)
+                self.assertEqual(summary["canonical_bundle_sha256"],
+                    None if role == "canonical_bundle" else bundle.source_sha256)
+                self.assertEqual(observed["work_evidence_basis"]["invalid_inputs"], [role])
+                self.assertNotEqual(observed["status"], "passed")
+                self.assertEqual(observed["machine_facts"]["recorded_decision_integrity"]["basis"]
+                    ["successful_decision_calls"], 0 if role == "start" else 1)
+
+    def test_cached_normalization_still_checks_the_bytes_at_each_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            descriptor, work, _, _ = self.observed(root, "explicit_user_owned_decision",
+                "learning_collaborative")
+            reference = descriptor["evidence"]["captures"]["work"]
+            path = root / reference["file"]
+            reader = h.CaptureReader()
+            with patch.object(h, "parse_capture_member", wraps=h.parse_capture_member) as parse:
+                self.assertEqual(reader.read(reference, root).source_sha256, work.source_sha256)
+                self.assertIsNotNone(reader.read(reference, root))
+                path.write_bytes(b"different bytes")
+                self.assertIsNone(reader.read(reference, root))
+                self.assertEqual(parse.call_count, 1)
+
     def test_decision_attempt_outcome_distinguishes_rejection_and_uncertain_recording(self):
         with tempfile.TemporaryDirectory() as directory:
             descriptor, work, resume, bundle = self.observed(

@@ -9134,11 +9134,23 @@ def parse_capture_member(member):
     return parse_codex_capture(member.data)
 
 
-def referenced_capture(reference, directory, *, read_member=None) -> CodexCapture | None:
-    member = read_verified_evidence(
-        reference, directory, maximum=MAX_CAPTURE_BYTES, read_member=read_member
-    )
-    return parse_capture_member(member) if member is not None else None
+class CaptureReader:
+    """Reuse normalization within a run after checking each member's binding."""
+
+    def __init__(self, read_member=None):
+        self._read_member = read_member
+        self._captures: dict[str, CodexCapture] = {}
+
+    def read(self, reference, directory) -> CodexCapture | None:
+        member = read_verified_evidence(
+            reference, directory, maximum=MAX_CAPTURE_BYTES, read_member=self._read_member
+        )
+        if member is None:
+            return None
+        identity = reference["sha256"]
+        if identity not in self._captures:
+            self._captures[identity] = parse_capture_member(member)
+        return self._captures[identity]
 
 
 def real_session_evidence(
@@ -9151,6 +9163,7 @@ def real_session_evidence(
     target_repository: Path | None = None,
     journey_projection_context: dict[str, Any] | None = None,
     read_member=None,
+    capture_reader: CaptureReader | None = None,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {
@@ -9194,20 +9207,23 @@ def real_session_evidence(
         and (not resume_required or isinstance(resume_reference, dict))
     )
 
-    work_capture: CodexCapture | None = None
-    resume_capture: CodexCapture | None = None
+    capture_reader = capture_reader if capture_reader is not None else CaptureReader(read_member)
+    invalid_inputs = []
+    captures_by_role = {}
+    for role, reference in (("start", work_reference), ("resume", resume_reference)):
+        try:
+            captures_by_role[role] = capture_reader.read(reference, evidence_directory)
+        except (OSError, EvidenceError):
+            invalid_inputs.append(role)
+    work_capture, resume_capture = (captures_by_role.get(role) for role in ("start", "resume"))
     bundle: CanonicalBundle | None = None
     try:
-        work_capture = referenced_capture(work_reference, evidence_directory, read_member=read_member)
-        resume_capture = referenced_capture(resume_reference, evidence_directory, read_member=read_member)
         bundle_member = read_verified_evidence(
             bundle_reference, evidence_directory, maximum=MAX_CAPTURE_BYTES, read_member=read_member
         )
         bundle = parse_canonical_bundle(bundle_member.data) if bundle_member is not None else None
     except (OSError, EvidenceError):
-        work_capture = None
-        resume_capture = None
-        bundle = None
+        invalid_inputs.append("canonical_bundle")
 
     support_checks, support_basis = campaign_support_evidence(
         evidence,
@@ -9255,7 +9271,7 @@ def real_session_evidence(
     ):
         for reference in (journey_projection_context or {}).get("other_work_captures", ()):
             try:
-                other = referenced_capture(reference, evidence_directory, read_member=read_member)
+                other = capture_reader.read(reference, evidence_directory)
             except (OSError, EvidenceError):
                 continue
             if other is not None:
@@ -9792,7 +9808,7 @@ def real_session_evidence(
     preceding_captures = []
     for reference in (journey_projection_context or {}).get("other_session_captures", ()):
         try:
-            other = referenced_capture(reference, evidence_directory, read_member=read_member)
+            other = capture_reader.read(reference, evidence_directory)
         except (OSError, EvidenceError):
             continue
         if other is not None:
@@ -10124,6 +10140,7 @@ def real_session_evidence(
         "status": status_from_steps(checks),
         "checks": checks,
         "work_evidence_basis": {"turn_lifecycle": work_capture.turn_lifecycle.bounded_evidence() if work_capture else None,
+            **({"invalid_inputs": invalid_inputs} if invalid_inputs else {}),
             "exec_reactivation_sequences": list(work_capture.exec_reactivation_sequences) if work_capture else [],
             "recorded_discovery": discovery_observation,
             "hidden_investigation_state": hidden_evidence["state"],

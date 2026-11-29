@@ -96,7 +96,9 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(run['collector_revision'], self.expected_collector)
         self.assertNotEqual(run['candidate_head'], run['collector_revision'])
         self.assertEqual((self.output / 'collection/inputs/rejected/0').read_bytes(), self.rejected.read_bytes())
-        first = c.evaluate_campaign(self.output, self.parent / 'evaluation-1')
+        with patch.object(harness, 'parse_capture_member', wraps=harness.parse_capture_member) as parse:
+            first = c.evaluate_campaign(self.output, self.parent / 'evaluation-1')
+        self.assertEqual(parse.call_count, len(self.raw))
         second = c.evaluate_campaign(self.output, self.parent / 'evaluation-2')
         self.assertNotEqual(first['run_id'], second['run_id'])
         copied = self.parent / 'copied'

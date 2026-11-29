@@ -26,6 +26,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+from types import SimpleNamespace
 from typing import Any, BinaryIO, Callable
 
 import harness
@@ -2881,7 +2882,7 @@ def read_evidence_set(root: Path, *, inventory=None) -> tuple[dict[str, Any], by
     return evidence.manifest, evidence.data
 
 
-def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
+def read_collected_evidence(root: Path, *, inventory=None, capture_reader=None) -> CollectedEvidence:
     from evidence_paths import bounded_read, decode_json_object, digest
     campaign = load_campaign(root)
     publication = collection_runs.require_collected_publication(root)
@@ -2925,14 +2926,19 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
     if {tuple(item.get("session_slot", [])) for item in manifest["raw_inputs"]} != expected_slots:
         raise CampaignError("evidence-set rollout coverage changed")
     sessions = set()
+    mapped = {}
+    capture_reader = capture_reader if capture_reader is not None else harness.CaptureReader()
     for item in manifest["raw_inputs"]:
         kind, work, role = item["session_slot"]
         state = manifest["works"][work_key(kind, work)]
         raw = root / "slots" / state["work_slot_id"] / "evidence" / f"{role}.rollout.jsonl"
         if (not nonempty_session_id(item.get("session_id")) or item["session_id"] in sessions
-            or item["session_id"] != state.get(f"{role}_session_id")
-            or item.get("sha256") != harness.sha256(raw)):
+            or item["session_id"] != state.get(f"{role}_session_id")):
             raise CampaignError("evidence-set raw session/hash binding changed")
+        capture = capture_reader.read({"file": raw.relative_to(root).as_posix(), "sha256": item.get("sha256")}, root)
+        if capture is None or capture.session_id != item["session_id"]:
+            raise CampaignError("evidence-set raw session/hash binding changed")
+        mapped[(kind, work, role)] = SimpleNamespace(capture=capture)
         sessions.add(item["session_id"])
     preparation = read_json(root / "preparation.json")
     task_hashes = preparation.get("task_sha256_by_session_slot", {})
@@ -2945,9 +2951,6 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
         for role, artifact in state["operator_task_artifacts"].items():
             if task_hashes.get(session_slot_id(kind, label, role)) != artifact["sha256"]:
                 raise CampaignError("evidence-set frozen task differs from preparation receipt")
-    mapped = {slot: type("RetainedRollout", (), {"capture": load_codex_capture(root / "slots" /
-        manifest["works"][work_key(*slot[:2])]["work_slot_id"] / "evidence" / f"{slot[2]}.rollout.jsonl")})()
-        for slot in harness.current_session_slots()}
     if any(evidence_purpose.capture_purpose(v.capture) != manifest["evidence_purpose"] for v in mapped.values()):
         raise CampaignError("retained capture authorship/purpose differs from campaign")
     explanation_evidence.verify_collection_index(root, mapped,
@@ -2955,10 +2958,11 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
     return CollectedEvidence(campaign, manifest, data, publication)
 
 
-def evaluate_works(root: Path, manifest: dict[str, Any], *, read_member=None) -> list[dict[str, Any]]:
+def evaluate_works(root: Path, manifest: dict[str, Any], *, read_member=None, capture_reader=None) -> list[dict[str, Any]]:
     """One observation engine for intact evidence and incomplete historical diagnostics."""
     from evidence_paths import bounded_read, decode_json_object, digest
     read = bounded_read if read_member is None else read_member
+    capture_reader = capture_reader if capture_reader is not None else harness.CaptureReader(read_member)
     works = []
     for kind in CLASSES:
         descriptors = {}
@@ -2992,7 +2996,7 @@ def evaluate_works(root: Path, manifest: dict[str, Any], *, read_member=None) ->
             observation = harness.real_session_evidence(descriptor, kind=kind, cycle=work,
                 repository_revision=state["repository_revision"], candidate_revision=manifest["candidate_head"],
                 target_repository=Path(state["repository_path"]), journey_projection_context=projection_context,
-                read_member=read_member)
+                read_member=read_member, capture_reader=capture_reader)
             resume_pair = "resume" in session_roles(kind, work)
             if not resume_pair:
                 for check in machine_findings.RESUME_RULES:
@@ -3117,12 +3121,13 @@ def evaluate_journeys(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 def evaluate_campaign(root: Path, output: Path | None = None, previous: Path | None = None) -> dict[str, Any]:
     """Append a machine run over frozen evidence; no export, replay or qualification."""
-    campaign = load_campaign(root)
-    manifest = load_evidence_set(root)
+    capture_reader = harness.CaptureReader()
+    collected = read_collected_evidence(root, capture_reader=capture_reader)
+    campaign, manifest = collected.campaign, collected.manifest
     from evaluation_runs import evaluator_files, policy_identity, historical_reference
     files = evaluator_files()
     prior = historical_reference(previous, manifest["candidate_head"], campaign["evidence_set"]) if previous else None
-    works = evaluate_works(root, manifest)
+    works = evaluate_works(root, manifest, capture_reader=capture_reader)
     journeys = evaluate_journeys(manifest)
     result = {"kind": "dogfood_machine_evaluation", "schema_version": 4,
         "candidate_head": manifest["candidate_head"], "evidence_set": campaign["evidence_set"],
@@ -3143,7 +3148,8 @@ def evaluate_campaign(root: Path, output: Path | None = None, previous: Path | N
     result["run_id"] = machine_findings.digest(result)
     machine_findings.validate_run(result)
     # Recheck input and evaluator hashes before controlled publication.
-    load_evidence_set(root)
+    if read_collected_evidence(root, capture_reader=capture_reader).data != collected.data:
+        raise CampaignError("evidence set changed during evaluation")
     if evaluator_files() != files:
         raise CampaignError("evaluator changed during evaluation")
     if previous and historical_reference(previous, manifest["candidate_head"], campaign["evidence_set"]) != prior:

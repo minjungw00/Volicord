@@ -3015,7 +3015,11 @@ source-scoped canonical Decisions,
 Materiality Review activity, explicit participation observations and Learning Context
 identities, Learning Deliberation activity, fresh resumes/Recall and workload intent.
 Capture gaps remain unknown, with retained identity/hash/sequence basis and explicit
-limits. Successful-call counts do not attest correct recognition, authority, quality
+limits. A malformed start capture, resume capture or canonical bundle identifies
+the failed input and preserves the other verified observations. Evaluation reuses
+normalized captures only after checking each reference against its bound bytes
+and rechecks the collection before publishing an evaluation. Successful-call
+counts do not attest correct recognition, authority, quality
 or adequate interaction coverage. Follow-up turns without matched response operations
 remain visible as user turns. The machine run and reviewer selection expose the same
 raw-derived summary, including when no machine run or raw-rollout selection was supplied.
