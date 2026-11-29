@@ -1217,17 +1217,18 @@ def _load_package(root, *, read_member=None):
         "invalid review package")
     artifacts = package["artifacts"]
     _validate_package_inventory(artifacts)
-    paths = {name: safe_path(root, name) for name in artifacts}
-    contents = {}
-    for name, binding in artifacts.items():
+
+    def read_artifact(name):
+        binding = artifacts[name]
         try:
-            data = read_member(paths[name], binding["bytes"])
+            data = read_member(safe_path(root, name), binding["bytes"])
         except ArtifactSizeError as error:
             raise ValueError(f"review package artifact hash mismatch: {name} exceeds its declared byte size") from error
         review.require(binding == {"bytes": len(data), "sha256": digest(data)}, "review package artifact hash mismatch")
         require_review_artifact_safe(data)
-        contents[name] = data
-    data = contents.get("preparation.json", b"")
+        return data
+
+    data = read_artifact("preparation.json")
     review.require(digest(data) == package["preparation_sha256"], "review preparation hash mismatch")
     preparation = json.loads(data)
     review.require(preparation.get("kind") == "dogfood_qualitative_review_preparation"
@@ -1255,6 +1256,8 @@ def _load_package(root, *, read_member=None):
         "review silently omitted a repository journey")
     review.require(index["cli_samples"] == [{"sample_id": kind, "repository_class": kind}
         for kind in campaign_api().CLASSES], "review CLI repository-class scope changed")
+    contents = {"preparation.json": data}
+    contents.update((name, read_artifact(name)) for name in artifacts if name != "preparation.json")
     canonical_bundles = {}
     for entry in index["evidence"].values():
         content = contents[entry["path"]]

@@ -1050,8 +1050,7 @@ class ReviewPackageBudgetTests(unittest.TestCase):
                 accessed.clear()
                 with self.assertRaisesRegex(ValueError, "preparation hash mismatch"):
                     ops.verified_package_bytes(root, read_member=read)
-                self.assertEqual(accessed[0], ("package.json", 8))
-                self.assertCountEqual(accessed[1:], [("preparation.json", 8), ("REVIEW.md", 8)])
+                self.assertEqual(accessed, [("package.json", 8), ("preparation.json", 8)])
 
 
 class WorkflowTests(unittest.TestCase):
@@ -1345,8 +1344,15 @@ class WorkflowTests(unittest.TestCase):
             path = target / name
             path.chmod(0o600)
             path.write_bytes(body)
+        opened = []
+
+        def read_member(path, maximum):
+            opened.append(path.relative_to(target).as_posix())
+            return ops.bounded_read(path, maximum)
+
         with self.assertRaisesRegex(ValueError, "duplicate indexed evidence artifact path"):
-            ops.load_package(target)
+            ops.verified_package_bytes(target, read_member=read_member)
+        self.assertEqual(opened, ["package.json", "preparation.json"])
 
     def test_campaign_coverage_and_intents_are_visible_without_semantic_answers(self):
         target = self.target()
