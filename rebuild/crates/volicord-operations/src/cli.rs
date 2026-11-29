@@ -1018,7 +1018,14 @@ fn codex_command() -> Command {
                     "release",
                     "release",
                     "Release the claim for a removed worktree by its former absolute path",
-                )),
+                ))
+                .arg(
+                    Arg::new("recover_shared")
+                        .long("recover-shared")
+                        .value_name("JOURNAL_SHA256")
+                        .help("Recover a shared exclusion change by its inspected journal digest")
+                        .conflicts_with("release"),
+                ),
         )
         .subcommand(Command::new("hook").hide(true))
 }
@@ -1240,19 +1247,25 @@ fn dispatch(
             let (action, action_matches) = matches
                 .subcommand()
                 .ok_or_else(|| Error::new("a Codex action is required"))?;
-            let release = if action == "exclusions" {
-                action_matches
-                    .get_one::<PathBuf>("release")
-                    .map(PathBuf::as_path)
+            use crate::codex::ExclusionAction;
+            let exclusion_action = if action == "exclusions" {
+                match (
+                    action_matches.get_one::<PathBuf>("release"),
+                    action_matches.get_one::<String>("recover_shared"),
+                ) {
+                    (Some(path), _) => ExclusionAction::Release(path),
+                    (_, Some(digest)) => ExclusionAction::RecoverShared(digest),
+                    _ => ExclusionAction::Inspect,
+                }
             } else {
-                None
+                ExclusionAction::Inspect
             };
             let repository = repository_path(selection)?;
             return crate::codex::execute(
                 runtime.clone(),
                 action,
                 command_path(&repository)?,
-                release,
+                exclusion_action,
                 input,
             );
         }

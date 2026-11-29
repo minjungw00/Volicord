@@ -1,6 +1,6 @@
 //! Repository-local Codex integration updates and interruption recovery.
 
-use super::{conflict, Error};
+use super::{conflict, exclusion::WorktreeClaims, Error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,6 +21,10 @@ const FILE_BYTE_LIMIT: u64 = 1 << 20;
 const PENDING_BYTE_LIMIT: u64 = 32 << 20;
 
 pub(super) fn pending_path(state_home: &Path, repository: &Path) -> Result<PathBuf, Error> {
+    recovery_path(state_home, repository, true)
+}
+
+fn recovery_path(state_home: &Path, repository: &Path, prepare: bool) -> Result<PathBuf, Error> {
     if !state_home.is_absolute()
         || state_home
             .components()
@@ -55,6 +59,8 @@ pub(super) fn pending_path(state_home: &Path, repository: &Path) -> Result<PathB
     let state_base = state_base.ok_or_else(|| conflict("cannot resolve Codex recovery state"))?;
     let product = state_base.join("volicord");
     let directory = product.join("codex-recovery");
+    let repository_key = Sha256::digest(repository.as_os_str().as_bytes());
+    let file = format!("{repository_key:x}.json");
     if state_base.starts_with(repository) || directory.starts_with(repository) {
         return Err(conflict(
             "Codex recovery state must be outside the repository",
@@ -68,6 +74,9 @@ pub(super) fn pending_path(state_home: &Path, repository: &Path) -> Result<PathB
             ))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !prepare {
+                return Ok(directory.join(file));
+            }
             ensure_private_directory(&state_base).map_err(|error| {
                 Error::with_source("cannot create private Codex user state", error)
             })?;
@@ -81,9 +90,26 @@ pub(super) fn pending_path(state_home: &Path, repository: &Path) -> Result<PathB
         }
     }
     for path in [&product, &directory] {
-        ensure_private_directory(path).map_err(|error| {
-            Error::with_source("cannot prepare private Codex recovery directory", error)
-        })?;
+        if prepare {
+            ensure_private_directory(path).map_err(|error| {
+                Error::with_source("cannot prepare private Codex recovery directory", error)
+            })?;
+        } else {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() && metadata.mode() & 0o777 == 0o700 => {}
+                Ok(_) => return Err(conflict("Codex recovery directory is not private")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(directory.join(file))
+                }
+                Err(error) => {
+                    return Err(file_error(
+                        "cannot inspect Codex recovery directory",
+                        path,
+                        error,
+                    ))
+                }
+            }
+        }
     }
     let directory = fs::canonicalize(&directory).map_err(|error| {
         file_error(
@@ -97,8 +123,7 @@ pub(super) fn pending_path(state_home: &Path, repository: &Path) -> Result<PathB
             "Codex recovery state must be outside the repository",
         ));
     }
-    let repository_key = Sha256::digest(repository.as_os_str().as_bytes());
-    Ok(directory.join(format!("{repository_key:x}.json")))
+    Ok(directory.join(file))
 }
 
 pub(super) fn integration_pending_path(
@@ -113,8 +138,23 @@ pub(super) fn integration_pending_path(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {},
         Err(error) => return Err(file_error("cannot inspect prior Codex recovery record", &local, error)),
     }
+    Ok(shared_pending_path(&local, git))
+}
+
+pub(super) fn inspect_shared_pending_path(
+    state_home: &Path,
+    repository: &Path,
+    git: &GitRecoveryBinding,
+) -> Result<PathBuf, Error> {
+    Ok(shared_pending_path(
+        &recovery_path(state_home, repository, false)?,
+        git,
+    ))
+}
+
+fn shared_pending_path(local: &Path, git: &GitRecoveryBinding) -> PathBuf {
     let key = Sha256::digest(git.common.path.as_os_str().as_bytes());
-    Ok(local.with_file_name(format!("git-{key:x}.json")))
+    local.with_file_name(format!("git-{key:x}.json"))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -206,6 +246,30 @@ struct PendingChange {
     changes: Vec<FileChange>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SharedRecoveryState {
+    Ready,
+    LocalOnly,
+    RequiresOwner,
+    ConflictingContents,
+}
+
+#[derive(Serialize)]
+pub(super) struct SharedRecoveryInspection {
+    journal_sha256: String,
+    recorded_worktree: PathBuf,
+    state: SharedRecoveryState,
+}
+
+#[derive(Serialize)]
+pub(super) struct SharedRecoveryOutcome {
+    pub changed: bool,
+    pub recovered: bool,
+    preserved_receipt: PathBuf,
+    diagnostic: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct WorktreeIdentity {
@@ -272,6 +336,14 @@ pub(super) struct GitRecoveryBinding {
 impl GitRecoveryBinding {
     pub(super) fn common_path(&self) -> &Path {
         &self.common.path
+    }
+
+    pub(super) fn is_primary(&self) -> bool {
+        self.worktree == self.common
+    }
+
+    pub(super) fn shares_common_with(&self, other: &Self) -> bool {
+        self.common == other.common
     }
 
     pub(super) fn read(layout: &GitWorktreeLayout) -> Result<Self, Error> {
@@ -374,6 +446,137 @@ impl IntegrationFiles<'_> {
         self.exclude.into_iter().chain([self.config, self.manifest])
     }
 
+    fn validate_pending(&self, pending: &PendingChange) -> Result<(), Error> {
+        if pending.kind != FORMAT
+            || pending.version != VERSION
+            || !pending.repository.is_absolute()
+            || pending.exclusion_path.as_deref() != self.exclude
+            || pending.changes.len() != self.targets().count()
+            || !pending.changes.iter().all(FileChange::validate)
+        {
+            return Err(conflict(
+                "pending change does not match the active Codex worktree and integration files",
+            ));
+        }
+        Ok(())
+    }
+
+    fn shared_change_state(
+        &self,
+        pending: &PendingChange,
+        worktrees: &WorktreeClaims,
+    ) -> Result<SharedRecoveryState, Error> {
+        self.validate_pending(pending)?;
+        let (owner, current) = pending
+            .git
+            .as_ref()
+            .zip(self.git)
+            .filter(|(owner, current)| owner.shares_common_with(current))
+            .ok_or_else(|| {
+                conflict("pending change belongs to a different Git common directory")
+            })?;
+        let (exclude, change) = self
+            .exclude
+            .zip(pending.changes.first())
+            .ok_or_else(|| conflict("pending change has no shared exclusion file"))?;
+        if !change.has_effect() {
+            return Ok(SharedRecoveryState::LocalOnly);
+        }
+        let observed = FileState::read(exclude)?;
+        if observed != change.before && observed != change.after {
+            return Ok(SharedRecoveryState::ConflictingContents);
+        }
+        let own_shared_only = owner == current
+            && pending.worktree == self.worktree()?
+            && pending
+                .changes
+                .iter()
+                .skip(1)
+                .all(|change| !change.has_effect());
+        let owner_retired = owner.worktree.path.parent()
+            == Some(&owner.common.path.join("worktrees"))
+            && !worktrees
+                .registered_owners
+                .contains(&owner.exclusion_owner())
+            && !worktrees
+                .registered_paths
+                .contains(&super::exclusion::path_owner(&pending.repository))
+            && absent(&owner.worktree.path)?
+            && absent(&pending.repository)?;
+        Ok(if own_shared_only || owner_retired {
+            SharedRecoveryState::Ready
+        } else {
+            SharedRecoveryState::RequiresOwner
+        })
+    }
+
+    pub(super) fn inspect_shared(
+        &self,
+        worktrees: &WorktreeClaims,
+    ) -> Result<Option<SharedRecoveryInspection>, Error> {
+        let Some((pending, bytes)) = read_pending(self.pending)? else {
+            return Ok(None);
+        };
+        let state = self.shared_change_state(&pending, worktrees)?;
+        Ok(Some(SharedRecoveryInspection {
+            journal_sha256: format!("{:x}", Sha256::digest(&bytes)),
+            recorded_worktree: pending.repository,
+            state,
+        }))
+    }
+
+    pub(super) fn recover_shared(
+        &self,
+        expected: &str,
+        worktrees: &WorktreeClaims,
+    ) -> Result<SharedRecoveryOutcome, Error> {
+        let Some((pending, bytes)) = read_pending(self.pending)? else {
+            return Err(conflict("there is no pending shared exclusion change"));
+        };
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if expected != digest {
+            return Err(conflict(
+                "shared recovery receipt changed. Inspect codex exclusions again",
+            ));
+        }
+        match self.shared_change_state(&pending, worktrees)? {
+            SharedRecoveryState::Ready => {}
+            SharedRecoveryState::ConflictingContents => {
+                return Err(conflict(
+                    "the shared exclusion file differs from both recorded states",
+                ))
+            }
+            SharedRecoveryState::LocalOnly | SharedRecoveryState::RequiresOwner => {
+                return Err(conflict(
+                    "this recovery requires the original worktree's enable or disable command",
+                ))
+            }
+        }
+        let (path, change) = self
+            .exclude
+            .zip(pending.changes.first())
+            .ok_or_else(|| conflict("pending change has no shared exclusion file"))?;
+        let preserved_receipt = self
+            .pending
+            .with_file_name(format!("recovered-{digest}.json"));
+        preserve_pending(self.pending, &preserved_receipt, &bytes)?;
+        self.worktree()?;
+        let changed = FileState::read(path)? != change.before;
+        let diagnostic = match apply_change(path, &change.after, &change.before) {
+            Ok(()) => remove(self.pending).err().map(|error| error.to_string()),
+            Err(error) if FileState::read(path).is_ok_and(|state| state == change.before) => {
+                Some(error.to_string())
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(SharedRecoveryOutcome {
+            changed,
+            recovered: diagnostic.is_none(),
+            preserved_receipt,
+            diagnostic,
+        })
+    }
+
     pub(super) fn recover(
         &self,
         authorize: impl Fn(&Path) -> Result<(), Error>,
@@ -399,14 +602,8 @@ impl IntegrationFiles<'_> {
         };
         let shared_effect =
             self.git.is_some() && pending.changes.first().is_some_and(FileChange::has_effect);
-        if pending.kind != FORMAT
-            || pending.version != VERSION
-            || !pending.repository.is_absolute()
-            || pending.exclusion_path.as_deref() != self.exclude
-            || pending.changes.len() != self.targets().count()
-            || !pending.changes.iter().all(FileChange::validate)
-            || (worktree_only && shared_effect)
-        {
+        self.validate_pending(&pending)?;
+        if worktree_only && shared_effect {
             return Err(conflict(
                 "pending change does not match the active Codex worktree and integration files",
             ));
@@ -571,6 +768,11 @@ fn worktree_pending_path(shared: &Path, git: &GitRecoveryBinding) -> PathBuf {
 }
 
 fn park_worktree_pending(shared: &Path, local: &Path, bytes: &[u8]) -> Result<(), Error> {
+    preserve_pending(shared, local, bytes)?;
+    remove(shared)
+}
+
+fn preserve_pending(shared: &Path, local: &Path, bytes: &[u8]) -> Result<(), Error> {
     match read_pending(local)? {
         None => write_atomic(local, bytes, 0o600, false)?,
         Some((_, existing)) if existing == bytes => {}
@@ -582,7 +784,19 @@ fn park_worktree_pending(shared: &Path, local: &Path, bytes: &[u8]) -> Result<()
             )))
         }
     }
-    remove(shared)
+    Ok(())
+}
+
+fn absent(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(file_error(
+            "cannot establish whether the recorded worktree is retired",
+            path,
+            error,
+        )),
+    }
 }
 
 fn read_pending(path: &Path) -> Result<Option<(PendingChange, Vec<u8>)>, Error> {
@@ -954,6 +1168,65 @@ mod tests {
             fs::read(&exclude)?,
             b"# a surviving sibling updated the exclusion\n"
         );
+        let shared_before = fs::read(&exclude)?;
+        let staged = "# staged for removed worktree\n";
+        local.changes[0] = FileChange::new(FileState::read(&exclude)?, Some(staged.into()));
+        let orphan = serde_json::to_vec(&local)?;
+        write_atomic(&pending, &orphan, 0o600, false)?;
+        fs::write(&exclude, staged)?;
+        use super::super::{exclusions, ExclusionAction};
+        let status = exclusions(&primary, Some(&state), ExclusionAction::Inspect)?;
+        let shared = &status["shared_recovery"];
+        let digest = shared["journal_sha256"].as_str().ok_or("recovery digest")?;
+        assert_eq!(shared["state"], "ready");
+        assert!(
+            exclusions(&primary, Some(&state), ExclusionAction::Release(&primary))
+                .unwrap_err()
+                .to_string()
+                .contains("still registered")
+        );
+        assert!(exclusions(
+            &primary,
+            Some(&state),
+            ExclusionAction::RecoverShared("wrong")
+        )
+        .is_err());
+        assert_eq!(fs::read(&pending)?, orphan);
+        assert_eq!(fs::read_to_string(&exclude)?, staged);
+
+        fs::write(&exclude, b"# unrelated edit\n")?;
+        assert_eq!(
+            exclusions(&primary, Some(&state), ExclusionAction::Inspect)?["shared_recovery"]
+                ["state"],
+            "conflicting_contents"
+        );
+        assert!(exclusions(
+            &primary,
+            Some(&state),
+            ExclusionAction::RecoverShared(digest)
+        )
+        .is_err());
+        assert_eq!(fs::read(&exclude)?, b"# unrelated edit\n");
+        assert_eq!(fs::read(&pending)?, orphan);
+
+        fs::write(&exclude, staged)?;
+        let recovered = exclusions(
+            &primary,
+            Some(&state),
+            ExclusionAction::RecoverShared(digest),
+        )?;
+        assert_eq!(recovered["changed"], true);
+        assert_eq!(recovered["recovered"], true);
+        assert!(recovered["shared_recovery"].is_null());
+        let receipt = recovered["recovery_outcome"]["preserved_receipt"]
+            .as_str()
+            .ok_or("preserved receipt")?;
+        assert_eq!(fs::read(receipt)?, orphan);
+        assert_eq!(fs::read(&exclude)?, shared_before);
+        assert_eq!(fs::read(&local_path)?, bytes);
+        assert!(!pending.exists());
+        assert!(!primary.join(".codex").exists());
+        assert_eq!(super::super::disable(&primary, &state)?["changed"], false);
         Ok(())
     }
 

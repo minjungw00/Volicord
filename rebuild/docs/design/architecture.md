@@ -277,9 +277,17 @@ Git 제외 파일에는 작업 트리별 소유권과 활성 규칙의 합집합
 다음 통합 변경에서 해당 규칙을 회수하며 일시적으로 접근할 수 없는 등록은 유지한다.
 이전 경로 기반 소유권은 대응하는 설정과 규칙을 확인한 뒤 갱신한다. 사라진 경로의 해시만
 남은 경우에는 이동 여부를 확인할 수 있도록 보존한다. `volicord codex exclusions`는
-미해결 소유권의 경로 해시와 적용 규칙을 보여 준다. 작업 트리 삭제를 확인한 뒤
+미해결 소유권의 경로 해시, 아직 소유자를 확인할 수 없는 이전 규칙, 공유 복구
+기록의 상태와 해시를 보여 준다. 해시가 없는 규칙은 원래 소유권 기록에서
+작업 트리와 이전 제외 파일 편집을 확인할 때까지 보존한다. 작업 트리 삭제를 확인한 뒤
 `volicord codex exclusions --release /former/worktree`에 이전 절대 경로를 전달하면,
-Git 등록과 경로가 모두 사라졌는지 확인하고 해당 해시의 소유권만 해제한다.
+이전 경로가 사라졌고 현재 등록된 작업 트리가 그 소유권을 유지하는지 확인한 뒤
+해당 해시의 규칙만 해제한다. 해제 요청은 공유 복구 기록의 변경을 적용하지 않는다.
+공유 복구가 준비된 경우 `volicord codex exclusions --recover-shared JOURNAL_SHA256`가
+같은 Git 공용 디렉터리, 정확한 기록과 파일의 전후 상태를 확인한다. 공유 변경만
+있었던 현재 소유자 또는 삭제가 확인된 연결 작업 트리에 대해 공유 파일만 복구하며,
+원래 기록을 별도 파일로 보존한다. 등록이 남은 다른 소유자의 복구는 해당 작업 트리에서
+계속 진행한다.
 Hook context는 설치된 CLI 절대 경로와 explicit Runtime/repository의 quoted command prefix도
 전달한다. 이후 tool shell의 PATH는 별도이므로 MCP 연결이나 parent PATH로 CLI identity를
 추론하지 않는다. Read-only readiness probe는 같은 tool-shell channel에서 설치 manifest,

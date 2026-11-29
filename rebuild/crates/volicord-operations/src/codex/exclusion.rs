@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     os::unix::ffi::OsStrExt,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 const BEGIN: &str = "# BEGIN Volicord Codex integration";
@@ -23,6 +23,8 @@ pub(super) struct WorktreeClaims {
     pub current: String,
     pub registered_paths: BTreeSet<String>,
     pub registered_owners: BTreeSet<String>,
+    pub registered_roots: BTreeSet<PathBuf>,
+    pub unidentified_primary: bool,
 }
 
 #[derive(Serialize)]
@@ -194,13 +196,18 @@ pub(super) fn update(
     })
 }
 
-pub(super) fn unresolved_path_claims(
+pub(super) struct ExclusionInspection {
+    pub unresolved_path_claims: Vec<UnresolvedPathClaim>,
+    pub unattributed_patterns: Vec<String>,
+}
+
+pub(super) fn inspect(
     path: &Path,
     worktrees: &WorktreeClaims,
-) -> Result<Vec<UnresolvedPathClaim>, Error> {
+) -> Result<ExclusionInspection, Error> {
     let source = FileState::read(path)?;
     let (_, _, state) = load(source.as_ref())?;
-    Ok(state
+    let unresolved_path_claims = state
         .owners
         .into_iter()
         .filter(|(owner, _)| is_digest(owner) && !worktrees.registered_paths.contains(owner))
@@ -208,14 +215,17 @@ pub(super) fn unresolved_path_claims(
             path_sha256,
             patterns,
         })
-        .collect())
+        .collect();
+    Ok(ExclusionInspection {
+        unresolved_path_claims,
+        unattributed_patterns: state.prior_owner.unwrap_or_default(),
+    })
 }
 
-pub(super) fn release_missing_path(
-    path: &Path,
+pub(super) fn validate_release_path(
     worktrees: &WorktreeClaims,
     previous_path: &Path,
-) -> Result<FileChange, Error> {
+) -> Result<String, Error> {
     if !previous_path.is_absolute()
         || previous_path
             .components()
@@ -241,8 +251,12 @@ pub(super) fn release_missing_path(
             ))
         }
     }
+    Ok(owner)
+}
+
+pub(super) fn release_path_claim(path: &Path, owner: &str) -> Result<FileChange, Error> {
     edit(path, |state| {
-        state.owners.remove(&owner).ok_or_else(|| {
+        state.owners.remove(owner).ok_or_else(|| {
             conflict("there is no retained exclusion for the former worktree path")
         })?;
         Ok(())

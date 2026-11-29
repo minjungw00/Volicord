@@ -19,7 +19,8 @@ use toml_edit::{value, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
 #[cfg(test)]
 use transaction::pending_path;
 use transaction::{
-    integration_pending_path, FileChange, FileState, GitRecoveryBinding, IntegrationFiles,
+    inspect_shared_pending_path, integration_pending_path, FileChange, FileState,
+    GitRecoveryBinding, IntegrationFiles,
 };
 use volicord_local_platform::{
     read_regular_file_bounded, GitWorktreeLayout, ProcessCompletion, ProcessRequest,
@@ -94,11 +95,17 @@ struct SessionStartInput {
     transcript_path: Option<String>,
 }
 
+pub(crate) enum ExclusionAction<'a> {
+    Inspect,
+    Release(&'a Path),
+    RecoverShared(&'a str),
+}
+
 pub(crate) fn execute(
     runtime: RuntimeLayout,
     action: &str,
     repository: &Path,
-    release_exclusion: Option<&Path>,
+    exclusion_action: ExclusionAction<'_>,
     input: &mut dyn Read,
 ) -> Result<Option<Value>, Error> {
     match action {
@@ -110,8 +117,11 @@ pub(crate) fn execute(
         }
         "disable" => disable(repository, &user_state_home()?).map(Some),
         "exclusions" => {
-            let state_home = release_exclusion.map(|_| user_state_home()).transpose()?;
-            exclusions(repository, release_exclusion.zip(state_home.as_deref())).map(Some)
+            let state_home = match exclusion_action {
+                ExclusionAction::Inspect => user_state_home().ok(),
+                _ => Some(user_state_home()?),
+            };
+            exclusions(repository, state_home.as_deref(), exclusion_action).map(Some)
         }
         "hook" => session_start(repository, runtime.root(), input),
         _ => Err(usage("codex requires enable, disable, or exclusions")),
@@ -379,45 +389,93 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     )
 }
 
-fn exclusions(repository: &Path, release: Option<(&Path, &Path)>) -> Result<Value, Error> {
+fn exclusions(
+    repository: &Path,
+    state_home: Option<&Path>,
+    action: ExclusionAction<'_>,
+) -> Result<Value, Error> {
     let repository = canonical_repository(repository)?;
     let lock = lock_repository(&repository)?;
     let git = GitRepository::inspect(&repository)?
         .ok_or_else(|| conflict("exclusion inspection requires a Git worktree"))?;
     let _git_lock = git.lock()?;
     let worktrees = git.worktree_claims()?;
+    let config_path = repository.join(".codex").join(CONFIG_NAME);
+    let manifest_path = repository.join(".codex").join(MANIFEST_NAME);
     let mut changed = false;
     let mut recovered = false;
-    if let Some((previous_path, state_home)) = release {
-        let pending = integration_pending_path(state_home, &repository, Some(&git.binding))?;
-        let config = repository.join(".codex").join(CONFIG_NAME);
-        let manifest = repository.join(".codex").join(MANIFEST_NAME);
-        let files = IntegrationFiles {
-            repository: &repository,
-            repository_lock: &lock,
-            git: Some(&git.binding),
-            config: &config,
-            manifest: &manifest,
-            pending: &pending,
-            exclude: Some(&git.exclude),
-        };
-        recovered = files.recover(|target| {
-            if target == git.exclude {
-                Ok(())
-            } else {
-                Err(conflict("a local integration change is pending. Run codex enable or disable in its worktree to recover it"))
+    let mut outcome = None;
+    match action {
+        ExclusionAction::Inspect => {}
+        ExclusionAction::Release(previous_path) => {
+            let owner = exclusion::validate_release_path(&worktrees, previous_path)?;
+            let change = exclusion::release_path_claim(&git.exclude, &owner)?;
+            git.verify_no_live_path_claim(&worktrees, &owner)?;
+            let state_home =
+                state_home.ok_or_else(|| conflict("Codex recovery state is unavailable"))?;
+            let pending = inspect_shared_pending_path(state_home, &repository, &git.binding)?;
+            if git
+                .integration_files(&lock, &config_path, &manifest_path, &pending)
+                .inspect_shared(&worktrees)?
+                .is_some()
+            {
+                return Err(conflict(
+                    "a shared change is pending. Inspect codex exclusions before releasing a claim",
+                ));
             }
-        })?;
-        let change = exclusion::release_missing_path(&git.exclude, &worktrees, previous_path)?;
-        changed = change.has_effect();
-        files.commit_exclusions(change)?;
+            let pending = integration_pending_path(state_home, &repository, Some(&git.binding))?;
+            changed = change.has_effect();
+            git.integration_files(&lock, &config_path, &manifest_path, &pending)
+                .commit_exclusions(change)?;
+        }
+        ExclusionAction::RecoverShared(digest) => {
+            let state_home =
+                state_home.ok_or_else(|| conflict("Codex recovery state is unavailable"))?;
+            let pending = inspect_shared_pending_path(state_home, &repository, &git.binding)?;
+            let result = git
+                .integration_files(&lock, &config_path, &manifest_path, &pending)
+                .recover_shared(digest, &worktrees)?;
+            changed = result.changed;
+            recovered = result.recovered;
+            outcome = Some(result);
+        }
     }
-    let unresolved = exclusion::unresolved_path_claims(&git.exclude, &worktrees)?;
+    let shared_recovery = state_home.map_or_else(
+        || json!({"state": "unavailable"}),
+        |state_home| match inspect_shared_pending_path(state_home, &repository, &git.binding)
+            .and_then(|pending| {
+                git.integration_files(&lock, &config_path, &manifest_path, &pending)
+                    .inspect_shared(&worktrees)
+            }) {
+            Ok(inspection) => json!(inspection),
+            Err(error) => json!({"state": "unavailable", "diagnostic": error.to_string()}),
+        },
+    );
+    let inspection = exclusion::inspect(&git.exclude, &worktrees);
+    let (unresolved, unattributed, inspection_diagnostic) = match inspection {
+        Ok(inspection) => (
+            inspection.unresolved_path_claims,
+            inspection.unattributed_patterns,
+            None,
+        ),
+        Err(error) if changed || outcome.is_some() => {
+            (Vec::new(), Vec::new(), Some(error.to_string()))
+        }
+        Err(error) => return Err(error),
+    };
+    let unattributed_next_step = (!unattributed.is_empty()).then_some(
+        "Use the original ownership manifest with codex disable in its worktree to verify the owner and original exclusion edit",
+    );
     Ok(json!({
         "operation": "codex_exclusions",
         "repository": repository,
         "unresolved_path_claims": unresolved,
-        "changed": changed || recovered,
+        "unattributed_patterns": unattributed,
+        "unattributed_next_step": unattributed_next_step,
+        "shared_recovery": shared_recovery,
+        "recovery_outcome": outcome,
+        "inspection_diagnostic": inspection_diagnostic,
+        "changed": changed,
         "recovered": recovered,
     }))
 }
@@ -807,6 +865,24 @@ struct GitRepository {
 }
 
 impl GitRepository {
+    fn integration_files<'a>(
+        &'a self,
+        repository_lock: &'a fs::File,
+        config: &'a Path,
+        manifest: &'a Path,
+        pending: &'a Path,
+    ) -> IntegrationFiles<'a> {
+        IntegrationFiles {
+            repository: &self.root,
+            repository_lock,
+            git: Some(&self.binding),
+            config,
+            manifest,
+            pending,
+            exclude: Some(&self.exclude),
+        }
+    }
+
     fn lock(&self) -> Result<Option<fs::File>, Error> {
         let common = self.binding.common_path();
         if common == self.root {
@@ -882,10 +958,16 @@ impl GitRepository {
         // rev-parse already verified the active root. Git can list its
         // metadata directory instead when the main worktree uses a gitfile.
         let mut registered_paths = BTreeSet::from([exclusion::path_owner(&self.root)]);
-        for raw in output
-            .split(|byte| *byte == 0)
-            .filter_map(|part| part.strip_prefix(b"worktree "))
+        let mut registered_roots = BTreeSet::from([self.root.clone()]);
+        let mut unidentified_primary = false;
+        let fields = output.split(|byte| *byte == 0).collect::<Vec<_>>();
+        for record in fields
+            .split(|field| field.is_empty())
+            .filter(|record| !record.is_empty())
         {
+            let raw = record[0]
+                .strip_prefix(b"worktree ")
+                .ok_or_else(|| conflict("cannot read Git worktree registration"))?;
             let path = Path::new(OsStr::from_bytes(raw));
             if !path.is_absolute() {
                 return Err(conflict("registered Git worktree path is not absolute"));
@@ -893,6 +975,11 @@ impl GitRepository {
             registered_paths.insert(exclusion::path_owner(path));
             if let Ok(canonical) = fs::canonicalize(path) {
                 registered_paths.insert(exclusion::path_owner(&canonical));
+            }
+            if path == self.binding.common_path() {
+                unidentified_primary = !self.binding.is_primary();
+            } else if !record.contains(&b"bare".as_slice()) {
+                registered_roots.insert(path.to_owned());
             }
         }
         let registered_owners = self
@@ -910,7 +997,70 @@ impl GitRepository {
             current,
             registered_paths,
             registered_owners,
+            registered_roots,
+            unidentified_primary,
         })
+    }
+
+    fn verify_no_live_path_claim(
+        &self,
+        worktrees: &exclusion::WorktreeClaims,
+        owner: &str,
+    ) -> Result<(), Error> {
+        if worktrees.unidentified_primary {
+            let (exit, output) = git(
+                &self.root,
+                &["config", "--local", "--bool", "--get", "core.bare"],
+            )?;
+            if exit != 0 || output != b"true\n" {
+                return Err(conflict(
+                    "inspect and release this exclusion from the primary worktree",
+                ));
+            }
+        }
+        for registered in &worktrees.registered_roots {
+            let root = fs::canonicalize(registered).map_err(|error| {
+                Error::with_source(
+                    format!(
+                        "cannot verify registered Git worktree {}",
+                        registered.display()
+                    ),
+                    error,
+                )
+            })?;
+            let layout = GitWorktreeLayout::resolve(&root)
+                .map_err(|error| {
+                    Error::with_source("cannot verify a registered worktree's Git layout", error)
+                })?
+                .ok_or_else(|| conflict("cannot verify a registered worktree's Git layout"))?;
+            let binding = GitRecoveryBinding::read(&layout)?;
+            if !self.binding.shares_common_with(&binding)
+                || !worktrees
+                    .registered_owners
+                    .contains(&binding.exclusion_owner())
+            {
+                return Err(conflict(
+                    "a worktree registration changed while inspecting exclusions",
+                ));
+            }
+            let codex = root.join(".codex");
+            let path = codex.join(MANIFEST_NAME);
+            reject_symlink(&codex, "registered worktree Codex directory")?;
+            reject_symlink(&path, "registered worktree Codex ownership manifest")?;
+            if let Some(manifest) = read_manifest(FileState::read(&path)?.as_ref())? {
+                validate_manifest(&manifest, &root, Some(&binding))?;
+                if manifest.git_owner.is_none()
+                    && !manifest.excluded_paths.is_empty()
+                    && exclusion::path_owner(&manifest.repository) == owner
+                {
+                    return Err(conflict(format!(
+                        "exclusion is owned by registered worktree {}. Run codex enable or disable there",
+                        root.display(),
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1260,13 +1410,15 @@ mod tests {
         let legacy = shared.replace(&stable, &claim);
         fs::write(&exclude, &legacy)?;
         assert_eq!(
-            exclusions(&primary, None)?["unresolved_path_claims"],
+            exclusions(&primary, Some(&state), ExclusionAction::Inspect)?["unresolved_path_claims"],
             json!([])
         );
-        assert!(exclusions(&primary, Some((&linked, &state)))
-            .unwrap_err()
-            .to_string()
-            .contains("still registered"));
+        assert!(
+            exclusions(&primary, Some(&state), ExclusionAction::Release(&linked))
+                .unwrap_err()
+                .to_string()
+                .contains("still registered")
+        );
         assert_eq!(fs::read_to_string(&exclude)?, legacy);
         assert!(git()
             .args(["worktree", "move"])
@@ -1276,6 +1428,13 @@ mod tests {
             .success());
         disable(&primary, &state)?;
         assert!(fs::read_to_string(&exclude)?.contains(&exclusion::path_owner(&linked)));
+        assert!(
+            exclusions(&primary, Some(&state), ExclusionAction::Release(&linked))
+                .unwrap_err()
+                .to_string()
+                .contains("owned by registered worktree")
+        );
+        assert_eq!(fs::read_to_string(&exclude)?, legacy);
         enable(&moved, &runtime, &cli, &state)?;
         let rebound: OwnershipManifest =
             serde_json::from_slice(&fs::read(moved.join(".codex").join(MANIFEST_NAME))?)?;
@@ -1291,23 +1450,40 @@ mod tests {
             .success());
         // A path-only rule has no registered owner left to complete disable.
         fs::write(&exclude, &legacy)?;
-        let unresolved = exclusions(&primary, None)?;
+        let unresolved = exclusions(&primary, Some(&state), ExclusionAction::Inspect)?;
         assert_eq!(unresolved["changed"], false);
         assert_eq!(
             unresolved["unresolved_path_claims"][0]["path_sha256"],
             claim
         );
         assert_eq!(fs::read_to_string(&exclude)?, legacy);
-        assert!(exclusions(&primary, Some((&moved, &state))).is_err());
+        assert!(exclusions(&primary, Some(&state), ExclusionAction::Release(&moved)).is_err());
         assert_eq!(fs::read_to_string(&exclude)?, legacy);
         let config = primary.join(".codex").join(CONFIG_NAME);
         fs::create_dir_all(config.parent().ok_or("config directory")?)?;
         fs::write(&config, b"model = \"user choice\"\n")?;
-        let released = exclusions(&primary, Some((&linked, &state)))?;
+        let released = exclusions(&primary, Some(&state), ExclusionAction::Release(&linked))?;
         assert_eq!(released["changed"], true);
         assert_eq!(released["unresolved_path_claims"], json!([]));
         assert_eq!(fs::read(&exclude)?, original);
         assert_eq!(fs::read(&config)?, b"model = \"user choice\"\n");
+
+        let unattributed = legacy
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("# Volicord exclusion claims "))
+            .collect::<String>();
+        fs::write(&exclude, &unattributed)?;
+        let absent_state = fixture.path().join("uncreated-state");
+        let report = exclusions(&primary, Some(&absent_state), ExclusionAction::Inspect)?;
+        assert!(!absent_state.exists());
+        assert_eq!(report["unresolved_path_claims"], json!([]));
+        assert_eq!(
+            report["unattributed_patterns"],
+            json!(["/.codex/config.toml", "/.codex/volicord-integration.json"])
+        );
+        assert!(report["unattributed_next_step"].as_str().is_some());
+        assert!(exclusions(&primary, Some(&state), ExclusionAction::Release(&linked)).is_err());
+        assert_eq!(fs::read_to_string(&exclude)?, unattributed);
         Ok(())
     }
 
