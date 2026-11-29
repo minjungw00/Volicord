@@ -1919,9 +1919,13 @@ metadata and retained run. Reprocessed collections additionally require the
 separate publication receipt. Current evidence readers and copied lineage use
 the same receipt format, schema, run and evidence-set binding checks. Live and
 independent collected-evidence verification match the frozen artifact bindings
-against the verified inventory. Reader delivery rechecks the exact summary and
-snapshot bytes it interprets against the frozen evidence set. It retains the run
-ID and reports the separate publication ID when present.
+against the verified inventory. Successful collection verification matches the
+published Journey and Work scope to retained preparation, requires one result
+per planned identity, and checks each final projection's Project and ordered
+Work bindings. Reader delivery requires a requested language and reports one row
+per verified Journey and requested language, including missing snapshots. It
+rechecks the exact summary and snapshot bytes against the frozen evidence set,
+retains the run ID and reports the separate publication ID when present.
 
 Raw identity/execution normalization is separate from candidate-dependent export,
 explanation readback, document and Viewer materialization. The latter require the

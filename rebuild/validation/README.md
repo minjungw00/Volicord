@@ -7,6 +7,9 @@ the same publication's article, and the separate name, summary and article for
 every exact Work. The command works with direct and reprocessed collections,
 including copies containing the retained evidence. It reports the collection
 run ID and the separate publication ID when there is a reprocessing receipt.
+Successful collection verification requires one final result per prepared
+Journey and Work. Reader delivery reports each verified Journey in each
+requested language, including a missing snapshot when an export is unavailable.
 The current Viewer shows typed verification and limits
 directly in the checks group. A retained older export can supply an exact same-
 edition route from checks to its verification passage or section heading.

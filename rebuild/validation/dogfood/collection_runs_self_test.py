@@ -241,6 +241,82 @@ class CollectionTests(unittest.TestCase):
             with self.assertRaisesRegex(c.CampaignError, 'cannot read immutable evidence-set artifact'):
                 reader_delivery.verify(self.source, ('en', 'ko'))
 
+    def test_collection_readers_require_one_bound_result_per_prepared_journey_and_work(self):
+        from reader_delivery import verify
+
+        self.collect_original()
+        self.process()
+        for root in (self.source, self.output):
+            manifest = c.load_evidence_set(root)
+            campaign = c.load_campaign(root)
+            receipt = runs.read_publication(root)
+            finals, entries = manifest['journey_final_evidence'], manifest['work_evidence']
+            slot = entries[0]['work_slot_id']
+            works = manifest['works']
+            cases = (
+                ({'journey_final_evidence': []}, 'result coverage'),
+                ({'journey_final_evidence': [finals[1], *finals[1:]]}, 'result coverage'),
+                ({'work_evidence': entries[1:]}, 'result coverage'),
+                ({'work_evidence': [entries[1], *entries[1:]]}, 'result coverage'),
+                ({'work_evidence': [entries[0] | {'project_id': 'ab' * 16}, *entries[1:]]},
+                    'Work result binding'),
+                ({'journey_final_evidence': [finals[0] | {'ordered_work_item_ids': []}, *finals[1:]]},
+                    'Journey Work coverage'),
+                ({'journeys': {key: value for key, value in manifest['journeys'].items()
+                    if key != finals[0]['journey_id']}, 'journey_final_evidence': finals[1:]},
+                    'retained preparation scope: journeys'),
+                ({'works': works | {slot: works[slot] | {'work_label': 'different'}}},
+                    'retained preparation scope: works'),
+            )
+            path = root / 'evidence-set.json'
+            for member in (path, root / 'campaign.json', c.inventory_path(root)):
+                member.chmod(0o600)
+            if receipt:
+                (root / runs.PUBLICATION_PATH).chmod(0o600)
+            # Reseal the authored fixture's outer bindings so the coverage
+            # verifier must compare the result itself with the retained plan.
+            for updates, diagnostic in cases:
+                revised = manifest | updates
+                with self.subTest(root=root.name, changed=tuple(updates), diagnostic=diagnostic):
+                    c.write_json(path, revised)
+                    c.register_artifact(root, path, replace=True)
+                    reference = {'path': path.name, 'sha256': harness.sha256(path)}
+                    c.save_campaign(root, campaign | {
+                        'evidence_set': reference, 'journeys': revised['journeys'], 'works': revised['works'],
+                    })
+                    if receipt:
+                        value = {k: v for k, v in receipt.value.items() if k != 'publication_id'}
+                        value['evidence_set'] = reference
+                        value['publication_id'] = machine.digest(value)
+                        c.write_json(root / runs.PUBLICATION_PATH, value)
+                    for read in (c.load_evidence_set, runs.verify_publication):
+                        with self.assertRaisesRegex(c.CampaignError, diagnostic):
+                            read(root)
+                    with self.assertRaisesRegex(c.CampaignError, diagnostic):
+                        verify(root, ('en', 'ko'))
+
+    def test_reader_verifies_each_requested_language_with_unavailable_snapshot_rows(self):
+        from reader_delivery import verify
+
+        def missing_korean(binary, runtime, project, destination, locale, language):
+            if language == 'ko':
+                return {'status': 'failed', 'basis': 'authored unavailable locale'}
+            return fixtures.snapshotter(binary, runtime, project, destination, locale, language)
+
+        self.process(snapshotter=missing_korean)
+        evidence = c.load_evidence_set(self.output)
+        self.assertEqual(runs.verify_publication(self.output)['collection_state'], 'collected')
+        reading = verify(self.output, iter(('ko', 'ko')))
+        expected = set(evidence['journeys'])
+        self.assertEqual(len(reading['rows']), len(expected))
+        self.assertEqual({(row['journey'], row['language']) for row in reading['rows']},
+                         {(journey, 'ko') for journey in expected})
+        self.assertTrue(all(row['missing'] == [{'work': None, 'scope': 'localized_snapshot'}]
+                            for row in reading['rows']))
+        self.assertEqual(reading['state'], 'incomplete')
+        with self.assertRaisesRegex(c.CampaignError, 'at least one requested language'):
+            verify(self.output, ())
+
     def test_unsupported_and_missing_reprocessing_receipts_fail_at_collection_read_boundaries(self):
         self.process()
         path = self.output / runs.PUBLICATION_PATH

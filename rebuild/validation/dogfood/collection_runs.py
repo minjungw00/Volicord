@@ -272,6 +272,20 @@ def unchanged(value, files, producers):
         raise CampaignError("collection source or collector changed during processing")
 
 
+def _verify_planned_scope(original, manifest):
+    for name, fields in (
+        ('journeys', ('journey_id', 'repository_class', 'work_slot_ids')),
+        ('works', ('work_slot_id', 'journey_id', 'repository_class', 'work_label')),
+    ):
+        planned, published = original.get(name), manifest.get(name)
+        if (not isinstance(planned, dict) or not planned or not isinstance(published, dict)
+            or planned.keys() != published.keys()
+            or any(not isinstance(state, dict) or not isinstance(published[slot], dict)
+                or any(field not in state or state[field] != published[slot].get(field) for field in fields)
+                for slot, state in planned.items())):
+            raise CampaignError('collection differs from retained preparation scope: ' + name)
+
+
 def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_paths.bounded_read):
     """Verify retained provenance without the source campaign or staging Runtime."""
     read = read_member
@@ -321,6 +335,7 @@ def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_path
         or original["campaign_id"] != manifest["campaign_id"]
         or original["naturalistic_memory_evidence"] != manifest["naturalistic_memory_evidence"]):
         raise CampaignError("collection source/Product candidate or resource binding changed")
+    _verify_planned_scope(original, manifest)
     original_inventory = validate_inventory(read_original('source/evidence-inventory.json'))
     if any(value['inputs'].get('source/' + name) != expected
             for name, expected in original_inventory['artifacts'].items()):
@@ -348,10 +363,65 @@ def _validate_publication_run(receipt, run):
         raise CampaignError("collection publication run identity changed")
 
 
+def _index_result_scope(manifest, result_field, key, expected):
+    rows = manifest.get(result_field)
+    message = 'collection result coverage differs from preparation: ' + result_field
+    if not isinstance(rows, list):
+        raise CampaignError(message)
+    indexed = {}
+    for row in rows:
+        identity = row.get(key) if isinstance(row, dict) else None
+        if not isinstance(identity, str) or identity not in expected or identity in indexed:
+            raise CampaignError(message)
+        indexed[identity] = row
+    if indexed.keys() != expected.keys():
+        raise CampaignError(message)
+    return indexed
+
+
+def _verify_collected_scope(manifest):
+    journeys, works = manifest['journeys'], manifest['works']
+    finals = _index_result_scope(manifest, 'journey_final_evidence', 'journey_id', journeys)
+    entries = _index_result_scope(manifest, 'work_evidence', 'work_slot_id', works)
+    slots_by_journey = {identity: set() for identity in journeys}
+    for slot, work in works.items():
+        entry = entries[slot]
+        journey_id = work['journey_id']
+        if (not isinstance(journey_id, str) or journey_id not in journeys
+            or work['work_slot_id'] != slot
+            or any(entry.get(field) != work.get(field) for field in
+                ('journey_id', 'repository_class', 'work_label', 'project_id', 'work_item_id'))
+            or entry.get('collection_state') != 'collected'):
+            raise CampaignError('collection Work result binding changed: ' + slot)
+        slots_by_journey[journey_id].add(slot)
+
+    projects = set()
+    for identity, journey in journeys.items():
+        final = finals[identity]
+        project, slots = journey.get('project_id'), journey['work_slot_ids']
+        if (journey['journey_id'] != identity or not isinstance(project, str) or not project
+            or project in projects or final.get('project_id') != project
+            or not isinstance(slots, list) or not slots
+            or len(slots) != len(slots_by_journey[identity])
+            or not all(isinstance(slot, str) for slot in slots)
+            or set(slots) != slots_by_journey[identity]
+            or final.get('represented_work_slot_ids') != slots
+            or final.get('projection_source_work_slot_id') not in slots
+            or any(works[slot].get('project_id') != project
+                or works[slot]['repository_class'] != journey['repository_class'] for slot in slots)):
+            raise CampaignError('collection Journey result binding changed: ' + identity)
+        work_ids = [entries[slot].get('work_item_id') for slot in slots]
+        if (not all(isinstance(work, str) and work for work in work_ids)
+            or len(set(work_ids)) != len(work_ids) or final.get('ordered_work_item_ids') != work_ids):
+            raise CampaignError('collection Journey Work coverage changed: ' + identity)
+        projects.add(project)
+
+
 def verify_collected(root, manifest, evidence_sha, receipt, *, revision_proof=None,
                      read_member=evidence_paths.bounded_read):
     """Check the retained run and the publication binding for a successful evidence set."""
     run = verify_run(root, manifest, revision_proof=revision_proof, read_member=read_member)
+    _verify_collected_scope(manifest)
     if receipt is None:
         if run['mode'] == 'reprocess':
             raise CampaignError("reprocessed collection publication receipt is missing")

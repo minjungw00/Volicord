@@ -182,6 +182,9 @@ def verify_first_completion(rollout: bytes, bundle, snapshots: dict[str, bytes],
 
 def verify(root: Path, languages):
     """Leave incomplete reader evidence collectible, with a separate delivery verdict."""
+    languages = tuple(dict.fromkeys(languages))
+    if not languages:
+        raise CampaignError('reader verification needs at least one requested language')
     publication, evidence = read_verified_publication(root)
     if evidence is None:
         raise CampaignError('reader verification needs a collected campaign')

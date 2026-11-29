@@ -2901,11 +2901,10 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
         or manifest.get("candidate_artifacts") != campaign.get("candidate_artifacts")
         or manifest.get("journeys") != campaign["journeys"]
         or manifest.get("works") != campaign["works"]
-        or len(manifest.get("work_evidence", [])) != QUALIFICATION_WORK_COUNT
-        or len(manifest.get("journey_final_evidence", [])) != len(CLASSES)
         or len(manifest.get("raw_inputs", [])) != BATCH_CAPTURE_COUNT):
         raise CampaignError("evidence-set identity or candidate binding mismatch")
     verify_evidence_set_artifacts(root, manifest, inventory)
+    collection = collection_runs.verify_collected(root, manifest, evidence_sha, publication)
     evidence_purpose.require_same(campaign, manifest, read_json(root / "preparation.json"))
     if (manifest.get("naturalistic_memory_evidence")
             != campaign.get("naturalistic_memory_evidence")):
@@ -2950,7 +2949,6 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
         for slot in harness.current_session_slots()}
     if any(evidence_purpose.capture_purpose(v.capture) != manifest["evidence_purpose"] for v in mapped.values()):
         raise CampaignError("retained capture authorship/purpose differs from campaign")
-    collection = collection_runs.verify_collected(root, manifest, evidence_sha, publication)
     explanation_evidence.verify_collection_index(root, mapped,
         manifest.get("explanation_evidence"), collection['producers'])
     integrity_check("project_binding", verify_retained_repository_states, root, manifest)
@@ -3531,7 +3529,7 @@ def main() -> int:
     root = Path(getattr(args, "campaign_root", None) or args.review_root).resolve()
     if args.command == "verify-reader-delivery":
         import reader_delivery
-        value = reader_delivery.verify(root, tuple(dict.fromkeys(args.language or ("en", "ko"))))
+        value = reader_delivery.verify(root, args.language or ("en", "ko"))
         print(json.dumps(value, indent=2, sort_keys=True))
         return int(value["state"] != "complete")
     if args.command == "prepare":
