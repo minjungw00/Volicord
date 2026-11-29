@@ -20,7 +20,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use rustix::{
     fs::{fcntl_getfl, fcntl_setfl, OFlags},
     io::Errno,
-    process::{kill_process_group, Pid, Signal},
+    process::{kill_process_group, test_kill_process_group, Pid, Signal},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -378,6 +378,7 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
     let mut stdout = StreamCapture::new(stdout, stdout_file, request.stdout_path);
     let mut stderr = StreamCapture::new(stderr, stderr_file, request.stderr_path);
     let mut cleanup_requested = false;
+    let mut group_absent = false;
     let mut cleanup_issue = None;
     let mut observation_issue = None;
 
@@ -453,7 +454,10 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
             }
         }
         if status.is_some() && !stdout.is_open() && !stderr.is_open() {
-            break;
+            group_absent = matches!(test_kill_process_group(pid), Err(Errno::SRCH));
+            if group_absent || cleanup_issue.is_some() {
+                break;
+            }
         }
         if let Some(deadline) = cleanup_deadline {
             if Instant::now() >= deadline {
@@ -476,7 +480,7 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
             )
         });
     }
-    let group_absent = matches!(kill_process_group(pid, Signal::KILL), Err(Errno::SRCH));
+    group_absent |= matches!(test_kill_process_group(pid), Err(Errno::SRCH));
     if let Err(error) = stdout.sync() {
         observation_issue
             .get_or_insert_with(|| format!("stdout artifact synchronization failed: {error}"));

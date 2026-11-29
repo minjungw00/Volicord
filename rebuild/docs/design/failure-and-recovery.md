@@ -498,6 +498,7 @@ Local command Source에서 UTC 종료 샘플이 시작 샘플보다 앞서면, �
   않는다.
 - Forced termination 뒤 canonical commit 여부와 partial publication을 owner가 확인한다.
 - Child cleanup failure를 operation completion으로 숨기지 않는다.
+- 자식 종료와 stdout/stderr의 EOF를 확인한 뒤에도 프로세스 그룹이 사라졌는지 남은 정리 기한까지 확인한다.
 - Cancellation 전에 safely committed independent units가 있으면 manifest에 보존하되
   aggregate complete success로 표시하지 않는다.
 
