@@ -1327,32 +1327,45 @@ class WorkflowTests(unittest.TestCase):
     def test_round_trip_isolated_deterministic_and_append_only(self):
         assert_review_workflow(self.root, self.parent)
 
-    def test_package_rejects_multiple_evidence_ids_for_one_artifact(self):
+    def test_package_rejects_index_inventory_conflicts_before_reading_payloads(self):
         target = self.target()
-        ops.prepare(self.root, target, reviewer_kind="agent", session_id="duplicate-path-reviewer")
-        preparation, _, package = ops.load_package(target)
-        evidence = preparation["index"]["evidence"]
-        evidence["duplicate-task"] = copy.deepcopy(next(row for row in evidence.values()
-            if row["surface"] == "task_selection"))
-        preparation["completion_obligations"] = q.completion_obligations(preparation["index"], preparation["rubric"])
-        preparation["package_id"] = ops.machine.digest({key: preparation[key]
-            for key in ("binding", "index", "unavailable_surfaces")})
-        data = ops.encoded(preparation)
-        package.update(package_id=preparation["package_id"], preparation_sha256=ops.digest(data))
-        package["artifacts"]["preparation.json"] = {"bytes": len(data), "sha256": ops.digest(data)}
-        for name, body in (("preparation.json", data), ("package.json", ops.encoded(package))):
-            path = target / name
-            path.chmod(0o600)
-            path.write_bytes(body)
-        opened = []
+        ops.prepare(self.root, target, reviewer_kind="agent", session_id="review-index-control")
+        original, _, inventory = ops.load_package(target)
+        for conflict, diagnostic in (
+            ("path", "duplicate indexed evidence artifact path"),
+            ("bytes", "indexed evidence artifact binding mismatch"),
+            ("sha256", "indexed evidence artifact binding mismatch"),
+        ):
+            with self.subTest(conflict=conflict):
+                preparation, package = copy.deepcopy((original, inventory))
+                evidence = preparation["index"]["evidence"]
+                entry = next(row for row in evidence.values() if row["surface"] == "task_selection")
+                if conflict == "path":
+                    evidence["duplicate-task"] = copy.deepcopy(entry)
+                elif conflict == "bytes":
+                    entry["bytes"] += 1
+                else:
+                    entry["sha256"] = ops.digest(b"different declared evidence")
+                preparation["completion_obligations"] = q.completion_obligations(
+                    preparation["index"], preparation["rubric"])
+                preparation["package_id"] = ops.machine.digest({key: preparation[key]
+                    for key in ("binding", "index", "unavailable_surfaces")})
+                data = ops.encoded(preparation)
+                package.update(package_id=preparation["package_id"], preparation_sha256=ops.digest(data))
+                package["artifacts"]["preparation.json"] = {"bytes": len(data), "sha256": ops.digest(data)}
+                for name, body in (("preparation.json", data), ("package.json", ops.encoded(package))):
+                    path = target / name
+                    path.chmod(0o600)
+                    path.write_bytes(body)
+                opened = []
 
-        def read_member(path, maximum):
-            opened.append(path.relative_to(target).as_posix())
-            return ops.bounded_read(path, maximum)
+                def read_member(path, maximum):
+                    opened.append(path.relative_to(target).as_posix())
+                    return ops.bounded_read(path, maximum)
 
-        with self.assertRaisesRegex(ValueError, "duplicate indexed evidence artifact path"):
-            ops.verified_package_bytes(target, read_member=read_member)
-        self.assertEqual(opened, ["package.json", "preparation.json"])
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    ops.verified_package_bytes(target, read_member=read_member)
+                self.assertEqual(opened, ["package.json", "preparation.json"])
 
     def test_campaign_coverage_and_intents_are_visible_without_semantic_answers(self):
         target = self.target()

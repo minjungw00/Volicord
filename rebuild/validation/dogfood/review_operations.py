@@ -6,7 +6,7 @@ No repository/rollout instruction is executed, and no provider is contacted.
 """
 from __future__ import annotations
 from publication import publish_directory
-from evidence_paths import (ArtifactSizeError, MAX_FILE_BYTES, bounded_read, digest, encoded, safe_path,
+from evidence_paths import (ArtifactSizeError, MAX_FILE_BYTES, bounded_read, digest, encoded, require_artifact_name, safe_path,
                             valid_capture_sha256)
 
 import copy
@@ -1098,7 +1098,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
     files["REVIEW.md"] = INSTRUCTIONS
     inventory = {name: {"bytes": len(data), "sha256": digest(data)} for name, data in sorted(files.items())}
     _validate_package_inventory(inventory)
-    _validate_indexed_artifact_paths(index, inventory)
+    _validate_indexed_artifacts(index, inventory)
     files["package.json"] = encoded({"kind": "dogfood_qualitative_review_package", "schema_version": 2,
         "package_id": package_id, "preparation_sha256": digest(preparation_bytes), "artifacts": inventory})
     files["draft.json"] = encoded(review.template(preparation, digest(preparation_bytes)))
@@ -1188,6 +1188,7 @@ def _validate_package_inventory(artifacts):
     budget = _EvidenceBudget()
     declared = 0
     for name, binding in artifacts.items():
+        require_artifact_name(name)
         review.require(name in PACKAGE_METADATA or name.startswith("evidence/"), "unexpected review package artifact path")
         review.require(isinstance(binding, dict) and set(binding) == {"bytes", "sha256"}
             and type(binding["bytes"]) is int and 0 <= binding["bytes"] <= MAX_FILE_BYTES
@@ -1198,13 +1199,18 @@ def _validate_package_inventory(artifacts):
     review.require(declared <= MAX_PACKAGE_BYTES + MAX_FILE_BYTES, "review package exceeds byte bound")
 
 
-def _validate_indexed_artifact_paths(index, artifacts):
-    paths = [entry["path"] for entry in index["evidence"].values()]
+def _validate_indexed_artifacts(index, artifacts):
+    entries = index["evidence"].values()
+    paths = [entry["path"] for entry in entries]
     review.require(len(paths) == len(set(paths)), "duplicate indexed evidence artifact path")
     review.require(all(path.startswith("evidence/") and path in artifacts for path in paths),
         "indexed evidence is unavailable")
     review.require(set(artifacts) == PACKAGE_METADATA.union(paths),
         "review package contains unindexed or private extra artifacts")
+    for entry in entries:
+        binding = artifacts[entry["path"]]
+        review.require(type(entry["bytes"]) is int and entry["bytes"] == binding["bytes"]
+            and entry["sha256"] == binding["sha256"], "indexed evidence artifact binding mismatch")
 
 
 def _load_package(root, *, read_member=None):
@@ -1234,7 +1240,7 @@ def _load_package(root, *, read_member=None):
     review.require(preparation.get("kind") == "dogfood_qualitative_review_preparation"
         and preparation.get("schema_version") == review.SCHEMA_VERSION, "unsupported review preparation")
     binding, index, policy = preparation["binding"], preparation["index"], preparation["rubric"]
-    _validate_indexed_artifact_paths(index, artifacts)
+    _validate_indexed_artifacts(index, artifacts)
     evidence_purpose.validate(binding.get("evidence_purpose"))
     review.require(policy == review.rubric(campaign_api().harness.load_definition())
         and binding["rubric_sha256"] == machine.digest(policy)
@@ -1262,8 +1268,7 @@ def _load_package(root, *, read_member=None):
     for entry in index["evidence"].values():
         content = contents[entry["path"]]
         pointers, count = locators(content)
-        review.require(entry["sha256"] == digest(content) and entry["bytes"] == len(content)
-            and entry["locators"] == pointers and entry["line_count"] == count, "index locator/content mismatch")
+        review.require(entry["locators"] == pointers and entry["line_count"] == count, "index locator/content mismatch")
         if entry['surface'] == 'repository_state':
             review.require(entry['origin'].get('kind') in {'evidence_set_member',
                 'recorded_git_code_witness', 'recorded_git_code_body'}, 'unknown repository code origin')

@@ -131,9 +131,13 @@ def decode_json_object(data, label):
     return value
 
 
-def safe_path(root, name):
+def require_artifact_name(name):
     _require_artifact(isinstance(name, str) and name and not Path(name).is_absolute()
         and all(part and part not in {".", ".."} for part in name.split("/")), "unsafe review artifact path")
+
+
+def safe_path(root, name):
+    require_artifact_name(name)
     path = root / name
     _require_artifact(path.resolve().is_relative_to(root.resolve()), "review artifact escaped package")
     current = path
