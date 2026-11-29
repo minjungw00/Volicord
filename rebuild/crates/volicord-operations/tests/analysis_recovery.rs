@@ -747,7 +747,7 @@ fn repair_preserves_an_analysis_when_only_read_access_is_lost(
     let original = fs::read(&view.stored_at)?;
     assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
     let permissions = fs::metadata(&view.stored_at)?.permissions();
-    fs::set_permissions(&view.stored_at, fs::Permissions::from_mode(0))?;
+    fs::set_permissions(&view.stored_at, fs::Permissions::from_mode(0o000))?;
     let unreadable = fs::File::open(&view.stored_at).is_err();
     if unreadable {
         assert!(operations

@@ -594,8 +594,9 @@ failure/recovery policy, generated-document rendering과 legacy data path도 정
 
 Local snapshot selection은 Project/format/filename identity와 observation-time ordering을
 검사하는 작은 header를 먼저 읽고, 최신 snapshot graph 하나만 decode한다. Header read는
-큰 graph blob을 건드리지 않고 manifest syntax를 검사한다. Header cache는 file size/modified time에
-bound된 최대 64개 항목이며 graph를 장기 보유하지 않는다. 선택된 payload는 다시 full
+큰 graph blob을 건드리지 않고 manifest syntax를 검사한다. 헤더 캐시는 현재 Project의
+매니페스트에 대해 파일 식별 정보와 헤더를 보관하며 이력에서 빠진 항목은 제거한다.
+선택된 payload는 다시 full
 schema/identity 검사를 통과해야 한다. 명시적 health/repair 진단은 historical snapshot도
 하나씩 full decode하여 corruption을 보고한다. 최신 graph를 읽는 projection과 전체
 store 진단은 다른 책임이며, 최신 payload 실패를 과거 graph의 current 판정으로 숨기지
