@@ -197,7 +197,7 @@ fn scoped_assertion_readback_keeps_command_completion_distinct() -> Result<(), B
             command_invocation: Some(invocation),
             exit_code: Some(0),
             termination: Some(CommandTermination::Exited),
-            outcome: None,
+            outcome: Some("Attempted promotion of the recorded assertion".into()),
         }],
         known_limits: vec![],
         non_goals: vec![],
@@ -208,7 +208,7 @@ fn scoped_assertion_readback_keeps_command_completion_distinct() -> Result<(), B
         .ops
         .record_grounded_checkpoint(draft)
         .expect_err("partial execution cannot be promoted");
-    assert!(error.message().contains("recorded as Passed"));
+    assert!(error.message().contains("recorded as Passed"), "{error}");
     assert_eq!(f.ops.canonical_basis(f.project)?, before);
     let bundle = f.temp.path().join("partial-check.json");
     f.ops.export_bundle(f.project, &bundle)?;
