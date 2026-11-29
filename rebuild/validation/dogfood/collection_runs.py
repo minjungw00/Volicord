@@ -293,6 +293,14 @@ def _verify_planned_scope(original, manifest):
             raise CampaignError('collection differs from retained preparation scope: ' + name)
 
 
+def read_retained_input(root, run, name, read_member):
+    path = evidence_paths.safe_path(root / 'collection/inputs', name)
+    data = read_member(path)
+    if run['inputs'].get(name) != {'bytes': len(data), 'sha256': evidence_paths.digest(data)}:
+        raise CampaignError('collection retained input changed while being read: ' + name)
+    return evidence_paths.decode_json_object(data, path)
+
+
 def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_paths.bounded_read):
     """Verify retained provenance without the source campaign or staging Runtime."""
     read = read_member
@@ -325,14 +333,7 @@ def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_path
         collector_provenance.verify(root, value, revision_proof)
     elif value["mode"] == "reprocess":
         verify_collector_revision(value)
-    def read_original(name):
-        path = root / 'collection/inputs' / name
-        data = read(path)
-        if value['inputs'].get(name) != {'bytes': len(data), 'sha256': evidence_paths.digest(data)}:
-            raise CampaignError('collection retained input changed while being read: ' + name)
-        return evidence_paths.decode_json_object(data, path)
-
-    original = read_original('source/campaign.json')
+    original = read_retained_input(root, value, 'source/campaign.json', read)
     if (value["source_campaign"] != {"campaign_id": original["campaign_id"], "root": original["campaign_root"],
             "sha256": value["inputs"]["source/campaign.json"]["sha256"]}
         or value["candidate_head"] != original["candidate_head"]
@@ -343,7 +344,7 @@ def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_path
         or original["naturalistic_memory_evidence"] != manifest["naturalistic_memory_evidence"]):
         raise CampaignError("collection source/Product candidate or resource binding changed")
     _verify_planned_scope(original, manifest)
-    original_inventory = validate_inventory(read_original('source/evidence-inventory.json'))
+    original_inventory = validate_inventory(read_retained_input(root, value, 'source/evidence-inventory.json', read))
     if any(value['inputs'].get('source/' + name) != expected
             for name, expected in original_inventory['artifacts'].items()):
         raise CampaignError('collection omitted an inventoried source artifact')
@@ -446,8 +447,30 @@ def verify_collected(root, manifest, evidence_sha, receipt, *, revision_proof=No
         else int(FIRST_PUBLICATION_PRODUCER in run['producers']))
     verify_final_repository_states(root, manifest, live=False, read_member=read_member,
         require_git_observations=bool(minimum_index_version))
-    read_index(root, manifest, read_member=read_member, minimum_version=minimum_index_version)
+    sealed_index = read_index(root, manifest, read_member=read_member, minimum_version=minimum_index_version)
+    if sealed_index is not None and run['mode'] == 'reprocess':
+        _verify_inherited_first_publication_index(root, run, manifest, sealed_index, read_member)
     return run
+
+
+def _verify_inherited_first_publication_index(root, run, manifest, sealed_index, read_member):
+    from first_publications import INDEX_PATH, inherited_index_bytes, read_index
+
+    source = read_retained_input(root, run, 'source/campaign.json', read_member)
+    if source.get('collection_state') == 'pending':
+        return
+    manifest_name = 'source/evidence-set.json'
+    source_manifest = read_retained_input(root, run, manifest_name, read_member)
+    if (source.get('collection_state') != 'collected'
+            or source.get('evidence_set') != {'path': 'evidence-set.json', 'sha256': run['inputs'][manifest_name]['sha256']}
+            or any(source_manifest.get(key) != manifest[key] for key in ('campaign_id', 'candidate_head'))
+            or not isinstance(source_manifest.get('artifacts'), dict)
+            or source_manifest['artifacts'].get(INDEX_PATH) != run['inputs'].get('source/' + INDEX_PATH)):
+        raise CampaignError('retained source first publication index binding changed')
+    previous = read_index(root / 'collection/inputs/source', source_manifest, read_member=read_member)
+    data, index = sealed_index
+    if data != inherited_index_bytes(previous, manifest, version=index['schema_version']):
+        raise CampaignError('reprocessed first publication index differs from the retained source')
 
 
 def tree_identity(root):

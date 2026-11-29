@@ -562,6 +562,42 @@ class CollectionTests(unittest.TestCase):
         self.output.rename(self.parent / 'original-reprocessing-output-unavailable')
         self.assertEqual(runs.verify_publication(copied)['state'], 'verified')
 
+    def test_reprocessing_rejects_a_resealed_index_that_disagrees_with_retained_source(self):
+        self.collect_original()
+        self.process()
+        root = self.output
+        manifest = c.load_evidence_set(root)
+        index_path = root / first_publications.INDEX_PATH
+        retained = root / 'collection/inputs/source' / first_publications.INDEX_PATH
+        self.assertEqual(index_path.read_bytes(), retained.read_bytes())
+        index = c.read_json(index_path)
+        entry = next(iter(index['journeys'].values()))
+        self.assertEqual(entry.pop('reason'), 'original Runtime lifecycle evidence was unavailable during collection')
+        entry.update(state='observed', records=[{
+            'id': 'ab' * 16, 'kind': 'cached_summary', 'state': 'current',
+            'purpose': f"explanation:work:{entry['work_item_ids'][0]}:ko",
+            'body_sha256': 'sha256:' + 'a' * 64, 'created_at_unix_micros': 1,
+        }])
+        manifest_path, receipt_path = root / 'evidence-set.json', root / runs.PUBLICATION_PATH
+        for path in (index_path, manifest_path, receipt_path, root / 'campaign.json', c.inventory_path(root)):
+            path.chmod(0o600)
+        c.write_json(index_path, index)
+        c.register_artifact(root, index_path, replace=True)
+        manifest['artifacts'][first_publications.INDEX_PATH] = runs.binding(index_path)
+        c.write_json(manifest_path, manifest)
+        c.register_artifact(root, manifest_path, replace=True)
+        reference = {'path': manifest_path.name, 'sha256': harness.sha256(manifest_path)}
+        c.save_campaign(root, c.load_campaign(root) | {'evidence_set': reference})
+        receipt = c.read_json(receipt_path)
+        receipt.pop('publication_id')
+        receipt['evidence_set'] = reference
+        receipt['publication_id'] = machine.digest(receipt)
+        c.write_json(receipt_path, receipt)
+
+        for read in (c.load_evidence_set, runs.verify_publication):
+            with self.assertRaisesRegex(c.CampaignError, 'index differs from the retained source'):
+                read(root)
+
     def test_collected_source_rejects_different_raw_bytes_before_reads(self):
         self.collect_original()
         self.raw[0].write_bytes(self.raw[0].read_bytes() + b'\n')
@@ -705,6 +741,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
+        CollectionTests('test_reprocessing_rejects_a_resealed_index_that_disagrees_with_retained_source'),
         CollectionTests('test_current_collection_requires_first_index_and_git_observation_reference'),
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),
         CollectionTests('test_collection_readers_reject_unsealed_repository_state_members'),

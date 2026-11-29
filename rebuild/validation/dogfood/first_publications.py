@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import zipfile
 
-from campaign_artifacts import CampaignError, read_evidence_set_artifact, register_artifact, write_json
+from campaign_artifacts import CampaignError, json_bytes, read_evidence_set_artifact, register_artifact, write_json
 from collection_runs import runtime_path
 from evidence_paths import bounded_read, decode_json_object, digest, sha256
 import explanation_evidence
@@ -152,8 +152,8 @@ def journey_scope(journey):
     return {'project_id': journey['project_id'], 'work_item_ids': journey['ordered_work_item_ids']}
 
 
-def unavailable_index(manifest, reason):
-    return {'kind': INDEX_KIND, 'schema_version': INDEX_VERSION, 'candidate_head': manifest['candidate_head'],
+def unavailable_index(manifest, reason, *, version=INDEX_VERSION):
+    return {'kind': INDEX_KIND, 'schema_version': version, 'candidate_head': manifest['candidate_head'],
         'campaign_id': manifest['campaign_id'], 'journeys': {
             j['journey_id']: journey_scope(j) | {'state': 'unavailable', 'reason': reason, 'records': []}
             for j in manifest['journey_final_evidence']
@@ -196,23 +196,32 @@ def read_index(root, manifest, *, read_member=bounded_read, minimum_version=0):
     return data, index
 
 
+def inherited_index_bytes(previous, manifest, *, version=INDEX_VERSION):
+    """Derive the only valid replay from retained first-publication evidence."""
+    if previous is None:
+        return json_bytes(unavailable_index(manifest, 'original collection has no frozen first publication index',
+            version=version))
+    data, index = previous
+    if index['schema_version'] == version:
+        return data
+    if index['schema_version'] != 1 or version != INDEX_VERSION:
+        raise CampaignError('unsupported inherited first publication index version')
+    upgraded = index | {'schema_version': version, 'journeys': {
+        journey: entry | {'records': [
+            record | {'body_sha256': None, 'unavailable_reason': 'original collection lacked an admitted body digest'}
+            for record in entry['records']
+        ]} for journey, entry in index['journeys'].items()
+    }}
+    return json_bytes(upgraded)
+
+
 def freeze_index(root, campaign, journeys, *, collected_source=None):
     """Seal exact publication identities while collecting, by committed order."""
     target = root / INDEX_PATH
     if collected_source is not None:
         previous = read_index(*collected_source)
-        if previous is None:
-            write_json(target, unavailable_index(campaign | {'journey_final_evidence': journeys},
-                'original collection has no frozen first publication index'))
-        elif previous[1]['schema_version'] == INDEX_VERSION:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(previous[0])
-        else:
-            index = previous[1] | {'schema_version': INDEX_VERSION}
-            for entry in index['journeys'].values():
-                for record in entry['records']:
-                    record.update(body_sha256=None, unavailable_reason='original collection lacked an admitted body digest')
-            write_json(target, index)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(inherited_index_bytes(previous, campaign | {'journey_final_evidence': journeys}))
     else:
         index = unavailable_index(campaign | {'journey_final_evidence': journeys},
             'original Runtime lifecycle evidence was unavailable during collection')

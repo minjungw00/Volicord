@@ -1750,7 +1750,9 @@ subject and language in committed order. Index schema 2 binds each permitted
 prose and diagram projection to its exact Product-computed body digest.
 The candidate applies its publication and Source authority checks at collection
 and again at ZIP export. Export includes a body only with the sealed digest.
-Reprocessing a collected source preserves these original bindings. Historical
+Reprocessing a collected source preserves these original bindings. Independent
+verification compares the output with the retained source bytes or the
+deterministic conversion for an earlier index format. Historical
 first-edition identifiers without a sealed body digest remain unavailable for
 body export. A candidate without the Product read reports unavailable evidence.
 
