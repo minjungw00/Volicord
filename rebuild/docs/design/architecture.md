@@ -266,6 +266,10 @@ Git 작업 트리 확인과 추적 파일 조회에는 실행 및 정리 기한�
 함께 제거해 기존 내용의 바이트를 보존한다. 입력은 최대 1 MiB의 열린 UTF-8 일반 파일에서 읽는다.
 Git 제외 파일에는 작업 트리별 소유권과 활성 규칙의 합집합을 저장한다. 각 작업 트리는 자신의
 소유권만 갱신한다. 최종 소유권이 해제되면 기록된 편집 근거에 따라 기존 제외 파일을 복원한다.
+소유권은 Git 공용 디렉터리와 작업 트리 관리 디렉터리의 경로 및 파일시스템 식별자로 기록한다.
+연결 작업 트리가 이동한 뒤 명시적으로 enable 또는 disable을 실행하면 기존 설정과 소유권을 확인한다.
+Git 등록이 제거되면 다음 통합 변경에서 해당 규칙을 회수한다. 등록이 남은 채로 일시적으로 접근할 수
+없는 작업 트리의 규칙은 유지한다. 이전 경로 기반 소유권은 대응하는 기존 설정과 규칙을 확인한 뒤 갱신한다.
 Hook context는 설치된 CLI 절대 경로와 explicit Runtime/repository의 quoted command prefix도
 전달한다. 이후 tool shell의 PATH는 별도이므로 MCP 연결이나 parent PATH로 CLI identity를
 추론하지 않는다. Read-only readiness probe는 같은 tool-shell channel에서 설치 manifest,

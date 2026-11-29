@@ -175,6 +175,17 @@ impl FileChange {
         Self { before, after }
     }
 
+    pub(super) fn unchanged(state: Option<FileState>) -> Self {
+        Self {
+            before: state.clone(),
+            after: state,
+        }
+    }
+
+    pub(super) fn has_effect(&self) -> bool {
+        self.before != self.after
+    }
+
     fn validate(&self) -> bool {
         self.before
             .iter()
@@ -236,6 +247,19 @@ impl GitDirectoryBinding {
             identity: WorktreeIdentity::from(&metadata),
         })
     }
+
+    fn hash_into(&self, digest: &mut Sha256) {
+        let path = self.path.as_os_str().as_bytes();
+        digest.update((path.len() as u64).to_le_bytes());
+        digest.update(path);
+        digest.update(self.identity.device.to_le_bytes());
+        digest.update(self.identity.inode.to_le_bytes());
+        digest.update([u8::from(self.identity.created.is_some())]);
+        if let Some((seconds, nanos)) = self.identity.created {
+            digest.update(seconds.to_le_bytes());
+            digest.update(nanos.to_le_bytes());
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -255,6 +279,48 @@ impl GitRecoveryBinding {
             worktree: GitDirectoryBinding::read(layout.git_dir())?,
             common: GitDirectoryBinding::read(layout.common_dir())?,
         })
+    }
+
+    pub(super) fn exclusion_owner(&self) -> String {
+        self.owner_for(&self.worktree)
+    }
+
+    fn owner_for(&self, worktree: &GitDirectoryBinding) -> String {
+        let mut hash = Sha256::new();
+        self.common.hash_into(&mut hash);
+        worktree.hash_into(&mut hash);
+        format!("git-{:x}", hash.finalize())
+    }
+
+    pub(super) fn registered_exclusion_owners(&self) -> Result<Vec<String>, Error> {
+        let mut owners = vec![self.owner_for(&self.common)];
+        let path = self.common.path.join("worktrees");
+        let inspect = |error| {
+            file_error(
+                "cannot inspect registered Git worktree directories",
+                &path,
+                error,
+            )
+        };
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(owners),
+            Err(error) => return Err(inspect(error)),
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(conflict("Git worktree inventory is not a directory"))
+            }
+            Ok(_) => {}
+        }
+        for entry in fs::read_dir(&path).map_err(inspect)? {
+            let entry = entry.map_err(inspect)?;
+            let kind = entry.file_type().map_err(inspect)?;
+            if kind.is_symlink() {
+                return Err(conflict("Git worktree inventory contains a symbolic link"));
+            }
+            if kind.is_dir() {
+                owners.push(self.owner_for(&GitDirectoryBinding::read(&entry.path())?));
+            }
+        }
+        Ok(owners)
     }
 
     fn observe(repository: &Path) -> Result<Option<Self>, Error> {
@@ -308,7 +374,10 @@ impl IntegrationFiles<'_> {
         self.exclude.into_iter().chain([self.config, self.manifest])
     }
 
-    pub(super) fn recover(&self) -> Result<bool, Error> {
+    pub(super) fn recover(
+        &self,
+        authorize: impl Fn(&Path) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         let file = match open_regular_file(self.pending) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -379,6 +448,11 @@ impl IntegrationFiles<'_> {
             return Err(conflict(
                 "pending change does not match the active Codex worktree and integration files",
             ));
+        }
+        for (path, change) in self.targets().zip(&pending.changes) {
+            if change.has_effect() {
+                authorize(path)?;
+            }
         }
         self.rollback(&pending.changes)
     }
@@ -583,18 +657,18 @@ mod tests {
         write_atomic(&pending, &serde_json::to_vec(&change)?, 0o600, false)?;
         apply_change(&config, &change.changes[0].before, &change.changes[0].after)?;
         fs::set_permissions(&pending, fs::Permissions::from_mode(0o644))?;
-        assert!(files.recover().is_err());
+        assert!(files.recover(|_| Ok(())).is_err());
         assert_eq!(fs::read(&config)?, b"planned");
         fs::set_permissions(&pending, fs::Permissions::from_mode(0o600))?;
         write_atomic(&manifest, b"user edit", 0o600, false)?;
-        assert!(files.recover().is_err());
+        assert!(files.recover(|_| Ok(())).is_err());
         assert_eq!(fs::read(&manifest)?, b"user edit");
         assert_eq!(fs::read(&config)?, b"planned");
         fs::remove_file(&manifest)?;
-        assert!(files.recover()?);
+        assert!(files.recover(|_| Ok(()))?);
         assert_eq!(FileState::read(&config)?, change.changes[0].before);
         assert!(!pending.exists());
-        assert!(!files.recover()?);
+        assert!(!files.recover(|_| Ok(()))?);
         files.commit(
             FileChange::new(FileState::read(&config)?, Some("planned".into())),
             FileChange::new(None, Some("manifest".into())),
@@ -645,7 +719,7 @@ mod tests {
             exclude: None,
         };
         assert!(files
-            .recover()
+            .recover(|_| Ok(()))
             .unwrap_err()
             .to_string()
             .contains("does not match the active Codex worktree"));
@@ -714,7 +788,7 @@ mod tests {
             exclude: Some(&exclude),
         };
         assert!(files
-            .recover()
+            .recover(|_| Ok(()))
             .unwrap_err()
             .to_string()
             .contains("does not match the active Codex worktree"));

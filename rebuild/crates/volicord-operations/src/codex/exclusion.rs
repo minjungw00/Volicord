@@ -19,6 +19,15 @@ const CONFIG: &str = "/.codex/config.toml";
 const MANIFEST: &str = "/.codex/volicord-integration.json";
 const VERSION: u32 = 1;
 
+pub(super) struct WorktreeClaims {
+    pub current: String,
+    pub registered: BTreeSet<String>,
+}
+
+pub(super) fn path_owner(path: &Path) -> String {
+    digest(path.as_os_str().as_bytes())
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SharedExclusion {
@@ -55,10 +64,9 @@ impl SharedExclusion {
             let state: Self = serde_json::from_str(line).map_err(|_| changed())?;
             if state.version != VERSION
                 || state.is_empty()
-                || state
-                    .owners
-                    .iter()
-                    .any(|(owner, paths)| !is_digest(owner) || !valid_paths(paths))
+                || state.owners.iter().any(|(owner, paths)| {
+                    !is_digest(owner.strip_prefix("git-").unwrap_or(owner)) || !valid_paths(paths)
+                })
                 || state
                     .prior_owner
                     .as_ref()
@@ -118,26 +126,48 @@ impl SharedExclusion {
 
     fn apply(
         &mut self,
-        owner: String,
+        worktrees: &WorktreeClaims,
+        repository: &Path,
         previous: Option<&OwnershipManifest>,
         paths: &[String],
     ) -> Result<(), Error> {
         let prior = previous.map_or(&[][..], |manifest| manifest.excluded_paths.as_slice());
-        if let Some(current) = self.owners.get(&owner) {
-            if current != prior {
+        let owner = &worktrees.current;
+        if let Some(current) = self.owners.get(owner) {
+            if current != prior
+                || previous.and_then(|manifest| manifest.git_owner.as_ref()) != Some(owner)
+            {
                 return Err(changed());
             }
         } else if !prior.is_empty() {
-            if self.prior_owner.as_deref() != Some(prior) {
+            let manifest = previous
+                .filter(|manifest| manifest.git_owner.is_none())
+                .ok_or_else(changed)?;
+            let old_key = path_owner(&manifest.repository);
+            let at_recorded_path = manifest.repository == repository;
+            if self
+                .owners
+                .get(&old_key)
+                .is_some_and(|paths| paths == prior)
+                && (at_recorded_path
+                    || (!worktrees.registered.contains(&old_key)
+                        && std::fs::symlink_metadata(&manifest.repository)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)))
+            {
+                self.owners.remove(&old_key);
+            } else if at_recorded_path && self.prior_owner.as_deref() == Some(prior) {
+                self.prior_owner = None;
+                self.edit = manifest.exclusion_edit.clone();
+            } else {
                 return Err(changed());
             }
-            self.prior_owner = None;
-            self.edit = previous.and_then(|manifest| manifest.exclusion_edit.clone());
         }
+        self.owners
+            .retain(|key, _| worktrees.registered.contains(key));
         if paths.is_empty() {
-            self.owners.remove(&owner);
+            self.owners.remove(owner);
         } else {
-            self.owners.insert(owner, paths.to_vec());
+            self.owners.insert(owner.clone(), paths.to_vec());
         }
         Ok(())
     }
@@ -145,6 +175,7 @@ impl SharedExclusion {
 
 pub(super) fn update(
     path: &Path,
+    worktrees: &WorktreeClaims,
     repository: &Path,
     previous: Option<&OwnershipManifest>,
     paths: &[String],
@@ -162,7 +193,7 @@ pub(super) fn update(
                 .then(|| digest(text.as_bytes())),
         })),
     };
-    state.apply(digest(repository.as_os_str().as_bytes()), previous, paths)?;
+    state.apply(worktrees, repository, previous, paths)?;
     match (found, state.is_empty()) {
         (Some(range), false) => text.replace_range(range, &state.render_with_prior_owner()?),
         (None, false) => {

@@ -6,9 +6,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    env, fs,
+    collections::BTreeSet,
+    env,
+    ffi::OsStr,
+    fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -69,6 +72,8 @@ struct OwnershipManifest {
     excluded_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exclusion_edit: Option<ExclusionEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_owner: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -168,7 +173,7 @@ fn enable(
         pending: &pending,
         exclude: git.as_ref().map(|git| git.exclude.as_path()),
     };
-    let recovered = files.recover()?;
+    let recovered = files.recover(|_| Ok(()))?;
     let manifest_before = FileState::read(&manifest_path)?;
     let existing_manifest = read_manifest(manifest_before.as_ref())?;
     let config_before = FileState::read(&config_path)?;
@@ -181,7 +186,7 @@ fn enable(
     }
 
     if let Some(previous) = existing_manifest.as_ref() {
-        validate_manifest(previous, &repository)?;
+        validate_manifest(previous, &repository, git_binding)?;
         ensure_owned_state(&document, previous)?;
         remove_owned_state(&mut document, previous)?;
     } else if has_volicord_state(&document) {
@@ -210,6 +215,7 @@ fn enable(
         .map(|git| {
             exclusion::update(
                 &git.exclude,
+                &git.worktree_claims()?,
                 &repository,
                 existing_manifest.as_ref(),
                 &excluded_paths,
@@ -226,6 +232,7 @@ fn enable(
         config_created,
         excluded_paths,
         exclusion_edit: None,
+        git_owner: git_binding.map(GitRecoveryBinding::exclusion_owner),
     };
 
     let mut encoded = serde_json::to_string_pretty(&manifest)
@@ -274,18 +281,19 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
         pending: &pending,
         exclude: git.as_ref().map(|git| git.exclude.as_path()),
     };
-    if fs::symlink_metadata(&pending).is_ok() {
+    let recovered = files.recover(|path| {
         if let Some(git) = &git {
-            for member in [CONFIG_NAME, MANIFEST_NAME] {
-                if git.is_tracked(&format!(".codex/{member}"))? {
+            for (candidate, name) in [(&config_path, CONFIG_NAME), (&manifest_path, MANIFEST_NAME)]
+            {
+                if path == candidate && git.is_tracked(&format!(".codex/{name}"))? {
                     return Err(conflict(format!(
-                        "pending Codex file became tracked: {member}"
+                        "pending Codex file became tracked: {name}"
                     )));
                 }
             }
         }
-    }
-    let recovered = files.recover()?;
+        Ok(())
+    })?;
     let manifest_before = FileState::read(&manifest_path)?;
     let config_before = FileState::read(&config_path)?;
     let Some(manifest) = read_manifest(manifest_before.as_ref())? else {
@@ -296,11 +304,29 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
                 ));
             }
         }
+        let exclusion = git
+            .as_ref()
+            .map(|git| {
+                exclusion::update(
+                    &git.exclude,
+                    &git.worktree_claims()?,
+                    &repository,
+                    None,
+                    &[],
+                )
+            })
+            .transpose()?;
+        let changed = recovered || exclusion.as_ref().is_some_and(FileChange::has_effect);
+        files.commit(
+            FileChange::unchanged(config_before),
+            FileChange::unchanged(None),
+            exclusion,
+        )?;
         return Ok(
-            json!({"operation":"codex_disable","repository":repository,"changed":recovered,"recovered":recovered}),
+            json!({"operation":"codex_disable","repository":repository,"changed":changed,"recovered":recovered}),
         );
     };
-    validate_manifest(&manifest, &repository)?;
+    validate_manifest(&manifest, &repository, git_binding)?;
     if let Some(git) = &git {
         for path in [
             format!(".codex/{CONFIG_NAME}"),
@@ -321,7 +347,15 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     remove_owned_state(&mut document, &manifest)?;
     let exclusion_update = git
         .as_ref()
-        .map(|git| exclusion::update(&git.exclude, &repository, Some(&manifest), &[]))
+        .map(|git| {
+            exclusion::update(
+                &git.exclude,
+                &git.worktree_claims()?,
+                &repository,
+                Some(&manifest),
+                &[],
+            )
+        })
         .transpose()?;
 
     let config_after = if manifest.config_created && document.iter().next().is_none() {
@@ -658,10 +692,22 @@ fn read_manifest(state: Option<&FileState>) -> Result<Option<OwnershipManifest>,
         .transpose()
 }
 
-fn validate_manifest(manifest: &OwnershipManifest, repository: &Path) -> Result<(), Error> {
+fn validate_manifest(
+    manifest: &OwnershipManifest,
+    repository: &Path,
+    git: Option<&GitRecoveryBinding>,
+) -> Result<(), Error> {
+    let scope_matches = match manifest.git_owner.as_deref() {
+        Some(owner) => git.is_some_and(|binding| binding.exclusion_owner() == owner),
+        None => {
+            manifest.repository == repository
+                || (git.is_some() && !manifest.excluded_paths.is_empty())
+        }
+    };
     if manifest.kind != MANIFEST_KIND
         || manifest.schema_version != 1
-        || manifest.repository != repository
+        || !manifest.repository.is_absolute()
+        || !scope_matches
         || !manifest.runtime.is_absolute()
         || !manifest.volicord.is_absolute()
         || !manifest.volicord_mcp.is_absolute()
@@ -778,6 +824,45 @@ impl GitRepository {
                 "Git could not verify whether a Codex integration file is tracked",
             )),
         }
+    }
+
+    fn worktree_claims(&self) -> Result<exclusion::WorktreeClaims, Error> {
+        let (exit, output) = git(&self.root, &["worktree", "list", "--porcelain", "-z"])?;
+        if exit != 0 || !output.ends_with(&[0, 0]) {
+            return Err(conflict(
+                "cannot establish Git worktree registrations for exclusions",
+            ));
+        }
+        let mut registered = BTreeSet::new();
+        for raw in output
+            .split(|byte| *byte == 0)
+            .filter_map(|part| part.strip_prefix(b"worktree "))
+        {
+            let path = Path::new(OsStr::from_bytes(raw));
+            if !path.is_absolute() {
+                return Err(conflict("registered Git worktree path is not absolute"));
+            }
+            registered.insert(exclusion::path_owner(path));
+            if let Ok(canonical) = fs::canonicalize(path) {
+                registered.insert(exclusion::path_owner(&canonical));
+            }
+        }
+        if !registered.contains(&exclusion::path_owner(&self.root)) {
+            return Err(conflict(
+                "requested Git worktree is missing from the exclusion inventory",
+            ));
+        }
+        registered.extend(self.binding.registered_exclusion_owners()?);
+        let current = self.binding.exclusion_owner();
+        if !registered.contains(&current) {
+            return Err(conflict(
+                "requested Git worktree control directory is missing from the exclusion inventory",
+            ));
+        }
+        Ok(exclusion::WorktreeClaims {
+            current,
+            registered,
+        })
     }
 }
 
@@ -984,6 +1069,7 @@ mod tests {
         enable(&repository, &runtime, &cli, &state)?;
         let owner_manifest = repository.join(".codex").join(MANIFEST_NAME);
         let mut prior: OwnershipManifest = serde_json::from_slice(&fs::read(&owner_manifest)?)?;
+        prior.git_owner = None;
         prior.exclusion_edit = Some(ExclusionEdit {
             created_file: false,
             separator_prefix_sha256: Some(format!("{:x}", Sha256::digest(original))),
@@ -1006,6 +1092,76 @@ mod tests {
         assert!(linked.join(".codex/config.toml").is_file());
         disable(&linked, &state)?;
         assert_eq!(fs::read(&exclusion)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_exclusions_follow_moved_worktrees_and_release_removed_ones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = TempDir::new()?;
+        let primary = git_repository(fixture.path(), "primary");
+        let (cli, _) = executable_pair(fixture.path());
+        let runtime = fixture.path().join("runtime");
+        let state = fixture.path().join("state");
+        let git = || {
+            let mut command = Command::new("git");
+            command.current_dir(&primary);
+            command
+        };
+        assert!(git()
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "fixture"
+            ])
+            .status()?
+            .success());
+        let linked = fixture.path().join("linked");
+        let moved = fixture.path().join("moved");
+        assert!(git()
+            .args(["worktree", "add", "-q", "-b", "linked"])
+            .arg(&linked)
+            .status()?
+            .success());
+        let exclude = primary.join(".git/info/exclude");
+        let original = b"# preserve this exclusion exactly";
+        fs::write(&exclude, original)?;
+        enable(&primary, &runtime, &cli, &state)?;
+        enable(&linked, &runtime, &cli, &state)?;
+        let old_manifest: OwnershipManifest =
+            serde_json::from_slice(&fs::read(linked.join(".codex").join(MANIFEST_NAME))?)?;
+        assert!(git()
+            .args(["worktree", "move"])
+            .arg(&linked)
+            .arg(&moved)
+            .status()?
+            .success());
+        disable(&primary, &state)?;
+        assert!(git()
+            .args(["check-ignore", "-q", "--", ".codex/config.toml"])
+            .status()?
+            .success());
+        enable(&moved, &runtime, &cli, &state)?;
+        let rebound: OwnershipManifest =
+            serde_json::from_slice(&fs::read(moved.join(".codex").join(MANIFEST_NAME))?)?;
+        assert_eq!(old_manifest.git_owner, rebound.git_owner);
+        assert_eq!(rebound.repository, moved);
+        disable(&moved, &state)?;
+        assert_eq!(fs::read(&exclude)?, original);
+        enable(&moved, &runtime, &cli, &state)?;
+        assert!(git()
+            .args(["worktree", "remove"])
+            .arg(&moved)
+            .status()?
+            .success());
+        assert_eq!(disable(&primary, &state)?["changed"], true);
+        assert_eq!(fs::read(&exclude)?, original);
+        assert_eq!(disable(&primary, &state)?["changed"], false);
         Ok(())
     }
 
