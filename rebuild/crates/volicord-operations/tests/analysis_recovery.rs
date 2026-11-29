@@ -406,6 +406,69 @@ fn corrupt_and_noncurrent_analysis_keep_public_read_surfaces_usable(
 }
 
 #[test]
+fn doctor_distinguishes_unsupported_analysis_formats_and_repairs_from_current_source(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Analysis format classification", Some(&fixture.repository))?
+        .project
+        .id;
+    let path = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("analysis")?
+        .stored_at;
+    let original = fs::read(&path)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&original)?;
+    let version = manifest["format_version"]
+        .as_u64()
+        .ok_or("format version")?;
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    for detected in [version.checked_sub(1).ok_or("older version")?, version + 1] {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "format_kind": manifest["format_kind"],
+            "format_version": detected,
+        }))?;
+        fs::write(&path, &body)?;
+        let health = operations.health(Some(project));
+        assert!(health.issues.iter().any(|issue| {
+            issue.kind == HealthIssueKind::Unsupported
+                && issue
+                    .detail
+                    .contains(&format!("version {detected} is unsupported"))
+                && issue.detail.contains(&format!("current version {version}"))
+        }));
+        assert_eq!(fs::read(&path)?, body);
+    }
+
+    let mut malformed = manifest.clone();
+    malformed["format_version"] = serde_json::json!("invalid");
+    fs::write(&path, serde_json::to_vec(&malformed)?)?;
+    assert!(operations
+        .health(Some(project))
+        .issues
+        .iter()
+        .any(|issue| issue.kind == HealthIssueKind::Corrupt));
+
+    let mut different_storage = manifest;
+    different_storage["storage_format"] = serde_json::json!("different-codec");
+    fs::write(&path, serde_json::to_vec(&different_storage)?)?;
+    let health = operations.health(Some(project));
+    assert!(health.issues.iter().any(|issue| {
+        issue.kind == HealthIssueKind::Unsupported && issue.detail.contains("different-codec")
+    }));
+    let repair = operations.repair(project, "derived-analysis", vec![])?;
+    assert!(repair
+        .diagnosis
+        .contains("derived analysis format is unsupported"));
+    assert_eq!(repair.discarded_entries, 1);
+    assert!(!path.exists());
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    Ok(())
+}
+
+#[test]
 fn corrupt_analysis_repair_observes_current_repository_and_preserves_user_meaning(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture()?;

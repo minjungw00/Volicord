@@ -34,8 +34,6 @@ const SHAPE_COMPRESSION_LEVEL: i32 = 9;
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct AnalysisHeader {
-    format_kind: String,
-    format_version: u32,
     pub identity: AnalysisSnapshotId,
     project: CanonicalProjectRef,
     pub generated_at_unix_micros: i64,
@@ -120,18 +118,46 @@ pub(crate) struct PackedAnalysisValues {
 }
 
 fn read_manifest_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
+    #[derive(Deserialize)]
+    struct ManifestFormat {
+        format_kind: String,
+        format_version: u32,
+        storage_format: Option<serde_json::Value>,
+    }
+
     let bytes =
         volicord_local_platform::read_regular_file_bounded(path, ANALYSIS_MANIFEST_BYTE_LIMIT)
             .map_err(|error| analysis_file_error("cannot read Analysis manifest", error))?;
-    serde_json::from_slice(&bytes).map_err(|error| {
+    let corrupt_manifest = |error| {
         Error::with_source(
-            format!(
-                "Analysis Snapshot {} is unsupported or corrupt",
-                path.display()
-            ),
+            format!("Analysis Snapshot {} manifest is corrupt", path.display()),
             error,
         )
-    })
+    };
+    let format: ManifestFormat = serde_json::from_slice(&bytes).map_err(corrupt_manifest)?;
+    if format.format_kind != ANALYSIS_SNAPSHOT_KIND {
+        return Err(Error::new("Analysis manifest has an invalid format kind"));
+    }
+    if format.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION {
+        return Err(Error::new(format!(
+            "Analysis Snapshot format version {} is unsupported (current version {})",
+            format.format_version, ANALYSIS_SNAPSHOT_FORMAT_VERSION
+        ))
+        .with_unsupported_analysis_storage());
+    }
+    let storage_format = format
+        .storage_format
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| Error::new("Analysis manifest has an invalid storage format field"))?;
+    if storage_format != STORAGE_FORMAT {
+        let detected = storage_format.escape_debug().take(80).collect::<String>();
+        return Err(Error::new(format!(
+            "Analysis storage format {detected} is unsupported (current format {STORAGE_FORMAT})"
+        ))
+        .with_unsupported_analysis_storage());
+    }
+    serde_json::from_slice(&bytes).map_err(corrupt_manifest)
 }
 
 pub(crate) fn encode_analysis(
@@ -280,13 +306,9 @@ fn trace_analysis_memory(stage: &str) {
 
 pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
     let manifest: AnalysisManifest = read_manifest_json(path)?;
-    if manifest.format_kind != ANALYSIS_SNAPSHOT_KIND
-        || manifest.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION
-        || manifest.storage_format != STORAGE_FORMAT
-        || analysis_manifest_name(path) != Some(&manifest.identity.to_string())
-    {
+    if analysis_manifest_name(path) != Some(&manifest.identity.to_string()) {
         return Err(Error::new(
-            "Analysis manifest has incompatible format or filename identity",
+            "Analysis manifest has incompatible filename identity",
         ));
     }
     if manifest.shape_blobs.is_empty()
@@ -1354,12 +1376,9 @@ enum DeltaOperation {
 impl AnalysisHeader {
     pub fn read(path: &Path, project_id: ProjectId) -> Result<Self, Error> {
         let header: Self = read_manifest_json(path)?;
-        if header.format_kind != ANALYSIS_SNAPSHOT_KIND
-            || header.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION
-            || analysis_manifest_name(path) != Some(&header.identity.to_string())
-        {
+        if analysis_manifest_name(path) != Some(&header.identity.to_string()) {
             return Err(Error::new(
-                "Analysis Snapshot header has incompatible format, identity, or Project binding",
+                "Analysis Snapshot header has incompatible filename identity",
             ));
         }
         require_project(header.project.identity(), project_id)?;

@@ -6,9 +6,10 @@ use crate::analysis_io::{
 #[cfg(test)]
 use crate::analysis_io::{blob_dir, read_analysis_durable, read_manifest};
 use crate::analysis_storage::{
-    AnalysisArea, AnalysisSelection, AnalysisValidationCache, AnalysisValidationReceipt,
-    ManagedAnalysisFile,
+    AnalysisArea, AnalysisSelection, AnalysisValidationCache, AnalysisValidationFailure,
+    AnalysisValidationReceipt, ManagedAnalysisFile,
 };
+use crate::error::AnalysisStorageProblem;
 use crate::forgetting::{ForgettingOperationRecord, ForgettingState, ForgettingStore};
 use crate::guarded::{
     provider_completion_observation, provider_request_observation, provider_start_failure,
@@ -472,10 +473,10 @@ impl LocalOperations {
                 Err((error, decodes)) => {
                     profile.analysis_snapshot_decodes = decodes;
                     issues.push(HealthIssue {
-                        kind: if error.analysis_storage_unavailable() {
-                            HealthIssueKind::Unavailable
-                        } else {
-                            HealthIssueKind::Corrupt
+                        kind: match error.analysis_storage_problem() {
+                            AnalysisStorageProblem::Unavailable => HealthIssueKind::Unavailable,
+                            AnalysisStorageProblem::Unsupported => HealthIssueKind::Unsupported,
+                            AnalysisStorageProblem::Corrupt => HealthIssueKind::Corrupt,
                         },
                         scope: format!("derived_analysis:{project_id}"),
                         detail: error.to_string(),
@@ -824,10 +825,15 @@ impl LocalOperations {
         let inspection = self.inspect_analyses(project_id)?;
         let analysis_count = inspection.count;
         let diagnosis = match inspection.issues.first() {
-            Some((_, error)) if error.analysis_storage_unavailable() => {
-                format!("derived analysis storage is unavailable: {error}")
-            }
-            Some((_, error)) => format!("derived analysis is corrupt: {error}"),
+            Some((_, error)) => match error.analysis_storage_problem() {
+                AnalysisStorageProblem::Unavailable => {
+                    format!("derived analysis storage is unavailable: {error}")
+                }
+                AnalysisStorageProblem::Unsupported => {
+                    format!("derived analysis format is unsupported: {error}")
+                }
+                AnalysisStorageProblem::Corrupt => format!("derived analysis is corrupt: {error}"),
+            },
             None if analysis_count == 0 => "derived analysis is missing".to_owned(),
             None => {
                 "derived analysis is readable; forced verification rebuild requested".to_owned()
@@ -4476,7 +4482,7 @@ impl LocalOperations {
         let quarantine = destination.join("quarantine");
         publish_analysis(&path, analysis, Some(&quarantine))?;
         let mut detached_manifests = 0;
-        let maintenance = Self::detach_corrupt_analyses(
+        let maintenance = Self::detach_invalid_analyses(
             &destination,
             &path,
             project_id,
@@ -4491,7 +4497,7 @@ impl LocalOperations {
         ))
     }
 
-    fn detach_corrupt_analyses(
+    fn detach_invalid_analyses(
         destination: &Path,
         published: &Path,
         project_id: ProjectId,
@@ -4499,7 +4505,7 @@ impl LocalOperations {
         detached_manifests: &mut u64,
     ) -> Result<(), Error> {
         // A repair publishes a complete new root first. Readable immutable history is retained;
-        // only payloads already proven unusable are then detached.
+        // Only stable, invalid or unsupported manifests are then detached.
         let listed;
         let candidates = match known_problem_manifests {
             Some(candidates) => candidates,
@@ -4513,26 +4519,13 @@ impl LocalOperations {
             if candidate == published || analysis_manifest_name(candidate).is_none() {
                 continue;
             }
-            let Err(error) = validate_analysis(candidate, project_id) else {
+            let Err(invalid) = validate_analysis(candidate, project_id) else {
                 continue;
             };
-            if error.analysis_storage_unavailable() {
-                failure.get_or_insert(error);
-                continue;
-            }
-            match remove_unreadable_manifest(candidate) {
-                Ok(true) => *detached_manifests += 1,
-                Ok(false) => {}
+            match invalid.detach() {
+                Ok(()) => *detached_manifests += 1,
                 Err(error) => {
-                    failure.get_or_insert_with(|| {
-                        Error::with_source(
-                            format!(
-                                "cannot detach corrupt Analysis manifest {}: {error}",
-                                candidate.display()
-                            ),
-                            error,
-                        )
-                    });
+                    failure.get_or_insert(error);
                 }
             }
         }
@@ -4652,7 +4645,7 @@ impl LocalOperations {
             decodes += 1;
             match validate_analysis(path, project_id) {
                 Ok(receipt) => pending.remember(path.clone(), receipt),
-                Err(error) => issues.push((path.clone(), error)),
+                Err(failure) => issues.push((path.clone(), failure.error)),
             }
         }
         self.analysis_validations
@@ -4687,13 +4680,15 @@ impl LocalOperations {
         let Some((header, path)) = self.select_analysis(project_id).map_err(|e| (e, 0))? else {
             return Ok((Vec::new(), 0));
         };
-        let (manifest, receipt) =
-            AnalysisValidationReceipt::prepare(&path, project_id).map_err(|e| (e, 1))?;
-        let value = read_analysis_with_cache(&path, &manifest).map_err(|e| (e, 1))?;
-        if !header.matches(&value) {
-            return Err((Error::new("Analysis Snapshot changed during selection"), 1));
-        }
-        receipt.require_current().map_err(|e| (e, 1))?;
+        let (value, receipt) = AnalysisValidationReceipt::read(&path, project_id, |manifest| {
+            let value = read_analysis_with_cache(&path, manifest)?;
+            if !header.matches(&value) {
+                return Err(Error::new("Analysis Snapshot changed during selection")
+                    .with_analysis_storage_unavailable());
+            }
+            Ok(value)
+        })
+        .map_err(|failure| (failure.error, 1))?;
         self.analysis_validations
             .borrow_mut()
             .remember(path, receipt);
@@ -4803,11 +4798,14 @@ fn analysis_read_issue(
     }
 }
 
-fn validate_analysis(path: &Path, project: ProjectId) -> Result<AnalysisValidationReceipt, Error> {
-    let (manifest, receipt) = AnalysisValidationReceipt::prepare(path, project)?;
-    read_analysis_from_manifest(path, &manifest)?;
-    receipt.require_current()?;
-    Ok(receipt)
+fn validate_analysis(
+    path: &Path,
+    project: ProjectId,
+) -> Result<AnalysisValidationReceipt, AnalysisValidationFailure> {
+    AnalysisValidationReceipt::read(path, project, |manifest| {
+        read_analysis_from_manifest(path, manifest)
+    })
+    .map(|(_, receipt)| receipt)
 }
 
 fn candidate_dependency_failure_from_inquiry(
@@ -5323,22 +5321,6 @@ impl StoredAnalysis {
                 format!("Analysis published with incomplete storage maintenance: {error}")
             }),
         }
-    }
-}
-
-fn remove_unreadable_manifest(path: &Path) -> std::io::Result<bool> {
-    let removal = fs::symlink_metadata(path).and_then(|metadata| {
-        if !metadata.is_file() {
-            return Err(std::io::Error::other(
-                "managed Analysis manifest is not a regular file",
-            ));
-        }
-        fs::remove_file(path)
-    });
-    match removal {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
     }
 }
 

@@ -1,6 +1,7 @@
 mod read_state;
 pub(crate) use read_state::{
-    AnalysisSelection, AnalysisValidationCache, AnalysisValidationReceipt,
+    AnalysisSelection, AnalysisValidationCache, AnalysisValidationFailure,
+    AnalysisValidationReceipt,
 };
 
 use crate::analysis_io::{

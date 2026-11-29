@@ -34,6 +34,13 @@ impl AnalysisReceiptFailure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnalysisStorageProblem {
+    Corrupt,
+    Unavailable,
+    Unsupported,
+}
+
 #[derive(Debug)]
 pub struct Error {
     message: String,
@@ -42,7 +49,7 @@ pub struct Error {
     reading_failure: Option<volicord_projections::ExplanationFailureReason>,
     publication_readable: bool,
     analysis_receipt_failure: Option<Box<AnalysisReceiptFailure>>,
-    analysis_storage_unavailable: bool,
+    analysis_storage_problem: AnalysisStorageProblem,
 }
 
 impl Error {
@@ -65,7 +72,7 @@ impl Error {
             reading_failure: None,
             publication_readable: false,
             analysis_receipt_failure: None,
-            analysis_storage_unavailable: false,
+            analysis_storage_problem: AnalysisStorageProblem::Corrupt,
         }
     }
 
@@ -80,7 +87,7 @@ impl Error {
             reading_failure: None,
             publication_readable: false,
             analysis_receipt_failure: None,
-            analysis_storage_unavailable: false,
+            analysis_storage_problem: AnalysisStorageProblem::Corrupt,
         }
     }
 
@@ -124,12 +131,17 @@ impl Error {
     }
 
     pub(crate) fn with_analysis_storage_unavailable(mut self) -> Self {
-        self.analysis_storage_unavailable = true;
+        self.analysis_storage_problem = AnalysisStorageProblem::Unavailable;
         self
     }
 
-    pub(crate) fn analysis_storage_unavailable(&self) -> bool {
-        self.analysis_storage_unavailable
+    pub(crate) fn with_unsupported_analysis_storage(mut self) -> Self {
+        self.analysis_storage_problem = AnalysisStorageProblem::Unsupported;
+        self
+    }
+
+    pub(crate) fn analysis_storage_problem(&self) -> AnalysisStorageProblem {
+        self.analysis_storage_problem
     }
 
     pub fn message(&self) -> &str {
@@ -177,7 +189,7 @@ impl Error {
             reading_failure: None,
             publication_readable: false,
             analysis_receipt_failure: None,
-            analysis_storage_unavailable: false,
+            analysis_storage_problem: AnalysisStorageProblem::Corrupt,
         }
     }
 }

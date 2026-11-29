@@ -1,6 +1,7 @@
 use crate::analysis_io::{
     analysis_file_error, blob_dir, read_project_manifest, AnalysisHeader, AnalysisManifest,
 };
+use crate::error::AnalysisStorageProblem;
 use crate::Error;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -74,11 +75,11 @@ impl AnalysisSelection {
             let header = match previous.remove(&path) {
                 Some((cached, header)) if stamp == cached => header,
                 _ => {
-                    let header = AnalysisHeader::read(&path, project)?;
+                    let header = AnalysisHeader::read(&path, project);
                     if !stamp.matches(&path) {
                         return Err(analysis_changed());
                     }
-                    header
+                    header?
                 }
             };
             if latest.as_ref().is_none_or(|(current, _)| {
@@ -93,7 +94,48 @@ impl AnalysisSelection {
     }
 }
 
-pub(crate) struct AnalysisValidationReceipt(Vec<(PathBuf, FileStamp)>);
+pub(crate) struct AnalysisValidationReceipt {
+    manifest: (PathBuf, FileStamp),
+    blobs: Vec<(PathBuf, FileStamp)>,
+}
+
+pub(crate) struct AnalysisValidationFailure {
+    pub(crate) error: Error,
+    receipt: Option<Box<AnalysisValidationReceipt>>,
+}
+
+impl From<Error> for AnalysisValidationFailure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            receipt: None,
+        }
+    }
+}
+
+impl AnalysisValidationFailure {
+    pub(crate) fn detach(self) -> Result<(), Error> {
+        let Some(receipt) = self.receipt else {
+            return Err(self.error);
+        };
+        if self.error.analysis_storage_problem() == AnalysisStorageProblem::Unavailable {
+            return Err(self.error);
+        }
+        receipt.require_current()?;
+        let path = &receipt.manifest.0;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(analysis_changed()),
+            Err(error) => Err(Error::with_source(
+                format!(
+                    "cannot detach invalid Analysis manifest {}: {error}",
+                    path.display()
+                ),
+                error,
+            )),
+        }
+    }
+}
 
 const VALIDATION_CACHE_CAPACITY: usize = 64;
 
@@ -139,28 +181,44 @@ impl AnalysisValidationCache {
 }
 
 impl AnalysisValidationReceipt {
-    pub(crate) fn prepare(
+    pub(crate) fn read<T>(
         path: &Path,
         project: ProjectId,
-    ) -> Result<(AnalysisManifest, Self), Error> {
-        let manifest_stamp = FileStamp::read(path)?;
-        let manifest = read_project_manifest(path, project)?;
+        load: impl FnOnce(&AnalysisManifest) -> Result<T, Error>,
+    ) -> Result<(T, Self), AnalysisValidationFailure> {
+        let receipt = Self {
+            manifest: (path.to_owned(), FileStamp::read(path)?),
+            blobs: Vec::new(),
+        };
+        let (manifest, mut receipt) = receipt.finish(read_project_manifest(path, project))?;
         let directory = blob_dir(path)?;
-        let mut files = vec![(path.to_owned(), manifest_stamp)];
         for name in manifest.blob_names() {
             let path = directory.join(name);
-            files.push((path.clone(), FileStamp::read(&path)?));
+            let stamp = FileStamp::read(&path)?;
+            receipt.blobs.push((path, stamp));
         }
-        let receipt = Self(files);
         receipt.require_current()?;
-        Ok((manifest, receipt))
+        receipt.finish(load(&manifest))
+    }
+
+    fn finish<T>(self, result: Result<T, Error>) -> Result<(T, Self), AnalysisValidationFailure> {
+        self.require_current()?;
+        match result {
+            Ok(value) => Ok((value, self)),
+            Err(error) => Err(AnalysisValidationFailure {
+                error,
+                receipt: Some(Box::new(self)),
+            }),
+        }
     }
 
     pub(crate) fn is_current(&self) -> bool {
-        self.0.iter().all(|(path, stamp)| stamp.matches(path))
+        std::iter::once(&self.manifest)
+            .chain(&self.blobs)
+            .all(|(path, stamp)| stamp.matches(path))
     }
 
-    pub(crate) fn require_current(&self) -> Result<(), Error> {
+    fn require_current(&self) -> Result<(), Error> {
         if self.is_current() {
             Ok(())
         } else {
@@ -171,4 +229,72 @@ impl AnalysisValidationReceipt {
 
 fn analysis_changed() -> Error {
     Error::new("Analysis Snapshot changed during validation").with_analysis_storage_unavailable()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis_io::read_analysis_from_manifest;
+    use crate::{LocalOperations, RuntimeLayout};
+    use std::error::Error as StdError;
+
+    #[test]
+    fn failed_reads_and_detachment_require_the_same_storage_observation(
+    ) -> Result<(), Box<dyn StdError>> {
+        let fixture = tempfile::tempdir()?;
+        let repository = fixture.path().join("repo");
+        fs::create_dir(&repository)?;
+        fs::write(repository.join("fixture.py"), "VALUE = 7\n")?;
+        let operations = LocalOperations::new(RuntimeLayout::new(fixture.path().join("runtime"))?);
+        let project = operations
+            .initialize_project("Analysis observations", Some(&repository))?
+            .project
+            .id;
+        let path = operations
+            .analyze(project, vec![])?
+            .value
+            .ok_or("analysis")?
+            .stored_at;
+        let original = fs::read(&path)?;
+        let Err(failure) = AnalysisValidationReceipt::read(&path, project, |manifest| {
+            let name = manifest
+                .blob_names()
+                .next()
+                .ok_or_else(|| Error::new("fixture shape blob is missing"))?;
+            let blob = blob_dir(&path)?.join(name);
+            fs::write(blob, b"changed during decode")
+                .map_err(|error| Error::with_source("cannot update the fixture blob", error))?;
+            read_analysis_from_manifest(&path, manifest)
+        }) else {
+            return Err("expected a failed read".into());
+        };
+        assert_eq!(
+            failure.error.analysis_storage_problem(),
+            AnalysisStorageProblem::Unavailable
+        );
+        assert!(failure.detach().is_err());
+        assert_eq!(fs::read(&path)?, original);
+
+        let Err(failure) = AnalysisValidationReceipt::read(&path, project, |manifest| {
+            read_analysis_from_manifest(&path, manifest)
+        }) else {
+            return Err("expected a failed read".into());
+        };
+        assert_eq!(
+            failure.error.analysis_storage_problem(),
+            AnalysisStorageProblem::Corrupt
+        );
+        let candidate = path.with_extension("replacement");
+        fs::write(&candidate, &original)?;
+        fs::rename(candidate, &path)?;
+        let error = failure
+            .detach()
+            .expect_err("the replacement must not be detached");
+        assert_eq!(
+            error.analysis_storage_problem(),
+            AnalysisStorageProblem::Unavailable
+        );
+        assert_eq!(fs::read(&path)?, original);
+        Ok(())
+    }
 }
