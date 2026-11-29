@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 import re
 import shlex
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
 from evidence_paths import MAX_CAPTURE_BYTES, bounded_read, strict_json
@@ -2994,28 +2994,31 @@ def load_codex_capture(path: Path) -> CodexCapture:
 
 
 def capture_events(raw_bytes: bytes) -> list[dict[str, Any]]:
-    """Shared bounded JSONL decoder for normalization and reviewer projection."""
+    return [event for event, _ in capture_event_frames(raw_bytes)]
+
+
+def capture_event_frames(raw_bytes: bytes) -> Iterator[tuple[dict[str, Any], int]]:
+    """Decode physical JSONL lines with their exclusive byte offsets."""
     if len(raw_bytes) > MAX_CAPTURE_BYTES:
         raise EvidenceError("Codex capture exceeds the bounded size")
-    try:
-        lines = raw_bytes.decode("utf-8").splitlines()
-    except UnicodeDecodeError as error:
-        raise EvidenceError("Codex capture is not UTF-8 JSONL") from error
+    lines = raw_bytes.splitlines(keepends=True)
     if not lines or len(lines) > MAX_CAPTURE_EVENTS:
         raise EvidenceError("Codex capture has no events or exceeds the event bound")
 
-    events: list[dict[str, Any]] = []
+    offset = 0
     for line in lines:
         try:
-            value = strict_json(line)
+            value = strict_json(line.decode("utf-8"))
+        except UnicodeDecodeError as error:
+            raise EvidenceError("Codex capture is not UTF-8 JSONL") from error
         except ValueError as error:
             raise EvidenceError("Codex capture contains invalid JSONL") from error
         if not isinstance(value, dict):
             raise EvidenceError("Codex capture event is not an object")
         if not nonempty(value.get("type")) or not isinstance(value.get("payload"), dict):
             raise EvidenceError("Codex capture event envelope is malformed")
-        events.append(value)
-    return events
+        offset += len(line)
+        yield value, offset
 
 
 def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:

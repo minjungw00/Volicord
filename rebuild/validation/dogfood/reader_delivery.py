@@ -5,7 +5,7 @@ import hashlib
 import re
 
 from campaign_artifacts import CampaignError, read_evidence_set_artifact
-from codex_events import capture_events, normalize_turn_lifecycle, parse_codex_capture
+from codex_events import capture_event_frames, normalize_turn_lifecycle, parse_codex_capture
 from collection_runs import read_verified_publication
 from evidence_paths import decode_json_object
 import harness
@@ -119,12 +119,13 @@ class ReadingPaths(HTMLParser):
 
 def first_completed_capture(rollout: bytes):
     """Retain only the original events through the first successful host turn."""
-    lifecycle = normalize_turn_lifecycle(capture_events(rollout))
+    frames = list(capture_event_frames(rollout))
+    lifecycle = normalize_turn_lifecycle([event for event, _ in frames])
     turn = next((turn for turn in lifecycle.turns if turn.state == "completed"), None)
-    if turn is None:
+    if turn is None or turn.end_sequence is None:
         raise CampaignError('host has no successful completion')
-    prefix = b''.join(rollout.splitlines(keepends=True)[:turn.end_sequence + 1])
-    capture = parse_codex_capture(prefix)
+    _, end = frames[turn.end_sequence]
+    capture = parse_codex_capture(rollout[:end])
     if capture.turn_lifecycle.state not in {'completed', 'completed_after_interruption'}:
         raise CampaignError('first host completion has conflicting lifecycle evidence')
     return capture

@@ -1748,6 +1748,9 @@ even if a later turn supplies them.
 Current capture admission is Codex-only and recognizes the maintained JSONL rollout
 schema: one leading `session_meta`, consistent nonempty `id`/`session_id`, absolute
 cwd, typed source/originator/client-version/thread metadata and task lifecycle.
+The bounded decoder uses physical line breaks in the UTF-8 bytes, retaining
+Unicode separators inside JSON strings. First-completion verification uses the
+same event boundaries to hash the original byte prefix through the terminal event.
 Neither a filename nor one source/originator pair establishes Codex provenance.
 Both Codex CLI and the VS Code extension qualify through the same contract.
 Raw source, originator, versions, thread/source metadata, provider/model, session

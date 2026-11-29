@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import campaign
+from codex_events import capture_events, parse_codex_capture
 from first_publications import reading_html, retained_prose, select_first
 from reader_delivery import first_completed_capture
 
@@ -15,13 +16,16 @@ class FirstPublicationTests(unittest.TestCase):
     project = '12' * 16
     work = '34' * 16
 
-    def test_first_successful_turn_keeps_original_prefix_and_prior_error(self):
+    def fixture_rollout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             descriptor = real_session_fixture(
                 "volicord", 1, "0" * 40, root, materiality_obligations="research_or_no_question",
             )
-            raw = (root / descriptor["evidence"]["captures"]["work"]["file"]).read_bytes()
+            return (root / descriptor["evidence"]["captures"]["work"]["file"]).read_bytes()
+
+    def test_first_successful_turn_keeps_original_prefix_and_prior_error(self):
+        raw = self.fixture_rollout()
         lines = raw.splitlines(keepends=True)
         first_end = next(index for index, line in enumerate(lines)
             if json.loads(line)["payload"].get("type") == "task_complete")
@@ -36,6 +40,25 @@ class FirstPublicationTests(unittest.TestCase):
         self.assertEqual(recovered.turn_lifecycle.state, "completed_after_interruption")
         self.assertEqual(recovered.turn_lifecycle.last_interruption, first_end)
         self.assertNotEqual(recovered.source_sha256, expected)
+
+    def test_unicode_separators_preserve_events_and_exact_first_completion_bytes(self):
+        lines = self.fixture_rollout().splitlines()
+        first_end = next(index for index, line in enumerate(lines)
+            if json.loads(line)["payload"].get("type") == "task_complete")
+        self.assertLess(first_end, len(lines) - 1)
+        meta = json.loads(lines[0])
+        text = "첫째\u0085둘째\u2028셋째\u2029넷째"
+        meta["payload"]["fixture_note"] = text
+        lines[0] = json.dumps(meta, ensure_ascii=False).encode("utf-8")
+        for separator in (b"\n", b"\r\n", b"\r"):
+            with self.subTest(separator=separator):
+                prefix = separator.join(lines[:first_end + 1]) + separator
+                raw = prefix + separator.join(lines[first_end + 1:])
+                self.assertEqual(capture_events(raw)[0]["payload"]["fixture_note"], text)
+                self.assertEqual(parse_codex_capture(raw).source_sha256, hashlib.sha256(raw).hexdigest())
+                captured = first_completed_capture(raw)
+                self.assertEqual(captured.source_sha256, hashlib.sha256(prefix).hexdigest())
+                self.assertEqual(len(captured.turn_lifecycle.turns), 1)
 
     def test_selection_preserves_original_edition_across_replacements(self):
         records = [
