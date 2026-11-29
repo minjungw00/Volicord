@@ -25,7 +25,7 @@ impl LocalOperations {
         canonical: &CanonicalReadBasis,
         projection: &mut ProjectProjection,
     ) {
-        let records = self.privacy_status(canonical.project.id);
+        let records = self.explanation_dependencies(canonical.project.id);
         let mut associations: BTreeMap<ContextItemId, BTreeSet<SourceId>> = BTreeMap::new();
         if let Ok(records) = &records {
             for record in &records.managed_derived {
@@ -100,15 +100,20 @@ impl LocalOperations {
                             Err(_) => continue,
                         },
                     );
-                    if records.is_err() {
+                    let Ok(records) = &records else {
                         execution.body_state = CommandBodyState::Unavailable;
                         execution.observation = EvidenceDetail::Unavailable;
                         continue;
-                    }
+                    };
                     if !source_ids.contains(&source) {
                         continue;
                     }
-                    match self.source_observation_read(canonical, work.work_item_id, source) {
+                    match self.source_observation_read_with_inspection(
+                        canonical,
+                        work.work_item_id,
+                        source,
+                        records,
+                    ) {
                         Ok(read) => {
                             execution.body_state = match read.reason {
                                 "available" => CommandBodyState::Available,
@@ -151,13 +156,18 @@ impl LocalOperations {
 
     pub(crate) fn validate_work_verification_publication(
         &self,
-        project: ProjectId,
+        canonical: &CanonicalReadBasis,
+        records: &volicord_privacy::ProjectPrivacyInspection,
         proofs: &[WorkVerificationBasis],
     ) -> Result<(), Error> {
-        let canonical = self.canonical_basis(project)?;
         for proof in proofs {
             let source = SourceId::from_bytes(crate::operations::parse_identity(&proof.source_id)?);
-            let read = self.source_observation_read(&canonical, proof.work_item_id, source)?;
+            let read = self.source_observation_read_with_inspection(
+                canonical,
+                proof.work_item_id,
+                source,
+                records,
+            )?;
             if read.body.is_none()
                 || observation_fingerprint(&read).as_deref()
                     != Some(proof.observation_fingerprint.as_str())

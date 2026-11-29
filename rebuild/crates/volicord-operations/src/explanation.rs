@@ -479,6 +479,7 @@ impl LocalOperations {
         project: ProjectId,
         fingerprint: &str,
         explanations: &[ExplanationProvenance],
+        verification: &[WorkVerificationBasis],
     ) -> Result<(), Error> {
         let canonical = self.canonical_basis(project)?;
         if canonical_read_fingerprint(&canonical) != fingerprint {
@@ -486,7 +487,7 @@ impl LocalOperations {
                 "read basis changed; render again before publication",
             ));
         }
-        if explanations.is_empty() {
+        if explanations.is_empty() && verification.is_empty() {
             return Ok(());
         }
         let records = self.explanation_dependencies(project)?;
@@ -532,7 +533,7 @@ impl LocalOperations {
             }
             checked.push(provenance);
         }
-        Ok(())
+        self.validate_work_verification_publication(&canonical, &records, verification)
     }
 
     pub fn prepare_explanation(

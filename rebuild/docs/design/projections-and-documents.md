@@ -3647,8 +3647,9 @@ inventing repository prose or current activity. Static exports remain the bounde
 script-free publication path, with their existing inclusion/omission notices; they
 do not claim a live searchable complete dataset.
 
-The final local export check under the publication lock rereads Canonical and
-Privacy state once per Project. Repeated provenance is checked once when all
+The final local export check under the publication lock shares one Canonical
+and Privacy read across explanation and command verification proofs.
+Repeated provenance is checked once when all
 fields agree, including the ephemeral fingerprint of cited Source availability.
 Distinct evidence bindings still undergo the exact publication and Source checks
 before any bytes are published.

@@ -3184,6 +3184,7 @@ impl LocalOperations {
             projection.overview.project_id,
             &projection.canonical_read_fingerprint,
             &explanations,
+            &[],
         )?;
         Ok(documents)
     }
@@ -3259,6 +3260,7 @@ impl LocalOperations {
             document.metadata.project_id,
             &document.metadata.canonical_read_fingerprint,
             &document.metadata.explanations,
+            &[],
         )?;
         Ok(mutation)
     }
@@ -3276,8 +3278,12 @@ impl LocalOperations {
         verification_basis: &[volicord_projections::WorkVerificationBasis],
     ) -> Result<PublicationOutcome, Error> {
         let _mutation = self.layout.acquire_mutation_lock()?;
-        self.validate_read_publication(project, canonical_read_fingerprint, explanations)?;
-        self.validate_work_verification_publication(project, verification_basis)?;
+        self.validate_read_publication(
+            project,
+            canonical_read_fingerprint,
+            explanations,
+            verification_basis,
+        )?;
         publish_bytes_no_replace(destination, html.as_bytes())
     }
 
