@@ -1068,6 +1068,23 @@ class WorkflowTests(unittest.TestCase):
         finally:
             path.write_bytes(original)
 
+    def test_campaign_and_copied_inventory_require_the_supported_schema(self):
+        from campaign_artifacts import verify_inventory
+        path = self.root / "evidence-inventory.json"
+        original = path.read_bytes()
+        try:
+            for version in (999, True, None):
+                with self.subTest(version=version):
+                    value = json.loads(original)
+                    value["schema_version"] = version
+                    path.write_bytes(ops.encoded(value))
+                    with self.assertRaisesRegex(ValueError, "unsupported evidence inventory schema version"):
+                        c.load_evidence_set(self.root)
+                    with self.assertRaisesRegex(ValueError, "unsupported evidence inventory schema version"):
+                        verify_inventory(self.root, value)
+        finally:
+            path.write_bytes(original)
+
     def test_selected_language_readers_are_complete_copied_inputs_without_runtime_or_raw(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind='agent', session_id='reader-languages')
@@ -2027,6 +2044,28 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direct human answer or limits changed"):
             ops.prepare(self.root, changed.with_name("rejected-observation-review"),
                 reviewer_kind="human", human_observations=changed)
+
+        from review_meaning_self_test import rehash_package
+        identity = "journey-volicord-live-en"
+        evidence_path = preparation["index"]["evidence"][identity]["path"]
+        for name, turn, field, value, diagnostic in (
+            ("declined", 0, "answer", "2", "personal confirmation did not report direct inspection"),
+            ("changed-confirmation", 0, "prompt", "Was a recording available?", "prompts differ"),
+            ("changed-question", 1, "prompt", "Summarize a different view.", "prompts differ"),
+        ):
+            with self.subTest(name=name):
+                copied = prepared.with_name(name + "-observation-review")
+                shutil.copytree(prepared, copied)
+                evidence = json.loads((copied / evidence_path).read_bytes())
+                evidence["answer_trace"][turn][field] = value
+                manifest_path = copied / "preparation.json"
+                copied_preparation = json.loads(manifest_path.read_bytes())
+                copied_preparation["index"]["evidence"][identity]["answer_trace"] = evidence["answer_trace"]
+                manifest_path.chmod(0o600)
+                manifest_path.write_bytes(ops.encoded(copied_preparation))
+                rehash_package(copied, identity, ops.encoded(evidence))
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    ops.load_package(copied)
 
     def test_optional_evidence_respects_the_package_budget_before_publication(self):
         manifest = c.load_evidence_set(self.root)

@@ -6,7 +6,7 @@ No repository/rollout instruction is executed, and no provider is contacted.
 """
 from __future__ import annotations
 from publication import publish_directory
-from evidence_paths import (ArtifactSizeError, MAX_FILE_BYTES, bounded_read, digest, encoded, require_artifact_name, safe_path,
+from evidence_paths import (ArtifactSizeError, MAX_FILE_BYTES, bounded_read, decode_json_object, digest, encoded, require_artifact_name, safe_path,
                             valid_capture_sha256)
 from evidence_paths import strict_json as decode_review_json
 
@@ -1257,6 +1257,10 @@ def _load_package(root, *, read_member=None):
         for kind in campaign_api().CLASSES], "review CLI repository-class scope changed")
     contents = {"preparation.json": data}
     contents.update((name, read_artifact(name)) for name in artifacts if name != "preparation.json")
+    live_by_path = {entry["path"]: decode_json_object(contents[entry["path"]], entry["path"])
+        for entry in index["evidence"].values() if entry["surface"] == "live_viewer_observation"}
+    live = list(live_by_path.values())
+    english = [value for value in live if value.get("locale") == "en"]
     canonical_bundles = {}
     for entry in index["evidence"].values():
         content = contents[entry["path"]]
@@ -1266,9 +1270,8 @@ def _load_package(root, *, read_member=None):
             review.require(entry['origin'].get('kind') in {'evidence_set_member',
                 'recorded_git_code_witness', 'recorded_git_code_body'}, 'unknown repository code origin')
         if entry["surface"] == "live_viewer_observation":
-            import human_review
             import viewer_observation
-            observed = decode_review_json(content)
+            observed = live_by_path[entry["path"]]
             review.require(set(observed) == {"binding", "sample_id", "surface", "locale", "control", "response", "contexts", "personally_observed", "answer_trace", "scope"}
                 and isinstance(observed.get("answer_trace"), list) and observed["answer_trace"]
                 and all(isinstance(turn, dict) and set(turn) == {"prompt", "answer"}
@@ -1288,14 +1291,11 @@ def _load_package(root, *, read_member=None):
                 observed["scope"], entry["locale"], observed["contexts"]), "copied prepared claim scope mismatch")
             review.validate_reviewer(observed["binding"]["observer"], preparation["evaluated_sessions"])
             review.require(observed["binding"]["observer"]["kind"] == "human", "copied observer must be Human")
-            english = [decode_review_json(contents[e["path"]]) for e in index["evidence"].values()
-                if e["surface"] == "live_viewer_observation" and e["locale"] == "en"]
             actual_text = (observed["response"]["observation"] if observed["response"] is not None else
                 english[0]["response"]["observation"] if len(english) == 1 and english[0]["response"] is not None else None)
             review.require(entry.get("answer_trace") == observed["answer_trace"]
                 and entry.get("observation_text") == actual_text and actual_text is not None,
                 "copied human observation text/trace binding mismatch")
-            human_review.validate_observation_trace(observed, observed["answer_trace"])
             for display in observed["contexts"]:
                 viewer_observation.validate_capture(display, candidate_head=binding["candidate_head"],
                     viewer_sha256=observed["binding"]["display"]["viewer_sha256"],
@@ -1353,10 +1353,8 @@ def _load_package(root, *, read_member=None):
         RecordedCode.validate(index, contents, binding)
     for value in index["machine_findings"].values():
         machine.validate_finding(value["finding"])
-    live = [json.loads(contents[e["path"]]) for e in index["evidence"].values()
-        if e["surface"] == "live_viewer_observation"]
     if live:
-        import human_observation_plan
+        import human_review
         import viewer_observation
         review.require(1 <= len(live) <= 2 and len({v["locale"] for v in live}) == len(live)
             and all(v["scope"] == live[0]["scope"] for v in live), "locale scope mismatch")
@@ -1369,8 +1367,9 @@ def _load_package(root, *, read_member=None):
             [s["work_item_id"] for s in samples], bundle)
         review.require(all(v["sample_id"] == journey_id and v["scope"]["subjects"] == expected_subjects for v in live),
             "copied campaign subject inventory differs from retained canonical/Work evidence")
-        human_observation_plan.validate_scope(live[0]["scope"], {v["locale"]: v["contexts"] for v in live},
-            binding["candidate_head"], live[0]["binding"]["display"]["viewer_sha256"])
+        prompts = human_review.observation_prompts(live, live[0]["scope"])
+        for observed in live:
+            human_review.validate_observation_trace(observed, observed["answer_trace"], prompts)
     return preparation, package["preparation_sha256"], package, {**contents, "package.json": package_data}
 
 

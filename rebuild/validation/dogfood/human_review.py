@@ -100,9 +100,10 @@ def observation_confirmation(locale, contexts):
 
 def _live_observation_requests(contexts, scope):
     import human_observation_plan as plan
-    blocks = plan.validate_scope(scope, contexts,
-        next(c for local in contexts.values() for c in local)["candidate_head"],
-        next(c for local in contexts.values() for c in local)["context"]["process"]["executable_sha256"])
+    first = next((display for local in contexts.values() for display in local), None)
+    review.require(first is not None, "human observation requires displayed context")
+    blocks = plan.validate_scope(scope, contexts, first["candidate_head"],
+        first["context"]["process"]["executable_sha256"])
     requests = []
     for locale in ("en", "ko"):
         ready = set(scope["selection"][locale])
@@ -194,13 +195,33 @@ def capture_viewer_observations(campaign_root, output, *, input_fn=input, output
 DECLARED_OBSERVATION_PROMPT = "Declared direct human observation (lower-level JSON input)"
 
 
-def validate_observation_trace(item, turns, *, require_conversation=False):
-    review.require(isinstance(turns, list) and all(isinstance(turn, dict) for turn in turns),
+def observation_prompts(observations, scope):
+    contexts = {item["locale"]: item["contexts"] for item in observations}
+    return {(request["surface"], request["locale"]): request["prompt"]
+        for request in _live_observation_requests(contexts, scope)}
+
+
+def validate_observation_trace(item, turns, prompts, *, require_conversation=False):
+    review.require(isinstance(turns, list) and all(isinstance(turn, dict)
+        and set(turn) == {"prompt", "answer"} for turn in turns),
         "invalid human observation answer trace")
     conversational = len(turns) == 2
     declared = len(turns) == 1 and turns[0].get("prompt") == DECLARED_OBSERVATION_PROMPT
     review.require(conversational or (declared and not require_conversation),
         "human observation requires its original answer trace")
+    if conversational:
+        confirmation = turns[0]["answer"]
+        review.require(authority.bounded_text(confirmation),
+            "personal confirmation must preserve its literal answer")
+        try:
+            confirmed = int(confirmation) == 1
+        except ValueError:
+            confirmed = False
+        review.require(confirmed, "personal confirmation did not report direct inspection")
+        prompt = prompts.get((item["surface"], item["locale"]))
+        expected_confirmation = observation_confirmation(item["locale"], item["contexts"]) + " (1=yes, 2=no)"
+        review.require(prompt is not None and turns[0]["prompt"] == expected_confirmation
+            and turns[1]["prompt"] == prompt, "human observation prompts differ from the displayed scope")
     answer = turns[-1].get("answer")
     review.require(authority.bounded_text(answer), "human observation answer must be bounded")
     if item.get("control", {}).get("action") == "same_as_locale":
@@ -229,35 +250,23 @@ def load_viewer_observations(path):
     receipt_data = ops.bounded_read(receipt_path)
     ops.require_review_artifact_safe(receipt_data, "human observation receipt contains sensitive payload")
     receipt = ops.decode_review_json(receipt_data)
-    contexts = {locale: next((item["contexts"] for item in value["observations"]
-        if item["locale"] == locale), []) for locale in ("en", "ko")}
-    requests = {(item["surface"], item["locale"]): item
-        for item in _live_observation_requests(contexts, value["scope"])}
-    review.require(len(receipt.get("answer_trace", [])) == len(value.get("observations", [])),
+    review.require(isinstance(value, dict) and isinstance(value.get("observations"), list)
+        and isinstance(receipt, dict) and isinstance(receipt.get("answer_trace"), list),
+        "invalid human observation receipt or answer trace")
+    prompts = observation_prompts(value["observations"], value["scope"])
+    review.require(len(receipt["answer_trace"]) == len(value["observations"]),
         "human observation requires every original answer trace")
-    expected_trace = []
-    for item, retained in zip(value.get("observations", []), receipt.get("answer_trace", [])):
-        surface, locale = item.get("surface"), item.get("locale")
-        request = requests.get((surface, locale), {"prompt": ""})
-        turns = retained.get("turns", [])
-        validate_observation_trace(item, turns, require_conversation=True)
-        answer = turns[-1]["answer"]
-        confirmation_answer = turns[0].get("answer")
-        review.require(isinstance(confirmation_answer, str), "personal confirmation must preserve its literal answer")
-        try:
-            confirmed = int(confirmation_answer) == 1
-        except ValueError:
-            confirmed = False
-        review.require(confirmed, "personal confirmation did not report direct inspection")
-        expected_trace.append({"surface": surface, "locale": locale, "turns": [
-            {"prompt": observation_confirmation(locale, item.get("contexts", [])) + " (1=yes, 2=no)", "answer": confirmation_answer},
-            {"prompt": request["prompt"], "answer": answer},
-        ]})
+    trace = receipt["answer_trace"]
+    for item, retained in zip(value["observations"], trace):
+        review.require(isinstance(retained, dict) and set(retained) == {"surface", "locale", "turns"}
+            and all(retained[key] == item[key] for key in ("surface", "locale")),
+            "human observation receipt or answer trace mismatch")
+        validate_observation_trace(item, retained["turns"], prompts, require_conversation=True)
     expected = {"kind": "dogfood_human_observation_receipt", "schema_version": 7,
         "candidate_head": value.get("candidate_head"),
         "evidence_set_sha256": value.get("evidence_set_sha256"),
         "observer_run_id": value.get("observer", {}).get("run_id"),
-        "observations_sha256": ops.digest(data), "answer_trace": expected_trace}
+        "observations_sha256": ops.digest(data), "answer_trace": trace}
     review.require(receipt == expected,
         "human observation receipt or answer trace mismatch")
     return data, value, receipt

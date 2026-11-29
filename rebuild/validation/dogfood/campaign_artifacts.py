@@ -7,6 +7,8 @@ from typing import Any
 from evidence_paths import sha256, strict_json, valid_capture_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
+INVENTORY_KIND = "phase8_dogfood_evidence_inventory"
+INVENTORY_SCHEMA_VERSION = 1
 
 
 class CampaignError(ValueError):
@@ -54,13 +56,18 @@ def inventory_path(root: Path) -> Path:
 def load_inventory(root: Path) -> dict[str, Any]:
     path = inventory_path(root)
     if not path.exists():
-        return {"kind": "phase8_dogfood_evidence_inventory", "schema_version": 1, "artifacts": {}}
+        return {"kind": INVENTORY_KIND, "schema_version": INVENTORY_SCHEMA_VERSION, "artifacts": {}}
     return validate_inventory(read_json_object(path))
 
 
 def validate_inventory(value: dict[str, Any]) -> dict[str, Any]:
+    if value.get("kind") != INVENTORY_KIND:
+        raise CampaignError("unexpected evidence inventory")
+    version = value.get("schema_version")
+    if type(version) is not int or version != INVENTORY_SCHEMA_VERSION:
+        raise CampaignError("unsupported evidence inventory schema version")
     artifacts = value.get("artifacts")
-    if (value.get("kind") != "phase8_dogfood_evidence_inventory" or not isinstance(artifacts, dict)
+    if (not isinstance(artifacts, dict)
         or any(not isinstance(binding, dict) or type(binding.get("bytes")) is not int
                or binding["bytes"] < 0 or not valid_capture_sha256(binding.get("sha256"))
                for binding in artifacts.values())):
