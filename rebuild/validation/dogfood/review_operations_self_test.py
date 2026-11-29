@@ -274,21 +274,24 @@ print('snapshot ' + a.language)
 ''')
             viewer.chmod(0o700)
             with patch.object(c, 'work_root', return_value=slot), patch.object(
-                    c, 'load_campaign', return_value={'reader_languages': ['en', 'ko', 'ja']}):
+                    c, 'load_campaign', return_value={'reader_languages': ['en', 'ko', 'ja']}), \
+                    collection_runs.runtime_scope({}, root / collection_runs.PRODUCT_READS_PATH):
                 summary, paths = c.collect_viewer_snapshot_evidence(
                     root, 'small-python', 'A', binary, root / 'runtime', '1' * 32,
-                    'a' * 40, 'en', 'en', collection_runs.observed_snapshot)
+                    'a' * 40, 'en', 'en', c.generate_viewer_snapshot)
+            collection_runs.register_product_reads(root)
             for path in paths:
                 c.register_artifact(root, path)
             c.verify_inventory(root)
             commands = {}
             results = {}
-            for command in (slot / 'evidence/snapshot-process').rglob('command.json'):
-                argv = json.loads(command.read_text())['argv']
+            for command in (root / collection_runs.PRODUCT_READS_PATH).glob('*/process.json'):
+                process = c.read_json(command)
+                argv = process['command']
                 language = argv[argv.index('--language') + 1]
                 self.assertNotIn(language, commands)
                 commands[language] = argv
-                results[language] = json.loads(command.with_name('result.json').read_text())
+                results[language] = process
             self.assertEqual(set(commands), {'en', 'ko', 'ja'})
             self.assertEqual({key: argv[argv.index('--locale') + 1]
                               for key, argv in commands.items()}, {'en': 'en', 'ko': 'ko', 'ja': 'en'})

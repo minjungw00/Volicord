@@ -113,8 +113,8 @@ def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
                 # Frozen document binding uses the original campaign bytes.
                 c.document_realization.require_batch_ready(source, campaign, mapped)
                 with c.candidate_artifact_use(campaign):
-                    summary = c.normalize_batch(stage, mapped, exporter=exporter or runs.observed_export,
-                        documenter=documenter or c.generate_document, snapshotter=snapshotter or runs.observed_snapshot,
+                    summary = c.normalize_batch(stage, mapped, exporter=exporter or c.default_export,
+                        documenter=documenter or c.generate_document, snapshotter=snapshotter or c.generate_viewer_snapshot,
                         collected_source=collected_source)
             c.verify_final_repository_states_for_publication(stage)
         except (ValueError, OSError) as error:

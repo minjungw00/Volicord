@@ -9,10 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import ast
 import json
+import os
 from pathlib import Path
 import posixpath
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 
@@ -29,6 +31,7 @@ FIRST_PUBLICATION_PRODUCER = "rebuild/validation/dogfood/first_publications.py"
 PUBLICATION_PATH = "collection/publication.json"
 PRODUCT_READS_PATH = "collection/post-session-processes"
 PRODUCT_READ_MEMBERS = ("stdout", "stderr", "process.json")
+PROCESS_DIAGNOSTICS = ROOT / "rebuild/.local/post-session-process-diagnostics"
 RUNTIMES = ContextVar("collection_runtimes", default={})
 PROCESS_ROOT = ContextVar("collection_process_root", default=None)
 OWNER_FILES = ("rebuild/docs/design/validation-plan.md",
@@ -55,20 +58,124 @@ class ProductReadReceiptError(CampaignError):
     """A Product read ran but its complete process receipt could not be retained."""
 
 
-def record_product_read(meta, stdout, stderr):
+class ProductOutputLimitError(CampaignError):
+    """Complete process output was kept in local diagnostics."""
+
+
+@contextmanager
+def _stage_process_directory(destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".receipt-", dir=destination.parent) as temporary:
+        staged = Path(temporary)
+        yield staged
+        staged.rename(destination)
+
+
+def _copy_process_stream(source, destination, expected):
+    with destination.open("xb") as output:
+        evidence_paths.verify_file_binding(source, expected, output=output)
+
+
+def record_product_read(meta, streams):
     root = PROCESS_ROOT.get()
     if root is None:
         return
     try:
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".receipt-", dir=root) as temporary:
-            staged = Path(temporary)
-            (staged / "stdout").write_bytes(stdout)
-            (staged / "stderr").write_bytes(stderr)
+        with _stage_process_directory(root / secrets.token_hex(16)) as staged:
+            for name, path in streams.items():
+                _copy_process_stream(path, staged / name, meta[name])
             write_json(staged / "process.json", {**meta, "phase": "post_session_collection"})
-            staged.rename(root / secrets.token_hex(16))
-    except OSError as error:
+    except (OSError, ValueError) as error:
         raise ProductReadReceiptError("Product read process receipt could not be retained") from error
+
+
+@dataclass(frozen=True)
+class ProductProcess:
+    result: dict
+    metadata: dict
+    failure: str | None
+
+
+def _record_metadata(result, argv, streams, command, project):
+    metadata = {key: result[key] for key in (
+        "duration_ms", "exit_code", "stop_cause", "cleanup", "spawn_error", "outcome",
+    )}
+    for field in ("started_at", "ended_at"):
+        micros = result[field + "_unix_micros"]
+        metadata[field] = datetime.fromtimestamp(micros / 1_000_000, timezone.utc).isoformat()
+    metadata["termination"] = (result["termination"] or result["stop_cause"]
+                               or ("exited" if result["exit_code"] is not None else None))
+    metadata.update({name: binding(path) for name, path in streams.items()})
+    metadata["command"] = argv[1:] if command is None else list(command)
+    try:
+        metadata["candidate_executable_sha256"] = evidence_paths.sha256(Path(argv[0]))
+    except OSError:
+        metadata["candidate_executable_sha256"] = None
+    if project is not None:
+        metadata["project_id"] = project
+    return metadata
+
+
+def _process_failure(result):
+    if result["outcome"] == "succeeded":
+        return None
+    if result["stop_cause"]:
+        return "stopped due to " + result["stop_cause"]["kind"]
+    if result["spawn_error"]:
+        return "could not be spawned"
+    if result["termination"]:
+        return "terminated by signal"
+    if not result["cleanup"] or not result["cleanup"]["complete"]:
+        return "did not complete process cleanup"
+    return f'exited {result["exit_code"]}'
+
+
+def _retain_document_process(result, directory, output_root, metadata):
+    destination = output_root / "operations" / directory.name
+    if destination.exists():
+        raise FileExistsError(destination)
+    retained = dict(result)
+    with _stage_process_directory(destination) as staged:
+        shutil.copyfile(directory / "command.json", staged / "command.json")
+        for name in ("stdout", "stderr"):
+            path = Path(result[name])
+            _copy_process_stream(path, staged / path.name, metadata[name])
+            retained[name] = str(destination / path.name)
+        write_json(staged / "result.json", retained)
+    return retained
+
+
+@contextmanager
+def product_process(label, argv, *, cwd=ROOT, timeout=300, stderr_limit=evidence_paths.MAX_FILE_BYTES,
+                    command=None, project=None, document_process_root=None):
+    """Run a post-session Product operation and retain its admissible process receipt."""
+    from harness import load_v11
+
+    with tempfile.TemporaryDirectory(prefix="volicord-product-process-") as temporary:
+        result = load_v11().Recorder(Path(temporary)).run(label, argv, os.environ.copy(), cwd=cwd, timeout=timeout)
+        streams = {name: Path(result[name]) for name in ("stdout", "stderr")}
+        directory = streams["stdout"].parent
+        metadata = _record_metadata(result, argv, streams, command, project)
+        failure = _process_failure(result)
+        limits = {"stdout": evidence_paths.MAX_FILE_BYTES, "stderr": stderr_limit}
+        exceeded = {name: maximum for name, maximum in limits.items() if metadata[name]["bytes"] > maximum}
+        if exceeded:
+            metadata["output_limit_exceeded"] = exceeded
+        if exceeded or (failure and PROCESS_ROOT.get() is None and document_process_root is None):
+            identity = secrets.token_hex(16)
+            metadata["local_diagnostic_id"] = identity
+            with _stage_process_directory(PROCESS_DIAGNOSTICS / identity) as staged:
+                for path in directory.iterdir():
+                    shutil.copyfile(path, staged / path.name)
+                write_json(staged / "process.json", metadata)
+        if exceeded:
+            record_product_read(metadata, {})
+            failure = "exceeded the retained output size limit"
+        elif document_process_root is not None:
+            result = _retain_document_process(result, directory, document_process_root, metadata)
+        else:
+            record_product_read(metadata, streams)
+        yield ProductProcess(result, metadata, failure)
 
 
 def register_product_reads(root):
@@ -81,15 +188,22 @@ def register_product_reads(root):
     for directory in sorted(receipts.iterdir()):
         if directory.name.startswith(".receipt-"):
             continue
-        if (not directory.is_dir() or directory.is_symlink()
-                or {member.name for member in directory.iterdir()} != set(PRODUCT_READ_MEMBERS)):
+        if not directory.is_dir() or directory.is_symlink():
             raise CampaignError("incomplete Product read process receipt")
-        for name in PRODUCT_READ_MEMBERS:
+        metadata_path = directory / "process.json"
+        metadata = evidence_paths.decode_json_object(evidence_paths.bounded_read(metadata_path), metadata_path)
+        names = ("process.json",) if metadata.get("output_limit_exceeded") else PRODUCT_READ_MEMBERS
+        if {member.name for member in directory.iterdir()} != set(names):
+            raise CampaignError("incomplete Product read process receipt")
+        for name in names:
             path = directory / name
             if not path.is_file() or path.is_symlink():
                 raise CampaignError("invalid Product read process receipt member")
             relative_path = path.relative_to(root).as_posix()
             expected = binding(path)
+            if expected["bytes"] > evidence_paths.MAX_FILE_BYTES or (
+                    name != "process.json" and metadata.get(name) != expected):
+                raise CampaignError("invalid Product read process output binding")
             if relative_path not in artifacts:
                 additions[relative_path] = expected
             elif artifacts[relative_path] != expected:
@@ -515,33 +629,3 @@ def tree_identity(root):
     if any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in paths):
         raise CampaignError("unsupported original Runtime entry: " + str(root))
     return {p.relative_to(root).as_posix(): binding(p) for p in paths if p.is_file()}
-
-
-def observed_export(binary, runtime, repository, destination):
-    from harness import load_v11
-    recorder = load_v11().Recorder(destination.parent / "context-export-process")
-    process = recorder.run("post-session-export", [str(binary), "--runtime", str(runtime),
-        "--repository", str(repository), "context", "export", "--output", str(destination)],
-        __import__("os").environ.copy(), cwd=repository)
-    for path in (destination.parent / "context-export-process").rglob("*"):
-        if path.is_file():
-            register_artifact(destination.parents[2], path)
-    if process.get("exit_code") != 0 or process.get("termination") or not destination.is_file():
-        raise CampaignError("original-candidate post-session export failed")
-
-
-def observed_snapshot(binary, runtime, project, destination, locale, language):
-    from harness import load_v11
-    # Each selected reading has its own create-only process receipts. A new
-    # Recorder starts at sequence one, so sharing its root loses later languages.
-    process_root = destination.parent / "snapshot-process" / machine.digest({
-        "snapshot_destination": destination.name})
-    recorder = load_v11().Recorder(process_root)
-    process = recorder.run("post-session-viewer", [str(binary.with_name("volicord-viewer")),
-        "--runtime", str(runtime), "--project", project, "--locale", locale,
-        "--language", language, "--snapshot", str(destination)], __import__("os").environ.copy(), cwd=ROOT)
-    for path in process_root.rglob("*"):
-        if path.is_file():
-            register_artifact(destination.parents[3], path)
-    return {"status": "passed" if process.get("exit_code") == 0 and not process.get("termination")
-        and destination.is_file() else "failed"}

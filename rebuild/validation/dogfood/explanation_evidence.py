@@ -16,11 +16,11 @@ import re
 import evidence_purpose
 from pathlib import Path
 import secrets
-import subprocess
 import tempfile
 
 import answer_observations
 import codex_events
+import collection_runs
 import document_realization
 
 SCHEMA_VERSION = 2
@@ -74,37 +74,21 @@ def bound(root, path):
 
 
 def invoke(binary, runtime, project, args):
-    runtime = __import__("collection_runs").runtime_path(runtime)
-    argv = [str(binary), '--runtime', str(runtime), '--project', project, '--json', *args]
-    started = timestamp()
-    import time
-    start = time.monotonic_ns()
-    try:
-        completed = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
-        stdout, stderr, code, termination = completed.stdout, completed.stderr, completed.returncode, 'exited' if completed.returncode >= 0 else 'signal'
-    except subprocess.TimeoutExpired as error:
-        stdout, stderr, code, termination = error.stdout or b'', error.stderr or b'', None, 'timeout'
-    duration = (time.monotonic_ns() - start) / 1_000_000
-    meta = {'started_at': started, 'ended_at': timestamp(), 'duration_ms': duration,
-        'exit_code': code, 'termination': termination,
-        'stdout': binding(stdout), 'stderr': binding(stderr),
-        'command': args[:], 'candidate_executable_sha256': api().harness.sha256(binary)}
-    __import__('collection_runs').record_product_read(meta | {'project_id': project}, stdout, stderr)
-    if termination != 'exited' or code != 0:
-        # Failed process truth is retained privately, even before publication.
-        destination = api().ROOT / 'rebuild/.local/explanation-process-failures' / secrets.token_hex(16)
-        destination.mkdir(parents=True, mode=0o700)
-        (destination / 'stdout').write_bytes(stdout)
-        (destination / 'stderr').write_bytes(stderr)
-        api().write_json(destination / 'result.json', meta)
-        raise api().CampaignError('Product explanation command failed; private process evidence retained')
-    if len(stdout) > 32 << 20 or len(stderr) > 1 << 20:
-        raise api().CampaignError('explanation process output exceeds private bound')
+    runtime = collection_runs.runtime_path(runtime).absolute()
+    argv = [str(Path(binary).absolute()), '--runtime', str(runtime), '--project', project, '--json', *args]
+    with collection_runs.product_process('explanation', argv, timeout=60, stderr_limit=1 << 20,
+                                         command=args, project=project) as execution:
+        if execution.failure:
+            error = (collection_runs.ProductOutputLimitError if execution.metadata.get('output_limit_exceeded')
+                     else api().CampaignError)
+            raise error('Product explanation command ' + execution.failure)
+        stdout = Path(execution.result['stdout']).read_bytes()
+        stderr = Path(execution.result['stderr']).read_bytes()
     try:
         value = codex_events.strict_json(stdout.decode('utf-8'))
-    except (ValueError, UnicodeError) as error:
+    except (ValueError, RecursionError) as error:
         raise api().CampaignError('Product explanation command returned unresolvable JSON') from error
-    return value, {'process.json': api().json_bytes(meta), 'stdout.json': stdout, 'stderr.txt': stderr}
+    return value, {'process.json': api().json_bytes(execution.metadata), 'stdout.json': stdout, 'stderr.txt': stderr}
 
 
 def list_items(value):

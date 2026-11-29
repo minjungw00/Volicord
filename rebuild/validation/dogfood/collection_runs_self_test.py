@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -21,6 +22,7 @@ from reprocess_collection import reprocess
 import harness
 import machine_findings as machine
 import review_operations
+import result_lineage
 
 
 class CollectionTests(unittest.TestCase):
@@ -118,6 +120,13 @@ class CollectionTests(unittest.TestCase):
                 documenter=fixtures.documenter, snapshotter=fixtures.snapshotter)
         self.before = runs.tree_identity(self.source)
         self.hash = harness.sha256(self.source / 'campaign.json')
+
+    def process_streams(self, stdout, stderr=b''):
+        directory = Path(tempfile.mkdtemp(prefix="fixture-streams-", dir=self.parent))
+        streams = {name: directory / name for name in ("stdout", "stderr")}
+        for name, data in (("stdout", stdout), ("stderr", stderr)):
+            streams[name].write_bytes(data)
+        return streams, {name: runs.binding(path) for name, path in streams.items()}
 
     def test_reader_commands_accept_direct_and_reprocessed_collections(self):
         for journey in c.load_campaign(self.source)['journeys'].values():
@@ -220,7 +229,8 @@ class CollectionTests(unittest.TestCase):
                     results.append(proof)
                 status = {'operation': 'first_publication_evidence', 'schema_version': 2,
                           'project_id': project, 'records': results}
-            runs.record_product_read({'command': args, 'authored_fixture': True}, c.json_bytes(status), b'')
+            streams, bindings = self.process_streams(c.json_bytes(status))
+            runs.record_product_read({'command': args, 'authored_fixture': True, **bindings}, streams)
             return status, None
 
         record('a1' * 16, 'ko', 'original Korean publication')
@@ -358,12 +368,13 @@ class CollectionTests(unittest.TestCase):
     def test_interrupted_product_read_receipt_never_seals_fragments(self):
         root = self.parent / 'process-receipts'
         receipts = root / runs.PRODUCT_READS_PATH
-        finished = {'exit_code': 0, 'termination': 'exited', 'duration_ms': 1}
+        streams, bindings = self.process_streams(b'complete stdout', b'complete stderr')
+        finished = {'exit_code': 0, 'termination': 'exited', 'duration_ms': 1, **bindings}
         with runs.runtime_scope({}, receipts):
             with patch.object(runs, 'write_json', side_effect=OSError('fixture interrupted receipt')):
                 with self.assertRaisesRegex(runs.ProductReadReceiptError, 'receipt could not be retained'):
-                    runs.record_product_read(finished, b'interrupted stdout', b'interrupted stderr')
-            runs.record_product_read(finished, b'complete stdout', b'complete stderr')
+                    runs.record_product_read(finished, streams)
+            runs.record_product_read(finished, streams)
         # A killed writer can leave its private staging directory on disk.
         abandoned = receipts / '.receipt-interrupted'
         abandoned.mkdir()
@@ -376,6 +387,94 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(paths['stdout'].read_bytes(), b'complete stdout')
         self.assertEqual(paths['stderr'].read_bytes(), b'complete stderr')
         self.assertEqual(c.read_json(paths['process.json']), finished | {'phase': 'post_session_collection'})
+
+    def test_materialization_rejects_timeout_after_output_and_zero_exit(self):
+        root = self.parent / 'timeouts'
+        root.mkdir()
+        program = '''import json, signal, sys, time
+from pathlib import Path
+
+def stop_after_timeout(_signal, _frame):
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, stop_after_timeout)
+option = '--snapshot' if '--snapshot' in sys.argv else '--output'
+destination = sys.argv[sys.argv.index(option) + 1]
+Path(destination).write_text('output written before timeout', encoding='utf-8')
+if 'document' in sys.argv:
+    print(json.dumps(dict(operation='document_export', kind='guide', format='markdown',
+        destination=destination)), flush=True)
+print('fixture stderr before timeout', file=sys.stderr, flush=True)
+time.sleep(30)
+'''
+        for binary in (self.binary, self.binary.with_name('volicord-viewer')):
+            binary.write_text('#!' + sys.executable + ' -B\n' + program, encoding='utf-8')
+            binary.chmod(0o700)
+        snapshot_path, bundle_path = root / 'viewer.html', root / 'bundle.json'
+        document_path = root / 'documents' / 'guide.md'
+        document_path.parent.mkdir()
+
+        class ShortRecorder(harness.load_v11().Recorder):
+            def run(self, *args, **kwargs):
+                kwargs["timeout"] = 0.6
+                return super().run(*args, **kwargs)
+
+        receipts = root / runs.PRODUCT_READS_PATH
+        with runs.runtime_scope({}, receipts), patch.object(harness, 'load_v11',
+                return_value=SimpleNamespace(Recorder=ShortRecorder)):
+            with self.assertRaisesRegex(c.CampaignError, 'context export stopped due to timeout'):
+                c.default_export(self.binary, root, root, bundle_path)
+            snapshot = c.generate_viewer_snapshot(self.binary, root, 'fixture-project', snapshot_path, 'en', 'en')
+            document = c.generate_document(self.binary, root, root, 'guide', 'markdown',
+                                           document_path, 'en', 'en')
+        self.assertEqual(snapshot['status'], 'failed')
+        self.assertIn('timeout', snapshot['basis'])
+        self.assertEqual(document['status'], 'failed')
+        self.assertIn('timeout', document['basis'])
+        self.assertTrue(all(path.is_file() for path in (snapshot_path, bundle_path, document_path)))
+        runs.register_product_reads(root)
+        metadata = [c.read_json(path) for path in receipts.glob('*/process.json')]
+        self.assertEqual(len(metadata), 2)
+        for result in [*metadata, document['_process_result']]:
+            self.assertEqual(result['outcome'], 'terminated')
+            self.assertEqual(result['exit_code'], 0)
+            self.assertEqual(result['stop_cause']['kind'], 'timeout')
+        self.assertTrue(all(b'fixture stderr before timeout' in path.read_bytes()
+                            for path in receipts.glob('*/stderr')))
+
+    def test_oversized_read_keeps_local_streams_and_copied_lineage_verifies(self):
+        root = self.parent / 'lineage'
+        source = root / 'source'
+        diagnostics = self.parent / 'private-process-diagnostics'
+        self.binary.write_text('#!' + sys.executable + ' -B\n' + '''import json, sys
+
+if 'oversized' in sys.argv:
+    sys.stdout.buffer.write(b'x' * ((32 << 20) + 1))
+    sys.stderr.buffer.write(b'y' * ((1 << 20) + 1))
+else:
+    print(json.dumps({'state': 'healthy'}))
+''', encoding='utf-8')
+        self.binary.chmod(0o700)
+        receipts = source / runs.PRODUCT_READS_PATH
+        with runs.runtime_scope({}, receipts), patch.object(runs, 'PROCESS_DIAGNOSTICS', diagnostics):
+            import explanation_evidence as explanation
+            healthy, _ = explanation.invoke(self.binary, source, 'fixture-project', ['healthy'])
+            with self.assertRaisesRegex(runs.ProductOutputLimitError, 'output size limit'):
+                explanation.invoke(self.binary, source, 'fixture-project', ['oversized'])
+        self.assertEqual(healthy, {'state': 'healthy'})
+        runs.register_product_reads(source)
+        artifacts = c.load_inventory(source)['artifacts']
+        self.assertEqual(len(artifacts), 4)
+        for name, binding in artifacts.items():
+            result_lineage.verify_member(root, 'source/' + name, binding)
+
+        restored = [c.read_json(path) for path in receipts.glob('*/process.json')]
+        overflow, = [receipt for receipt in restored if 'output_limit_exceeded' in receipt]
+        self.assertEqual(overflow['output_limit_exceeded'], {'stdout': 32 << 20, 'stderr': 1 << 20})
+        private = diagnostics / overflow['local_diagnostic_id']
+        for name in ('stdout', 'stderr'):
+            self.assertEqual(runs.binding(private / (name + '.log')), overflow[name])
+            self.assertEqual(overflow[name]['bytes'], overflow['output_limit_exceeded'][name] + 1)
 
     def test_first_reader_command_checks_both_snapshots_and_preserves_the_first_turn(self):
         from reader_delivery import first_completed_capture, verify_first_completion
@@ -846,6 +945,8 @@ def check_collection_reader_regressions():
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
         CollectionTests('test_first_publication_archive_keeps_verified_batches_and_journeys'),
         CollectionTests('test_interrupted_product_read_receipt_never_seals_fragments'),
+        CollectionTests('test_materialization_rejects_timeout_after_output_and_zero_exit'),
+        CollectionTests('test_oversized_read_keeps_local_streams_and_copied_lineage_verifies'),
         CollectionTests('test_reprocessing_rejects_a_resealed_index_that_disagrees_with_retained_source'),
         CollectionTests('test_current_collection_requires_first_index_and_git_observation_reference'),
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),

@@ -1099,6 +1099,11 @@ create-only; it retains exact source/input/producer bytes, policy/run identities
 and original rejection. Verified private Runtime copies isolate post-session
 Product reads from the original campaign. Explanation packages are checked and
 retained, not regenerated, and no resource observer is started.
+Direct collection and reprocessing record post-session process outcomes with
+the same runner. A timed-out export remains failed even when it leaves a file.
+For an oversized output, inspect the retained receipt for the limit, stream
+hashes and local diagnostic identity. The complete streams are held privately
+under the reconstruction workspace's ignored post-session process diagnostics.
 Schema 9 evidence sets require collection provenance; copied publications and
 result lineage verify it without the mutable staging Runtime. Run `evaluate` and
 review preparation against the new publication only after collection succeeded.

@@ -1536,18 +1536,15 @@ def inspect_resume(capture: Any, descriptor: dict[str, Any], state: dict[str, An
 
 
 def default_export(binary: Path, runtime: Path, repository: Path, destination: Path) -> None:
-    completed = subprocess.run(
-        [
-            str(binary), "--runtime", str(runtime), "--repository", str(repository),
-            "context", "export", "--output", str(destination),
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if completed.returncode != 0 or not destination.is_file():
-        raise CampaignError("candidate context export failed")
+    argv = [
+        str(binary.absolute()), "--runtime", str(runtime.absolute()), "--repository", str(repository.absolute()),
+        "context", "export", "--output", str(destination.resolve()),
+    ]
+    with collection_runs.product_process("context-export", argv, cwd=repository) as process:
+        if process.failure:
+            raise CampaignError("candidate context export " + process.failure)
+        if not destination.is_file():
+            raise CampaignError("candidate context export did not produce a bundle")
 
 
 def runtime_summary(runtime: Path, repository: Path, work_activation: bool, resume_activation: bool) -> dict[str, Any]:
@@ -1586,30 +1583,22 @@ def generate_document(
     language: str,
     locale: str,
 ) -> dict[str, Any]:
-    recorder = harness.load_v11().Recorder(
-        destination.parents[1] / "document-export-processes" / destination.name
-    )
-    process = recorder.run(
-        f"{kind}-{format_name}",
-        [
-            str(binary), "--json", "--locale", locale,
-            "--runtime", str(runtime), "--repository", str(repository),
-            "document", "export", kind, "--format", format_name,
-            "--output", str(destination), "--language", language,
-        ],
-        os.environ.copy(),
-        cwd=repository,
-    )
-    result: dict[str, Any] = {"status": "failed", "_process_result": process}
-    if process.get("spawn_error") is not None:
-        result["basis"] = "supported document export could not be spawned"
-        return result
-    if process.get("termination") is not None:
-        result["basis"] = "supported document export terminated before completion"
-        return result
-    if process.get("exit_code") != 0:
-        result["basis"] = f"supported document export exited {process.get('exit_code')}"
-        return result
+    process_root = destination.parents[1] / "document-export-processes" / destination.name
+    argv = [
+        str(binary.absolute()), "--json", "--locale", locale,
+        "--runtime", str(runtime.absolute()), "--repository", str(repository.absolute()),
+        "document", "export", kind, "--format", format_name,
+        "--output", str(destination.resolve()), "--language", language,
+    ]
+    with collection_runs.product_process(f"{kind}-{format_name}", argv, cwd=repository,
+                                         document_process_root=process_root) as execution:
+        result: dict[str, Any] = {"status": "failed"}
+        if not execution.metadata.get("output_limit_exceeded"):
+            result["_process_result"] = execution.result
+        if execution.failure:
+            result["basis"] = "supported document export " + execution.failure
+            return result
+        process = execution.result
     try:
         product = json.loads(Path(process["stdout"]).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, KeyError):
@@ -1690,30 +1679,17 @@ def generate_viewer_snapshot(
     locale: str,
     language: str,
 ) -> dict[str, Any]:
-    viewer = binary.with_name("volicord-viewer")
-    completed = subprocess.run(
-        [
-            str(viewer),
-            "--runtime", str(runtime),
-            "--project", project_id,
-            "--locale", locale,
-            "--language", language,
-            "--snapshot", str(destination.resolve()),
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if completed.returncode == 0 and destination.is_file():
+    argv = [
+        str(binary.with_name("volicord-viewer").absolute()),
+        "--runtime", str(runtime.absolute()), "--project", project_id,
+        "--locale", locale, "--language", language, "--snapshot", str(destination.resolve()),
+    ]
+    with collection_runs.product_process("viewer-snapshot", argv, project=project_id) as process:
+        if process.failure:
+            return {"status": "failed", "basis": "public Viewer snapshot export " + process.failure}
+        if not destination.is_file():
+            return {"status": "failed", "basis": "public Viewer snapshot export did not produce a document"}
         return {"status": "passed"}
-    return {
-        "status": "failed",
-        "basis": (
-            f"public Viewer snapshot export exited {completed.returncode}; "
-            f"destination_present={destination.is_file()}"
-        ),
-    }
 
 
 def collect_viewer_snapshot_evidence(
