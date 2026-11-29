@@ -378,70 +378,34 @@ impl IntegrationFiles<'_> {
         &self,
         authorize: impl Fn(&Path) -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        let file = match open_regular_file(self.pending) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => {
-                return Err(file_error(
-                    "cannot read pending Codex integration change",
-                    self.pending,
-                    error,
-                ))
+        let recovered_shared = self.recover_at(self.pending, false, &authorize)?;
+        let recovered_local = match self.git {
+            Some(git) => {
+                self.recover_at(&worktree_pending_path(self.pending, git), true, &authorize)?
             }
+            None => false,
         };
-        let metadata = file.metadata().map_err(|error| {
-            file_error(
-                "cannot inspect pending Codex integration change",
-                self.pending,
-                error,
-            )
-        })?;
-        let directory = fs::metadata(
-            self.pending
-                .parent()
-                .ok_or_else(|| conflict("Codex recovery has no directory"))?,
-        )
-        .map_err(|error| {
-            file_error(
-                "cannot inspect Codex recovery directory",
-                self.pending,
-                error,
-            )
-        })?;
-        if metadata.uid() != directory.uid()
-            || directory.mode() & 0o777 != 0o700
-            || metadata.mode() & 0o777 != 0o600
-            || metadata.nlink() != 1
-            || metadata.len() > PENDING_BYTE_LIMIT
-        {
-            return Err(conflict(
-                "pending Codex integration change lacks private file ownership",
-            ));
-        }
-        let mut bytes = Vec::new();
-        file.take(PENDING_BYTE_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
-                file_error(
-                    "cannot read pending Codex integration change",
-                    self.pending,
-                    error,
-                )
-            })?;
-        if bytes.len() as u64 > PENDING_BYTE_LIMIT {
-            return Err(conflict(
-                "pending Codex integration change exceeds its byte bound",
-            ));
-        }
-        let pending: PendingChange = serde_json::from_slice(&bytes).map_err(|error| {
-            Error::with_source("pending Codex integration change is corrupt", error)
-        })?;
+        Ok(recovered_shared || recovered_local)
+    }
+
+    fn recover_at(
+        &self,
+        path: &Path,
+        worktree_only: bool,
+        authorize: &impl Fn(&Path) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        let Some((pending, bytes)) = read_pending(path)? else {
+            return Ok(false);
+        };
+        let shared_effect =
+            self.git.is_some() && pending.changes.first().is_some_and(FileChange::has_effect);
         if pending.kind != FORMAT
             || pending.version != VERSION
             || !pending.repository.is_absolute()
             || pending.exclusion_path.as_deref() != self.exclude
             || pending.changes.len() != self.targets().count()
             || !pending.changes.iter().all(FileChange::validate)
+            || (worktree_only && shared_effect)
         {
             return Err(conflict(
                 "pending change does not match the active Codex worktree and integration files",
@@ -453,10 +417,21 @@ impl IntegrationFiles<'_> {
             || !same_git
             || (self.git.is_none() && pending.repository != self.repository)
         {
+            // Older Git records used the common path for every edit. Park a
+            // local-only record at its original owner's worktree journal so
+            // the shared slot is available without touching the owner's files.
+            if !worktree_only && !shared_effect {
+                if let Some((owner, current)) = pending.git.as_ref().zip(self.git) {
+                    if owner.common == current.common && owner != current {
+                        park_worktree_pending(path, &worktree_pending_path(path, owner), &bytes)?;
+                        return Ok(false);
+                    }
+                }
+            }
             return Err(conflict(format!(
                 "pending change does not match the active Codex worktree; retry from the worktree that started the change (recorded at {}), or inspect the preserved recovery record at {} if that worktree is unavailable",
                 pending.repository.display(),
-                self.pending.display(),
+                path.display(),
             )));
         }
         for (path, change) in self.targets().zip(&pending.changes) {
@@ -464,7 +439,7 @@ impl IntegrationFiles<'_> {
                 authorize(path)?;
             }
         }
-        self.rollback(&pending.changes)
+        self.rollback(path, &pending.changes)
     }
 
     pub(super) fn commit(
@@ -473,12 +448,41 @@ impl IntegrationFiles<'_> {
         manifest: FileChange,
         exclude: Option<FileChange>,
     ) -> Result<(), Error> {
+        self.commit_changes(config, manifest, exclude, true)
+    }
+
+    pub(super) fn commit_exclusions(&self, exclude: FileChange) -> Result<(), Error> {
+        self.commit_changes(
+            FileChange::unchanged(None),
+            FileChange::unchanged(None),
+            Some(exclude),
+            false,
+        )
+    }
+
+    fn commit_changes(
+        &self,
+        config: FileChange,
+        manifest: FileChange,
+        exclude: Option<FileChange>,
+        compare_unchanged: bool,
+    ) -> Result<(), Error> {
         let worktree = self.worktree()?;
+        let shared_effect = exclude.as_ref().is_some_and(FileChange::has_effect);
+        let local_pending = self
+            .git
+            .filter(|_| !shared_effect)
+            .map(|git| worktree_pending_path(self.pending, git));
+        let pending_path = local_pending.as_deref().unwrap_or(self.pending);
         let changes: Vec<_> = exclude.into_iter().chain([config, manifest]).collect();
         if changes.len() != self.targets().count() || !changes.iter().all(FileChange::validate) {
             return Err(conflict("Codex integration change exceeds its file bounds"));
         }
-        for (path, change) in self.targets().zip(&changes) {
+        for (path, change) in self
+            .targets()
+            .zip(&changes)
+            .filter(|(_, change)| compare_unchanged || change.has_effect())
+        {
             if FileState::read(path)? != change.before {
                 return Err(conflict(format!(
                     "file changed during Codex preparation: {}",
@@ -506,17 +510,21 @@ impl IntegrationFiles<'_> {
                 "pending Codex integration change exceeds its byte bound",
             ));
         }
-        write_atomic(self.pending, &encoded, 0o600, false)?;
+        write_atomic(pending_path, &encoded, 0o600, false)?;
 
         let apply = || {
-            for (path, change) in self.targets().zip(&pending.changes) {
+            for (path, change) in self
+                .targets()
+                .zip(&pending.changes)
+                .filter(|(_, change)| change.has_effect())
+            {
                 self.worktree()?;
                 apply_change(path, &change.before, &change.after)?;
             }
             Ok(())
         };
         if let Err(error) = apply() {
-            return match self.rollback(&pending.changes) {
+            return match self.rollback(pending_path, &pending.changes) {
                 Ok(_) => Err(error),
                 Err(recovery) => Err(Error::with_source(
                     format!("Codex integration change failed ({error}). Retry after resolving pending recovery"),
@@ -524,13 +532,17 @@ impl IntegrationFiles<'_> {
                 )),
             };
         }
-        remove(self.pending)
+        remove(pending_path)
     }
 
-    fn rollback(&self, changes: &[FileChange]) -> Result<bool, Error> {
+    fn rollback(&self, pending_path: &Path, changes: &[FileChange]) -> Result<bool, Error> {
         self.worktree()?;
         let mut changed = false;
-        for (path, change) in self.targets().zip(changes) {
+        for (path, change) in self
+            .targets()
+            .zip(changes)
+            .filter(|(_, change)| change.has_effect())
+        {
             let current = FileState::read(path)?;
             if current != change.before && current != change.after {
                 return Err(conflict(format!(
@@ -540,13 +552,86 @@ impl IntegrationFiles<'_> {
             }
             changed |= current != change.before;
         }
-        for (path, change) in self.targets().rev().zip(changes.iter().rev()) {
+        for (path, change) in self
+            .targets()
+            .rev()
+            .zip(changes.iter().rev())
+            .filter(|(_, change)| change.has_effect())
+        {
             self.worktree()?;
             apply_change(path, &change.after, &change.before)?;
         }
-        remove(self.pending)?;
+        remove(pending_path)?;
         Ok(changed)
     }
+}
+
+fn worktree_pending_path(shared: &Path, git: &GitRecoveryBinding) -> PathBuf {
+    shared.with_file_name(format!("worktree-{}.json", git.exclusion_owner()))
+}
+
+fn park_worktree_pending(shared: &Path, local: &Path, bytes: &[u8]) -> Result<(), Error> {
+    match read_pending(local)? {
+        None => write_atomic(local, bytes, 0o600, false)?,
+        Some((_, existing)) if existing == bytes => {}
+        Some(_) => {
+            return Err(conflict(format!(
+                "the same worktree has different pending Codex changes at {} and {}",
+                shared.display(),
+                local.display(),
+            )))
+        }
+    }
+    remove(shared)
+}
+
+fn read_pending(path: &Path) -> Result<Option<(PendingChange, Vec<u8>)>, Error> {
+    let file = match open_regular_file(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(file_error(
+                "cannot read pending Codex integration change",
+                path,
+                error,
+            ))
+        }
+    };
+    let metadata = file.metadata().map_err(|error| {
+        file_error(
+            "cannot inspect pending Codex integration change",
+            path,
+            error,
+        )
+    })?;
+    let directory = fs::metadata(
+        path.parent()
+            .ok_or_else(|| conflict("Codex recovery has no directory"))?,
+    )
+    .map_err(|error| file_error("cannot inspect Codex recovery directory", path, error))?;
+    if metadata.uid() != directory.uid()
+        || directory.mode() & 0o777 != 0o700
+        || metadata.mode() & 0o777 != 0o600
+        || metadata.nlink() != 1
+        || metadata.len() > PENDING_BYTE_LIMIT
+    {
+        return Err(conflict(
+            "pending Codex integration change lacks private file ownership",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(PENDING_BYTE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| file_error("cannot read pending Codex integration change", path, error))?;
+    if bytes.len() as u64 > PENDING_BYTE_LIMIT {
+        return Err(conflict(
+            "pending Codex integration change exceeds its byte bound",
+        ));
+    }
+    let pending: PendingChange = serde_json::from_slice(&bytes).map_err(|error| {
+        Error::with_source("pending Codex integration change is corrupt", error)
+    })?;
+    Ok(Some((pending, bytes)))
 }
 
 fn apply_change(
@@ -820,6 +905,54 @@ mod tests {
         assert_eq!(
             fs::read_to_string(moved.join(".codex/config.toml"))?,
             before
+        );
+
+        let mut local = change;
+        local.repository = moved.clone();
+        local.changes[0] = FileChange::unchanged(FileState::read(&exclude)?);
+        let bytes = serde_json::to_vec(&local)?;
+        let local_path = worktree_pending_path(&pending, local.git.as_ref().ok_or("Git binding")?);
+        let moved_config = moved.join(".codex/config.toml");
+        write_atomic(&pending, &bytes, 0o600, false)?;
+        fs::write(&moved_config, after)?;
+        // Leave both copies to emulate interruption after the durable copy.
+        write_atomic(&local_path, &bytes, 0o600, false)?;
+        assert_eq!(super::super::disable(&primary, &state)?["changed"], false);
+        assert!(!pending.exists());
+        assert_eq!(fs::read(&local_path)?, bytes);
+        fs::write(&exclude, b"# a surviving sibling updated the exclusion\n")?;
+        assert_eq!(super::super::disable(&moved, &state)?["recovered"], true);
+        assert!(!local_path.exists());
+        assert_eq!(fs::read_to_string(&moved_config)?, before);
+        assert_eq!(
+            fs::read(&exclude)?,
+            b"# a surviving sibling updated the exclusion\n"
+        );
+
+        // A permanently removed worktree also leaves the shared slot usable.
+        fs::write(&moved_config, after)?;
+        write_atomic(&pending, &bytes, 0o600, false)?;
+        assert!(git()
+            .args(["worktree", "remove", "--force"])
+            .arg(&moved)
+            .status()?
+            .success());
+        let executable = fixture.path().join("volicord");
+        write_atomic(&executable, b"fixture executable", 0o755, false)?;
+        write_atomic(
+            &fixture.path().join("volicord-mcp"),
+            b"fixture executable",
+            0o755,
+            false,
+        )?;
+        let runtime = fixture.path().join("runtime");
+        super::super::enable(&primary, &runtime, &executable, &state)?;
+        assert_eq!(super::super::disable(&primary, &state)?["changed"], true);
+        assert!(!pending.exists());
+        assert_eq!(fs::read(&local_path)?, bytes);
+        assert_eq!(
+            fs::read(&exclude)?,
+            b"# a surviving sibling updated the exclusion\n"
         );
         Ok(())
     }

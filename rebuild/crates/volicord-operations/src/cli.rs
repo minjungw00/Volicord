@@ -1011,6 +1011,15 @@ fn codex_command() -> Command {
         .subcommand(
             Command::new("disable").about("Remove only Volicord-owned repository integration"),
         )
+        .subcommand(
+            Command::new("exclusions")
+                .about("Inspect unresolved ownership in the shared Git exclusion file")
+                .arg(path_arg(
+                    "release",
+                    "release",
+                    "Release the claim for a removed worktree by its former absolute path",
+                )),
+        )
         .subcommand(Command::new("hook").hide(true))
 }
 
@@ -1228,14 +1237,22 @@ fn dispatch(
         "doctor" => dispatch_doctor(operations, selection, matches)?,
         "advanced" => dispatch_advanced(operations, selection, matches)?,
         "codex" => {
-            let (action, _) = matches
+            let (action, action_matches) = matches
                 .subcommand()
                 .ok_or_else(|| Error::new("a Codex action is required"))?;
+            let release = if action == "exclusions" {
+                action_matches
+                    .get_one::<PathBuf>("release")
+                    .map(PathBuf::as_path)
+            } else {
+                None
+            };
             let repository = repository_path(selection)?;
             return crate::codex::execute(
                 runtime.clone(),
                 action,
                 command_path(&repository)?,
+                release,
                 input,
             );
         }
@@ -1973,6 +1990,7 @@ fn operation_title(operation: &str, locale: CliLocale) -> String {
         "health" => "Volicord doctor",
         "privacy_status" => "Privacy and provider configuration",
         "viewer_locate" => "Viewer location",
+        "codex_exclusions" => "Codex Git exclusions",
         _ => operation,
     };
     match locale {
@@ -1988,6 +2006,7 @@ fn operation_title(operation: &str, locale: CliLocale) -> String {
             "health" => "Volicord 진단".to_owned(),
             "privacy_status" => "개인정보 및 제공자 설정".to_owned(),
             "viewer_locate" => "뷰어 위치".to_owned(),
+            "codex_exclusions" => "Codex Git 제외 규칙".to_owned(),
             _ => english.to_owned(),
         },
     }
@@ -2000,6 +2019,7 @@ fn field_label(key: &str, locale: CliLocale) -> String {
     }
     match key {
         "project_name" => "프로젝트 이름".into(),
+        "unresolved_path_claims" => "미해결 경로 소유권".into(),
         "health" | "state" => "상태".into(),
         "goals" => "목표와 이유".into(),
         "current_work" => "현재 작업".into(),

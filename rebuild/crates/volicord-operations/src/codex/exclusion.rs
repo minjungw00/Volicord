@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     os::unix::ffi::OsStrExt,
-    path::Path,
+    path::{Component, Path},
 };
 
 const BEGIN: &str = "# BEGIN Volicord Codex integration";
@@ -23,6 +23,12 @@ pub(super) struct WorktreeClaims {
     pub current: String,
     pub registered_paths: BTreeSet<String>,
     pub registered_owners: BTreeSet<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct UnresolvedPathClaim {
+    path_sha256: String,
+    patterns: Vec<String>,
 }
 
 pub(super) fn path_owner(path: &Path) -> String {
@@ -183,12 +189,72 @@ pub(super) fn update(
     previous: Option<&OwnershipManifest>,
     paths: &[String],
 ) -> Result<FileChange, Error> {
+    edit(path, |state| {
+        state.apply(worktrees, repository, previous, paths)
+    })
+}
+
+pub(super) fn unresolved_path_claims(
+    path: &Path,
+    worktrees: &WorktreeClaims,
+) -> Result<Vec<UnresolvedPathClaim>, Error> {
     let source = FileState::read(path)?;
-    let mut text = source
-        .as_ref()
-        .map_or_else(String::new, |state| state.text.clone());
+    let (_, _, state) = load(source.as_ref())?;
+    Ok(state
+        .owners
+        .into_iter()
+        .filter(|(owner, _)| is_digest(owner) && !worktrees.registered_paths.contains(owner))
+        .map(|(path_sha256, patterns)| UnresolvedPathClaim {
+            path_sha256,
+            patterns,
+        })
+        .collect())
+}
+
+pub(super) fn release_missing_path(
+    path: &Path,
+    worktrees: &WorktreeClaims,
+    previous_path: &Path,
+) -> Result<FileChange, Error> {
+    if !previous_path.is_absolute()
+        || previous_path
+            .components()
+            .any(|part| part == Component::ParentDir)
+    {
+        return Err(conflict(
+            "release requires the former absolute worktree path",
+        ));
+    }
+    let owner = path_owner(previous_path);
+    if worktrees.registered_paths.contains(&owner) {
+        return Err(conflict(
+            "the former worktree path is still registered by Git",
+        ));
+    }
+    match std::fs::symlink_metadata(previous_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(conflict("the former worktree path still exists")),
+        Err(error) => {
+            return Err(Error::with_source(
+                "cannot verify the former worktree path",
+                error,
+            ))
+        }
+    }
+    edit(path, |state| {
+        state.owners.remove(&owner).ok_or_else(|| {
+            conflict("there is no retained exclusion for the former worktree path")
+        })?;
+        Ok(())
+    })
+}
+
+fn load(
+    source: Option<&FileState>,
+) -> Result<(String, Option<Range<usize>>, SharedExclusion), Error> {
+    let text = source.map_or_else(String::new, |state| state.text.clone());
     let found = block_range(&text)?;
-    let mut state = match &found {
+    let state = match &found {
         Some(range) => SharedExclusion::parse(text[range.clone()].trim_end_matches('\n'))?,
         None => SharedExclusion::new(Some(ExclusionEdit {
             created_file: source.is_none(),
@@ -196,7 +262,16 @@ pub(super) fn update(
                 .then(|| digest(text.as_bytes())),
         })),
     };
-    state.apply(worktrees, repository, previous, paths)?;
+    Ok((text, found, state))
+}
+
+fn edit(
+    path: &Path,
+    change: impl FnOnce(&mut SharedExclusion) -> Result<(), Error>,
+) -> Result<FileChange, Error> {
+    let source = FileState::read(path)?;
+    let (mut text, found, mut state) = load(source.as_ref())?;
+    change(&mut state)?;
     match (found, state.is_empty()) {
         (Some(range), false) => text.replace_range(range, &state.render_with_prior_owner()?),
         (None, false) => {

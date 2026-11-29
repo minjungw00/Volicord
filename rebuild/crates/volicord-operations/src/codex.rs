@@ -98,6 +98,7 @@ pub(crate) fn execute(
     runtime: RuntimeLayout,
     action: &str,
     repository: &Path,
+    release_exclusion: Option<&Path>,
     input: &mut dyn Read,
 ) -> Result<Option<Value>, Error> {
     match action {
@@ -108,10 +109,12 @@ pub(crate) fn execute(
             enable(repository, runtime.root(), &executable, &user_state_home()?).map(Some)
         }
         "disable" => disable(repository, &user_state_home()?).map(Some),
+        "exclusions" => {
+            let state_home = release_exclusion.map(|_| user_state_home()).transpose()?;
+            exclusions(repository, release_exclusion.zip(state_home.as_deref())).map(Some)
+        }
         "hook" => session_start(repository, runtime.root(), input),
-        _ => Err(usage(
-            "codex requires enable ABSOLUTE_REPOSITORY or disable ABSOLUTE_REPOSITORY",
-        )),
+        _ => Err(usage("codex requires enable, disable, or exclusions")),
     }
 }
 
@@ -374,6 +377,49 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     Ok(
         json!({"operation":"codex_disable","repository":repository,"changed":true,"recovered":recovered}),
     )
+}
+
+fn exclusions(repository: &Path, release: Option<(&Path, &Path)>) -> Result<Value, Error> {
+    let repository = canonical_repository(repository)?;
+    let lock = lock_repository(&repository)?;
+    let git = GitRepository::inspect(&repository)?
+        .ok_or_else(|| conflict("exclusion inspection requires a Git worktree"))?;
+    let _git_lock = git.lock()?;
+    let worktrees = git.worktree_claims()?;
+    let mut changed = false;
+    let mut recovered = false;
+    if let Some((previous_path, state_home)) = release {
+        let pending = integration_pending_path(state_home, &repository, Some(&git.binding))?;
+        let config = repository.join(".codex").join(CONFIG_NAME);
+        let manifest = repository.join(".codex").join(MANIFEST_NAME);
+        let files = IntegrationFiles {
+            repository: &repository,
+            repository_lock: &lock,
+            git: Some(&git.binding),
+            config: &config,
+            manifest: &manifest,
+            pending: &pending,
+            exclude: Some(&git.exclude),
+        };
+        recovered = files.recover(|target| {
+            if target == git.exclude {
+                Ok(())
+            } else {
+                Err(conflict("a local integration change is pending. Run codex enable or disable in its worktree to recover it"))
+            }
+        })?;
+        let change = exclusion::release_missing_path(&git.exclude, &worktrees, previous_path)?;
+        changed = change.has_effect();
+        files.commit_exclusions(change)?;
+    }
+    let unresolved = exclusion::unresolved_path_claims(&git.exclude, &worktrees)?;
+    Ok(json!({
+        "operation": "codex_exclusions",
+        "repository": repository,
+        "unresolved_path_claims": unresolved,
+        "changed": changed || recovered,
+        "recovered": recovered,
+    }))
 }
 
 fn session_start(
@@ -1210,10 +1256,18 @@ mod tests {
         fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
         let shared = fs::read_to_string(&exclude)?;
         assert!(shared.contains(&stable));
-        fs::write(
-            &exclude,
-            shared.replace(&stable, &exclusion::path_owner(&linked)),
-        )?;
+        let claim = exclusion::path_owner(&linked);
+        let legacy = shared.replace(&stable, &claim);
+        fs::write(&exclude, &legacy)?;
+        assert_eq!(
+            exclusions(&primary, None)?["unresolved_path_claims"],
+            json!([])
+        );
+        assert!(exclusions(&primary, Some((&linked, &state)))
+            .unwrap_err()
+            .to_string()
+            .contains("still registered"));
+        assert_eq!(fs::read_to_string(&exclude)?, legacy);
         assert!(git()
             .args(["worktree", "move"])
             .arg(&linked)
@@ -1229,6 +1283,31 @@ mod tests {
         assert_eq!(rebound.repository, moved);
         disable(&moved, &state)?;
         assert_eq!(fs::read(&exclude)?, original);
+
+        assert!(git()
+            .args(["worktree", "remove"])
+            .arg(&moved)
+            .status()?
+            .success());
+        // A path-only rule has no registered owner left to complete disable.
+        fs::write(&exclude, &legacy)?;
+        let unresolved = exclusions(&primary, None)?;
+        assert_eq!(unresolved["changed"], false);
+        assert_eq!(
+            unresolved["unresolved_path_claims"][0]["path_sha256"],
+            claim
+        );
+        assert_eq!(fs::read_to_string(&exclude)?, legacy);
+        assert!(exclusions(&primary, Some((&moved, &state))).is_err());
+        assert_eq!(fs::read_to_string(&exclude)?, legacy);
+        let config = primary.join(".codex").join(CONFIG_NAME);
+        fs::create_dir_all(config.parent().ok_or("config directory")?)?;
+        fs::write(&config, b"model = \"user choice\"\n")?;
+        let released = exclusions(&primary, Some((&linked, &state)))?;
+        assert_eq!(released["changed"], true);
+        assert_eq!(released["unresolved_path_claims"], json!([]));
+        assert_eq!(fs::read(&exclude)?, original);
+        assert_eq!(fs::read(&config)?, b"model = \"user choice\"\n");
         Ok(())
     }
 
