@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use volicord_context::{ContextItemId, DecisionId, ProjectId};
-use volicord_privacy::{ManagedDerivedId, ManagedDerivedKind};
+use volicord_privacy::{ManagedDerivedId, ManagedDerivedKind, ManagedDerivedRecord};
 use volicord_projections::{
     explanation_text_hash, CanonicalExplanationRead, ExplanationFailureReason, ExplanationSubject,
 };
@@ -45,7 +45,40 @@ fn publication_scope(purpose: &str) -> Option<((&str, &str, &str), ExplanationSu
     Some(((kind, subject_key, language), selected))
 }
 
+fn first_publication_records(
+    records: &[ManagedDerivedRecord],
+) -> impl Iterator<Item = (&ManagedDerivedRecord, ExplanationSubject, &str)> {
+    let mut seen = BTreeSet::new();
+    records.iter().filter_map(move |record| {
+        if record.kind != ManagedDerivedKind::CachedSummary {
+            return None;
+        }
+        let (scope, subject) = publication_scope(&record.purpose)?;
+        seen.insert(scope).then_some((record, subject, scope.2))
+    })
+}
+
+fn publication_metadata(record: &ManagedDerivedRecord) -> Value {
+    json!({
+        "id": record.id.to_string(), "kind": record.kind, "purpose": record.purpose,
+        "created_at_unix_micros": record.created_at.as_unix_micros(), "state": record.state
+    })
+}
+
 impl LocalOperations {
+    pub(crate) fn first_publication_index(&self, project: ProjectId) -> Result<Value, Error> {
+        let _inspection = self.layout().acquire_health_lock()?;
+        self.project_identity(project)?;
+        let journal = self.explanation_dependencies(project)?;
+        let records: Vec<_> = first_publication_records(&journal.managed_derived)
+            .map(|(record, _, _)| publication_metadata(record))
+            .collect();
+        Ok(json!({
+            "operation": "first_publication_index", "schema_version": 1,
+            "project_id": project.to_string(), "records": records
+        }))
+    }
+
     pub(crate) fn first_publication_evidence(
         &self,
         project: ProjectId,
@@ -80,18 +113,10 @@ impl LocalOperations {
         let canonical = self.canonical_basis(project)?;
         let records = self.explanation_dependencies(project)?;
         let read = PublicationRead::new(CanonicalExplanationRead::new(&canonical), &records);
-        let mut seen = BTreeSet::new();
-        let mut first = BTreeMap::new();
-        for record in &records.managed_derived {
-            if record.kind != ManagedDerivedKind::CachedSummary {
-                continue;
-            }
-            if let Some((scope, subject)) = publication_scope(&record.purpose) {
-                if seen.insert(scope) && ids.contains(&record.id) {
-                    first.insert(record.id, (record, subject, scope.2));
-                }
-            }
-        }
+        let first: BTreeMap<_, _> = first_publication_records(&records.managed_derived)
+            .filter(|(record, _, _)| ids.contains(&record.id))
+            .map(|(record, subject, language)| (record.id, (record, subject, language)))
+            .collect();
 
         let mut results = Vec::with_capacity(requests_with_ids.len());
         for (id, request) in requests_with_ids {
@@ -124,14 +149,17 @@ impl LocalOperations {
                     "id": request.id, "state": "unavailable", "reason": "body_changed"
                 })),
                 Some(_) => results.push(json!({
-                    "id": request.id, "state": "available", "body_sha256": digest, "body_json": body
+                    "id": request.id, "state": "available", "body_sha256": digest,
+                    "publication": publication_metadata(record), "body_json": body
                 })),
-                None => results
-                    .push(json!({"id": request.id, "state": "available", "body_sha256": digest})),
+                None => results.push(json!({
+                    "id": request.id, "state": "available", "body_sha256": digest,
+                    "publication": publication_metadata(record)
+                })),
             }
         }
         Ok(json!({
-            "operation": "first_publication_evidence", "schema_version": 1,
+            "operation": "first_publication_evidence", "schema_version": 2,
             "project_id": project.to_string(), "records": results
         }))
     }

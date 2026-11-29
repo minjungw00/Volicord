@@ -75,7 +75,7 @@ def valid_body_digest(value):
     return isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value) is not None
 
 
-def product_first_publications(binary, runtime, project, requests):
+def product_first_publications(binary, runtime, project, requests, *, bindings=None):
     """Send bounded batches to the candidate's local publication admission."""
     observed = {}
     with tempfile.TemporaryDirectory(prefix='volicord-first-publication-input-') as directory:
@@ -86,7 +86,7 @@ def product_first_publications(binary, runtime, project, requests):
             status, _ = explanation_evidence.invoke(binary, runtime, project,
                 ['advanced', 'first-publication-evidence', '--input', str(path)])
             if (not isinstance(status, dict) or status.get('operation') != 'first_publication_evidence'
-                    or type(status.get('schema_version')) is not int or status['schema_version'] != 1
+                    or type(status.get('schema_version')) is not int or status['schema_version'] not in (1, 2)
                     or status.get('project_id') != project or not isinstance(status.get('records'), list)
                     or len(status['records']) != len(batch)):
                 raise CampaignError('Product first publication receipt has the wrong scope')
@@ -101,8 +101,16 @@ def product_first_publications(binary, runtime, project, requests):
                         raise CampaignError('invalid Product first publication unavailability')
                 elif state == 'available':
                     fields = {'id', 'state', 'body_sha256'} | ({'body_json'} if expected is not None else set())
+                    if status['schema_version'] == 2:
+                        fields.add('publication')
                     if set(result) != fields or not valid_body_digest(result['body_sha256']):
                         raise CampaignError('invalid Product first publication body proof')
+                    if 'publication' in fields:
+                        publication = lifecycle_records([result['publication']])[0]
+                        frozen = bindings.get(request['id']) if bindings is not None else None
+                        if (publication['id'] != request['id'] or (frozen is not None
+                                and any(publication[field] != frozen[field] for field in PUBLICATION_FIELDS))):
+                            raise CampaignError('retained first publication identity changed')
                     if expected is not None:
                         body = result['body_json']
                         if (result['body_sha256'] != expected or not isinstance(body, str)
@@ -122,9 +130,19 @@ def product_first_publications(binary, runtime, project, requests):
     return observed
 
 
+def product_first_publication_index(binary, runtime, project):
+    status, _ = explanation_evidence.invoke(binary, runtime, project,
+        ['advanced', 'first-publication-evidence', '--index'])
+    if (not isinstance(status, dict) or status.get('project_id') != project
+            or status.get('operation') != 'first_publication_index'
+            or type(status.get('schema_version')) is not int or status['schema_version'] != 1):
+        raise CampaignError('first publication metadata is not bound to this Project')
+    return lifecycle_records(status.get('records'))
+
+
 @contextmanager
-def private_lifecycle(binary, runtime, project):
-    """Observe Product lifecycle metadata in a private, verified Runtime copy."""
+def private_runtime(runtime):
+    """Copy the local stores for Product evidence reads."""
     runtime = runtime_path(str(runtime))
     if not (runtime / 'privacy.sqlite3').is_file():
         raise CampaignError('original Privacy store is unavailable')
@@ -142,10 +160,7 @@ def private_lifecycle(binary, runtime, project):
                 raise CampaignError('campaign database changed during first publication capture')
         if hashes() != before:
             raise CampaignError('campaign database changed during first publication capture')
-        status, _ = explanation_evidence.invoke(binary, clone, project, ['privacy', 'status'])
-        if not isinstance(status, dict) or status.get('project_id') != project or status.get('operation') != 'privacy_status':
-            raise CampaignError('first publication metadata is not bound to this Project')
-        yield lifecycle_records(status.get('managed_records')), clone
+        yield clone
 
 
 def journey_scope(journey):
@@ -231,7 +246,8 @@ def freeze_index(root, campaign, journeys, *, collected_source=None):
             project = journey['project_id']
             binary = Path(campaign['candidate_binary'])
             try:
-                with private_lifecycle(binary, runtime, project) as (records, clone):
+                with private_runtime(runtime) as clone:
+                    records = product_first_publication_index(binary, clone, project)
                     first = select_first(records, set(journey['ordered_work_item_ids']))
                     selections = [
                         {field: record[field] for field in (*PUBLICATION_FIELDS, 'state')}
@@ -239,7 +255,8 @@ def freeze_index(root, campaign, journeys, *, collected_source=None):
                     ]
                     try:
                         proofs = product_first_publications(binary, clone, project,
-                            [{'id': record['id']} for record in selections])
+                            [{'id': record['id']} for record in selections],
+                            bindings={record['id']: record for record in selections})
                     except (OSError, CampaignError):
                         proofs = {}
                     for record in selections:
@@ -263,15 +280,10 @@ def export_entries(binary, runtime, entry):
     proofs = {}
     if proven:
         project = entry['project_id']
-        with private_lifecycle(binary, runtime, project) as (records, clone):
-            current = {record['id']: record for record in records}
-            requests = []
-            for frozen in proven:
-                record = current.get(frozen['id'])
-                if record is not None and any(record.get(field) != frozen[field] for field in PUBLICATION_FIELDS):
-                    raise CampaignError('retained first publication identity changed')
-                requests.append({'id': frozen['id'], 'body_sha256': frozen['body_sha256']})
-            proofs = product_first_publications(binary, clone, project, requests)
+        with private_runtime(runtime) as clone:
+            requests = [{'id': frozen['id'], 'body_sha256': frozen['body_sha256']} for frozen in proven]
+            proofs = product_first_publications(binary, clone, project, requests,
+                bindings={record['id']: record for record in proven})
     result = []
     for key, frozen in sorted(selected.items()):
         basis = edition_basis(key, frozen)

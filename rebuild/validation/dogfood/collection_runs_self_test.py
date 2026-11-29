@@ -123,10 +123,11 @@ class CollectionTests(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 db.execute("CREATE TABLE privacy_metadata(singleton, schema_kind, schema_version)")
                 db.execute("INSERT INTO privacy_metadata VALUES (1, 'volicord-project-privacy', 2)")
-        def privacy_status(_binary, _runtime, project, args):
-            self.assertEqual(args, ['privacy', 'status'])
-            return {'operation': 'privacy_status', 'project_id': project, 'managed_records': []}, None
-        with patch.object(first_publications.explanation_evidence, 'invoke', privacy_status):
+        def publication_index(_binary, _runtime, project, args):
+            self.assertEqual(args, ['advanced', 'first-publication-evidence', '--index'])
+            return {'operation': 'first_publication_index', 'schema_version': 1, 'project_id': project,
+                    'records': []}, None
+        with patch.object(first_publications.explanation_evidence, 'invoke', publication_index):
             self.collect_original()
         self.before = runs.tree_identity(self.source)
         replay, _ = self.process()
@@ -193,9 +194,9 @@ class CollectionTests(unittest.TestCase):
             self.assertNotEqual(runtime, database.parent)
             with sqlite3.connect(runtime / 'privacy.sqlite3') as db:
                 records = [json.loads(row[0]) for row in db.execute('SELECT record_json FROM managed_derived ORDER BY rowid')]
-            if args == ['privacy', 'status']:
-                status = {'operation': 'privacy_status', 'project_id': project,
-                          'managed_records': [{k: v for k, v in row.items() if k != 'content'} for row in records]}
+            if args == ['advanced', 'first-publication-evidence', '--index']:
+                status = {'operation': 'first_publication_index', 'schema_version': 1, 'project_id': project,
+                          'records': [{k: v for k, v in row.items() if k != 'content'} for row in records]}
             else:
                 self.assertEqual(args[:3], ['advanced', 'first-publication-evidence', '--input'])
                 requests = json.loads(Path(args[3]).read_bytes())
@@ -209,12 +210,13 @@ class CollectionTests(unittest.TestCase):
                     realization = json.loads(row['content'])['realization']
                     body = json.dumps({key: realization[key] for key in ('paragraphs', 'diagrams')})
                     digest = 'sha256:' + hashlib.sha256(body.encode()).hexdigest()
-                    proof = {'id': identity, 'state': 'available', 'body_sha256': digest}
+                    proof = {'id': identity, 'state': 'available', 'body_sha256': digest,
+                             'publication': {k: v for k, v in row.items() if k != 'content'}}
                     if 'body_sha256' in request:
                         proof = (proof | {'body_json': body} if request['body_sha256'] == digest
                                  else {'id': identity, 'state': 'unavailable', 'reason': 'body_changed'})
                     results.append(proof)
-                status = {'operation': 'first_publication_evidence', 'schema_version': 1,
+                status = {'operation': 'first_publication_evidence', 'schema_version': 2,
                           'project_id': project, 'records': results}
             runs.record_product_read({'command': args, 'authored_fixture': True}, c.json_bytes(status), b'')
             return status, None

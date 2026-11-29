@@ -1748,6 +1748,10 @@ even if a later turn supplies them.
 Collection seals a metadata-only index of first publication IDs per Journey,
 subject and language in committed order. Index schema 2 binds each permitted
 prose and diagram projection to its exact Product-computed body digest.
+The candidate supplies first-edition metadata through its scoped publication
+index with the same ordering as the exact evidence read. Provider history is
+outside this dependency view. The exact read binds the first identity and body
+digest. Its schema 2 receipt also echoes the immutable publication metadata.
 The candidate applies its publication and Source authority checks at collection
 and again at ZIP export. Export includes a body only with the sealed digest.
 Reprocessing a collected source preserves these original bindings. Independent

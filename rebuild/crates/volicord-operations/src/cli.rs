@@ -1039,7 +1039,16 @@ fn advanced_command() -> Command {
         .subcommand(
             Command::new("first-publication-evidence")
                 .hide(true)
-                .arg(path_arg("input", "input", "Bounded local validation input").required(true)),
+                .arg(
+                    Arg::new("index")
+                        .long("index")
+                        .action(ArgAction::SetTrue)
+                        .conflicts_with("input"),
+                )
+                .arg(
+                    path_arg("input", "input", "Bounded local validation input")
+                        .required_unless_present("index"),
+                ),
         )
         .subcommand(
             Command::new("checkpoint")
@@ -1660,6 +1669,9 @@ fn dispatch_advanced(
         "candidates" => candidates(operations, project),
         "checkpoint" => checkpoint(operations, project, args),
         "guarded" => dispatch_guarded(operations, project, args),
+        "first-publication-evidence" if args.get_flag("index") => {
+            operations.first_publication_index(project)
+        }
         "first-publication-evidence" => {
             let input = read_bounded_input(required_path(args, "input")?)?;
             let requests = serde_json::from_value(input)

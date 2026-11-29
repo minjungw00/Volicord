@@ -96,6 +96,16 @@ class FirstPublicationTests(unittest.TestCase):
         with patch('first_publications.explanation_evidence.invoke', return_value=(response, None)):
             with self.assertRaisesRegex(CampaignError, 'sealed digest'):
                 product_first_publications(None, None, self.project, requests)
+        metadata = {'id': publication, 'kind': 'cached_summary', 'state': 'current',
+                    'created_at_unix_micros': 1, 'purpose': f'explanation:work:{self.work}:ko'}
+        response.update(schema_version=2)
+        proof.update(body_json=body, publication=metadata)
+        with patch('first_publications.explanation_evidence.invoke', return_value=(response, None)):
+            self.assertIn(publication, product_first_publications(None, None, self.project, requests,
+                bindings={publication: metadata}))
+            with self.assertRaisesRegex(CampaignError, 'retained first publication identity changed'):
+                product_first_publications(None, None, self.project, requests,
+                    bindings={publication: metadata | {'created_at_unix_micros': 0}})
 
     def test_reprocessing_an_identity_only_index_cannot_capture_a_later_body(self):
         record = {'id': 'a1' * 16, 'kind': 'cached_summary', 'state': 'current',
@@ -116,7 +126,7 @@ class FirstPublicationTests(unittest.TestCase):
             path = source / INDEX_PATH
             path.parent.mkdir(parents=True)
             path.write_bytes(data)
-            with patch('first_publications.private_lifecycle', side_effect=AssertionError('live read')):
+            with patch('first_publications.private_runtime', side_effect=AssertionError('live read')):
                 freeze_index(destination, original, [journey], collected_source=(source, original))
                 revised = json.loads((destination / INDEX_PATH).read_bytes())
                 self.assertEqual(revised['schema_version'], 2)

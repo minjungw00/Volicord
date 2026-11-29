@@ -84,34 +84,67 @@ fn first_publication_evidence_requires_product_admission_and_the_original_body_d
     let later = record(&f, subject, "en", "Review the revised query boundary")?
         .publication_id
         .ok_or("later publication")?;
-    let input = tempfile::NamedTempFile::new()?;
-    let request = |value: serde_json::Value| -> Result<serde_json::Value, Box<dyn Error>> {
-        std::fs::write(input.path(), serde_json::to_vec(&value)?)?;
-        let response = std::process::Command::new(env!("CARGO_BIN_EXE_volicord"))
+    let db = rusqlite::Connection::open(f.operations.layout().privacy_store())?;
+    db.execute(
+        "INSERT INTO authority_observations(project_id, observed_at, observation_json)
+         VALUES (?1, 1, 'unreadable provider history fixture')",
+        [f.project.as_bytes().as_slice()],
+    )?;
+    let invoke = |args: &[&str]| -> Result<std::process::Output, Box<dyn Error>> {
+        Ok(std::process::Command::new(env!("CARGO_BIN_EXE_volicord"))
             .args([
                 "--runtime",
                 f.operations.layout().root().to_str().ok_or("runtime")?,
                 "--project",
                 &f.project.to_string(),
                 "--json",
-                "advanced",
-                "first-publication-evidence",
-                "--input",
-                input.path().to_str().ok_or("input path")?,
             ])
-            .output()?;
+            .args(args)
+            .output()?)
+    };
+    assert!(!invoke(&["privacy", "status"])?.status.success());
+    let evidence = |args: &[&str]| -> Result<serde_json::Value, Box<dyn Error>> {
+        let response = invoke(args)?;
         assert!(
             response.status.success(),
             "{}",
             String::from_utf8_lossy(&response.stderr)
         );
-        Ok(serde_json::from_slice::<serde_json::Value>(&response.stdout)?["records"].clone())
+        Ok(serde_json::from_slice::<serde_json::Value>(
+            &response.stdout,
+        )?)
+    };
+    let index = evidence(&["advanced", "first-publication-evidence", "--index"])?;
+    assert_eq!(index["operation"], "first_publication_index");
+    let records = index["records"].as_array().ok_or("edition metadata")?;
+    let metadata = records
+        .iter()
+        .find(|row| row["id"] == first)
+        .ok_or("first edition")?;
+    assert_eq!(
+        metadata["purpose"],
+        format!("explanation:{}:en", subject.key())
+    );
+    assert_eq!(metadata.as_object().ok_or("edition shape")?.len(), 5);
+    assert!(records.iter().all(|row| row["id"] != later));
+
+    let input = tempfile::NamedTempFile::new()?;
+    let request = |value: serde_json::Value| -> Result<serde_json::Value, Box<dyn Error>> {
+        std::fs::write(input.path(), serde_json::to_vec(&value)?)?;
+        Ok(evidence(&[
+            "advanced",
+            "first-publication-evidence",
+            "--input",
+            input.path().to_str().ok_or("input path")?,
+        ])?["records"]
+            .clone())
     };
     let captured = request(serde_json::json!([{"id": first}, {"id": later}]))?;
     let digest = captured[0]["body_sha256"]
         .as_str()
         .ok_or("captured body digest")?;
     assert!(captured[0].get("body_json").is_none());
+    assert_eq!(&captured[0]["publication"], metadata);
     assert_eq!(captured[1]["reason"], "first_identity_unavailable");
     let exported = request(serde_json::json!([{"id": first, "body_sha256": digest}]))?;
     let body = exported[0]["body_json"].as_str().ok_or("admitted body")?;
@@ -122,7 +155,6 @@ fn first_publication_evidence_requires_product_admission_and_the_original_body_d
     assert_eq!(changed[0]["reason"], "body_changed");
     assert!(changed[0].get("body_json").is_none());
 
-    let db = rusqlite::Connection::open(f.operations.layout().privacy_store())?;
     db.execute(
         "UPDATE managed_derived SET record_json = json_set(record_json, '$.retained_until', 2)
          WHERE lower(hex(id)) = ?1",

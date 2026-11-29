@@ -1561,7 +1561,9 @@ availability meaning. SQLite scanning and complete dependency metadata can still
 grow with history; this is not a constant-time or universal capacity guarantee.
 
 A bounded local campaign evidence read recognizes only the first committed
-publication for each subject and language. It uses the shared publication
+publication for each subject and language. The index reads Project publication
+lifecycle metadata through the same dependency view as the exact evidence read.
+It uses the shared publication
 admission and Source authority checks, then hashes the exact prose and diagram
 projection. Body output requires the caller to provide the matching digest.
 Ordinary Product readers retain their existing current-publication selection.
