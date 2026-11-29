@@ -14,7 +14,7 @@ import review_operations as operations
 from evidence_paths import (MAX_CAPTURE_BYTES, MAX_FILE_BYTES, bounded_read,
                             decode_json_object, verify_file_binding)
 from publication import SealedFile, ensure_directory, publish_directory
-from campaign_artifacts import ROOT, verify_inventory
+from campaign_artifacts import ROOT, verify_evidence_set_artifacts
 
 
 SCHEMA_VERSION = 2
@@ -350,7 +350,8 @@ def _verify(root):
     import campaign
     try:
         source_inventory = root / 'source/evidence-inventory.json'
-        verify_inventory(root / 'source', decode_json_object(members.read(source_inventory), source_inventory))
+        verify_evidence_set_artifacts(root / 'source', evidence_set,
+            decode_json_object(members.read(source_inventory), source_inventory))
     except (ValueError, OSError) as error:
         raise ValueError(f'copied source inventory binding changed: {error}') from error
     proof_binding = index.get('collector_revision_proof')

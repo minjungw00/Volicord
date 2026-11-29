@@ -487,10 +487,6 @@ def verify_final_repository_states_for_publication(root: Path) -> None:
     verify_final_repository_states(root, read_json(root / "evidence-set.json"), live=True)
 
 
-def verify_retained_repository_states(root: Path, manifest: dict[str, Any]) -> None:
-    verify_final_repository_states(root, manifest, live=False)
-
-
 
 
 
@@ -2951,7 +2947,6 @@ def read_collected_evidence(root: Path, *, inventory=None) -> CollectedEvidence:
         raise CampaignError("retained capture authorship/purpose differs from campaign")
     explanation_evidence.verify_collection_index(root, mapped,
         manifest.get("explanation_evidence"), collection['producers'])
-    integrity_check("project_binding", verify_retained_repository_states, root, manifest)
     return CollectedEvidence(campaign, manifest, data, publication)
 
 

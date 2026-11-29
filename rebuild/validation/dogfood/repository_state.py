@@ -5,7 +5,8 @@ Product snapshot or canonical authority. Ignored content is outside its scope.
 """
 from __future__ import annotations
 
-from campaign_artifacts import CampaignError, read_json
+from campaign_artifacts import CampaignError, read_evidence_set_artifact
+from evidence_paths import bounded_read, decode_json_object
 
 import hashlib
 import json
@@ -222,18 +223,25 @@ def verify_retained(value, patches):
         path_text(os.fsencode(item["path"]))
 
 
-def verify_final_repository_states(root: Path, manifest: dict[str, Any], *, live: bool) -> None:
+def verify_final_repository_states(
+    root: Path, manifest: dict[str, Any], *, live: bool, read_member=bounded_read,
+) -> None:
     """Live recheck only at publication; historical consumers verify retained bytes."""
     for entry in manifest["journey_final_evidence"]:
         lineage = entry["repository_revision_lineage"]
         binding = lineage["attestation_artifacts"]
-        state = read_json(root / binding["state"])
-        patches = {key: (root / binding[key]).read_bytes() for key in ("staged", "unstaged")}
+        def read(name):
+            return read_evidence_set_artifact(root, manifest, binding[name], read_member=read_member)
+
+        state = decode_json_object(read("state"), binding["state"])
+        patches = {key: read(key) for key in ("staged", "unstaged")}
         verify_retained(state, patches)
         if state != lineage["repository_state"] or state["final_head"] != lineage["final_revision"]:
             raise CampaignError("journey repository-state binding changed")
-        if "git_observations" in binding and read_json(root / binding["git_observations"]) != journey_git_projection(entry["journey_id"], lineage):
-            raise CampaignError("journey Git observation binding changed")
+        if "git_observations" in binding:
+            observation = decode_json_object(read("git_observations"), binding["git_observations"])
+            if observation != journey_git_projection(entry["journey_id"], lineage):
+                raise CampaignError("journey Git observation binding changed")
         if live:
             verify(Path(manifest["journeys"][entry["journey_id"]]["repository_path"]), state)
 

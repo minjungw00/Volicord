@@ -123,8 +123,6 @@ def read_verified_publication(root):
                 or campaign.get('evidence_set') != {'path': 'evidence-set.json', 'sha256': evidence_sha}
                 or any(campaign.get(key) != manifest.get(key) for key in ('campaign_id', 'candidate_head'))):
                 raise CampaignError('direct collection evidence-set binding changed')
-        from repository_state import verify_final_repository_states
-        verify_final_repository_states(root, manifest, live=False)
         state = 'collected'
     else:
         verify_inventory(root)
@@ -425,13 +423,15 @@ def verify_collected(root, manifest, evidence_sha, receipt, *, revision_proof=No
     if receipt is None:
         if run['mode'] == 'reprocess':
             raise CampaignError("reprocessed collection publication receipt is missing")
-        return run
-    _validate_publication_run(receipt, run)
-    publication = receipt.value
-    if (publication.get("blocker") is not None
-        or publication.get("collection_state") != "collected"
-        or publication.get("evidence_set") != {"path": "evidence-set.json", "sha256": evidence_sha}):
-        raise CampaignError("collection publication output identity changed")
+    else:
+        _validate_publication_run(receipt, run)
+        publication = receipt.value
+        if (publication.get("blocker") is not None
+            or publication.get("collection_state") != "collected"
+            or publication.get("evidence_set") != {"path": "evidence-set.json", "sha256": evidence_sha}):
+            raise CampaignError("collection publication output identity changed")
+    from repository_state import verify_final_repository_states
+    verify_final_repository_states(root, manifest, live=False, read_member=read_member)
     return run
 
 

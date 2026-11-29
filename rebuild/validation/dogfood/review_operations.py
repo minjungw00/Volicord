@@ -9,6 +9,7 @@ from publication import publish_directory
 from evidence_paths import (ArtifactSizeError, MAX_FILE_BYTES, bounded_read, decode_json_object, digest, encoded, require_artifact_name, safe_path,
                             valid_capture_sha256)
 from evidence_paths import strict_json as decode_review_json
+from campaign_artifacts import read_evidence_set_artifact
 
 import copy
 import base64
@@ -319,8 +320,7 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
         review.require(type(binding.get("bytes")) is int and 0 <= binding["bytes"] <= MAX_FILE_BYTES,
                        "invalid evidence-set source byte bound")
         budget.check(binding["bytes"])
-        data = bounded_read(safe_path(root, name), binding["bytes"])
-        review.require(binding == {"bytes": len(data), "sha256": digest(data)}, "evidence-set source hash mismatch")
+        data = read_evidence_set_artifact(root, manifest, name)
         return add(identity, data, surface, sample_id,
             {"kind": "evidence_set_member", "path": name, **binding},
             sample_ids=sample_ids, suffix=Path(name).suffix)

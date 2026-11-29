@@ -95,8 +95,8 @@ class EvidenceControlTests(unittest.TestCase):
             damaged = json.loads(original_git)
             damaged["observation"]["workspace_clean"] = True
             c.write_json(git_path, damaged)
-            with self.assertRaisesRegex(c.CampaignError, "Git observation binding changed"):
-                c.verify_retained_repository_states(self.root, manifest)
+            with self.assertRaisesRegex(c.CampaignError, "immutable evidence-set artifact changed"):
+                repository_state.verify_final_repository_states(self.root, manifest, live=False)
             with self.assertRaises(c.CampaignError):
                 c.load_evidence_set(self.root)
         finally:

@@ -9,6 +9,7 @@ from evidence_paths import bounded_read, digest, safe_path, sha256, strict_json,
 ROOT = Path(__file__).resolve().parents[3]
 INVENTORY_KIND = "phase8_dogfood_evidence_inventory"
 INVENTORY_SCHEMA_VERSION = 1
+_NO_EXPECTED_HASH = object()
 
 
 class CampaignError(ValueError):
@@ -117,21 +118,22 @@ def verify_evidence_set_artifacts(root: Path, manifest: dict[str, Any], inventor
 
 def read_evidence_set_artifact(
     root: Path, manifest: dict[str, Any], name: str, *,
-    expected_sha256: str, expected_size: int | None = None,
+    expected_sha256=_NO_EXPECTED_HASH, expected_size: int | None = None,
+    read_member=bounded_read,
 ) -> bytes:
     """Return the exact sealed bytes that a consumer is about to interpret."""
     binding = manifest["artifacts"].get(name) if isinstance(name, str) else None
-    if (not isinstance(binding, dict) or not valid_capture_sha256(expected_sha256)
-        or binding.get("sha256") != expected_sha256
+    if (not isinstance(binding, dict) or not valid_capture_sha256(binding.get("sha256"))
+        or (expected_sha256 is not _NO_EXPECTED_HASH and binding["sha256"] != expected_sha256)
         or type(binding.get("bytes")) is not int or binding["bytes"] < 0
         or (expected_size is not None and (
             type(expected_size) is not int or expected_size != binding["bytes"]))):
         raise CampaignError(f"immutable evidence-set artifact binding changed: {name}")
     try:
-        data = bounded_read(safe_path(root, name), binding["bytes"])
+        data = read_member(safe_path(root, name), binding["bytes"])
     except (ValueError, OSError) as error:
         raise CampaignError(f"cannot read immutable evidence-set artifact: {name}") from error
-    if len(data) != binding["bytes"] or digest(data) != expected_sha256:
+    if len(data) != binding["bytes"] or digest(data) != binding["sha256"]:
         raise CampaignError(f"immutable evidence-set artifact changed: {name}")
     return data
 

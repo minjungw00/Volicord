@@ -295,6 +295,30 @@ class CollectionTests(unittest.TestCase):
                     with self.assertRaisesRegex(c.CampaignError, diagnostic):
                         verify(root, ('en', 'ko'))
 
+    def test_collection_readers_reject_unsealed_repository_state_members(self):
+        self.collect_original()
+        root = self.source
+        manifest = c.load_evidence_set(root)
+        campaign = c.load_campaign(root)
+        path = root / 'evidence-set.json'
+        path.chmod(0o600)
+        c.inventory_path(root).chmod(0o600)
+        original = manifest['journey_final_evidence'][0]['repository_revision_lineage']['attestation_artifacts']
+        for field, name in original.items():
+            with self.subTest(field=field):
+                unsealed = root / ('unsealed-' + Path(name).name)
+                shutil.copyfile(root / name, unsealed)
+                revised = copy.deepcopy(manifest)
+                revised['journey_final_evidence'][0]['repository_revision_lineage']['attestation_artifacts'][field] = unsealed.name
+                c.write_json(path, revised)
+                c.register_artifact(root, path, replace=True)
+                c.save_campaign(root, campaign | {
+                    'evidence_set': {'path': path.name, 'sha256': harness.sha256(path)},
+                })
+                for read in (c.load_evidence_set, runs.verify_publication):
+                    with self.assertRaisesRegex(c.CampaignError, 'immutable evidence-set artifact binding changed'):
+                        read(root)
+
     def test_reader_verifies_each_requested_language_with_unavailable_snapshot_rows(self):
         from reader_delivery import verify
 
@@ -533,6 +557,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),
+        CollectionTests('test_collection_readers_reject_unsealed_repository_state_members'),
         CollectionTests('test_reader_verifies_each_requested_language_with_unavailable_snapshot_rows'),
     ])
     if not unittest.TextTestRunner().run(suite).wasSuccessful():

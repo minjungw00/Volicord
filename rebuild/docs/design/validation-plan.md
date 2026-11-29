@@ -1922,7 +1922,9 @@ independent collected-evidence verification match the frozen artifact bindings
 against the verified inventory. Successful collection verification matches the
 published Journey and Work scope to retained preparation, requires one result
 per planned identity, and checks each final projection's Project and ordered
-Work bindings. Reader delivery requires a requested language and reports one row
+Work bindings. Direct, reprocessed and copied readers verify the exact sealed
+repository-state, patch and Git-observation bytes before interpreting them.
+Reader delivery requires a requested language and reports one row
 per verified Journey and requested language, including missing snapshots. It
 rechecks the exact summary and snapshot bytes against the frozen evidence set,
 retains the run ID and reports the separate publication ID when present.

@@ -109,7 +109,9 @@ class RepositoryStateTests(unittest.TestCase):
         (evidence / binding["state"]).write_bytes(state.encoded(retained))
         for key, patch in patches.items():
             (evidence / binding[key]).write_bytes(patch)
-        manifest = {"journeys": {"journey-volicord": {"repository_path": str(self.repo)}},
+        manifest = {"artifacts": {name: {"bytes": (evidence / name).stat().st_size,
+            "sha256": harness.sha256(evidence / name)} for name in binding.values()},
+            "journeys": {"journey-volicord": {"repository_path": str(self.repo)}},
             "journey_final_evidence": [{"journey_id": "journey-volicord",
                 "repository_revision_lineage": {**lineage, "attestation_artifacts": binding}}]}
         (evidence / "evidence-set.json").write_bytes(state.encoded(manifest))
@@ -133,7 +135,7 @@ class RepositoryStateTests(unittest.TestCase):
             campaign.verify_final_repository_states_for_publication(evidence)
         # Historical verification remains independent of the mutated live target.
         state.verify_retained(retained, patches)
-        campaign.verify_retained_repository_states(evidence, manifest)
+        state.verify_final_repository_states(evidence, manifest, live=False)
         (self.repo / name).write_bytes(original)
         damaged = copy.deepcopy(retained)
         next(item for item in damaged["tracked"] if item["path"] in historical)["state"] = "file"
@@ -297,7 +299,9 @@ class RepositoryStateTests(unittest.TestCase):
         (evidence / binding["state"]).write_bytes(state.encoded(captured))
         for key, patch in patches.items():
             (evidence / binding[key]).write_bytes(patch)
-        manifest = {"journeys": {"journey-volicord": {"repository_path": str(self.repo)}},
+        manifest = {"artifacts": {name: {"bytes": (evidence / name).stat().st_size,
+            "sha256": harness.sha256(evidence / name)} for name in binding.values()},
+            "journeys": {"journey-volicord": {"repository_path": str(self.repo)}},
             "journey_final_evidence": [{"journey_id": "journey-volicord",
                 "repository_revision_lineage": {**lineage, "attestation_artifacts": binding}}]}
         (evidence / "evidence-set.json").write_bytes(state.encoded(manifest))
@@ -311,7 +315,7 @@ class RepositoryStateTests(unittest.TestCase):
                 state.verify(self.repo, captured)
                 state.verify_retained(captured, patches)
                 campaign.verify_final_repository_states_for_publication(evidence)
-                campaign.verify_retained_repository_states(evidence, manifest)
+                state.verify_final_repository_states(evidence, manifest, live=False)
 
     def test_nonignored_same_path_symlink_is_still_attested(self):
         targets = self.replace_leaf_with_symlink(staged=True, ignored=False)
