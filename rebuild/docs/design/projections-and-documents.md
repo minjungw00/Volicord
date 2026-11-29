@@ -3652,6 +3652,9 @@ independent. A currently permitted explanation may explain an unsuccessful or
 incompletely verified Work. The Work metadata therefore carries a separate amber
 warning icon, report count and verification-section link when failed reports lack
 the maintained comparable-passing-retest or historical-after-change qualification.
+A comparable retest clears the warning only when its recorded verification report
+is Passed. A Partial report can retain an observed passing assertion and the
+original warning stays visible.
 It does not turn the explanation's validity icon into a test verdict. Counts remain
 Checkpoint reports, never tests; unrelated later passes do not clear the warning.
 

@@ -142,6 +142,108 @@ fn captured_checkpoints_preserve_actual_assertions_targets_and_retest_across_res
 }
 
 #[test]
+fn comparable_partial_retest_preserves_detail_and_catalogue_failure_warning(
+) -> Result<(), Box<dyn Error>> {
+    use volicord_projections::{ReportedCheckState, RetestComparison, WorkCatalogueQuery};
+    let f = fixture()?;
+    let repo = f.temp.path().join("repo");
+    fs::write(
+        repo.join("check.py"),
+        r#"from main import value
+import subprocess
+actual = value()
+print(f"actual={actual}; expected=7", flush=True)
+if actual == 7:
+    subprocess.Popen(["sleep", "5"])
+else:
+    raise SystemExit(1)
+"#,
+    )?;
+    let mut definition = declaration();
+    definition.key = "completion-boundary-regression".into();
+    fs::write(repo.join("main.py"), "def value():\n    return 3\n")?;
+    let run = f
+        .ops
+        .run_work_check(command(&f.ops, f.project, f.work)?, definition.clone())?;
+    let failed = f
+        .ops
+        .record_work_check(f.project, recording(f.work, run.source_id, false))?;
+    let prior = f.ops.read_work_verification(f.project, f.work)?;
+    assert!(prior
+        .warnings()
+        .unresolved_failures()
+        .any(|(_, row)| row.source_id.as_deref() == Some(&failed.source_id.to_string())));
+    fs::write(repo.join("main.py"), "def value():\n    return 7\n")?;
+    let run = f
+        .ops
+        .run_work_check(command(&f.ops, f.project, f.work)?, definition)?;
+    let source = f
+        .ops
+        .read_explanation_source(f.project, f.work, run.source_id)?;
+    assert_eq!(
+        source["observation"]["detail"]["operation_state"],
+        "indeterminate"
+    );
+    assert_eq!(source["observation"]["detail"]["exit_code"], 0);
+    let mut report = recording(f.work, run.source_id, true);
+    report.retest = Some(CheckRetestBasis {
+        checkpoint_id: failed.checkpoint_id,
+        checkpoint_revision: failed.checkpoint_revision,
+        verification_index: 0,
+        source_id: failed.source_id,
+        target_relation: CheckTargetRelation::ChangedArtifacts,
+        rationale: "Re-run the same assertion after correcting the return value".into(),
+    });
+    let receipt = f.ops.record_work_check(f.project, report)?;
+    let basis = f.ops.canonical_basis(f.project)?;
+    let fact = &basis
+        .checkpoint_history
+        .iter()
+        .find(|row| row.id == receipt.checkpoint_id)
+        .ok_or("recorded checkpoint")?
+        .verification[0];
+    assert_eq!(fact.state, VerificationState::Partial);
+    assert_eq!(
+        fact.scoped_run.as_ref().ok_or("scope")?.assertion_state,
+        AssertionState::Passed
+    );
+    let detail = f.ops.read_work_verification(f.project, f.work)?;
+    let check = detail
+        .checks
+        .iter()
+        .find(|row| row.source_id.as_deref() == Some(&run.source_id.to_string()))
+        .ok_or("partial reading")?;
+    assert_eq!(check.reported_state, ReportedCheckState::Partial);
+    assert!(matches!(
+        check.retest_comparison,
+        RetestComparison::Comparable {
+            later_assertion: AssertionState::Passed,
+            ..
+        }
+    ));
+    let initial = detail
+        .checks
+        .iter()
+        .find(|row| row.source_id.as_deref() == Some(&failed.source_id.to_string()))
+        .ok_or("failed reading")?;
+    assert!(!detail.warnings().historical(initial));
+    assert_eq!(detail.warnings().unresolved_failures().count(), 1);
+    let catalogue = f
+        .ops
+        .query_work_catalogue(f.project, &WorkCatalogueQuery::default(), "en")?;
+    assert_eq!(
+        catalogue
+            .entries
+            .iter()
+            .find(|row| row.id == f.work)
+            .ok_or("catalogue entry")?
+            .unresolved_failed_reports,
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn scoped_assertion_readback_keeps_command_completion_distinct() -> Result<(), Box<dyn Error>> {
     use volicord_operations::{
         CommandVerificationDraft, GroundedCheckpointDraft, LocalOperations, RuntimeLayout,

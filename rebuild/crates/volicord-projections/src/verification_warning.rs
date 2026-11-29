@@ -6,14 +6,22 @@ use super::{
 use std::collections::BTreeSet;
 use volicord_context::AssertionState;
 
-pub(super) fn passing_retest_of(comparison: &RetestComparison) -> Option<&VerificationReference> {
-    match comparison {
+pub(super) fn resolves_failed_report(
+    state: ReportedCheckState,
+    comparison: &RetestComparison,
+) -> Option<&VerificationReference> {
+    if let (
+        ReportedCheckState::Passed,
         RetestComparison::Comparable {
             previous,
             later_assertion: AssertionState::Passed,
             ..
-        } => Some(previous),
-        _ => None,
+        },
+    ) = (state, comparison)
+    {
+        Some(previous)
+    } else {
+        None
     }
 }
 
@@ -68,11 +76,9 @@ pub struct WorkVerificationWarnings<'a> {
 
 impl WorkVerificationReport {
     pub fn warnings(&self) -> WorkVerificationWarnings<'_> {
-        let mut index = WarningIndex::new(
-            self.checks
-                .iter()
-                .filter_map(|check| passing_retest_of(&check.retest_comparison)),
-        );
+        let mut index = WarningIndex::new(self.checks.iter().filter_map(|check| {
+            resolves_failed_report(check.reported_state, &check.retest_comparison)
+        }));
         for check in &self.checks {
             if check.reported_state == ReportedCheckState::Passed {
                 index.record_pass(

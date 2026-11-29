@@ -4,7 +4,7 @@
 #[path = "verification_warning.rs"]
 mod warning;
 pub use warning::WorkVerificationWarnings;
-use warning::{passing_retest_of, WarningIndex};
+use warning::{resolves_failed_report, WarningIndex};
 
 use crate::WorkStateObservation;
 use serde::Serialize;
@@ -634,7 +634,7 @@ pub(crate) fn unresolved_failed_report_status(
             Some(link.source_id),
         );
         let prior = facts.get(&key).and_then(|fact| fact.scoped_run.as_ref());
-        passing_retest_of(&compare_retest_runs(run, prior)).map(|_| key)
+        resolves_failed_report(fact.state.into(), &compare_retest_runs(run, prior)).map(|_| key)
     });
     let mut warnings = WarningIndex::new(resolved);
     let last_change = checkpoints
