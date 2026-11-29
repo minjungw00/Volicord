@@ -253,10 +253,13 @@ context로 전달할 뿐, 직접 MCP를 호출하거나 Project/Runtime Home/rep
 읽지 않는다. Project와 hook trust는 Codex와 user의 authority이며 adapter가 대신
 설정하지 않는다. 다른 repository에는 이 project layer의 authority가 없다.
 Enable과 disable은 저장소와 공유 Git 제외 파일의 동시 갱신을 직렬화한다. 설정, 제외 규칙,
-소유권 기록을 바꾸기 전에 저장소 로컬 복구 기록을 비공개 파일로 내구성 있게 게시한다.
+소유권 기록을 바꾸기 전에 보호된 사용자 상태 디렉터리에 복구 기록을 내구성 있게 게시한다.
+기본 위치는 `~/.local/state/volicord/codex-recovery`이며 `XDG_STATE_HOME`으로 상태 디렉터리를
+지정할 수 있다. 복구 기록은 작업 트리 밖에 두고 정규화된 저장소 경로에 연결한다.
 중단 뒤 다음 호출은 현재 파일이 기록된 전후 상태에 해당할 때만 이전 상태를 복구한다.
-별도 수정이 확인되면 해당 파일과 복구 기록을 보존한다. 입력은 최대 1 MiB의 열린 UTF-8
-일반 파일에서 읽는다.
+별도 수정이 확인되면 해당 파일과 복구 기록을 보존한다. 복구가 설정을 변경한 경우 결과에
+그 효과를 표시한다. Git 제외 규칙을 해제할 때는 통합이 삽입한 것으로 확인된 구분자를
+함께 제거해 기존 내용의 바이트를 보존한다. 입력은 최대 1 MiB의 열린 UTF-8 일반 파일에서 읽는다.
 Hook context는 설치된 CLI 절대 경로와 explicit Runtime/repository의 quoted command prefix도
 전달한다. 이후 tool shell의 PATH는 별도이므로 MCP 연결이나 parent PATH로 CLI identity를
 추론하지 않는다. Read-only readiness probe는 같은 tool-shell channel에서 설치 manifest,

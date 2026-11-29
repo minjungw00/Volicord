@@ -5,14 +5,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    env,
-    fs::{self},
+    env, fs,
     io::Read,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 use toml_edit::{value, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
-use transaction::{FileChange, FileState, IntegrationFiles, PENDING_NAME};
+use transaction::{pending_path, FileChange, FileState, IntegrationFiles};
 
 const MANIFEST_KIND: &str = "volicord_codex_repository_integration";
 const MANIFEST_NAME: &str = "volicord-integration.json";
@@ -60,6 +60,14 @@ struct OwnershipManifest {
     volicord_mcp: PathBuf,
     config_created: bool,
     excluded_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exclusion_edit: Option<ExclusionEdit>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct ExclusionEdit {
+    created_file: bool,
+    separator_prefix_sha256: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,9 +93,9 @@ pub(crate) fn execute(
             let executable = env::current_exe().map_err(|error| {
                 Error::with_source("cannot locate the installed volicord executable", error)
             })?;
-            enable(repository, runtime.root(), &executable).map(Some)
+            enable(repository, runtime.root(), &executable, &user_state_home()?).map(Some)
         }
-        "disable" => disable(repository).map(Some),
+        "disable" => disable(repository, &user_state_home()?).map(Some),
         "hook" => session_start(repository, runtime.root(), input),
         _ => Err(usage(
             "codex requires enable ABSOLUTE_REPOSITORY or disable ABSOLUTE_REPOSITORY",
@@ -95,7 +103,21 @@ pub(crate) fn execute(
     }
 }
 
-fn enable(repository: &Path, runtime: &Path, executable: &Path) -> Result<Value, Error> {
+fn user_state_home() -> Result<PathBuf, Error> {
+    if let Some(path) = env::var_os("XDG_STATE_HOME").filter(|path| !path.is_empty()) {
+        return Ok(path.into());
+    }
+    env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local/state"))
+        .ok_or_else(|| Error::new("set XDG_STATE_HOME or HOME for Codex recovery"))
+}
+
+fn enable(
+    repository: &Path,
+    runtime: &Path,
+    executable: &Path,
+    state_home: &Path,
+) -> Result<Value, Error> {
     let repository = canonical_repository(repository)?;
     let runtime = absolute_runtime(runtime)?;
     let volicord = canonical_executable(executable, "volicord")?;
@@ -108,7 +130,6 @@ fn enable(repository: &Path, runtime: &Path, executable: &Path) -> Result<Value,
     let config_path = codex_dir.join(CONFIG_NAME);
     let hooks_path = codex_dir.join("hooks.json");
     let manifest_path = codex_dir.join(MANIFEST_NAME);
-    let pending_path = codex_dir.join(PENDING_NAME);
     let _lock = lock_repository(&repository)?;
     reject_symlink(&codex_dir, "repository .codex directory")?;
     reject_symlink(&config_path, "repository Codex config")?;
@@ -122,7 +143,6 @@ fn enable(repository: &Path, runtime: &Path, executable: &Path) -> Result<Value,
             format!(".codex/{CONFIG_NAME}"),
             ".codex/hooks.json".into(),
             format!(".codex/{MANIFEST_NAME}"),
-            format!(".codex/{PENDING_NAME}"),
         ] {
             if git.is_tracked(&path)? {
                 return Err(conflict(format!("{path} is tracked by the repository")));
@@ -130,14 +150,15 @@ fn enable(repository: &Path, runtime: &Path, executable: &Path) -> Result<Value,
         }
     }
 
+    let pending = pending_path(state_home, &repository)?;
     let files = IntegrationFiles {
         repository: &repository,
         config: &config_path,
         manifest: &manifest_path,
-        pending: &pending_path,
+        pending: &pending,
         exclude: git.as_ref().map(|git| git.exclude.as_path()),
     };
-    files.recover()?;
+    let recovered = files.recover()?;
     let manifest_before = FileState::read(&manifest_path)?;
     let existing_manifest = read_manifest(manifest_before.as_ref())?;
     let config_before = FileState::read(&config_path)?;
@@ -174,6 +195,11 @@ fn enable(repository: &Path, runtime: &Path, executable: &Path) -> Result<Value,
     } else {
         Vec::new()
     };
+    let (exclusion_update, exclusion_edit) = git
+        .as_ref()
+        .map(|git| git.updated_exclusion(existing_manifest.as_ref(), &excluded_paths))
+        .transpose()?
+        .map_or((None, None), |(change, edit)| (Some(change), edit));
     let manifest = OwnershipManifest {
         kind: MANIFEST_KIND.into(),
         schema_version: 1,
@@ -183,11 +209,8 @@ fn enable(repository: &Path, runtime: &Path, executable: &Path) -> Result<Value,
         volicord_mcp: volicord_mcp.clone(),
         config_created,
         excluded_paths,
+        exclusion_edit,
     };
-    let exclusion_update = git
-        .as_ref()
-        .map(|git| git.updated_exclusion(existing_manifest.as_ref(), &manifest))
-        .transpose()?;
 
     let mut encoded = serde_json::to_string_pretty(&manifest)
         .map_err(|error| Error::with_source("cannot render Codex ownership manifest", error))?;
@@ -209,36 +232,30 @@ fn enable(repository: &Path, runtime: &Path, executable: &Path) -> Result<Value,
         "runtime":runtime,
         "session_start_matcher":SESSION_MATCHER,
         "project_trust":"user_controlled",
+        "recovered":recovered,
     }))
 }
 
-fn disable(repository: &Path) -> Result<Value, Error> {
+fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     let repository = canonical_repository(repository)?;
     let codex_dir = repository.join(".codex");
     let config_path = codex_dir.join(CONFIG_NAME);
     let manifest_path = codex_dir.join(MANIFEST_NAME);
-    let pending_path = codex_dir.join(PENDING_NAME);
     let _lock = lock_repository(&repository)?;
     reject_symlink(&codex_dir, "repository .codex directory")?;
     reject_symlink(&config_path, "repository Codex config")?;
     reject_symlink(&manifest_path, "Volicord Codex ownership manifest")?;
     let git = GitRepository::inspect(&repository)?;
     let _git_lock = git.as_ref().map(GitRepository::lock).transpose()?;
-    if let Some(git) = &git {
-        if git.is_tracked(&format!(".codex/{PENDING_NAME}"))? {
-            return Err(conflict(
-                "pending Codex integration path is tracked by the repository",
-            ));
-        }
-    }
+    let pending = pending_path(state_home, &repository)?;
     let files = IntegrationFiles {
         repository: &repository,
         config: &config_path,
         manifest: &manifest_path,
-        pending: &pending_path,
+        pending: &pending,
         exclude: git.as_ref().map(|git| git.exclude.as_path()),
     };
-    if fs::symlink_metadata(&pending_path).is_ok() {
+    if fs::symlink_metadata(&pending).is_ok() {
         if let Some(git) = &git {
             for member in [CONFIG_NAME, MANIFEST_NAME] {
                 if git.is_tracked(&format!(".codex/{member}"))? {
@@ -249,7 +266,7 @@ fn disable(repository: &Path) -> Result<Value, Error> {
             }
         }
     }
-    files.recover()?;
+    let recovered = files.recover()?;
     let manifest_before = FileState::read(&manifest_path)?;
     let config_before = FileState::read(&config_path)?;
     let Some(manifest) = read_manifest(manifest_before.as_ref())? else {
@@ -260,7 +277,9 @@ fn disable(repository: &Path) -> Result<Value, Error> {
                 ));
             }
         }
-        return Ok(json!({"operation":"codex_disable","repository":repository,"changed":false}));
+        return Ok(
+            json!({"operation":"codex_disable","repository":repository,"changed":recovered,"recovered":recovered}),
+        );
     };
     validate_manifest(&manifest, &repository)?;
     if let Some(git) = &git {
@@ -281,13 +300,12 @@ fn disable(repository: &Path) -> Result<Value, Error> {
     let mut document = parse_config(&config.text)?;
     ensure_owned_state(&document, &manifest)?;
     remove_owned_state(&mut document, &manifest)?;
-    let disabled_manifest = OwnershipManifest {
-        excluded_paths: Vec::new(),
-        ..manifest.clone()
-    };
     let exclusion_update = git
         .as_ref()
-        .map(|git| git.updated_exclusion(Some(&manifest), &disabled_manifest))
+        .map(|git| {
+            git.updated_exclusion(Some(&manifest), &[])
+                .map(|(change, _)| change)
+        })
         .transpose()?;
 
     let config_after = if manifest.config_created && document.iter().next().is_none() {
@@ -303,7 +321,9 @@ fn disable(repository: &Path) -> Result<Value, Error> {
     if manifest.config_created {
         let _ = fs::remove_dir(&codex_dir);
     }
-    Ok(json!({"operation":"codex_disable","repository":repository,"changed":true}))
+    Ok(
+        json!({"operation":"codex_disable","repository":repository,"changed":true,"recovered":recovered}),
+    )
 }
 
 fn session_start(
@@ -649,9 +669,23 @@ fn reject_symlink(path: &Path, label: &str) -> Result<(), Error> {
 }
 
 fn lock_repository(repository: &Path) -> Result<fs::File, Error> {
-    volicord_local_platform::try_lock_directory(repository).map_err(|error| {
-        Error::with_source("cannot acquire repository Codex integration lock", error)
-    })
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match volicord_local_platform::try_lock_directory(repository) {
+            Ok(lock) => return Ok(lock),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                return Err(Error::with_source(
+                    "cannot acquire repository Codex integration lock",
+                    error,
+                ))
+            }
+        }
+    }
 }
 
 fn conflict(detail: impl Into<String>) -> Error {
@@ -736,37 +770,61 @@ impl GitRepository {
     fn updated_exclusion(
         &self,
         previous: Option<&OwnershipManifest>,
-        next: &OwnershipManifest,
-    ) -> Result<FileChange, Error> {
+        paths: &[String],
+    ) -> Result<(FileChange, Option<ExclusionEdit>), Error> {
         let source = FileState::read(&self.exclude)?;
         let mut updated = source
             .as_ref()
             .map_or_else(String::new, |state| state.text.clone());
+        let previous_edit = previous.and_then(|manifest| manifest.exclusion_edit.as_ref());
+        let created_file = source.is_none() || previous_edit.is_some_and(|edit| edit.created_file);
         if let Some(previous) = previous {
             let block = exclusion_block(&previous.excluded_paths);
             if !block.is_empty() {
-                let count = updated.matches(&block).count();
-                if count != 1 {
+                let mut matches = updated.match_indices(&block);
+                let Some((start, _)) = matches.next().filter(|_| matches.next().is_none()) else {
                     return Err(conflict(
                         "owned repository-local Git exclusion block was changed or removed",
                     ));
-                }
-                updated = updated.replacen(&block, "", 1);
+                };
+                let end = start + block.len();
+                let separator = updated[..start].strip_suffix('\n').filter(|prefix| {
+                    previous_edit
+                        .and_then(|edit| edit.separator_prefix_sha256.as_deref())
+                        .is_some_and(|expected| exclusion_digest(prefix) == expected)
+                        && (updated[end..].is_empty() || updated[end..].starts_with('\n'))
+                });
+                updated.replace_range(separator.map_or(start, str::len)..end, "");
             }
-        } else if updated.contains(EXCLUDE_BEGIN) || updated.contains(EXCLUDE_END) {
+        }
+        if updated.contains(EXCLUDE_BEGIN) || updated.contains(EXCLUDE_END) {
             return Err(conflict(
                 "repository-local Git exclusions contain an unowned Volicord marker",
             ));
         }
-        let block = exclusion_block(&next.excluded_paths);
-        if !block.is_empty() {
-            if !updated.is_empty() && !updated.ends_with('\n') {
-                updated.push('\n');
-            }
-            updated.push_str(&block);
+        let block = exclusion_block(paths);
+        if block.is_empty() {
+            let next = (!(created_file && updated.is_empty())).then_some(updated);
+            return Ok((FileChange::new(source, next), None));
         }
-        Ok(FileChange::new(source, Some(updated)))
+        let separator_prefix_sha256 =
+            (!updated.is_empty() && !updated.ends_with('\n')).then(|| exclusion_digest(&updated));
+        if separator_prefix_sha256.is_some() {
+            updated.push('\n');
+        }
+        updated.push_str(&block);
+        Ok((
+            FileChange::new(source, Some(updated)),
+            Some(ExclusionEdit {
+                created_file,
+                separator_prefix_sha256,
+            }),
+        ))
     }
+}
+
+fn exclusion_digest(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
 fn exclusion_block(paths: &[String]) -> String {
@@ -819,6 +877,40 @@ mod tests {
     }
 
     #[test]
+    fn codex_recovery_ignores_worktree_journals_and_restores_exclusion_bytes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempDir::new()?;
+        let repository = git_repository(temporary.path(), "repository");
+        let (cli, _) = executable_pair(temporary.path());
+        let runtime = temporary.path().join("runtime");
+        let state_home = temporary.path().join("state");
+        let config = repository.join(".codex/config.toml");
+        fs::create_dir_all(config.parent().ok_or("config directory")?)?;
+        fs::write(&config, b"model = \"fixture\"\n")?;
+        let pending_in_worktree = repository.join(".codex/.volicord-integration.pending");
+        fs::write(&pending_in_worktree, b"unowned fixture")?;
+        assert_eq!(disable(&repository, &state_home)?["changed"], false);
+        assert_eq!(fs::read(&config)?, b"model = \"fixture\"\n");
+        assert_eq!(fs::read(&pending_in_worktree)?, b"unowned fixture");
+        assert!(pending_path(&repository.join("state"), &repository).is_err());
+        assert!(!repository.join("state").exists());
+
+        let exclude = repository.join(".git/info/exclude");
+        let original = b"# existing exclusion without a trailing newline";
+        fs::write(&exclude, original)?;
+        enable(&repository, &runtime, &cli, &state_home)?;
+        enable(&repository, &runtime, &cli, &state_home)?;
+        disable(&repository, &state_home)?;
+        assert_eq!(fs::read(&exclude)?, original);
+
+        fs::remove_file(&exclude)?;
+        enable(&repository, &runtime, &cli, &state_home)?;
+        disable(&repository, &state_home)?;
+        assert!(!exclude.exists());
+        Ok(())
+    }
+
+    #[test]
     fn exclusion_failure_keeps_both_enable_and_disable_retryable(
     ) -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
@@ -826,9 +918,10 @@ mod tests {
         let repository = git_repository(temporary.path(), "repository");
         let (cli, _) = executable_pair(temporary.path());
         let runtime = temporary.path().join("runtime");
+        let state_home = temporary.path().join("state");
         let config = repository.join(".codex").join(CONFIG_NAME);
         let manifest = repository.join(".codex").join(MANIFEST_NAME);
-        let pending = repository.join(".codex").join(PENDING_NAME);
+        let pending = pending_path(&state_home, &repository)?;
         let exclude = repository.join(".git/info/exclude");
         let info = exclude.parent().ok_or("Git info directory")?;
         let initial = fs::read(&exclude)?;
@@ -845,9 +938,9 @@ mod tests {
                 .transpose()?;
             fs::set_permissions(info, fs::Permissions::from_mode(0o555))?;
             let result = if disabling {
-                disable(&repository)
+                disable(&repository, &state_home)
             } else {
-                enable(&repository, &runtime, &cli)
+                enable(&repository, &runtime, &cli, &state_home)
             };
             fs::set_permissions(info, mode.clone())?;
             assert!(result.is_err());
@@ -856,12 +949,12 @@ mod tests {
                 assert_eq!(fs::read(&config)?, config_bytes);
                 assert_eq!(fs::read(&manifest)?, manifest_bytes);
                 assert_eq!(fs::read(&exclude)?, exclusion_bytes);
-                disable(&repository)?;
+                disable(&repository, &state_home)?;
             } else {
                 assert!(!config.exists());
                 assert!(!manifest.exists());
                 assert_eq!(fs::read(&exclude)?, initial);
-                enable(&repository, &runtime, &cli)?;
+                enable(&repository, &runtime, &cli, &state_home)?;
             }
         }
         assert!(!config.exists());
@@ -889,10 +982,11 @@ mod tests {
             .stdout;
         let (cli, mcp) = executable_pair(temporary.path());
         let runtime = temporary.path().join("runtime");
+        let state_home = temporary.path().join("state");
 
-        enable(&authorized, &runtime, &cli).expect("enable");
+        enable(&authorized, &runtime, &cli, &state_home).expect("enable");
         let first = fs::read_to_string(codex_dir.join(CONFIG_NAME)).expect("config");
-        enable(&authorized, &runtime, &cli).expect("idempotent enable");
+        enable(&authorized, &runtime, &cli, &state_home).expect("idempotent enable");
         let second = fs::read_to_string(codex_dir.join(CONFIG_NAME)).expect("config");
         assert_eq!(first, second);
         assert!(first.contains("model = \"gpt-test\""));
@@ -908,13 +1002,13 @@ mod tests {
             .expect("status");
         assert_eq!(status.stdout, status_before);
 
-        disable(&authorized).expect("disable");
+        disable(&authorized, &state_home).expect("disable");
         let restored = fs::read_to_string(codex_dir.join(CONFIG_NAME)).expect("restored config");
         assert!(restored.contains("model = \"gpt-test\""));
         assert!(restored.contains("[[hooks.Stop]]"));
         assert!(!restored.contains("volicord"));
         assert!(!codex_dir.join(MANIFEST_NAME).exists());
-        disable(&authorized).expect("idempotent disable");
+        disable(&authorized, &state_home).expect("idempotent disable");
     }
 
     #[test]
@@ -923,8 +1017,9 @@ mod tests {
         let repository = git_repository(temporary.path(), "repository");
         let (cli, _) = executable_pair(temporary.path());
         let runtime = temporary.path().join("runtime");
-        enable(&repository, &runtime, &cli).expect("enable");
-        disable(&repository).expect("disable");
+        let state_home = temporary.path().join("state");
+        enable(&repository, &runtime, &cli, &state_home).expect("enable");
+        disable(&repository, &state_home).expect("disable");
         assert!(!repository.join(".codex/config.toml").exists());
 
         fs::create_dir_all(repository.join(".codex")).expect("codex dir");
@@ -933,7 +1028,7 @@ mod tests {
             "[mcp_servers.volicord]\ncommand = \"project-owned\"\n",
         )
         .expect("conflict config");
-        let error = enable(&repository, &runtime, &cli).expect_err("unowned conflict");
+        let error = enable(&repository, &runtime, &cli, &state_home).expect_err("unowned conflict");
         assert!(error.message().contains("Codex integration conflict"));
         assert!(fs::read_to_string(repository.join(".codex/config.toml"))
             .expect("unchanged")
@@ -950,7 +1045,7 @@ mod tests {
             .status()
             .expect("git add");
         assert!(status.success());
-        let error = enable(&repository, &runtime, &cli).expect_err("tracked conflict");
+        let error = enable(&repository, &runtime, &cli, &state_home).expect_err("tracked conflict");
         assert!(error.message().contains("is tracked"));
     }
 

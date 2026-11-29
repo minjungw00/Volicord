@@ -2,18 +2,102 @@
 
 use super::{conflict, Error};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::{Component, Path, PathBuf},
 };
-use volicord_local_platform::{open_regular_file, read_regular_file_bounded};
+use volicord_local_platform::{ensure_private_directory, open_regular_file};
 
-pub(super) const PENDING_NAME: &str = ".volicord-integration.pending";
 const FORMAT: &str = "volicord_codex_integration_change";
 const FILE_BYTE_LIMIT: u64 = 1 << 20;
 const PENDING_BYTE_LIMIT: u64 = 32 << 20;
+
+pub(super) fn pending_path(state_home: &Path, repository: &Path) -> Result<PathBuf, Error> {
+    if !state_home.is_absolute()
+        || state_home
+            .components()
+            .any(|part| part == Component::ParentDir)
+    {
+        return Err(conflict(
+            "Codex recovery requires an absolute user state directory",
+        ));
+    }
+    // Resolve existing ancestors before creating anything, including aliases
+    // where the final state directory does not exist yet.
+    let mut state_base = None;
+    for parent in state_home.ancestors() {
+        match fs::canonicalize(parent) {
+            Ok(canonical) => {
+                let remainder = state_home
+                    .strip_prefix(parent)
+                    .map_err(|_| conflict("cannot resolve Codex recovery state"))?;
+                state_base = Some(canonical.join(remainder));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(file_error(
+                    "cannot resolve Codex recovery state",
+                    parent,
+                    error,
+                ))
+            }
+        }
+    }
+    let state_base = state_base.ok_or_else(|| conflict("cannot resolve Codex recovery state"))?;
+    let product = state_base.join("volicord");
+    let directory = product.join("codex-recovery");
+    if state_base.starts_with(repository) || directory.starts_with(repository) {
+        return Err(conflict(
+            "Codex recovery state must be outside the repository",
+        ));
+    }
+    match fs::symlink_metadata(&state_base) {
+        Ok(metadata) if metadata.is_dir() && metadata.mode() & 0o022 == 0 => {}
+        Ok(_) => {
+            return Err(conflict(
+                "Codex recovery user state directory is writable by others",
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            ensure_private_directory(&state_base).map_err(|error| {
+                Error::with_source("cannot create private Codex user state", error)
+            })?;
+        }
+        Err(error) => {
+            return Err(file_error(
+                "cannot inspect Codex user state",
+                &state_base,
+                error,
+            ))
+        }
+    }
+    for path in [&product, &directory] {
+        ensure_private_directory(path).map_err(|error| {
+            Error::with_source("cannot prepare private Codex recovery directory", error)
+        })?;
+    }
+    let directory = fs::canonicalize(&directory).map_err(|error| {
+        file_error(
+            "cannot identify Codex recovery directory",
+            &directory,
+            error,
+        )
+    })?;
+    if directory.starts_with(repository) {
+        return Err(conflict(
+            "Codex recovery state must be outside the repository",
+        ));
+    }
+    let repository_key = Sha256::digest(repository.as_os_str().as_bytes());
+    Ok(directory.join(format!("{repository_key:x}.json")))
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -104,10 +188,10 @@ impl IntegrationFiles<'_> {
         self.exclude.into_iter().chain([self.config, self.manifest])
     }
 
-    pub(super) fn recover(&self) -> Result<(), Error> {
-        let bytes = match read_regular_file_bounded(self.pending, PENDING_BYTE_LIMIT) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+    pub(super) fn recover(&self) -> Result<bool, Error> {
+        let file = match open_regular_file(self.pending) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => {
                 return Err(file_error(
                     "cannot read pending Codex integration change",
@@ -116,6 +200,50 @@ impl IntegrationFiles<'_> {
                 ))
             }
         };
+        let metadata = file.metadata().map_err(|error| {
+            file_error(
+                "cannot inspect pending Codex integration change",
+                self.pending,
+                error,
+            )
+        })?;
+        let directory = fs::metadata(
+            self.pending
+                .parent()
+                .ok_or_else(|| conflict("Codex recovery has no directory"))?,
+        )
+        .map_err(|error| {
+            file_error(
+                "cannot inspect Codex recovery directory",
+                self.pending,
+                error,
+            )
+        })?;
+        if metadata.uid() != directory.uid()
+            || directory.mode() & 0o777 != 0o700
+            || metadata.mode() & 0o777 != 0o600
+            || metadata.nlink() != 1
+            || metadata.len() > PENDING_BYTE_LIMIT
+        {
+            return Err(conflict(
+                "pending Codex integration change lacks private file ownership",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(PENDING_BYTE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                file_error(
+                    "cannot read pending Codex integration change",
+                    self.pending,
+                    error,
+                )
+            })?;
+        if bytes.len() as u64 > PENDING_BYTE_LIMIT {
+            return Err(conflict(
+                "pending Codex integration change exceeds its byte bound",
+            ));
+        }
         let pending: PendingChange = serde_json::from_slice(&bytes).map_err(|error| {
             Error::with_source("pending Codex integration change is corrupt", error)
         })?;
@@ -179,7 +307,7 @@ impl IntegrationFiles<'_> {
         };
         if let Err(error) = apply() {
             return match self.rollback(&pending.changes) {
-                Ok(()) => Err(error),
+                Ok(_) => Err(error),
                 Err(recovery) => Err(Error::with_source(
                     format!("Codex integration change failed ({error}). Retry after resolving pending recovery"),
                     recovery,
@@ -189,7 +317,8 @@ impl IntegrationFiles<'_> {
         remove(self.pending)
     }
 
-    fn rollback(&self, changes: &[FileChange]) -> Result<(), Error> {
+    fn rollback(&self, changes: &[FileChange]) -> Result<bool, Error> {
+        let mut changed = false;
         for (path, change) in self.targets().zip(changes) {
             let current = FileState::read(path)?;
             if current != change.before && current != change.after {
@@ -198,11 +327,13 @@ impl IntegrationFiles<'_> {
                     path.display()
                 )));
             }
+            changed |= current != change.before;
         }
         for (path, change) in self.targets().rev().zip(changes.iter().rev()) {
             apply_change(path, &change.after, &change.before)?;
         }
-        remove(self.pending)
+        remove(self.pending)?;
+        Ok(changed)
     }
 }
 
@@ -253,8 +384,17 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Result<(
         if replace {
             fs::rename(&stage, path)?;
         } else {
-            fs::hard_link(&stage, path)?;
-            fs::remove_file(&stage)?;
+            match volicord_local_platform::publish_file_no_replace(&stage, path)
+                .map_err(io::Error::other)?
+            {
+                volicord_local_platform::NoReplacePublicationOutcome::DestinationExists => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "Codex integration destination exists",
+                    ));
+                }
+                volicord_local_platform::NoReplacePublicationOutcome::Published { .. } => {}
+            }
         }
         File::open(parent)?.sync_all()
     })();
@@ -287,7 +427,8 @@ mod tests {
         let root = tempfile::tempdir()?;
         let config = root.path().join("config.toml");
         let manifest = root.path().join("ownership.json");
-        let pending = root.path().join(PENDING_NAME);
+        let state = tempfile::tempdir()?;
+        let pending = pending_path(state.path(), root.path())?;
         let files = IntegrationFiles {
             repository: root.path(),
             config: &config,
@@ -308,14 +449,19 @@ mod tests {
         };
         write_atomic(&pending, &serde_json::to_vec(&change)?, 0o600, false)?;
         apply_change(&config, &change.changes[0].before, &change.changes[0].after)?;
+        fs::set_permissions(&pending, fs::Permissions::from_mode(0o644))?;
+        assert!(files.recover().is_err());
+        assert_eq!(fs::read(&config)?, b"planned");
+        fs::set_permissions(&pending, fs::Permissions::from_mode(0o600))?;
         write_atomic(&manifest, b"user edit", 0o600, false)?;
         assert!(files.recover().is_err());
         assert_eq!(fs::read(&manifest)?, b"user edit");
         assert_eq!(fs::read(&config)?, b"planned");
         fs::remove_file(&manifest)?;
-        files.recover()?;
+        assert!(files.recover()?);
         assert_eq!(FileState::read(&config)?, change.changes[0].before);
         assert!(!pending.exists());
+        assert!(!files.recover()?);
         files.commit(
             FileChange::new(FileState::read(&config)?, Some("planned".into())),
             FileChange::new(None, Some("manifest".into())),
