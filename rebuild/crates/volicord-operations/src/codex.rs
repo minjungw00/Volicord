@@ -997,6 +997,10 @@ mod tests {
                 prior.excluded_paths.join("\n")
             ),
         )?;
+        let prior_exclusion = fs::read(&exclusion)?;
+        enable(&linked, &runtime, &cli, &state)?;
+        disable(&linked, &state)?;
+        assert_eq!(fs::read(&exclusion)?, prior_exclusion);
         enable(&linked, &runtime, &cli, &state)?;
         disable(&repository, &state)?;
         assert!(linked.join(".codex/config.toml").is_file());

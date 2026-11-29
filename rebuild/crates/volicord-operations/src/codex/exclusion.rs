@@ -103,6 +103,15 @@ impl SharedExclusion {
         Ok(format!("{BEGIN}\n{CLAIMS}{claims}\n{patterns}\n{END}\n"))
     }
 
+    fn render_with_prior_owner(&self) -> Result<String, Error> {
+        if self.owners.is_empty() {
+            if let Some(prior) = &self.prior_owner {
+                return Ok(format!("{BEGIN}\n{}\n{END}\n", prior.join("\n")));
+            }
+        }
+        self.render()
+    }
+
     fn is_empty(&self) -> bool {
         self.owners.is_empty() && self.prior_owner.is_none()
     }
@@ -155,7 +164,7 @@ pub(super) fn update(
     };
     state.apply(digest(repository.as_os_str().as_bytes()), previous, paths)?;
     match (found, state.is_empty()) {
-        (Some(range), false) => text.replace_range(range, &state.render()?),
+        (Some(range), false) => text.replace_range(range, &state.render_with_prior_owner()?),
         (None, false) => {
             if state
                 .edit
