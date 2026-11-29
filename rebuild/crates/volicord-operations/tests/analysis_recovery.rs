@@ -1182,6 +1182,58 @@ fn failed_repository_source_recording_does_not_publish_rebuilt_analysis(
 }
 
 #[test]
+fn unsupported_analysis_bodies_participate_only_in_verified_snapshot_ordering(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Analysis ordering envelope", Some(&fixture.repository))?
+        .project
+        .id;
+    let old = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("older analysis")?;
+    let old_bytes = fs::read(&old.stored_at)?;
+    let mut older: serde_json::Value = serde_json::from_slice(&old_bytes)?;
+    let version = older["format_version"].as_u64().ok_or("manifest version")?;
+    older["format_version"] = serde_json::json!(version.checked_sub(1).ok_or("older version")?);
+    fs::write(&old.stored_at, serde_json::to_vec(&older)?)?;
+
+    let latest = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("latest analysis")?;
+    let recall = operations.recall(project)?;
+    assert_eq!(recall.snapshots.len(), 1);
+    assert_eq!(
+        recall.snapshots[0].analysis_snapshot,
+        latest.analysis.identity
+    );
+    assert!(operations
+        .health(Some(project))
+        .issues
+        .iter()
+        .any(|issue| issue.kind == HealthIssueKind::Unsupported));
+
+    let latest_bytes = fs::read(&latest.stored_at)?;
+    let mut newest: serde_json::Value = serde_json::from_slice(&latest_bytes)?;
+    newest["format_version"] = serde_json::json!(version + 1);
+    fs::write(&old.stored_at, &old_bytes)?;
+    fs::write(&latest.stored_at, serde_json::to_vec(&newest)?)?;
+    assert!(operations.recall(project)?.snapshots.is_empty());
+
+    fs::write(&latest.stored_at, &latest_bytes)?;
+    older
+        .as_object_mut()
+        .ok_or("manifest object")?
+        .remove("generated_at_unix_micros");
+    fs::write(&old.stored_at, serde_json::to_vec(&older)?)?;
+    assert!(operations.recall(project)?.snapshots.is_empty());
+    Ok(())
+}
+
+#[test]
 fn latest_snapshot_selection_is_bounded_and_health_still_audits_history(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture()?;

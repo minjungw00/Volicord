@@ -600,9 +600,12 @@ Local snapshot selection은 Project/format/filename identity와 observation-time
 schema/identity 검사를 통과해야 한다. 명시적 health/repair 진단은 historical snapshot도
 하나씩 full decode하여 corruption을 보고한다. 최신 graph를 읽는 projection과 전체
 store 진단은 다른 책임이며, 최신 payload 실패를 과거 graph의 current 판정으로 숨기지
-않는다. Header와 전체 매니페스트는 동일한 스키마 버전을 확인한다. 저장 코덱 지원
-여부는 선택된 본문을 읽거나 전체 이력을 진단할 때 검사한다. 지원되지 않는 본문과
-현재 형식의 손상은 health 및 repair에서 구분한다.
+않는다. 순서를 판단하는 공통 헤더는 매니페스트 종류, Project와 파일명에 연결된
+스냅샷 식별자, 관찰 시각을 확인한다. 이 필드가 검증되는 과거 형식은 순서 비교에
+참여할 수 있다. 선택된 본문을 읽거나 전체 이력을 진단할 때 정확한 스키마 버전과
+저장 코덱을 검사한다. 최신 항목이 지원되지 않거나 항목의 순서를 확인할 수 없으면
+가용성 진단을 표시한다. 지원되지 않는 본문과 현재 형식의 손상은 health 및 repair에서
+구분한다.
 Graph read는 manifest가 지목한 durable blob의 content identity를 확인한다.
 매니페스트에 기록된 해시와 열린 일반 파일의 해시가 일치하는 rebuildable cache만 사용할 수
 있다. Decode에 사용된 바이트도 같은 해시로 검증한다. 캐시는 newest snapshot과 earliest

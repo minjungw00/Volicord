@@ -139,18 +139,22 @@ impl<'a> ManifestFile<'a> {
         if format.format_kind != ANALYSIS_SNAPSHOT_KIND {
             return Err(Error::new("Analysis manifest has an invalid format kind"));
         }
-        if format.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION {
-            return Err(Error::new(format!(
-                "Analysis Snapshot format version {} is unsupported (current version {})",
-                format.format_version, ANALYSIS_SNAPSHOT_FORMAT_VERSION
-            ))
-            .with_unsupported_analysis_storage());
-        }
         Ok(Self {
             path,
             bytes,
             format,
         })
+    }
+
+    fn require_supported_version(&self) -> Result<(), Error> {
+        if self.format.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION {
+            return Err(Error::new(format!(
+                "Analysis Snapshot format version {} is unsupported (current version {})",
+                self.format.format_version, ANALYSIS_SNAPSHOT_FORMAT_VERSION
+            ))
+            .with_unsupported_analysis_storage());
+        }
+        Ok(())
     }
 
     fn require_supported_storage(&self) -> Result<(), Error> {
@@ -333,6 +337,7 @@ fn trace_analysis_memory(stage: &str) {
 
 pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
     let file = ManifestFile::read(path)?;
+    file.require_supported_version()?;
     file.require_supported_storage()?;
     let manifest: AnalysisManifest = file.decode()?;
     if analysis_manifest_name(path) != Some(&manifest.identity.to_string()) {
@@ -1404,7 +1409,13 @@ enum DeltaOperation {
 
 impl AnalysisHeader {
     pub fn read(path: &Path, project_id: ProjectId) -> Result<Self, Error> {
-        let header: Self = ManifestFile::read(path)?.decode()?;
+        // The ordering envelope is shared by Analysis manifests. An older body
+        // can contribute ordering only if all of these bindings are readable.
+        let file = ManifestFile::read(path)?;
+        let header: Self = file.decode().or_else(|error| {
+            file.require_supported_version()?;
+            Err(error)
+        })?;
         if analysis_manifest_name(path) != Some(&header.identity.to_string()) {
             return Err(Error::new(
                 "Analysis Snapshot header has incompatible filename identity",
