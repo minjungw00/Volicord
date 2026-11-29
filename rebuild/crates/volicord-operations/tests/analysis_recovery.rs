@@ -1165,17 +1165,21 @@ fn latest_snapshot_selection_is_bounded_and_health_still_audits_history(
     }
     // An older graph is not decoded to select the latest graph. Explicit health
     // inspection must still discover corruption in that historical payload.
-    let mut historical = serde_json::to_value(&first.analysis)?;
-    historical["structural_facts"] = serde_json::json!("corrupt historical graph");
+    let mut historical: serde_json::Value = serde_json::from_slice(&fs::read(&first.stored_at)?)?;
+    historical["logical_json_bytes"] = serde_json::json!(0);
     fs::write(&first.stored_at, serde_json::to_vec(&historical)?)?;
+    let recall = fixture.operations.recall(project)?;
+    assert_eq!(recall.snapshots.len(), 1);
     assert_eq!(
-        fixture.operations.recall(project)?.snapshots[0].analysis_snapshot,
+        recall.snapshots[0].analysis_snapshot,
         second.analysis.identity
     );
-    assert_eq!(
-        fixture.operations.health(Some(project)).state,
-        HealthState::Degraded
-    );
+    let health = fixture.operations.health(Some(project));
+    assert_eq!(health.state, HealthState::Degraded);
+    assert!(health
+        .issues
+        .iter()
+        .any(|issue| issue.kind == HealthIssueKind::Corrupt));
     // Replacing a selected payload invalidates any cached header and never
     // silently falls back to the historical graph as if it were current.
     fs::write(&second.stored_at, b"{corrupt")?;
