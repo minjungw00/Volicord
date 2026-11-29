@@ -6312,6 +6312,7 @@ Parsers consume those bytes directly. Review preparation derives all Work diagno
 from the canonical bundle bytes retained for that journey. Review verification parses
 the package member already checked by the receipt reader, including in copied lineages.
 Review preparation and verification share count, member size, and aggregate byte limits.
+Each indexed evidence identity owns one artifact path throughout preparation and verification.
 Campaign evidence, Git code attachments, and direct observations share the same evidence
 budget. Preparation checks the complete inventory, manifest, and draft before publishing.
 Verification checks declared sizes before opening evidence payloads. Each read uses the

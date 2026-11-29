@@ -1328,6 +1328,26 @@ class WorkflowTests(unittest.TestCase):
     def test_round_trip_isolated_deterministic_and_append_only(self):
         assert_review_workflow(self.root, self.parent)
 
+    def test_package_rejects_multiple_evidence_ids_for_one_artifact(self):
+        target = self.target()
+        ops.prepare(self.root, target, reviewer_kind="agent", session_id="duplicate-path-reviewer")
+        preparation, _, package = ops.load_package(target)
+        evidence = preparation["index"]["evidence"]
+        evidence["duplicate-task"] = copy.deepcopy(next(row for row in evidence.values()
+            if row["surface"] == "task_selection"))
+        preparation["completion_obligations"] = q.completion_obligations(preparation["index"], preparation["rubric"])
+        preparation["package_id"] = ops.machine.digest({key: preparation[key]
+            for key in ("binding", "index", "unavailable_surfaces")})
+        data = ops.encoded(preparation)
+        package.update(package_id=preparation["package_id"], preparation_sha256=ops.digest(data))
+        package["artifacts"]["preparation.json"] = {"bytes": len(data), "sha256": ops.digest(data)}
+        for name, body in (("preparation.json", data), ("package.json", ops.encoded(package))):
+            path = target / name
+            path.chmod(0o600)
+            path.write_bytes(body)
+        with self.assertRaisesRegex(ValueError, "duplicate indexed evidence artifact path"):
+            ops.load_package(target)
+
     def test_campaign_coverage_and_intents_are_visible_without_semantic_answers(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind="agent", session_id="coverage-reviewer", include_raw=True)

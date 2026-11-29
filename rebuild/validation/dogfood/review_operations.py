@@ -1098,6 +1098,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
     files["REVIEW.md"] = INSTRUCTIONS
     inventory = {name: {"bytes": len(data), "sha256": digest(data)} for name, data in sorted(files.items())}
     _validate_package_inventory(inventory)
+    _validate_indexed_artifact_paths(index, inventory)
     files["package.json"] = encoded({"kind": "dogfood_qualitative_review_package", "schema_version": 2,
         "package_id": package_id, "preparation_sha256": digest(preparation_bytes), "artifacts": inventory})
     files["draft.json"] = encoded(review.template(preparation, digest(preparation_bytes)))
@@ -1197,6 +1198,15 @@ def _validate_package_inventory(artifacts):
     review.require(declared <= MAX_PACKAGE_BYTES + MAX_FILE_BYTES, "review package exceeds byte bound")
 
 
+def _validate_indexed_artifact_paths(index, artifacts):
+    paths = [entry["path"] for entry in index["evidence"].values()]
+    review.require(len(paths) == len(set(paths)), "duplicate indexed evidence artifact path")
+    review.require(all(path.startswith("evidence/") and path in artifacts for path in paths),
+        "indexed evidence is unavailable")
+    review.require(set(artifacts) == PACKAGE_METADATA.union(paths),
+        "review package contains unindexed or private extra artifacts")
+
+
 def _load_package(root, *, read_member=None):
     root = root.resolve() if read_member is None else root.absolute()
     read_member = read_member or bounded_read
@@ -1223,6 +1233,7 @@ def _load_package(root, *, read_member=None):
     review.require(preparation.get("kind") == "dogfood_qualitative_review_preparation"
         and preparation.get("schema_version") == review.SCHEMA_VERSION, "unsupported review preparation")
     binding, index, policy = preparation["binding"], preparation["index"], preparation["rubric"]
+    _validate_indexed_artifact_paths(index, artifacts)
     evidence_purpose.validate(binding.get("evidence_purpose"))
     review.require(policy == review.rubric(campaign_api().harness.load_definition())
         and binding["rubric_sha256"] == machine.digest(policy)
@@ -1246,7 +1257,6 @@ def _load_package(root, *, read_member=None):
         for kind in campaign_api().CLASSES], "review CLI repository-class scope changed")
     canonical_bundles = {}
     for entry in index["evidence"].values():
-        review.require(entry["path"] in contents, "indexed evidence is unavailable")
         content = contents[entry["path"]]
         pointers, count = locators(content)
         review.require(entry["sha256"] == digest(content) and entry["bytes"] == len(content)
@@ -1342,8 +1352,6 @@ def _load_package(root, *, read_member=None):
     if any(e['origin'].get('kind') in {'recorded_git_code_witness', 'recorded_git_code_body'}
             for e in index['evidence'].values()):
         RecordedCode.validate(index, contents, binding)
-    review.require(set(contents) == {"preparation.json", "REVIEW.md", *(e["path"] for e in index["evidence"].values())},
-        "review package contains unindexed or private extra artifacts")
     for value in index["machine_findings"].values():
         machine.validate_finding(value["finding"])
     live = [json.loads(contents[e["path"]]) for e in index["evidence"].values()
