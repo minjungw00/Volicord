@@ -232,6 +232,11 @@ class CollectionTests(unittest.TestCase):
                         if path.startswith('collection/post-session-processes/')}
             self.assertTrue(any(path.endswith('/process.json') for path in receipts))
             self.collect_original()
+            direct = c.load_evidence_set(self.source)
+            live_receipts = {path for path in direct['artifacts']
+                             if path.startswith(runs.PRODUCT_READS_PATH + '/')}
+            self.assertEqual(sorted(Path(path).name for path in live_receipts),
+                             sorted(runs.PRODUCT_READ_MEMBERS * 2))
             record('a2' * 16, 'ko', 'later Korean revision')
             record('a3' * 16, 'en', 'first English edition after collection')
             self.before = runs.tree_identity(self.source)
@@ -347,6 +352,28 @@ class CollectionTests(unittest.TestCase):
                     self.assertEqual(row['paragraphs'][0]['text'], 'Authored first publication')
                 else:
                     self.assertNotIn('paragraphs', row)
+
+    def test_interrupted_product_read_receipt_never_seals_fragments(self):
+        root = self.parent / 'process-receipts'
+        receipts = root / runs.PRODUCT_READS_PATH
+        finished = {'exit_code': 0, 'termination': 'exited', 'duration_ms': 1}
+        with runs.runtime_scope({}, receipts):
+            with patch.object(runs, 'write_json', side_effect=OSError('fixture interrupted receipt')):
+                with self.assertRaisesRegex(runs.ProductReadReceiptError, 'receipt could not be retained'):
+                    runs.record_product_read(finished, b'interrupted stdout', b'interrupted stderr')
+            runs.record_product_read(finished, b'complete stdout', b'complete stderr')
+        # A killed writer can leave its private staging directory on disk.
+        abandoned = receipts / '.receipt-interrupted'
+        abandoned.mkdir()
+        (abandoned / 'stdout').write_bytes(b'unpublished')
+        runs.register_product_reads(root)
+        runs.register_product_reads(root)
+        artifacts = c.load_inventory(root)['artifacts']
+        self.assertEqual(sorted(Path(name).name for name in artifacts), sorted(runs.PRODUCT_READ_MEMBERS))
+        paths = {Path(name).name: root / name for name in artifacts}
+        self.assertEqual(paths['stdout'].read_bytes(), b'complete stdout')
+        self.assertEqual(paths['stderr'].read_bytes(), b'complete stderr')
+        self.assertEqual(c.read_json(paths['process.json']), finished | {'phase': 'post_session_collection'})
 
     def test_first_reader_command_checks_both_snapshots_and_preserves_the_first_turn(self):
         from reader_delivery import first_completed_capture, verify_first_completion
@@ -816,6 +843,7 @@ def check_collection_reader_regressions():
     suite = unittest.TestSuite([
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
         CollectionTests('test_first_publication_archive_keeps_verified_batches_and_journeys'),
+        CollectionTests('test_interrupted_product_read_receipt_never_seals_fragments'),
         CollectionTests('test_reprocessing_rejects_a_resealed_index_that_disagrees_with_retained_source'),
         CollectionTests('test_current_collection_requires_first_index_and_git_observation_reference'),
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),

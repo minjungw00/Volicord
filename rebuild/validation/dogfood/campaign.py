@@ -2408,7 +2408,6 @@ def collect_batch(
         raise CampaignError("batch collection requires all five frozen Works")
     # Global identity mapping is read-only and complete before staging anything.
     mapped = integrity_check("session_mapping", map_batch_rollouts, root, raw_paths)
-    integrity_check("realization_binding", explanation_evidence.require_ready, root, campaign, mapped)
     integrity_check("realization_binding", document_realization.require_batch_ready, root, campaign, mapped)
     for slot, rollout in mapped.items():
         failure = harness.activation_failure(rollout.capture)
@@ -2437,7 +2436,8 @@ def collect_batch(
             if harness.sha256(destination) != rollout.capture.source_sha256:
                 raise IntegrityError("raw_hash", CampaignError("raw capture changed after candidate-bound mapping"))
             register_artifact(stage, destination)
-        with candidate_artifact_use(campaign):
+        with collection_runs.runtime_scope({}, stage / collection_runs.PRODUCT_READS_PATH), candidate_artifact_use(campaign):
+            integrity_check("realization_binding", explanation_evidence.require_ready, root, campaign, mapped)
             summary = normalize_batch(
                 stage, mapped, exporter=exporter, documenter=documenter, snapshotter=snapshotter,
             )

@@ -1759,6 +1759,9 @@ returns an invalid receipt. Each affected first-edition identity carries an
 unavailable reason. If a Journey's Runtime cannot be read during export, its
 affected editions are unavailable and the archive still includes the other
 Journeys. The collection and original candidate bindings remain mandatory.
+Direct collection and reprocessing use the same post-session Product read
+recorder. The collector seals stdout, stderr and process metadata together
+after a receipt is complete. An incomplete receipt cannot establish an outcome.
 Reprocessing a collected source preserves these original bindings. Independent
 verification compares the output with the retained source bytes or the
 deterministic conversion for an earlier index format. Historical

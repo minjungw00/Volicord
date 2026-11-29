@@ -14,11 +14,12 @@ import posixpath
 import re
 import secrets
 import subprocess
+import tempfile
 
 import machine_findings as machine
 import evidence_paths
 from campaign_artifacts import (
-    CampaignError, ROOT, copy_exact, load_inventory, read_json_object, register_artifact,
+    CampaignError, ROOT, copy_exact, inventory_path, load_inventory, read_json_object, register_artifact,
     require_publication_clear, validate_inventory, verify_evidence_set_artifacts, verify_inventory, write_json,
 )
 
@@ -26,6 +27,8 @@ CONTRACT = "immutable-dogfood-collection-1"
 RUN_SCHEMA_VERSION = 2
 FIRST_PUBLICATION_PRODUCER = "rebuild/validation/dogfood/first_publications.py"
 PUBLICATION_PATH = "collection/publication.json"
+PRODUCT_READS_PATH = "collection/post-session-processes"
+PRODUCT_READ_MEMBERS = ("stdout", "stderr", "process.json")
 RUNTIMES = ContextVar("collection_runtimes", default={})
 PROCESS_ROOT = ContextVar("collection_process_root", default=None)
 OWNER_FILES = ("rebuild/docs/design/validation-plan.md",
@@ -48,21 +51,52 @@ def runtime_scope(paths, process_root=None):
         PROCESS_ROOT.reset(process_token)
 
 
+class ProductReadReceiptError(CampaignError):
+    """A Product read ran but its complete process receipt could not be retained."""
+
+
 def record_product_read(meta, stdout, stderr):
     root = PROCESS_ROOT.get()
-    if root is not None:
-        directory = root / secrets.token_hex(16)
-        directory.mkdir(parents=True)
-        (directory / "stdout").write_bytes(stdout)
-        (directory / "stderr").write_bytes(stderr)
-        write_json(directory / "process.json", {**meta, "phase": "post_session_collection"})
+    if root is None:
+        return
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".receipt-", dir=root) as temporary:
+            staged = Path(temporary)
+            (staged / "stdout").write_bytes(stdout)
+            (staged / "stderr").write_bytes(stderr)
+            write_json(staged / "process.json", {**meta, "phase": "post_session_collection"})
+            staged.rename(root / secrets.token_hex(16))
+    except OSError as error:
+        raise ProductReadReceiptError("Product read process receipt could not be retained") from error
 
 
 def register_product_reads(root):
-    artifacts = load_inventory(root)["artifacts"]
-    for path in (root / "collection/post-session-processes").rglob("*"):
-        if path.is_file() and path.relative_to(root).as_posix() not in artifacts:
-            register_artifact(root, path)
+    receipts = root / PRODUCT_READS_PATH
+    if not receipts.is_dir():
+        return
+    inventory = load_inventory(root)
+    artifacts = inventory["artifacts"]
+    additions = {}
+    for directory in sorted(receipts.iterdir()):
+        if directory.name.startswith(".receipt-"):
+            continue
+        if (not directory.is_dir() or directory.is_symlink()
+                or {member.name for member in directory.iterdir()} != set(PRODUCT_READ_MEMBERS)):
+            raise CampaignError("incomplete Product read process receipt")
+        for name in PRODUCT_READ_MEMBERS:
+            path = directory / name
+            if not path.is_file() or path.is_symlink():
+                raise CampaignError("invalid Product read process receipt member")
+            relative_path = path.relative_to(root).as_posix()
+            expected = binding(path)
+            if relative_path not in artifacts:
+                additions[relative_path] = expected
+            elif artifacts[relative_path] != expected:
+                raise CampaignError("sealed Product read process receipt changed")
+    if additions:
+        artifacts.update(additions)
+        write_json(inventory_path(root), inventory)
 
 
 @dataclass(frozen=True)

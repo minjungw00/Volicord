@@ -108,7 +108,7 @@ def reprocess(source, raw_paths, output, *, source_sha256, rejected=(),
                 "runtime_policy": "verified_private_copy_preserving_original_repository_binding",
                 "expected_projects": {key: journey["project_id"] for key, journey in c.load_campaign(stage)["journeys"].items()}})
             register_artifact(stage, stage / "collection/capabilities.json")
-            with runs.runtime_scope(runtime_copies, stage / "collection/post-session-processes"):
+            with runs.runtime_scope(runtime_copies, stage / runs.PRODUCT_READS_PATH):
                 c.explanation_evidence.require_ready(stage, campaign, mapped)
                 # Frozen document binding uses the original campaign bytes.
                 c.document_realization.require_batch_ready(source, campaign, mapped)

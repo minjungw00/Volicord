@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 
 from campaign_artifacts import CampaignError, json_bytes, read_evidence_set_artifact, register_artifact, write_json
-from collection_runs import runtime_path
+from collection_runs import ProductReadReceiptError, runtime_path
 from evidence_paths import bounded_read, decode_json_object, digest, sha256
 import explanation_evidence
 
@@ -139,6 +139,8 @@ def _read_publication_batch(binary, runtime, project, batch, bindings):
             write_json(path, batch)
             status, _ = explanation_evidence.invoke(binary, runtime, project,
                 ['advanced', 'first-publication-evidence', '--input', str(path)])
+    except ProductReadReceiptError as error:
+        return _unavailable_proofs(batch, str(error))
     except (OSError, CampaignError, RecursionError):
         return _unavailable_proofs(batch, 'Product first publication batch could not be read')
     try:
@@ -289,6 +291,9 @@ def freeze_index(root, campaign, journeys, *, collected_source=None):
                         record['body_sha256'] = proof.get('body_sha256')
                         if record['body_sha256'] is None:
                             record['unavailable_reason'] = proof['reason']
+            except ProductReadReceiptError as error:
+                index['journeys'][label]['reason'] = str(error)
+                continue
             except (OSError, CampaignError, RecursionError):
                 continue
             index['journeys'][label] = journey_scope(journey) | {'state': 'observed', 'records': selections}
