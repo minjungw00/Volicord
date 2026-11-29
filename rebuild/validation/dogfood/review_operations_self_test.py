@@ -1908,7 +1908,8 @@ class WorkflowTests(unittest.TestCase):
                 attachment = ("fixture-code-attachment", b"fixture code", "unused-sample", {}, ".txt")
                 with patch.object(code, "create", return_value=[attachment]):
                     with self.assertRaisesRegex(ValueError, diagnostic):
-                        ops.prepare(self.root, target, reviewer_kind="agent", code_sources=["fixture"])
+                        ops.prepare(self.root, target, reviewer_kind="agent", session_id="budget-reviewer",
+                            code_sources=["fixture"])
                 self.assertFalse(target.exists())
         with patch.object(ops, "MAX_FILES", len(baseline) + 2):
             ops.prepare(self.root, target, reviewer_kind="human", human_observations=observations)
