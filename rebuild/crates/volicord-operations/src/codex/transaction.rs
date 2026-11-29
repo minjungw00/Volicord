@@ -11,11 +11,12 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
 };
-use volicord_local_platform::{ensure_private_directory, open_regular_file};
+use volicord_local_platform::{ensure_private_directory, open_regular_file, GitWorktreeLayout};
 
 const FORMAT: &str = "volicord_codex_integration_change";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const FILE_BYTE_LIMIT: u64 = 1 << 20;
 const PENDING_BYTE_LIMIT: u64 = 32 << 20;
 
@@ -100,6 +101,22 @@ pub(super) fn pending_path(state_home: &Path, repository: &Path) -> Result<PathB
     Ok(directory.join(format!("{repository_key:x}.json")))
 }
 
+pub(super) fn integration_pending_path(
+    state_home: &Path,
+    repository: &Path,
+    git: Option<&GitRecoveryBinding>,
+) -> Result<PathBuf, Error> {
+    let local = pending_path(state_home, repository)?;
+    let Some(git) = git else { return Ok(local) };
+    match fs::symlink_metadata(&local) {
+        Ok(_) => return Err(conflict("an older worktree recovery record requires inspection before Git integration can change")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+        Err(error) => return Err(file_error("cannot inspect prior Codex recovery record", &local, error)),
+    }
+    let key = Sha256::digest(git.common.path.as_os_str().as_bytes());
+    Ok(local.with_file_name(format!("git-{key:x}.json")))
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FileState {
@@ -173,15 +190,17 @@ struct PendingChange {
     version: u32,
     repository: PathBuf,
     worktree: WorktreeIdentity,
+    git: Option<GitRecoveryBinding>,
     exclusion_path: Option<PathBuf>,
     changes: Vec<FileChange>,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct WorktreeIdentity {
     device: u64,
     inode: u64,
+    created: Option<(u64, u32)>,
 }
 
 impl From<&fs::Metadata> for WorktreeIdentity {
@@ -189,13 +208,68 @@ impl From<&fs::Metadata> for WorktreeIdentity {
         Self {
             device: metadata.dev(),
             inode: metadata.ino(),
+            created: metadata
+                .created()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| (duration.as_secs(), duration.subsec_nanos())),
         }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct GitDirectoryBinding {
+    path: PathBuf,
+    identity: WorktreeIdentity,
+}
+
+impl GitDirectoryBinding {
+    fn read(path: &Path) -> Result<Self, Error> {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| file_error("cannot inspect Codex Git directory", path, error))?;
+        if !metadata.is_dir() {
+            return Err(conflict("Codex Git control path is not a directory"));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            identity: WorktreeIdentity::from(&metadata),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GitRecoveryBinding {
+    worktree: GitDirectoryBinding,
+    common: GitDirectoryBinding,
+}
+
+impl GitRecoveryBinding {
+    pub(super) fn common_path(&self) -> &Path {
+        &self.common.path
+    }
+
+    pub(super) fn read(layout: &GitWorktreeLayout) -> Result<Self, Error> {
+        Ok(Self {
+            worktree: GitDirectoryBinding::read(layout.git_dir())?,
+            common: GitDirectoryBinding::read(layout.common_dir())?,
+        })
+    }
+
+    fn observe(repository: &Path) -> Result<Option<Self>, Error> {
+        GitWorktreeLayout::resolve(repository)
+            .map_err(|error| Error::with_source("cannot resolve locked Codex Git layout", error))?
+            .as_ref()
+            .map(Self::read)
+            .transpose()
     }
 }
 
 pub(super) struct IntegrationFiles<'a> {
     pub repository: &'a Path,
     pub repository_lock: &'a File,
+    pub git: Option<&'a GitRecoveryBinding>,
     pub config: &'a Path,
     pub manifest: &'a Path,
     pub pending: &'a Path,
@@ -221,6 +295,11 @@ impl IntegrationFiles<'_> {
         let identity = WorktreeIdentity::from(&locked);
         if !current.is_dir() || WorktreeIdentity::from(&current) != identity {
             return Err(conflict("the Codex worktree changed while locked"));
+        }
+        if GitRecoveryBinding::observe(self.repository)?.as_ref() != self.git {
+            return Err(conflict(
+                "the Codex Git worktree or common directory changed while locked",
+            ));
         }
         Ok(identity)
     }
@@ -292,6 +371,7 @@ impl IntegrationFiles<'_> {
             || pending.version != VERSION
             || pending.repository != self.repository
             || pending.worktree != self.worktree()?
+            || pending.git.as_ref() != self.git
             || pending.exclusion_path.as_deref() != self.exclude
             || pending.changes.len() != self.targets().count()
             || !pending.changes.iter().all(FileChange::validate)
@@ -330,6 +410,7 @@ impl IntegrationFiles<'_> {
             version: VERSION,
             repository: self.repository.into(),
             worktree,
+            git: self.git.cloned(),
             exclusion_path: self.exclude.map(Path::to_path_buf),
             changes,
         };
@@ -480,6 +561,7 @@ mod tests {
         let files = IntegrationFiles {
             repository: root.path(),
             repository_lock: &repository_lock,
+            git: None,
             config: &config,
             manifest: &manifest,
             pending: &pending,
@@ -491,6 +573,7 @@ mod tests {
             version: VERSION,
             repository: root.path().into(),
             worktree: files.worktree()?,
+            git: None,
             exclusion_path: None,
             changes: vec![
                 FileChange::new(FileState::read(&config)?, Some("planned".into())),
@@ -539,6 +622,7 @@ mod tests {
             version: VERSION,
             repository: repository.clone(),
             worktree: WorktreeIdentity::from(&fs::metadata(&repository)?),
+            git: None,
             exclusion_path: None,
             changes: vec![
                 FileChange::new(previous, Some("same settings".into())),
@@ -554,6 +638,7 @@ mod tests {
         let files = IntegrationFiles {
             repository: &repository,
             repository_lock: &repository_lock,
+            git: None,
             config: &config,
             manifest: &manifest,
             pending: &pending,
@@ -565,6 +650,75 @@ mod tests {
             .to_string()
             .contains("does not match the active Codex worktree"));
         assert_eq!(fs::read(&config)?, b"same settings");
+        assert_eq!(fs::read(&pending)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_change_preserves_replaced_git_metadata_at_the_same_path(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = tempfile::tempdir()?;
+        let repository = fixture.path().join("repository");
+        fs::create_dir(&repository)?;
+        let git_init = || {
+            std::process::Command::new("git")
+                .current_dir(&repository)
+                .args(["init", "-q"])
+                .status()
+        };
+        assert!(git_init()?.success());
+        let state = fixture.path().join("state");
+        let config = repository.join("config.toml");
+        let manifest = repository.join("ownership.json");
+        let exclude = repository.join(".git/info/exclude");
+        let original = GitRecoveryBinding::observe(&repository)?.ok_or("Git binding")?;
+        let pending = integration_pending_path(&state, &repository, Some(&original))?;
+        fs::write(&config, b"previous")?;
+        let before = FileState::read(&config)?;
+        fs::write(&config, b"current")?;
+        let after = FileState::read(&config)?;
+        let change = PendingChange {
+            kind: FORMAT.into(),
+            version: VERSION,
+            repository: repository.clone(),
+            worktree: WorktreeIdentity::from(&fs::metadata(&repository)?),
+            git: Some(original.clone()),
+            exclusion_path: Some(exclude.clone()),
+            changes: vec![
+                FileChange::new(FileState::read(&exclude)?, None),
+                FileChange { before, after },
+                FileChange::new(None, None),
+            ],
+        };
+        let bytes = serde_json::to_vec(&change)?;
+        write_atomic(&pending, &bytes, 0o600, false)?;
+        fs::rename(
+            repository.join(".git"),
+            fixture.path().join("displaced-git"),
+        )?;
+        assert!(git_init()?.success());
+        let current = GitRecoveryBinding::observe(&repository)?.ok_or("Git binding")?;
+        assert_ne!(original, current);
+        assert_eq!(
+            integration_pending_path(&state, &repository, Some(&current))?,
+            pending
+        );
+        let repository_lock = super::super::lock_repository(&repository)?;
+        let files = IntegrationFiles {
+            repository: &repository,
+            repository_lock: &repository_lock,
+            git: Some(&current),
+            config: &config,
+            manifest: &manifest,
+            pending: &pending,
+            exclude: Some(&exclude),
+        };
+        assert!(files
+            .recover()
+            .unwrap_err()
+            .to_string()
+            .contains("does not match the active Codex worktree"));
+        assert_eq!(fs::read(&config)?, b"current");
         assert_eq!(fs::read(&pending)?, bytes);
         Ok(())
     }

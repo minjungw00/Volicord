@@ -1,3 +1,4 @@
+mod exclusion;
 mod transaction;
 
 use crate::{cli::usage, Error, RuntimeLayout};
@@ -12,7 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 use toml_edit::{value, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
-use transaction::{pending_path, FileChange, FileState, IntegrationFiles};
+#[cfg(test)]
+use transaction::pending_path;
+use transaction::{
+    integration_pending_path, FileChange, FileState, GitRecoveryBinding, IntegrationFiles,
+};
 use volicord_local_platform::{
     read_regular_file_bounded, GitWorktreeLayout, ProcessCompletion, ProcessRequest,
     ProcessStreamCompleteness, ProcessTermination, ProcessTreeCleanup,
@@ -22,8 +27,6 @@ const MANIFEST_KIND: &str = "volicord_codex_repository_integration";
 const MANIFEST_NAME: &str = "volicord-integration.json";
 const CONFIG_NAME: &str = "config.toml";
 const SESSION_MATCHER: &str = "^(startup|resume|clear|compact)$";
-const EXCLUDE_BEGIN: &str = "# BEGIN Volicord Codex integration";
-const EXCLUDE_END: &str = "# END Volicord Codex integration";
 
 // Shared with rollout validation. Binding is SHA-256(canonical cwd UTF-8, NUL,
 // host session ID UTF-8); it is correlation evidence, not authentication.
@@ -154,10 +157,12 @@ fn enable(
         }
     }
 
-    let pending = pending_path(state_home, &repository)?;
+    let git_binding = git.as_ref().map(|git| &git.binding);
+    let pending = integration_pending_path(state_home, &repository, git_binding)?;
     let files = IntegrationFiles {
         repository: &repository,
         repository_lock: &lock,
+        git: git_binding,
         config: &config_path,
         manifest: &manifest_path,
         pending: &pending,
@@ -200,11 +205,17 @@ fn enable(
     } else {
         Vec::new()
     };
-    let (exclusion_update, exclusion_edit) = git
+    let exclusion_update = git
         .as_ref()
-        .map(|git| git.updated_exclusion(existing_manifest.as_ref(), &excluded_paths))
-        .transpose()?
-        .map_or((None, None), |(change, edit)| (Some(change), edit));
+        .map(|git| {
+            exclusion::update(
+                &git.exclude,
+                &repository,
+                existing_manifest.as_ref(),
+                &excluded_paths,
+            )
+        })
+        .transpose()?;
     let manifest = OwnershipManifest {
         kind: MANIFEST_KIND.into(),
         schema_version: 1,
@@ -214,7 +225,7 @@ fn enable(
         volicord_mcp: volicord_mcp.clone(),
         config_created,
         excluded_paths,
-        exclusion_edit,
+        exclusion_edit: None,
     };
 
     let mut encoded = serde_json::to_string_pretty(&manifest)
@@ -252,10 +263,12 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     reject_symlink(&manifest_path, "Volicord Codex ownership manifest")?;
     let git = GitRepository::inspect(&repository)?;
     let _git_lock = git.as_ref().map(GitRepository::lock).transpose()?;
-    let pending = pending_path(state_home, &repository)?;
+    let git_binding = git.as_ref().map(|git| &git.binding);
+    let pending = integration_pending_path(state_home, &repository, git_binding)?;
     let files = IntegrationFiles {
         repository: &repository,
         repository_lock: &lock,
+        git: git_binding,
         config: &config_path,
         manifest: &manifest_path,
         pending: &pending,
@@ -308,10 +321,7 @@ fn disable(repository: &Path, state_home: &Path) -> Result<Value, Error> {
     remove_owned_state(&mut document, &manifest)?;
     let exclusion_update = git
         .as_ref()
-        .map(|git| {
-            git.updated_exclusion(Some(&manifest), &[])
-                .map(|(change, _)| change)
-        })
+        .map(|git| exclusion::update(&git.exclude, &repository, Some(&manifest), &[]))
         .transpose()?;
 
     let config_after = if manifest.config_created && document.iter().next().is_none() {
@@ -701,21 +711,16 @@ fn conflict(detail: impl Into<String>) -> Error {
 struct GitRepository {
     root: PathBuf,
     exclude: PathBuf,
+    binding: GitRecoveryBinding,
 }
 
 impl GitRepository {
     fn lock(&self) -> Result<Option<fs::File>, Error> {
-        let common = self
-            .exclude
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| conflict("Git exclusion file has no common directory"))?;
-        let common = fs::canonicalize(common)
-            .map_err(|error| Error::with_source("cannot identify Git common directory", error))?;
+        let common = self.binding.common_path();
         if common == self.root {
             return Ok(None);
         }
-        lock_repository(&common).map(Some)
+        lock_repository(common).map(Some)
     }
 
     fn inspect(repository: &Path) -> Result<Option<Self>, Error> {
@@ -758,7 +763,11 @@ impl GitRepository {
             ));
         }
         let exclude = layout.common_dir().join("info/exclude");
-        Ok(Some(Self { root, exclude }))
+        Ok(Some(Self {
+            root,
+            exclude,
+            binding: GitRecoveryBinding::read(&layout)?,
+        }))
     }
 
     fn is_tracked(&self, relative: &str) -> Result<bool, Error> {
@@ -769,61 +778,6 @@ impl GitRepository {
                 "Git could not verify whether a Codex integration file is tracked",
             )),
         }
-    }
-
-    fn updated_exclusion(
-        &self,
-        previous: Option<&OwnershipManifest>,
-        paths: &[String],
-    ) -> Result<(FileChange, Option<ExclusionEdit>), Error> {
-        let source = FileState::read(&self.exclude)?;
-        let mut updated = source
-            .as_ref()
-            .map_or_else(String::new, |state| state.text.clone());
-        let previous_edit = previous.and_then(|manifest| manifest.exclusion_edit.as_ref());
-        let created_file = source.is_none() || previous_edit.is_some_and(|edit| edit.created_file);
-        if let Some(previous) = previous {
-            let block = exclusion_block(&previous.excluded_paths);
-            if !block.is_empty() {
-                let mut matches = updated.match_indices(&block);
-                let Some((start, _)) = matches.next().filter(|_| matches.next().is_none()) else {
-                    return Err(conflict(
-                        "owned repository-local Git exclusion block was changed or removed",
-                    ));
-                };
-                let end = start + block.len();
-                let separator = updated[..start].strip_suffix('\n').filter(|prefix| {
-                    previous_edit
-                        .and_then(|edit| edit.separator_prefix_sha256.as_deref())
-                        .is_some_and(|expected| exclusion_digest(prefix) == expected)
-                        && (updated[end..].is_empty() || updated[end..].starts_with('\n'))
-                });
-                updated.replace_range(separator.map_or(start, str::len)..end, "");
-            }
-        }
-        if updated.contains(EXCLUDE_BEGIN) || updated.contains(EXCLUDE_END) {
-            return Err(conflict(
-                "repository-local Git exclusions contain an unowned Volicord marker",
-            ));
-        }
-        let block = exclusion_block(paths);
-        if block.is_empty() {
-            let next = (!(created_file && updated.is_empty())).then_some(updated);
-            return Ok((FileChange::new(source, next), None));
-        }
-        let separator_prefix_sha256 =
-            (!updated.is_empty() && !updated.ends_with('\n')).then(|| exclusion_digest(&updated));
-        if separator_prefix_sha256.is_some() {
-            updated.push('\n');
-        }
-        updated.push_str(&block);
-        Ok((
-            FileChange::new(source, Some(updated)),
-            Some(ExclusionEdit {
-                created_file,
-                separator_prefix_sha256,
-            }),
-        ))
     }
 }
 
@@ -844,17 +798,6 @@ fn has_git_controls(layout: &GitWorktreeLayout) -> Result<bool, Error> {
         }
     }
     Ok(false)
-}
-
-fn exclusion_digest(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
-}
-
-fn exclusion_block(paths: &[String]) -> String {
-    if paths.is_empty() {
-        return String::new();
-    }
-    format!("{EXCLUDE_BEGIN}\n{}\n{EXCLUDE_END}\n", paths.join("\n"))
 }
 
 fn git(repository: &Path, args: &[&str]) -> Result<(i32, Vec<u8>), Error> {
@@ -971,6 +914,98 @@ mod tests {
     }
 
     #[test]
+    fn linked_worktrees_keep_each_exclusion_claim_until_its_owner_is_disabled(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempDir::new()?;
+        let repository = git_repository(temporary.path(), "repository");
+        let (cli, _) = executable_pair(temporary.path());
+        let runtime = temporary.path().join("runtime");
+        let state = temporary.path().join("state");
+        assert!(Command::new("git")
+            .current_dir(&repository)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "fixture",
+            ])
+            .status()?
+            .success());
+        let linked = temporary.path().join("linked");
+        assert!(Command::new("git")
+            .current_dir(&repository)
+            .args(["worktree", "add", "-q", "-b", "linked"])
+            .arg(&linked)
+            .status()?
+            .success());
+        let exclusion = repository.join(".git/info/exclude");
+        let original = b"# existing exclusion without a newline";
+        let primary_git = GitRepository::inspect(&repository)?.ok_or("primary Git worktree")?;
+        let linked_git = GitRepository::inspect(&linked)?.ok_or("linked Git worktree")?;
+        let shared_pending =
+            integration_pending_path(&state, &repository, Some(&primary_git.binding))?;
+        assert_eq!(
+            shared_pending,
+            integration_pending_path(&state, &linked, Some(&linked_git.binding))?
+        );
+        fs::write(&shared_pending, b"interrupted repository fixture")?;
+        fs::set_permissions(&shared_pending, fs::Permissions::from_mode(0o600))?;
+        assert!(enable(&linked, &runtime, &cli, &state).is_err());
+        assert!(!linked.join(".codex").exists());
+        assert_eq!(
+            fs::read(&shared_pending)?,
+            b"interrupted repository fixture"
+        );
+        fs::remove_file(shared_pending)?;
+        for first_to_disable in [&repository, &linked] {
+            fs::write(&exclusion, original)?;
+            enable(&repository, &runtime, &cli, &state)?;
+            enable(&linked, &runtime, &cli, &state)?;
+            disable(first_to_disable, &state)?;
+            let remaining = if first_to_disable == &repository {
+                &linked
+            } else {
+                &repository
+            };
+            assert!(remaining.join(".codex/config.toml").is_file());
+            assert!(Command::new("git")
+                .current_dir(remaining)
+                .args(["check-ignore", "-q", "--", ".codex/config.toml"])
+                .status()?
+                .success());
+            disable(remaining, &state)?;
+            assert_eq!(fs::read(&exclusion)?, original);
+        }
+
+        enable(&repository, &runtime, &cli, &state)?;
+        let owner_manifest = repository.join(".codex").join(MANIFEST_NAME);
+        let mut prior: OwnershipManifest = serde_json::from_slice(&fs::read(&owner_manifest)?)?;
+        prior.exclusion_edit = Some(ExclusionEdit {
+            created_file: false,
+            separator_prefix_sha256: Some(format!("{:x}", Sha256::digest(original))),
+        });
+        fs::write(&owner_manifest, serde_json::to_vec(&prior)?)?;
+        fs::write(
+            &exclusion,
+            format!(
+                "{}\n# BEGIN Volicord Codex integration\n{}\n# END Volicord Codex integration\n",
+                std::str::from_utf8(original)?,
+                prior.excluded_paths.join("\n")
+            ),
+        )?;
+        enable(&linked, &runtime, &cli, &state)?;
+        disable(&repository, &state)?;
+        assert!(linked.join(".codex/config.toml").is_file());
+        disable(&linked, &state)?;
+        assert_eq!(fs::read(&exclusion)?, original);
+        Ok(())
+    }
+
+    #[test]
     fn git_inspection_failure_never_admits_repository_mutation(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let temporary = TempDir::new()?;
@@ -1080,7 +1115,8 @@ mod tests {
         let state_home = temporary.path().join("state");
         let config = repository.join(".codex").join(CONFIG_NAME);
         let manifest = repository.join(".codex").join(MANIFEST_NAME);
-        let pending = pending_path(&state_home, &repository)?;
+        let git = GitRepository::inspect(&repository)?.ok_or("Git worktree")?;
+        let pending = integration_pending_path(&state_home, &repository, Some(&git.binding))?;
         let exclude = repository.join(".git/info/exclude");
         let info = exclude.parent().ok_or("Git info directory")?;
         let initial = fs::read(&exclude)?;
