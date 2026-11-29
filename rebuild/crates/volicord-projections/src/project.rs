@@ -1515,15 +1515,22 @@ pub fn build_project_projection(
             })
             .sum(),
     };
-    let mut materialized = required_ids
-        .iter()
-        .filter_map(|id| {
-            work_index
-                .0
-                .get(id)
-                .map(|g| (*id, g.materialize(reading_canonical)))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut materialized = if required_ids.is_empty() {
+        BTreeMap::new()
+    } else {
+        let reading_index = crate::reading::ReadingIndex::new(reading_canonical);
+        required_ids
+            .iter()
+            .filter_map(|id| {
+                work_index.0.get(id).map(|g| {
+                    (
+                        *id,
+                        g.materialize_indexed(reading_canonical, &reading_index),
+                    )
+                })
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
     resume.selected_work = resume_id.and_then(|id| materialized.get(&id).cloned());
     let mut selected_work = selection
         .work_item_id

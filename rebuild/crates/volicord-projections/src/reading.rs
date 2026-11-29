@@ -264,13 +264,13 @@ fn build_reading_basis(
     }
 }
 
-struct ReadingIndex<'a> {
+pub(crate) struct ReadingIndex<'a> {
     sources: BTreeMap<SourceId, &'a SourceReadBasis>,
     revisions: BTreeMap<(CanonicalRecordKind, &'a str), &'a [u64]>,
 }
 
 impl<'a> ReadingIndex<'a> {
-    fn new(canonical: &'a CanonicalReadBasis) -> Self {
+    pub(crate) fn new(canonical: &'a CanonicalReadBasis) -> Self {
         let mut revisions = BTreeMap::new();
         for record in &canonical.revisions {
             revisions
@@ -515,7 +515,14 @@ impl WorkHistory<'_> {
     }
 
     pub fn materialize(&self, canonical: &CanonicalReadBasis) -> UnderstandingWork {
-        let index = ReadingIndex::new(canonical);
+        self.materialize_indexed(canonical, &ReadingIndex::new(canonical))
+    }
+
+    pub(crate) fn materialize_indexed(
+        &self,
+        canonical: &CanonicalReadBasis,
+        index: &ReadingIndex<'_>,
+    ) -> UnderstandingWork {
         let goal = self.goal;
         let checkpoints = &self.checkpoints;
         let latest = checkpoints.last().copied();
