@@ -5,7 +5,10 @@ use crate::analysis_io::{
 };
 #[cfg(test)]
 use crate::analysis_io::{blob_dir, read_analysis_durable, read_manifest};
-use crate::analysis_storage::{AnalysisSelection, AnalysisValidationReceipt};
+use crate::analysis_storage::{
+    AnalysisArea, AnalysisSelection, AnalysisValidationCache, AnalysisValidationReceipt,
+    ManagedAnalysisFile,
+};
 use crate::forgetting::{ForgettingOperationRecord, ForgettingState, ForgettingStore};
 use crate::guarded::{
     provider_completion_observation, provider_request_observation, provider_start_failure,
@@ -99,7 +102,7 @@ use volicord_repository_intelligence::{
 pub struct LocalOperations {
     layout: RuntimeLayout,
     analysis_selection: RefCell<AnalysisSelection>,
-    analysis_validations: RefCell<BTreeMap<PathBuf, AnalysisValidationReceipt>>,
+    analysis_validations: RefCell<AnalysisValidationCache>,
 }
 
 struct AnalysisInspection {
@@ -150,7 +153,7 @@ impl LocalOperations {
         Self {
             layout,
             analysis_selection: RefCell::default(),
-            analysis_validations: RefCell::new(BTreeMap::new()),
+            analysis_validations: RefCell::default(),
         }
     }
     pub fn layout(&self) -> &RuntimeLayout {
@@ -4641,21 +4644,20 @@ impl LocalOperations {
         let paths = self.analysis_paths(project_id)?;
         let mut issues = Vec::new();
         let mut decodes = 0;
+        let mut pending = AnalysisValidationCache::default();
         for path in &paths {
-            if self
-                .analysis_validations
-                .borrow()
-                .get(path)
-                .is_some_and(AnalysisValidationReceipt::is_current)
-            {
+            if self.analysis_validations.borrow_mut().is_current(path) {
                 continue;
             }
             decodes += 1;
             match validate_analysis(path, project_id) {
-                Ok(receipt) => self.remember_analysis_validation(path, receipt),
+                Ok(receipt) => pending.remember(path.clone(), receipt),
                 Err(error) => issues.push((path.clone(), error)),
             }
         }
+        self.analysis_validations
+            .borrow_mut()
+            .remember_audit(pending);
         Ok(AnalysisInspection {
             count: paths.len(),
             issues,
@@ -4692,15 +4694,10 @@ impl LocalOperations {
             return Err((Error::new("Analysis Snapshot changed during selection"), 1));
         }
         receipt.require_current().map_err(|e| (e, 1))?;
-        self.remember_analysis_validation(&path, receipt);
+        self.analysis_validations
+            .borrow_mut()
+            .remember(path, receipt);
         Ok((vec![value], 1))
-    }
-
-    fn remember_analysis_validation(&self, path: &Path, receipt: AnalysisValidationReceipt) {
-        let mut validations = self.analysis_validations.borrow_mut();
-        if validations.len() < 64 || validations.contains_key(path) {
-            validations.insert(path.to_path_buf(), receipt);
-        }
     }
 
     fn load_recall_metadata_profiled(
@@ -5375,27 +5372,32 @@ fn collect_orphan_analysis_blobs(
         .chain(cached.values().rev().take(1))
         .flatten()
         .collect();
-    let blobs = collect_managed_analysis_files(&project_directory.join("blobs"), |name| {
-        is_analysis_blob_name(name) && !reachable.contains(name)
+    let blobs = collect_managed_analysis_files(project_directory, AnalysisArea::Blobs, |name| {
+        !reachable.contains(name)
     });
-    let caches = collect_managed_analysis_files(&project_directory.join("cache"), |name| {
-        is_analysis_cache_name(name)
-            && !retained_caches.contains(&project_directory.join("cache").join(name))
+    let caches = collect_managed_analysis_files(project_directory, AnalysisArea::Cache, |name| {
+        !retained_caches.contains(
+            &project_directory
+                .join(AnalysisArea::Cache.name())
+                .join(name),
+        )
     });
     blobs.and(caches)
 }
 
 fn collect_managed_analysis_files(
-    directory: &Path,
+    project_directory: &Path,
+    area: AnalysisArea,
     is_orphan: impl Fn(&str) -> bool,
 ) -> Result<(), Error> {
+    let directory = project_directory.join(area.name());
     let problem = |error| {
         Error::with_source(
             format!("cannot collect Analysis files in {}", directory.display()),
             error,
         )
     };
-    match fs::symlink_metadata(directory) {
+    match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(problem(error)),
         Ok(metadata) if !metadata.is_dir() => {
@@ -5407,14 +5409,13 @@ fn collect_managed_analysis_files(
         Ok(_) => {}
     }
     let mut error = None;
-    for entry in fs::read_dir(directory).map_err(problem)? {
+    for entry in fs::read_dir(&directory).map_err(problem)? {
         let result = (|| {
             let entry = entry?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| is_orphan(name) || is_analysis_stage_name(name))
-            {
+            if entry.file_name().to_str().is_some_and(|name| {
+                area.managed_file(name)
+                    .is_some_and(|kind| kind == ManagedAnalysisFile::Stage || is_orphan(name))
+            }) {
                 if !entry.file_type()?.is_file() {
                     return Err(std::io::Error::other(format!(
                         "managed Analysis path is not a regular file: {}",
@@ -5430,33 +5431,6 @@ fn collect_managed_analysis_files(
         }
     }
     error.map_or(Ok(()), Err)
-}
-
-fn is_analysis_blob_name(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(hash, kind)| {
-        matches!(kind, "shape" | "values" | "metadata") && crate::analysis_io::is_blob_digest(hash)
-    })
-}
-
-fn is_analysis_cache_name(name: &str) -> bool {
-    name.strip_suffix(".snapshot")
-        .and_then(|name| name.split_once('-'))
-        .is_some_and(|(identity, hash)| {
-            is_lower_hex(identity, 64) && crate::analysis_io::is_blob_digest(hash)
-        })
-}
-
-fn is_analysis_stage_name(name: &str) -> bool {
-    name.strip_prefix(".volicord-publish-")
-        .and_then(|name| name.strip_suffix(".tmp"))
-        .is_some_and(|id| is_lower_hex(id, 32))
-}
-
-fn is_lower_hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(crate) fn publish_bytes_no_replace(
@@ -6420,6 +6394,42 @@ mod performance_tests {
             assert_eq!(selected, newest);
             assert_eq!(reader.analysis_selection.borrow().len(), 66);
         }
+        assert_eq!(
+            reader
+                .health_profiled(Some(project))
+                .1
+                .analysis_snapshot_decodes,
+            66
+        );
+        assert_eq!(
+            reader
+                .health_profiled(Some(project))
+                .1
+                .analysis_snapshot_decodes,
+            2
+        );
+        let second = fixture.path().join("second");
+        fs::create_dir(&second)?;
+        fs::write(second.join("fixture.py"), "VALUE = 2\n")?;
+        let other = writer
+            .initialize_project("Another analysis history", Some(&second))?
+            .project
+            .id;
+        writer.analyze(other, vec![])?;
+        assert_eq!(
+            reader
+                .health_profiled(Some(other))
+                .1
+                .analysis_snapshot_decodes,
+            1
+        );
+        assert_eq!(
+            reader
+                .health_profiled(Some(other))
+                .1
+                .analysis_snapshot_decodes,
+            0
+        );
         Ok(())
     }
 

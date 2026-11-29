@@ -1,8 +1,11 @@
 mod read_state;
-pub(crate) use read_state::{AnalysisSelection, AnalysisValidationReceipt};
+pub(crate) use read_state::{
+    AnalysisSelection, AnalysisValidationCache, AnalysisValidationReceipt,
+};
 
 use crate::analysis_io::{
-    analysis_manifest_name, read_analysis_from_manifest, read_project_manifest, AnalysisManifest,
+    analysis_manifest_name, is_blob_digest, read_analysis_from_manifest, read_project_manifest,
+    AnalysisManifest,
 };
 use crate::{Error, LocalOperations};
 use serde::Serialize;
@@ -10,6 +13,78 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 use volicord_context::ProjectId;
 use volicord_repository_intelligence::{AnalysisSnapshot, AnalysisSnapshotId, InventoryEntry};
+
+#[derive(Clone, Copy)]
+pub(crate) enum AnalysisArea {
+    Blobs,
+    Cache,
+    Quarantine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedAnalysisFile {
+    Blob,
+    Cache,
+    QuarantinedBlob,
+    Stage,
+}
+
+impl AnalysisArea {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Blobs => "blobs",
+            Self::Cache => "cache",
+            Self::Quarantine => "quarantine",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Blobs, Self::Cache, Self::Quarantine]
+            .into_iter()
+            .find(|area| area.name() == name)
+    }
+
+    pub(crate) fn managed_file(self, name: &str) -> Option<ManagedAnalysisFile> {
+        let blob = |name: &str| {
+            name.rsplit_once('.').is_some_and(|(hash, kind)| {
+                matches!(kind, "shape" | "values" | "metadata") && is_blob_digest(hash)
+            })
+        };
+        let stage = name
+            .strip_prefix(".volicord-publish-")
+            .and_then(|name| name.strip_suffix(".tmp"))
+            .is_some_and(|id| is_lower_hex(id, 32));
+        match self {
+            Self::Blobs if blob(name) => Some(ManagedAnalysisFile::Blob),
+            Self::Cache
+                if name
+                    .strip_suffix(".snapshot")
+                    .and_then(|name| name.split_once('-'))
+                    .is_some_and(|(identity, hash)| {
+                        is_blob_digest(identity) && is_blob_digest(hash)
+                    }) =>
+            {
+                Some(ManagedAnalysisFile::Cache)
+            }
+            Self::Quarantine
+                if name
+                    .split_once('-')
+                    .is_some_and(|(id, name)| is_lower_hex(id, 32) && blob(name)) =>
+            {
+                Some(ManagedAnalysisFile::QuarantinedBlob)
+            }
+            Self::Blobs | Self::Cache if stage => Some(ManagedAnalysisFile::Stage),
+            _ => None,
+        }
+    }
+}
+
+fn is_lower_hex(text: &str, length: usize) -> bool {
+    text.len() == length
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AnalysisSectionFootprint {
@@ -290,17 +365,20 @@ fn allocated_tree(root: &Path) -> Result<(u64, Option<u64>, u64), Error> {
         let kind = entry.file_type().map_err(|error| {
             Error::with_source("cannot inspect Analysis storage entry type", error)
         })?;
-        if kind.is_dir()
-            && matches!(
-                entry.file_name().to_str(),
-                Some("blobs" | "cache" | "quarantine")
-            )
-        {
+        let area = entry.file_name().to_str().and_then(AnalysisArea::from_name);
+        if let Some(area) = area.filter(|_| kind.is_dir()) {
             for blob in fs::read_dir(path)
                 .map_err(|error| Error::with_source("cannot inspect Analysis blobs", error))?
             {
                 let blob = blob
                     .map_err(|error| Error::with_source("cannot inspect Analysis blob", error))?;
+                let Some(managed) = blob
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| area.managed_file(name))
+                else {
+                    continue;
+                };
                 let metadata = blob
                     .metadata()
                     .map_err(|error| Error::with_source("cannot inspect Analysis blob", error))?;
@@ -309,7 +387,7 @@ fn allocated_tree(root: &Path) -> Result<(u64, Option<u64>, u64), Error> {
                 }
                 logical += metadata.len();
                 physical += physical_bytes(&metadata).unwrap_or(0);
-                blobs += 1;
+                blobs += u64::from(managed == ManagedAnalysisFile::Blob);
             }
         } else if kind.is_file() && analysis_manifest_name(&path).is_some() {
             let metadata = entry

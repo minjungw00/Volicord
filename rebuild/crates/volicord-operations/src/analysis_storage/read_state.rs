@@ -3,7 +3,7 @@ use crate::analysis_io::{
 };
 use crate::Error;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -94,6 +94,49 @@ impl AnalysisSelection {
 }
 
 pub(crate) struct AnalysisValidationReceipt(Vec<(PathBuf, FileStamp)>);
+
+const VALIDATION_CACHE_CAPACITY: usize = 64;
+
+#[derive(Default)]
+pub(crate) struct AnalysisValidationCache(VecDeque<(PathBuf, AnalysisValidationReceipt)>);
+
+impl AnalysisValidationCache {
+    pub(crate) fn is_current(&mut self, path: &Path) -> bool {
+        let Some(index) = self.0.iter().position(|(candidate, _)| candidate == path) else {
+            return false;
+        };
+        let Some(entry) = self.0.remove(index) else {
+            return false;
+        };
+        if !entry.1.is_current() {
+            return false;
+        }
+        self.0.push_back(entry);
+        true
+    }
+
+    pub(crate) fn remember(&mut self, path: PathBuf, receipt: AnalysisValidationReceipt) {
+        if let Some(index) = self.0.iter().position(|(candidate, _)| *candidate == path) {
+            self.0.remove(index);
+        } else if self.0.len() == VALIDATION_CACHE_CAPACITY {
+            self.0.pop_front();
+        }
+        self.0.push_back((path, receipt));
+    }
+
+    /// Reserve the scan's new receipts until after lookups finish. A history
+    /// just larger than the cache cannot evict every upcoming hit in one pass.
+    pub(crate) fn remember_audit(&mut self, pending: Self) {
+        for (path, receipt) in pending.0 {
+            self.remember(path, receipt);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 impl AnalysisValidationReceipt {
     pub(crate) fn prepare(

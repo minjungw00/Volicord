@@ -676,6 +676,13 @@ fn analysis_maintenance_excludes_files_outside_the_manifest_inventory(
     fs::write(&notes, b"user notes")?;
     let original = fs::read(&first.stored_at)?;
     fs::write(&alias, &original)?;
+    fs::create_dir_all(directory.join("quarantine"))?;
+    for subdirectory in ["blobs", "cache", "quarantine"] {
+        fs::write(
+            directory.join(subdirectory).join("user-notes.json"),
+            b"local notes",
+        )?;
+    }
     assert_eq!(operations.analysis_storage_footprint(project)?, footprint);
     assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
     assert!(!operations.recall(project)?.snapshots.is_empty());

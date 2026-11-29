@@ -696,6 +696,9 @@ detach한 뒤 어떤 retained manifest에서도 reachable하지 않은 crash res
 상태 검사, 저장 공간 집계, blob 회수 및 재사용은 매니페스트의 Project 연결을 확인한다.
 최신 읽기는 Project의 헤더 인덱스를 재사용하며 전체 내구성 검사는 별도로 수행한다.
 검증 기록은 파일의 유형, 장치, inode, 크기, mtime 및 ctime을 검사 전후에 확인한 뒤 재사용한다.
+검증 기록 캐시는 최근에 확인한 64개 항목을 보관한다. 전체 진단 중 새 기록의 삽입은 기존 기록의
+조회가 끝난 뒤 수행한다. 저장 공간 집계와 정리는 관리 파일 이름 판별 기준을 공유한다.
+집계의 바이트에는 관리 캐시와 격리 파일도 포함하며 `blob_count`는 관리 blob만 센다.
 불명확하거나 읽을 수 없는 manifest가 있으면 ordinary collection은 fail closed한다. 따라서
 canonical context는 blob 생존에 의존하지 않으며 orphan Derived blob은 실제 회수 가능하다.
 
