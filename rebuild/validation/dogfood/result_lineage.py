@@ -163,7 +163,7 @@ def publish(campaign_root, evaluation_path, review_roots, qualification_path,
         preparation, preparation_sha, package, snapshot = operations.verified_package_bytes(review_root)
         recorded = operations.recorded_files(review_root, preparation, preparation_sha)
         review.require(recorded, "result lineage accepts only immutable recorded reviews")
-        value = json.loads(recorded["recorded/review.json"])
+        value = operations.decode_review_json(recorded["recorded/review.json"])
         run_id = value["reviewer"]["run_id"]
         prefix = f"reviews/{run_id}"
         review_snapshots.append((review_root, snapshot, recorded))
@@ -450,7 +450,7 @@ def _verify(root):
         review.require(recorded, "result lineage requires recorded review evidence")
         for name, data in recorded.items():
             members.require_binding(f'{item["root"]}/{name}', data)
-        value = json.loads(recorded["recorded/review.json"])
+        value = operations.decode_review_json(recorded["recorded/review.json"])
         binding = value["binding"]
         evidence_purpose.require_same(index, binding)
         review.require(binding["candidate_head"] == index["candidate_head"]

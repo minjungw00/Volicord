@@ -1143,6 +1143,43 @@ class WorkflowTests(unittest.TestCase):
                 ops.record(target, target / 'draft.json')
             self.assertFalse((target / 'recorded').exists())
 
+    def test_ambiguous_review_judgments_and_receipts_are_rejected(self):
+        target = self.target()
+        ops.prepare(self.root, target, reviewer_kind="agent", session_id="ambiguous-draft")
+        draft = target / "draft.json"
+        insufficient_draft(target)
+        valid = draft.read_bytes()
+        needle = b'"assessment": "insufficient_evidence"'
+        self.assertIn(needle, valid)
+        ambiguous = valid.replace(needle, b'"assessment": "violated", ' + needle, 1)
+        draft.write_bytes(ambiguous)
+        for action in (
+            lambda: ops.inspect_agent_criterion(target, 1),
+            lambda: ops.validate(target, draft),
+            lambda: ops.record(target, draft),
+        ):
+            with self.assertRaisesRegex(ValueError, "duplicate JSON member"):
+                action()
+            self.assertFalse((target / "recorded").exists())
+            self.assertEqual(draft.read_bytes(), ambiguous)
+
+        draft.write_bytes(valid)
+        ops.record(target, draft)
+        preparation, sha, _ = ops.load_package(target)
+        receipt_path = target / "recorded/receipt.json"
+        retained = target / "recorded/review.json"
+        receipt = ops.decode_review_json(receipt_path.read_bytes())
+        receipt_path.chmod(0o600)
+        retained.chmod(0o600)
+        receipt_path.write_bytes(b'{"schema_version":1,' + ops.encoded(receipt).removeprefix(b"{"))
+        with self.assertRaisesRegex(ValueError, "duplicate JSON member"):
+            ops.recorded_files(target, preparation, sha)
+        retained.write_bytes(ambiguous)
+        receipt["review_sha256"] = ops.digest(ambiguous)
+        receipt_path.write_bytes(ops.encoded(receipt))
+        with self.assertRaisesRegex(ValueError, "duplicate JSON member"):
+            ops.recorded_files(target, preparation, sha)
+
     def test_archive_rechecks_snapshot_before_publication(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind='agent', session_id='archive-drift-review')

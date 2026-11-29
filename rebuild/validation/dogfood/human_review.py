@@ -339,7 +339,7 @@ def _resolution_runs(review_roots, criterion_id):
         preparation, sha, _package = ops.load_package(root)
         recorded = ops.recorded_files(root, preparation, sha)
         review.require(recorded, "a resolved review root must contain an immutable recorded review")
-        value = json.loads(recorded["recorded/review.json"])
+        value = ops.decode_review_json(recorded["recorded/review.json"])
         finding = next((item for item in value["assessments"]
                         if item["criterion_id"] == criterion_id), None)
         if finding is not None and finding["assessment"] != "not_reviewed":
@@ -459,7 +459,7 @@ def apply_observation_assessments(review_root, mapping_path):
     review.require(isinstance(mappings, list) and 0 < len(mappings) <= 64,
         "bounded operator observation mappings required")
     original_draft = ops.draft_bytes(root, root / "draft.json", package)
-    draft = json.loads(original_draft)
+    draft = ops.decode_review_json(original_draft)
     specs = review.criterion_specs(preparation["index"], preparation["rubric"])
     updated = []
     for mapping in mappings:
@@ -539,7 +539,7 @@ def converse_one(review_root, *, criterion_number=None, resolve_review_roots=(),
         "conversational human review requires a human review preparation")
     draft_path = root / "draft.json"
     original_draft = ops.draft_bytes(root, draft_path, package)
-    draft = json.loads(original_draft)
+    draft = ops.decode_review_json(original_draft)
     specs = review.criterion_specs(preparation["index"], preparation["rubric"])
     if criterion_number is None:
         positions = [number for number, item in enumerate(draft["assessments"])

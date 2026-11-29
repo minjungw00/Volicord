@@ -605,6 +605,10 @@ No review result grants final replacement or Phase 9 approval.
 """
 
 
+def decode_review_json(data):
+    return codex_events.strict_json(data.decode("utf-8"))
+
+
 def inspect_agent_criterion(root, criterion_number):
     """Present one criterion from a fresh verified byte snapshot."""
     return inspect_agent_batch(root, [criterion_number])["criteria"][0]
@@ -619,7 +623,7 @@ def inspect_agent_batch(root, criterion_numbers=None):
     review.require(preparation["reviewer"]["kind"] == "agent",
         "agent inspection requires an agent review preparation")
     specs = review.criterion_specs(preparation["index"], preparation["rubric"])
-    draft = json.loads(draft_bytes(root.resolve(), root.resolve() / "draft.json", package))
+    draft = decode_review_json(draft_bytes(root.resolve(), root.resolve() / "draft.json", package))
     plan = None
     if criterion_numbers is None:
         import review_triage
@@ -1217,7 +1221,7 @@ def _load_package(root, *, read_member=None):
     root = root.resolve() if read_member is None else root.absolute()
     read_member = read_member or bounded_read
     package_data = read_member(root / "package.json", MAX_FILE_BYTES)
-    package = codex_events.strict_json(package_data.decode("utf-8"))
+    package = decode_review_json(package_data)
     review.require(isinstance(package, dict) and set(package) == {"kind", "schema_version", "package_id", "preparation_sha256", "artifacts"}
         and package["kind"] == "dogfood_qualitative_review_package" and package["schema_version"] == 2,
         "invalid review package")
@@ -1236,7 +1240,7 @@ def _load_package(root, *, read_member=None):
 
     data = read_artifact("preparation.json")
     review.require(digest(data) == package["preparation_sha256"], "review preparation hash mismatch")
-    preparation = codex_events.strict_json(data.decode("utf-8"))
+    preparation = decode_review_json(data)
     review.require(preparation.get("kind") == "dogfood_qualitative_review_preparation"
         and preparation.get("schema_version") == review.SCHEMA_VERSION, "unsupported review preparation")
     binding, index, policy = preparation["binding"], preparation["index"], preparation["rubric"]
@@ -1395,7 +1399,7 @@ def validate(root, draft):
     """No writes, metadata registration, evaluator input, repository or provider access."""
     preparation, sha, package = load_package(root)
     data = draft_bytes(root, draft, package)
-    result = review.validate_value(preparation, sha, json.loads(data))
+    result = review.validate_value(preparation, sha, decode_review_json(data))
     return {**result, "mutation": "none", "draft_sha256": digest(data),
         "review_run_id": preparation["reviewer"]["run_id"], "reviewer_kind": preparation["reviewer"]["kind"]}
 
@@ -1403,7 +1407,7 @@ def validate(root, draft):
 def record(root, draft):
     preparation, sha, package, snapshot = verified_package_bytes(root)
     data = draft_bytes(root, draft, package)
-    result = review.validate_value(preparation, sha, json.loads(data))
+    result = review.validate_value(preparation, sha, decode_review_json(data))
     review.require(result["counts"]["not_reviewed"] < sum(result["counts"].values()), "empty draft is not a completed review effort")
     receipt = {"kind": "dogfood_qualitative_review_receipt", "schema_version": 2,
         "review_run_id": preparation["reviewer"]["run_id"], "reviewer_kind": preparation["reviewer"]["kind"],
@@ -1423,11 +1427,11 @@ def recorded_files(root, preparation, sha):
         return {}
     data = bounded_read(safe_path(root, "recorded/review.json"), MAX_DRAFT_BYTES)
     receipt_bytes = bounded_read(safe_path(root, "recorded/receipt.json"))
-    receipt = json.loads(receipt_bytes)
+    receipt = decode_review_json(receipt_bytes)
     expected = {"kind": "dogfood_qualitative_review_receipt", "schema_version": 2,
         "review_run_id": preparation["reviewer"]["run_id"], "reviewer_kind": preparation["reviewer"]["kind"],
         "preparation_sha256": sha, "review_sha256": digest(data),
-        "result": review.validate_value(preparation, sha, json.loads(data))}
+        "result": review.validate_value(preparation, sha, decode_review_json(data))}
     review.require(receipt == expected, "recorded review hash, identity or result changed")
     return {"recorded/review.json": data, "recorded/receipt.json": receipt_bytes}
 

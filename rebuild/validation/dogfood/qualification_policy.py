@@ -318,7 +318,7 @@ def qualify(root, evaluation_path, output, *, candidate, review_roots=(), capsul
         files = operations.recorded_files(path, prep, sha)
         review.require(files, "qualification consumes only immutable recorded reviews")
         review_snapshots.append((path, snapshot, files))
-        value = json.loads(files["recorded/review.json"])
+        value = operations.decode_review_json(files["recorded/review.json"])
         binding = value["binding"]
         evidence_purpose.require_same(manifest, binding)
         review.require(binding["candidate_head"] == candidate and binding["evidence_set"] == {"sha256": evidence_hash}, "review candidate/evidence mismatch")
