@@ -122,7 +122,7 @@ pub(crate) struct PackedAnalysisValues {
 fn read_manifest_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
     let bytes =
         volicord_local_platform::read_regular_file_bounded(path, ANALYSIS_MANIFEST_BYTE_LIMIT)
-            .map_err(|error| Error::with_source("cannot read Analysis manifest", error))?;
+            .map_err(|error| analysis_file_error("cannot read Analysis manifest", error))?;
     serde_json::from_slice(&bytes).map_err(|error| {
         Error::with_source(
             format!(
@@ -302,6 +302,31 @@ pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
     Ok(manifest)
 }
 
+pub(crate) fn read_project_manifest(
+    path: &Path,
+    project: ProjectId,
+) -> Result<AnalysisManifest, Error> {
+    let manifest = read_manifest(path)?;
+    require_project(manifest.project.identity(), project)?;
+    Ok(manifest)
+}
+
+fn require_project(actual: ProjectId, expected: ProjectId) -> Result<(), Error> {
+    if actual != expected {
+        return Err(Error::new(
+            "Analysis Snapshot has incompatible Project binding",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn analysis_file_error(message: &str, error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return Error::with_source(message, error);
+    }
+    Error::with_source(format!("{message}: {error}"), error).with_analysis_storage_unavailable()
+}
+
 pub(crate) fn analysis_manifest_name(path: &Path) -> Option<&str> {
     path.file_name()?
         .to_str()?
@@ -362,13 +387,21 @@ pub(crate) fn read_metadata(
 
 pub(crate) fn read_analysis(path: &Path) -> Result<AnalysisSnapshot, Error> {
     let manifest = read_manifest(path)?;
-    if let Some(snapshot) = read_cached_analysis(path, &manifest) {
-        verify_manifest_blobs(path, &manifest)?;
-        return Ok(snapshot);
-    }
-    read_analysis_from_manifest(path, &manifest)
+    read_analysis_with_cache(path, &manifest)
 }
 
+pub(crate) fn read_analysis_with_cache(
+    path: &Path,
+    manifest: &AnalysisManifest,
+) -> Result<AnalysisSnapshot, Error> {
+    if let Some(snapshot) = read_cached_analysis(path, manifest) {
+        verify_manifest_blobs(path, manifest)?;
+        return Ok(snapshot);
+    }
+    read_analysis_from_manifest(path, manifest)
+}
+
+#[cfg(test)]
 pub(crate) fn read_analysis_durable(path: &Path) -> Result<AnalysisSnapshot, Error> {
     let manifest = read_manifest(path)?;
     read_analysis_from_manifest(path, &manifest)
@@ -484,8 +517,10 @@ fn decode_normalized_json<T: serde::de::DeserializeOwned>(
     let length = usize::try_from(logical_bytes)
         .map_err(|error| Error::with_source("Analysis JSON length is unsupported", error))?;
     let mut json = Vec::new();
-    json.try_reserve_exact(length)
-        .map_err(|error| Error::with_source("cannot allocate Analysis JSON read buffer", error))?;
+    json.try_reserve_exact(length).map_err(|error| {
+        Error::with_source("cannot allocate Analysis JSON read buffer", error)
+            .with_analysis_storage_unavailable()
+    })?;
     // Release shape/value buffers before allocating the typed graph. Slice decoding
     // scans strings in bulk; even a BufReader leaves serde_json's generic reader
     // parser visiting every byte individually in gigabyte-sized durable inspections.
@@ -689,7 +724,7 @@ fn open_blob(path: &Path) -> Result<File, Error> {
 }
 
 fn blob_read_error(error: std::io::Error) -> Error {
-    Error::with_source("cannot read Analysis blob", error)
+    analysis_file_error("cannot read Analysis blob", error)
 }
 
 fn verify_blob(path: &Path, expected: &str) -> Result<(), Error> {
@@ -732,11 +767,12 @@ pub(crate) fn digest_reader(mut reader: impl Read) -> std::io::Result<String> {
 
 pub(crate) fn reusable_base_values(
     project_directory: &Path,
+    project: ProjectId,
 ) -> Result<Option<PackedAnalysisValues>, Error> {
     let mut complete_bases = Vec::<(i64, String, String, PathBuf)>::new();
     let mut shape_bases = Vec::<(i64, String, PathBuf)>::new();
     for path in analysis_manifest_paths(project_directory)? {
-        let manifest = match read_manifest(&path) {
+        let manifest = match read_project_manifest(&path, project) {
             Ok(value) => value,
             Err(_) => continue,
         };
@@ -770,7 +806,7 @@ pub(crate) fn reusable_base_values(
         // shape prevents slot reuse, while the verified value base can still
         // supply exact byte matches for the complete current representation.
         let dictionary = (|| {
-            let manifest = read_manifest(&path)?;
+            let manifest = read_project_manifest(&path, project)?;
             let mut shape = Vec::new();
             for hash in &manifest.shape_blobs {
                 let packed = read_verified_shape(&blobs, hash)?;
@@ -789,7 +825,7 @@ pub(crate) fn reusable_base_values(
         let shapes = shape_bases
             .first()
             .and_then(|(_, _, path)| {
-                let manifest = read_manifest(path).ok()?;
+                let manifest = read_project_manifest(path, project).ok()?;
                 let mut shapes = HashMap::new();
                 let mut verified = HashSet::new();
                 for hash in manifest.shape_blobs {
@@ -878,9 +914,10 @@ fn unpack_blob_bounded(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     let mut decoder = zstd::stream::read::Decoder::new(&input[at..])
         .map_err(|error| Error::with_source("cannot decompress Analysis blob", error))?;
     let mut output = Vec::new();
-    output
-        .try_reserve_exact(expected)
-        .map_err(|error| Error::with_source("cannot allocate unpacked Analysis blob", error))?;
+    output.try_reserve_exact(expected).map_err(|error| {
+        Error::with_source("cannot allocate unpacked Analysis blob", error)
+            .with_analysis_storage_unavailable()
+    })?;
     // The verified envelope states the decoded length. Avoid geometric growth
     // of a hundreds-of-megabytes base, while still consuming and validating EOF.
     decoder
@@ -1157,9 +1194,10 @@ fn apply_delta_streamed(
         .map_err(|_| Error::new("Analysis values delta length is unsupported"))?;
     let operations = read_delta_u64(&mut input, &mut remaining)?;
     let mut output = Vec::new();
-    output
-        .try_reserve_exact(length)
-        .map_err(|error| Error::with_source("cannot allocate Analysis values", error))?;
+    output.try_reserve_exact(length).map_err(|error| {
+        Error::with_source("cannot allocate Analysis values", error)
+            .with_analysis_storage_unavailable()
+    })?;
     let mut buffer = [0; 64 * 1024];
     for _ in 0..operations {
         let mut kind = [0];
@@ -1318,13 +1356,13 @@ impl AnalysisHeader {
         let header: Self = read_manifest_json(path)?;
         if header.format_kind != ANALYSIS_SNAPSHOT_KIND
             || header.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION
-            || header.project.identity() != project_id
             || analysis_manifest_name(path) != Some(&header.identity.to_string())
         {
             return Err(Error::new(
                 "Analysis Snapshot header has incompatible format, identity, or Project binding",
             ));
         }
+        require_project(header.project.identity(), project_id)?;
         Ok(header)
     }
 
@@ -1524,9 +1562,10 @@ impl NormalizingWriter {
         let shape_length = self.shape.len();
         let header_length = SHAPE_MAGIC.len() + 8;
         let mut shape = self.shape;
-        shape
-            .try_reserve_exact(header_length)
-            .map_err(|error| Error::with_source("cannot allocate Analysis shape header", error))?;
+        shape.try_reserve_exact(header_length).map_err(|error| {
+            Error::with_source("cannot allocate Analysis shape header", error)
+                .with_analysis_storage_unavailable()
+        })?;
         shape.resize(shape_length + header_length, 0);
         shape.copy_within(..shape_length, header_length);
         shape[..SHAPE_MAGIC.len()].copy_from_slice(SHAPE_MAGIC);
@@ -1589,9 +1628,10 @@ impl PendingValues {
             .checked_add(reference_length)
             .ok_or_else(|| Error::new("Analysis value stream length is unsupported"))?;
         let mut values = Vec::new();
-        values
-            .try_reserve_exact(value_length)
-            .map_err(|error| Error::with_source("cannot allocate Analysis value stream", error))?;
+        values.try_reserve_exact(value_length).map_err(|error| {
+            Error::with_source("cannot allocate Analysis value stream", error)
+                .with_analysis_storage_unavailable()
+        })?;
         (|| -> std::io::Result<()> {
             values.write_all(VALUES_MAGIC)?;
             values.write_all(&(self.symbols.len() as u64).to_le_bytes())?;
@@ -1834,7 +1874,7 @@ mod tests {
         latest_manifest.values_base_blob = Some(first_manifest.values_blob.clone());
         std::fs::write(&latest.stored_at, serde_json::to_vec(&latest_manifest)?)?;
         let directory = latest.stored_at.parent().ok_or("parent")?;
-        let base = reusable_base_values(directory)?.ok_or("base")?;
+        let base = reusable_base_values(directory, project)?.ok_or("base")?;
         assert_eq!(base.hash, first_manifest.values_blob);
         let expected = latest_manifest
             .shape_blobs
@@ -1856,7 +1896,7 @@ mod tests {
             blob_dir(&latest.stored_at)?.join(format!("{}.shape", latest_manifest.shape_blobs[0]));
         let original_shape = std::fs::read(&damaged_path)?;
         std::fs::write(&damaged_path, b"damaged optional shape")?;
-        assert!(reusable_base_values(directory)?
+        assert!(reusable_base_values(directory, project)?
             .ok_or("base")?
             .shapes
             .is_empty());
@@ -2094,7 +2134,10 @@ mod tests {
         let expected = fingerprint(&baseline)?;
         assert_eq!(fingerprint(&current)?, expected);
         memory("baseline_and_current_loaded");
-        let base = reusable_base_values(input.parent().ok_or("input directory")?)?;
+        let base = reusable_base_values(
+            input.parent().ok_or("input directory")?,
+            current.project.identity(),
+        )?;
         let mut encoded = encode_analysis(&current, base)?;
         memory("encoded_with_baseline_retained");
         // Metadata is consumed separately from the full graph. Check its entire

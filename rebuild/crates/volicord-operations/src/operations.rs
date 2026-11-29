@@ -1,8 +1,11 @@
 use crate::analysis_io::{
-    analysis_cache_path, analysis_manifest_name, analysis_manifest_paths, blob_dir, digest_file,
-    digest_reader, encode_analysis, read_analysis, read_analysis_durable, read_manifest,
-    write_analysis_cache, AnalysisHeader,
+    analysis_cache_path, analysis_manifest_name, analysis_manifest_paths, digest_file,
+    digest_reader, encode_analysis, read_analysis, read_analysis_from_manifest,
+    read_analysis_with_cache, read_project_manifest, write_analysis_cache, AnalysisHeader,
 };
+#[cfg(test)]
+use crate::analysis_io::{blob_dir, read_analysis_durable, read_manifest};
+use crate::analysis_storage::{AnalysisSelection, AnalysisValidationReceipt};
 use crate::forgetting::{ForgettingOperationRecord, ForgettingState, ForgettingStore};
 use crate::guarded::{
     provider_completion_observation, provider_request_observation, provider_start_failure,
@@ -39,7 +42,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use volicord_context::{
     ApplicabilityScope, Availability, BundleComparison, BundleMerge, CanonicalInvalidation,
@@ -95,26 +98,13 @@ use volicord_repository_intelligence::{
 
 pub struct LocalOperations {
     layout: RuntimeLayout,
-    analysis_headers: RefCell<BTreeMap<PathBuf, (u64, SystemTime, AnalysisHeader)>>,
+    analysis_selection: RefCell<AnalysisSelection>,
     analysis_validations: RefCell<BTreeMap<PathBuf, AnalysisValidationReceipt>>,
-}
-
-#[derive(Clone)]
-struct AnalysisValidationReceipt {
-    identity: AnalysisSnapshotId,
-    files: Vec<AnalysisFileStamp>,
-}
-
-#[derive(Clone)]
-struct AnalysisFileStamp {
-    path: PathBuf,
-    length: u64,
-    modified: SystemTime,
 }
 
 struct AnalysisInspection {
     count: usize,
-    corrupt: Vec<(PathBuf, String)>,
+    issues: Vec<(PathBuf, Error)>,
     decodes: usize,
 }
 
@@ -159,7 +149,7 @@ impl LocalOperations {
     pub fn new(layout: RuntimeLayout) -> Self {
         Self {
             layout,
-            analysis_headers: RefCell::new(BTreeMap::new()),
+            analysis_selection: RefCell::default(),
             analysis_validations: RefCell::new(BTreeMap::new()),
         }
     }
@@ -479,7 +469,11 @@ impl LocalOperations {
                 Err((error, decodes)) => {
                     profile.analysis_snapshot_decodes = decodes;
                     issues.push(HealthIssue {
-                        kind: HealthIssueKind::Corrupt,
+                        kind: if error.analysis_storage_unavailable() {
+                            HealthIssueKind::Unavailable
+                        } else {
+                            HealthIssueKind::Corrupt
+                        },
                         scope: format!("derived_analysis:{project_id}"),
                         detail: error.to_string(),
                     });
@@ -668,7 +662,7 @@ impl LocalOperations {
         repository_worktree: RepositoryWorktreeObservation,
         excluded_paths: Vec<String>,
         replace_existing: bool,
-        known_corrupt_manifests: Option<&[PathBuf]>,
+        known_problem_manifests: Option<&[PathBuf]>,
         previous: Option<&AnalysisSnapshot>,
     ) -> Result<LongOperationResult<AnalysisOutcome>, Error> {
         let grounding = CanonicalGrounding::from_read_basis(&basis).map_err(|error| {
@@ -691,7 +685,7 @@ impl LocalOperations {
             analyze_repository_semantics(SemanticAnalysisRequest::new(structural))
                 .map_err(|error| Error::with_source("repository analysis failed", error))?;
         let stored = if replace_existing {
-            self.replace_analysis(&analysis, known_corrupt_manifests)?
+            self.replace_analysis(&analysis, known_problem_manifests)?
         } else {
             self.store_analysis(&analysis)?
         };
@@ -790,7 +784,7 @@ impl LocalOperations {
         &self,
         project_id: ProjectId,
         excluded_paths: Vec<String>,
-        known_corrupt_manifests: Option<&[PathBuf]>,
+        known_problem_manifests: Option<&[PathBuf]>,
     ) -> Result<LongOperationResult<AnalysisOutcome>, Error> {
         let operation_id = new_operation_id()?;
         let started_at = now_micros()?;
@@ -807,7 +801,7 @@ impl LocalOperations {
             prepared.repository_worktree,
             excluded_paths,
             true,
-            known_corrupt_manifests,
+            known_problem_manifests,
             None,
         )
     }
@@ -826,22 +820,25 @@ impl LocalOperations {
         }
         let inspection = self.inspect_analyses(project_id)?;
         let analysis_count = inspection.count;
-        let corrupt_manifests = inspection.corrupt;
-        let diagnosis = match corrupt_manifests.first() {
+        let diagnosis = match inspection.issues.first() {
+            Some((_, error)) if error.analysis_storage_unavailable() => {
+                format!("derived analysis storage is unavailable: {error}")
+            }
             Some((_, error)) => format!("derived analysis is corrupt: {error}"),
             None if analysis_count == 0 => "derived analysis is missing".to_owned(),
             None => {
                 "derived analysis is readable; forced verification rebuild requested".to_owned()
             }
         };
-        let corrupt_paths = corrupt_manifests
+        let problem_paths = inspection
+            .issues
             .into_iter()
             .map(|(path, _)| path)
             .collect::<Vec<_>>();
         let operation = self.rebuild_analysis_after_inspection(
             project_id,
             excluded_paths,
-            Some(&corrupt_paths),
+            Some(&problem_paths),
         )?;
         Ok(RepairOutcome {
             kind: RepairKind::DerivedAnalysisRepair,
@@ -4456,14 +4453,14 @@ impl LocalOperations {
         Ok(StoredAnalysis::after_publication(
             path,
             0,
-            collect_orphan_analysis_blobs(&directory),
+            collect_orphan_analysis_blobs(&directory, analysis.project.identity()),
         ))
     }
 
     fn replace_analysis(
         &self,
         analysis: &AnalysisSnapshot,
-        known_corrupt_manifests: Option<&[PathBuf]>,
+        known_problem_manifests: Option<&[PathBuf]>,
     ) -> Result<StoredAnalysis, Error> {
         let _mutation = self.layout.acquire_mutation_lock()?;
         let project_id = analysis.project.identity();
@@ -4476,14 +4473,14 @@ impl LocalOperations {
         let quarantine = destination.join("quarantine");
         publish_analysis(&path, analysis, Some(&quarantine))?;
         let mut detached_manifests = 0;
-        let maintenance = Self::detach_unreadable_analyses(
+        let maintenance = Self::detach_corrupt_analyses(
             &destination,
             &path,
             project_id,
-            known_corrupt_manifests,
+            known_problem_manifests,
             &mut detached_manifests,
         )
-        .and_then(|()| collect_orphan_analysis_blobs(&destination));
+        .and_then(|()| collect_orphan_analysis_blobs(&destination, project_id));
         Ok(StoredAnalysis::after_publication(
             path,
             detached_manifests,
@@ -4491,17 +4488,17 @@ impl LocalOperations {
         ))
     }
 
-    fn detach_unreadable_analyses(
+    fn detach_corrupt_analyses(
         destination: &Path,
         published: &Path,
         project_id: ProjectId,
-        known_corrupt_manifests: Option<&[PathBuf]>,
+        known_problem_manifests: Option<&[PathBuf]>,
         detached_manifests: &mut u64,
     ) -> Result<(), Error> {
         // A repair publishes a complete new root first. Readable immutable history is retained;
         // only payloads already proven unusable are then detached.
         let listed;
-        let candidates = match known_corrupt_manifests {
+        let candidates = match known_problem_manifests {
             Some(candidates) => candidates,
             None => {
                 listed = analysis_manifest_paths(destination)?;
@@ -4513,10 +4510,11 @@ impl LocalOperations {
             if candidate == published || analysis_manifest_name(candidate).is_none() {
                 continue;
             }
-            if AnalysisHeader::read(candidate, project_id)
-                .and_then(|_| read_analysis_durable(candidate))
-                .is_ok()
-            {
+            let Err(error) = validate_analysis(candidate, project_id) else {
+                continue;
+            };
+            if error.analysis_storage_unavailable() {
+                failure.get_or_insert(error);
                 continue;
             }
             match remove_unreadable_manifest(candidate) {
@@ -4533,6 +4531,15 @@ impl LocalOperations {
                         )
                     });
                 }
+            }
+        }
+        if *detached_manifests > 0 {
+            if let Err(error) =
+                fs::File::open(destination).and_then(|directory| directory.sync_all())
+            {
+                failure.get_or_insert_with(|| {
+                    Error::with_source("cannot synchronize detached Analysis manifests", error)
+                });
             }
         }
         failure.map_or(Ok(()), Err)
@@ -4624,42 +4631,34 @@ impl LocalOperations {
         let inspection = self
             .inspect_analyses(project_id)
             .map_err(|error| (error, 0))?;
-        if let Some((_, error)) = inspection.corrupt.into_iter().next() {
-            return Err((Error::new(error), inspection.decodes));
+        if let Some((_, error)) = inspection.issues.into_iter().next() {
+            return Err((error, inspection.decodes));
         }
         Ok((inspection.count, inspection.decodes))
     }
 
     fn inspect_analyses(&self, project_id: ProjectId) -> Result<AnalysisInspection, Error> {
         let paths = self.analysis_paths(project_id)?;
-        let mut corrupt = Vec::new();
+        let mut issues = Vec::new();
         let mut decodes = 0;
         for path in &paths {
             if self
                 .analysis_validations
                 .borrow()
                 .get(path)
-                .is_some_and(analysis_validation_is_current)
+                .is_some_and(AnalysisValidationReceipt::is_current)
             {
                 continue;
             }
             decodes += 1;
-            let result = AnalysisHeader::read(path, project_id).and_then(|header| {
-                let snapshot = read_analysis_durable(path)?;
-                if header.matches(&snapshot) {
-                    self.remember_analysis_validation(path, snapshot.identity);
-                    Ok(())
-                } else {
-                    Err(Error::new("Analysis Snapshot changed during validation"))
-                }
-            });
-            if let Err(error) = result {
-                corrupt.push((path.clone(), error.to_string()));
+            match validate_analysis(path, project_id) {
+                Ok(receipt) => self.remember_analysis_validation(path, receipt),
+                Err(error) => issues.push((path.clone(), error)),
             }
         }
         Ok(AnalysisInspection {
             count: paths.len(),
-            corrupt,
+            issues,
             decodes,
         })
     }
@@ -4668,39 +4667,9 @@ impl LocalOperations {
         &self,
         project_id: ProjectId,
     ) -> Result<Option<(AnalysisHeader, PathBuf)>, Error> {
-        let mut selected: Option<(AnalysisHeader, PathBuf)> = None;
-        for path in self.analysis_paths(project_id)? {
-            let metadata = fs::metadata(&path)
-                .map_err(|error| Error::with_source("cannot inspect Analysis Snapshot", error))?;
-            let stamp = metadata.modified().map_err(|error| {
-                Error::with_source("cannot inspect Analysis Snapshot modification time", error)
-            })?;
-            let cached = self
-                .analysis_headers
-                .borrow()
-                .get(&path)
-                .filter(|(length, modified, _)| *length == metadata.len() && *modified == stamp)
-                .map(|(_, _, header)| header.clone());
-            let header = match cached {
-                Some(header) => header,
-                None => {
-                    let header = AnalysisHeader::read(&path, project_id)?;
-                    let mut cache = self.analysis_headers.borrow_mut();
-                    if cache.len() >= 64 {
-                        cache.clear();
-                    }
-                    cache.insert(path.clone(), (metadata.len(), stamp, header.clone()));
-                    header
-                }
-            };
-            if selected.as_ref().is_none_or(|(current, _)| {
-                (header.generated_at_unix_micros, header.identity)
-                    > (current.generated_at_unix_micros, current.identity)
-            }) {
-                selected = Some((header, path));
-            }
-        }
-        Ok(selected)
+        self.analysis_selection
+            .borrow_mut()
+            .latest(project_id, self.analysis_paths(project_id)?)
     }
 
     fn load_analyses(&self, project_id: ProjectId) -> Result<Vec<AnalysisSnapshot>, Error> {
@@ -4716,23 +4685,22 @@ impl LocalOperations {
         let Some((header, path)) = self.select_analysis(project_id).map_err(|e| (e, 0))? else {
             return Ok((Vec::new(), 0));
         };
-        let value = read_analysis(&path).map_err(|e| (e, 1))?;
+        let (manifest, receipt) =
+            AnalysisValidationReceipt::prepare(&path, project_id).map_err(|e| (e, 1))?;
+        let value = read_analysis_with_cache(&path, &manifest).map_err(|e| (e, 1))?;
         if !header.matches(&value) {
             return Err((Error::new("Analysis Snapshot changed during selection"), 1));
         }
-        self.remember_analysis_validation(&path, value.identity);
+        receipt.require_current().map_err(|e| (e, 1))?;
+        self.remember_analysis_validation(&path, receipt);
         Ok((vec![value], 1))
     }
 
-    fn remember_analysis_validation(&self, path: &Path, identity: AnalysisSnapshotId) {
-        let Ok(receipt) = analysis_validation_receipt(path, identity) else {
-            return;
-        };
+    fn remember_analysis_validation(&self, path: &Path, receipt: AnalysisValidationReceipt) {
         let mut validations = self.analysis_validations.borrow_mut();
-        if validations.len() >= 64 {
-            validations.clear();
+        if validations.len() < 64 || validations.contains_key(path) {
+            validations.insert(path.to_path_buf(), receipt);
         }
-        validations.insert(path.to_path_buf(), receipt);
     }
 
     fn load_recall_metadata_profiled(
@@ -4746,7 +4714,7 @@ impl LocalOperations {
             let Some((header, path)) = self.select_analysis(project_id)? else {
                 return Ok(Vec::new());
             };
-            let manifest = crate::analysis_io::read_manifest(&path)?;
+            let manifest = read_project_manifest(&path, project_id)?;
             decodes += 1;
             let mut value = crate::analysis_io::read_metadata(&path, &manifest)?;
             if value.project.identity() != project_id
@@ -4838,68 +4806,11 @@ fn analysis_read_issue(
     }
 }
 
-fn analysis_validation_receipt(
-    path: &Path,
-    identity: AnalysisSnapshotId,
-) -> Result<AnalysisValidationReceipt, Error> {
-    let manifest = read_manifest(path)?;
-    if manifest.identity != identity {
-        return Err(Error::new(
-            "Analysis Snapshot identity changed before validation could be reused",
-        ));
-    }
-    let blobs = blob_dir(path)?;
-    let mut paths = vec![
-        path.to_path_buf(),
-        blobs.join(format!("{}.metadata", manifest.metadata_blob)),
-    ];
-    paths.extend(
-        manifest
-            .shape_blobs
-            .iter()
-            .map(|hash| blobs.join(format!("{hash}.shape"))),
-    );
-    paths.push(blobs.join(format!("{}.values", manifest.values_blob)));
-    if let Some(base) = manifest.values_base_blob {
-        paths.push(blobs.join(format!("{base}.values")));
-    }
-    let files = paths
-        .into_iter()
-        .map(|path| {
-            let metadata = fs::metadata(&path).map_err(|error| {
-                Error::with_source("cannot inspect validated Analysis Snapshot storage", error)
-            })?;
-            let modified = metadata.modified().map_err(|error| {
-                Error::with_source(
-                    "cannot inspect validated Analysis Snapshot modification time",
-                    error,
-                )
-            })?;
-            Ok(AnalysisFileStamp {
-                path,
-                length: metadata.len(),
-                modified,
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    Ok(AnalysisValidationReceipt { identity, files })
-}
-
-fn analysis_validation_is_current(receipt: &AnalysisValidationReceipt) -> bool {
-    !receipt.files.is_empty()
-        && receipt.files.iter().all(|stamp| {
-            fs::metadata(&stamp.path).is_ok_and(|metadata| {
-                metadata.len() == stamp.length
-                    && metadata
-                        .modified()
-                        .is_ok_and(|modified| modified == stamp.modified)
-            })
-        })
-        && receipt.files[0]
-            .path
-            .file_stem()
-            .and_then(OsStr::to_str)
-            .is_some_and(|name| name == receipt.identity.to_string())
+fn validate_analysis(path: &Path, project: ProjectId) -> Result<AnalysisValidationReceipt, Error> {
+    let (manifest, receipt) = AnalysisValidationReceipt::prepare(path, project)?;
+    read_analysis_from_manifest(path, &manifest)?;
+    receipt.require_current()?;
+    Ok(receipt)
 }
 
 fn candidate_dependency_failure_from_inquiry(
@@ -5241,7 +5152,8 @@ fn publish_analysis(
     let project_directory = destination
         .parent()
         .ok_or_else(|| Error::new("Analysis destination has no Project directory"))?;
-    let base_values = crate::analysis_io::reusable_base_values(project_directory)?;
+    let base_values =
+        crate::analysis_io::reusable_base_values(project_directory, analysis.project.identity())?;
     let encoded = encode_analysis(analysis, base_values)?;
     let blob_directory = crate::analysis_io::blob_dir(destination)?;
     volicord_local_platform::ensure_private_directory(&blob_directory).map_err(|error| {
@@ -5433,11 +5345,14 @@ fn remove_unreadable_manifest(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn collect_orphan_analysis_blobs(project_directory: &Path) -> Result<(), Error> {
+fn collect_orphan_analysis_blobs(
+    project_directory: &Path,
+    project_id: ProjectId,
+) -> Result<(), Error> {
     let mut reachable = BTreeSet::new();
     let mut cached = BTreeMap::new();
     for path in analysis_manifest_paths(project_directory)? {
-        let manifest = match read_manifest(&path) {
+        let manifest = match read_project_manifest(&path, project_id) {
             Ok(manifest) => manifest,
             // An unreadable manifest may still describe blobs. Repair detaches it before GC;
             // ordinary publication fails closed rather than guessing reachability.
@@ -6478,6 +6393,37 @@ mod performance_tests {
     }
 
     #[test]
+    fn latest_analysis_selection_retains_headers_after_long_histories(
+    ) -> Result<(), Box<dyn StdError>> {
+        let fixture = tempfile::tempdir()?;
+        let repository = fixture.path().join("repository");
+        fs::create_dir(&repository)?;
+        fs::write(repository.join("fixture.py"), "VALUE = 1\n")?;
+        let layout = RuntimeLayout::new(fixture.path().join("runtime"))?;
+        let writer = LocalOperations::new(layout.clone());
+        let project = writer
+            .initialize_project("Long analysis history", Some(&repository))?
+            .project
+            .id;
+        let mut newest = None;
+        for _ in 0..66 {
+            newest = writer
+                .analyze(project, vec![])?
+                .value
+                .map(|outcome| outcome.analysis.identity);
+        }
+        let reader = LocalOperations::new(layout);
+        for _ in 0..2 {
+            let selected = reader
+                .select_analysis(project)?
+                .map(|(header, _)| header.identity);
+            assert_eq!(selected, newest);
+            assert_eq!(reader.analysis_selection.borrow().len(), 66);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn memory_inspection_does_not_read_graphs_and_preserves_full_inspection_sections(
     ) -> Result<(), Box<dyn StdError>> {
         let home = tempfile::tempdir()?;
@@ -6496,7 +6442,7 @@ mod performance_tests {
         let candidates_before = operations.candidate_basis(project)?;
         let memory = operations.memory_inspection(project)?;
         assert!(operations.analysis_validations.borrow().is_empty());
-        assert!(operations.analysis_headers.borrow().is_empty());
+        assert_eq!(operations.analysis_selection.borrow().len(), 0);
         let full = operations.project_projection(project)?;
         assert_eq!(memory.canonical_inspection, full.canonical_inspection);
         assert_eq!(memory.candidate_inspection, full.candidate_inspection);

@@ -42,6 +42,7 @@ pub struct Error {
     reading_failure: Option<volicord_projections::ExplanationFailureReason>,
     publication_readable: bool,
     analysis_receipt_failure: Option<Box<AnalysisReceiptFailure>>,
+    analysis_storage_unavailable: bool,
 }
 
 impl Error {
@@ -64,6 +65,7 @@ impl Error {
             reading_failure: None,
             publication_readable: false,
             analysis_receipt_failure: None,
+            analysis_storage_unavailable: false,
         }
     }
 
@@ -78,6 +80,7 @@ impl Error {
             reading_failure: None,
             publication_readable: false,
             analysis_receipt_failure: None,
+            analysis_storage_unavailable: false,
         }
     }
 
@@ -118,6 +121,15 @@ impl Error {
     }
     pub fn analysis_receipt_failure(&self) -> Option<&AnalysisReceiptFailure> {
         self.analysis_receipt_failure.as_deref()
+    }
+
+    pub(crate) fn with_analysis_storage_unavailable(mut self) -> Self {
+        self.analysis_storage_unavailable = true;
+        self
+    }
+
+    pub(crate) fn analysis_storage_unavailable(&self) -> bool {
+        self.analysis_storage_unavailable
     }
 
     pub fn message(&self) -> &str {
@@ -165,6 +177,7 @@ impl Error {
             reading_failure: None,
             publication_readable: false,
             analysis_receipt_failure: None,
+            analysis_storage_unavailable: false,
         }
     }
 }

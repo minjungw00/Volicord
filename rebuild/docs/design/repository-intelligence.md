@@ -683,12 +683,18 @@ managed derived evidence가 명시한 historical Analysis identity는 그 immuta
 retained되는 동안 계속 reachable하다. Ordinary analysis와 forced reindex는 readable history를
 삭제하지 않는다. Repair는 새 complete root를 먼저 게시하고 이미 unreadable한 manifest만
 detach한 뒤 어떤 retained manifest에서도 reachable하지 않은 crash residue blob만 삭제한다.
+손상이 확인된 매니페스트만 제거한다. 접근 권한, 파일 유형, 일시적 I/O 및 검사 중 변경으로
+검증할 수 없는 경로는 보존하고 unavailable 진단을 반환한다. 매니페스트 제거의 디렉터리 변경을
+동기화한 뒤 연결이 끊긴 blob을 회수한다.
 공유 blob이 손상된 경우 명시적 Repair는 검증한 대체 파일을 먼저 준비하고 손상본을
 격리한 뒤 교체한다. 다시 읽을 수 있게 된 역사적 매니페스트는 유지한다. 게시 후 정리에
 실패하면 새 분석과 정리 진단을 함께 반환한다. 파일 이름과 유형이 확인된 관리 파일만 회수한다.
 관리 매니페스트 이름은 소문자 64자리 Analysis Snapshot 식별자와 `.json` 확장자로 구성된다.
 다른 파일 이름은 검색, 상태 진단 및 정리 대상에서 제외한다. Repair와 reindex의 `discarded_entries`는
 해당 작업이 실제로 제거한 매니페스트 수다. 일부 정리가 실패해도 성공한 제거 수와 진단을 함께 반환한다.
+상태 검사, 저장 공간 집계, blob 회수 및 재사용은 매니페스트의 Project 연결을 확인한다.
+최신 읽기는 Project의 헤더 인덱스를 재사용하며 전체 내구성 검사는 별도로 수행한다.
+검증 기록은 파일의 유형, 장치, inode, 크기, mtime 및 ctime을 검사 전후에 확인한 뒤 재사용한다.
 불명확하거나 읽을 수 없는 manifest가 있으면 ordinary collection은 fail closed한다. 따라서
 canonical context는 blob 생존에 의존하지 않으며 orphan Derived blob은 실제 회수 가능하다.
 

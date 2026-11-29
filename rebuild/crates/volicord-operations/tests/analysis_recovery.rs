@@ -731,6 +731,126 @@ fn analysis_maintenance_reports_successful_detachments_alongside_cleanup_failure
 }
 
 #[test]
+fn repair_preserves_an_analysis_when_only_read_access_is_lost(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Unavailable analysis", Some(&fixture.repository))?
+        .project
+        .id;
+    let view = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("analysis")?;
+    let original = fs::read(&view.stored_at)?;
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    let permissions = fs::metadata(&view.stored_at)?.permissions();
+    fs::set_permissions(&view.stored_at, fs::Permissions::from_mode(0))?;
+    let unreadable = fs::File::open(&view.stored_at).is_err();
+    if unreadable {
+        assert!(operations
+            .health(Some(project))
+            .issues
+            .iter()
+            .any(|issue| issue.kind == HealthIssueKind::Unavailable));
+    }
+    let result = operations.repair(project, "derived-analysis", vec![]);
+    fs::set_permissions(&view.stored_at, permissions)?;
+    let report = result?;
+    assert_eq!(report.discarded_entries, 0);
+    if unreadable {
+        assert!(report.diagnosis.contains("storage is unavailable"));
+    }
+    assert_eq!(fs::read(&view.stored_at)?, original);
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    Ok(())
+}
+
+#[test]
+fn cached_analysis_validation_observes_same_length_rewrites_with_restored_mtime(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Analysis stamp", Some(&fixture.repository))?
+        .project
+        .id;
+    let analysis = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("analysis")?;
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(&analysis.stored_at)?)?;
+    let shape = analysis
+        .stored_at
+        .parent()
+        .ok_or("analysis directory")?
+        .join("blobs")
+        .join(format!(
+            "{}.shape",
+            manifest["shape_blobs"][0].as_str().ok_or("shape")?
+        ));
+    let stamp = fs::metadata(&shape)?.modified()?;
+    let mut bytes = fs::read(&shape)?;
+    bytes[0] ^= 1;
+    fs::write(&shape, &bytes)?;
+    fs::File::open(&shape)?.set_modified(stamp)?;
+    let health = operations.health(Some(project));
+    assert_eq!(health.state, HealthState::Degraded);
+    assert!(health
+        .issues
+        .iter()
+        .any(|issue| issue.kind == HealthIssueKind::Corrupt));
+    Ok(())
+}
+
+#[test]
+fn analysis_storage_footprint_and_health_share_project_binding(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let foreign_repo = fixture._temporary.path().join("foreign");
+    fs::create_dir(&foreign_repo)?;
+    fs::write(foreign_repo.join("fixture.py"), "FOREIGN = True\n")?;
+    let first = operations
+        .initialize_project("First", Some(&fixture.repository))?
+        .project
+        .id;
+    let second = operations
+        .initialize_project("Second", Some(&foreign_repo))?
+        .project
+        .id;
+    let original = operations
+        .analyze(first, vec![])?
+        .value
+        .ok_or("first analysis")?
+        .stored_at;
+    let foreign = operations
+        .analyze(second, vec![])?
+        .value
+        .ok_or("second analysis")?
+        .stored_at;
+    let foreign_directory = foreign.parent().ok_or("foreign analysis directory")?;
+    fs::copy(
+        &original,
+        foreign_directory.join(original.file_name().ok_or("analysis name")?),
+    )?;
+    assert_eq!(operations.health(Some(second)).state, HealthState::Degraded);
+    assert!(operations
+        .analysis_storage_footprint(second)
+        .unwrap_err()
+        .to_string()
+        .contains("incompatible Project binding"));
+    assert_eq!(
+        operations.analysis_storage_footprint(first)?.snapshot_count,
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn forced_reindex_keeps_readable_history_and_observes_current_repository(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture()?;

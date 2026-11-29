@@ -1,5 +1,8 @@
+mod read_state;
+pub(crate) use read_state::{AnalysisSelection, AnalysisValidationReceipt};
+
 use crate::analysis_io::{
-    analysis_manifest_name, read_analysis_from_manifest, read_manifest, AnalysisManifest,
+    analysis_manifest_name, read_analysis_from_manifest, read_project_manifest, AnalysisManifest,
 };
 use crate::{Error, LocalOperations};
 use serde::Serialize;
@@ -56,7 +59,7 @@ impl LocalOperations {
         let mut manifests = self
             .analysis_paths(project_id)?
             .into_iter()
-            .map(|path| read_manifest(&path).map(|manifest| (path, manifest)))
+            .map(|path| read_project_manifest(&path, project_id).map(|manifest| (path, manifest)))
             .collect::<Result<Vec<_>, _>>()?;
         manifests
             .sort_by_key(|(_, manifest)| (manifest.generated_at_unix_micros, manifest.identity));
