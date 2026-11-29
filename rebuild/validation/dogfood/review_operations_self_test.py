@@ -1029,10 +1029,10 @@ class ReviewPackageBudgetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as location:
             root = Path(location)
             data = b"x" * 8
-            artifacts = {f"artifact{i}": {"bytes": len(data), "sha256": ops.digest(data)}
-                for i in range(4)}
+            binding = {"bytes": len(data), "sha256": ops.digest(data)}
+            metadata = {"preparation.json": binding, "REVIEW.md": binding}
             package = {"kind": "dogfood_qualitative_review_package", "schema_version": 2,
-                "package_id": "test", "preparation_sha256": "test", "artifacts": artifacts}
+                "package_id": "test", "preparation_sha256": "test"}
             accessed = []
 
             def read(path, maximum=None):
@@ -1040,14 +1040,17 @@ class ReviewPackageBudgetTests(unittest.TestCase):
                 return ops.encoded(package) if path.name == "package.json" else data
 
             with patch.object(ops, "MAX_PACKAGE_BYTES", 12), patch.object(ops, "MAX_FILE_BYTES", 8):
-                with self.assertRaisesRegex(ValueError, "package exceeds byte bound"):
-                    ops.verified_package_bytes(root, read_member=read)
-                self.assertEqual(accessed, [("package.json", None)])
-                package["artifacts"] = dict(list(artifacts.items())[:2])
+                for additions in ({"evidence/one": binding, "evidence/two": binding}, {"evidence/one": binding}):
+                    package["artifacts"] = {**metadata, **additions}
+                    accessed.clear()
+                    with self.assertRaisesRegex(ValueError, "package exceeds byte bound"):
+                        ops.verified_package_bytes(root, read_member=read)
+                    self.assertEqual(accessed, [("package.json", 8)])
+                package["artifacts"] = metadata
                 accessed.clear()
                 with self.assertRaisesRegex(ValueError, "preparation hash mismatch"):
                     ops.verified_package_bytes(root, read_member=read)
-                self.assertEqual(accessed, [("package.json", None), ("artifact0", 8), ("artifact1", 8)])
+                self.assertEqual(accessed, [("package.json", 8), ("preparation.json", 8), ("REVIEW.md", 8)])
 
 
 class WorkflowTests(unittest.TestCase):
@@ -1883,6 +1886,34 @@ class WorkflowTests(unittest.TestCase):
         captured = json.loads((observation_root / "observations.json").read_bytes())
         self.assertEqual(captured["observations"][1]["control"],
             {"action": "same_as_locale", "reference_locale": "en"})
+
+    def test_optional_evidence_respects_the_package_budget_before_publication(self):
+        manifest = c.load_evidence_set(self.root)
+        contexts = prepared_context_directories(self.parent, self._testMethodName, manifest,
+            campaign_root=self.root)
+        observations = self.parent / (self._testMethodName + "-observations")
+        human_review.capture_viewer_observations(self.root, observations, context_paths=contexts,
+            input_fn=iter(["1", "Synthetic grouped observation.", "1", "same as english"]).__next__,
+            output_fn=lambda _text: None)
+        baseline, _, _ = ops.select_evidence(self.root, manifest, None, include_raw=False)
+        target = self.target()
+        for setting, limit, diagnostic in (
+            ("MAX_FILES", len(baseline), "exceeds artifact bounds"),
+            ("MAX_PACKAGE_BYTES", sum(map(len, baseline.values())), "package exceeds byte bound"),
+        ):
+            with self.subTest(setting=setting), patch.object(ops, setting, limit):
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    ops.prepare(self.root, target, reviewer_kind="human", human_observations=observations)
+                self.assertFalse(target.exists())
+                attachment = ("fixture-code-attachment", b"fixture code", "unused-sample", {}, ".txt")
+                with patch.object(code, "create", return_value=[attachment]):
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        ops.prepare(self.root, target, reviewer_kind="agent", code_sources=["fixture"])
+                self.assertFalse(target.exists())
+        with patch.object(ops, "MAX_FILES", len(baseline) + 2):
+            ops.prepare(self.root, target, reviewer_kind="human", human_observations=observations)
+            preparation, _, _ = ops.load_package(target)
+            self.assertEqual(len(preparation["index"]["evidence"]), len(baseline) + 2)
 
     def test_partial_human_claim_without_named_dimensions_retains_citation(self):
         manifest = c.load_evidence_set(self.root)

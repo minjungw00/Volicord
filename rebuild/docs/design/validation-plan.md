@@ -6311,9 +6311,11 @@ reader for rollouts, canonical bundles, support summaries and referenced artifac
 Parsers consume those bytes directly. Review preparation derives all Work diagnostics
 from the canonical bundle bytes retained for that journey. Review verification parses
 the package member already checked by the receipt reader, including in copied lineages.
-Review verification admits the declared per-member and aggregate byte sizes before
-opening evidence payloads. Each read is bounded by its declared size and the remaining
-package budget, and retains exact receipt and digest validation.
+Review preparation and verification share count, member size, and aggregate byte limits.
+Campaign evidence, Git code attachments, and direct observations share the same evidence
+budget. Preparation checks the complete inventory, manifest, and draft before publishing.
+Verification checks declared sizes before opening evidence payloads. Each read uses the
+member's declared size and retains exact receipt and digest validation.
 Directory staging, installation and final
 synchronization share the same opened parent. A moved destination after install
 reports the published effect with an unconfirmed requested path.
