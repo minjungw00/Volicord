@@ -2,6 +2,7 @@
 from harness_test_fixtures import real_session_fixture
 import copy
 from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -203,6 +204,36 @@ class InteractionDiagnosticTests(unittest.TestCase):
                 path.write_bytes(b"different bytes")
                 self.assertIsNone(reader.read(reference, root))
                 self.assertEqual(parse.call_count, 1)
+
+    def test_invalid_canonical_tables_preserve_both_observed_sessions(self):
+        for field, invalid in (("columns", []), ("portable_kind", {})):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                descriptor, work, resume, _ = self.observed(root, "explicit_user_owned_decision",
+                    "learning_collaborative")
+                descriptor.update(contract="naturalistic-observation-1", evidence_purpose="naturalistic")
+                reference = descriptor["evidence"]["canonical_bundle"]
+                member = root / reference["file"]
+                envelope = json.loads(member.read_bytes())
+                payload = envelope["payload"]
+                if field == "columns":
+                    payload["tables"][0]["columns"][0] = invalid
+                else:
+                    table = next(table for table in payload["tables"] if table["rows"])
+                    table["rows"][0][0]["type"] = invalid
+                state = {key: payload[key] for key in ("project_id", "tables")}
+                payload["lineage"]["history_basis"] = h.digest(h.canonical_json(state))
+                envelope["checksum"] = h.digest(h.canonical_json(payload))
+                member.write_text(json.dumps(envelope), encoding="utf-8")
+                reference["sha256"] = h.sha256(member)
+
+                result = h.real_session_evidence(descriptor, kind="volicord", cycle="A",
+                    repository_revision="ab" * 20)
+                self.assertEqual(result["work_evidence_basis"]["invalid_inputs"], ["canonical_bundle"])
+                self.assertEqual([session["capture_sha256"] for session in result["interaction_diagnostics"]["sessions"]],
+                    [work.source_sha256, resume.source_sha256])
+                self.assertIsNone(result["interaction_diagnostics"]["canonical_bundle_sha256"])
+                self.assertNotEqual(result["status"], "passed")
 
     def test_decision_attempt_outcome_distinguishes_rejection_and_uncertain_recording(self):
         with tempfile.TemporaryDirectory() as directory:

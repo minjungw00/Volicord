@@ -3902,16 +3902,17 @@ class CanonicalBundle:
 
 
 def portable_value(value: Any) -> Any:
-    if not isinstance(value, dict) or value.get("type") not in {"null", "integer", "text", "bytes"}:
+    kind = value.get("type") if isinstance(value, dict) else None
+    if not isinstance(kind, str) or kind not in {"null", "integer", "text", "bytes"}:
         raise EvidenceError("canonical bundle contains an invalid portable value")
-    if value["type"] == "null":
+    if kind == "null":
         return None
     decoded = value.get("value")
-    if value["type"] == "integer" and not isinstance(decoded, int):
+    if kind == "integer" and not isinstance(decoded, int):
         raise EvidenceError("canonical bundle integer is invalid")
-    if value["type"] in {"text", "bytes"} and not isinstance(decoded, str):
+    if kind in {"text", "bytes"} and not isinstance(decoded, str):
         raise EvidenceError("canonical bundle string value is invalid")
-    if value["type"] == "bytes":
+    if kind == "bytes":
         try:
             bytes.fromhex(decoded)
         except ValueError as error:
@@ -3927,19 +3928,26 @@ def load_canonical_bundle(path: Path) -> CanonicalBundle:
     return parse_canonical_bundle(data)
 
 
+def canonical_bundle_digest(value: dict[str, Any]) -> str:
+    try:
+        return sha256_bytes(canonical_json(value))
+    except (ValueError, RecursionError) as error:
+        raise EvidenceError("canonical bundle cannot be encoded as UTF-8 JSON") from error
+
+
 def parse_canonical_bundle(raw_bytes: bytes) -> CanonicalBundle:
     if len(raw_bytes) > MAX_CAPTURE_BYTES:
         raise EvidenceError("canonical bundle exceeds the bounded size")
     try:
-        envelope = json.loads(raw_bytes)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        envelope = strict_json(raw_bytes)
+    except (ValueError, RecursionError) as error:
         raise EvidenceError("canonical bundle is not JSON") from error
     if not isinstance(envelope, dict) or envelope.get("kind") != "volicord-context-bundle":
         raise EvidenceError("canonical evidence is not a Volicord context bundle")
     if envelope.get("format_version") != CURRENT_BUNDLE_FORMAT_VERSION:
         raise EvidenceError("canonical bundle format is not the supported current version")
     payload = envelope.get("payload")
-    if not isinstance(payload, dict) or sha256_bytes(canonical_json(payload)) != envelope.get("checksum"):
+    if not isinstance(payload, dict) or canonical_bundle_digest(payload) != envelope.get("checksum"):
         raise EvidenceError("canonical bundle payload checksum is invalid")
     project_id = payload.get("project_id")
     raw_tables = payload.get("tables")
@@ -3949,7 +3957,7 @@ def parse_canonical_bundle(raw_bytes: bytes) -> CanonicalBundle:
     semantic_state = {"project_id": project_id, "tables": raw_tables}
     if (
         not isinstance(lineage, dict)
-        or sha256_bytes(canonical_json(semantic_state)) != lineage.get("history_basis")
+        or canonical_bundle_digest(semantic_state) != lineage.get("history_basis")
         or not isinstance(lineage.get("common_base_basis"), str)
         or len(lineage["common_base_basis"]) != 64
         or any(character not in "0123456789abcdefABCDEF" for character in lineage["common_base_basis"])
@@ -3965,7 +3973,7 @@ def parse_canonical_bundle(raw_bytes: bytes) -> CanonicalBundle:
         rows = table.get("rows")
         if not nonempty(name) or name in tables or not isinstance(columns, list) or not isinstance(rows, list):
             raise EvidenceError("canonical bundle table shape is invalid")
-        if len(columns) != len(set(columns)) or not all(nonempty(column) for column in columns):
+        if not all(nonempty(column) for column in columns) or len(columns) != len(set(columns)):
             raise EvidenceError("canonical bundle table columns are invalid")
         decoded_rows: list[dict[str, Any]] = []
         for row in rows:
