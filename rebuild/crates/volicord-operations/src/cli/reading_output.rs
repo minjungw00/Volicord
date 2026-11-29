@@ -304,6 +304,13 @@ pub(super) fn render_analysis_summary(
             ),
         )?;
     }
+    if let Some(diagnostic) = value["storage_maintenance_diagnostic"].as_str() {
+        write_line(
+            stdout,
+            label("Analysis storage maintenance", "분석 저장소 정리"),
+        )?;
+        write_line(stdout, terminal_explanation_text(diagnostic))?;
+    }
     write_line(stdout, label(
         "Next: use the covered results; inspect --json for complete diagnostics. Restore failed prerequisites and rerun volicord analyze after source changes. Unsupported capabilities require analyzer support.",
         "다음: 사용 가능한 결과를 활용하고 전체 진단은 --json으로 확인하세요. 실패 원인을 해결하거나 소스를 변경한 뒤 volicord analyze를 실행하세요. 지원하지 않는 기능은 analyzer 지원이 필요합니다."))

@@ -614,6 +614,13 @@ impl HostAdapter {
         if analysis_snapshot_id.is_some() {
             response["repository_reading"] = repository_production_followup(project_id);
         }
+        if let Some(diagnostic) = result
+            .value
+            .as_ref()
+            .and_then(|value| value.storage_maintenance_diagnostic.as_deref())
+        {
+            response["storage_maintenance_diagnostic"] = json!(diagnostic);
+        }
         Ok(with_workflow(response, workflow))
     }
 

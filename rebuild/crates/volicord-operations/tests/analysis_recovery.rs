@@ -542,6 +542,117 @@ fn corrupt_analysis_repair_observes_current_repository_and_preserves_user_meanin
 }
 
 #[test]
+fn doctor_replaces_damaged_content_addressed_blob_and_preserves_restored_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let project = fixture
+        .operations
+        .initialize_project("Blob repair", Some(&fixture.repository))?
+        .project
+        .id;
+    let first = fixture
+        .operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("analysis")?;
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(&first.stored_at)?)?;
+    let parent = first.stored_at.parent().ok_or("Analysis directory")?;
+    let shape = parent.join("blobs").join(format!(
+        "{}.shape",
+        manifest["shape_blobs"][0].as_str().ok_or("shape id")?
+    ));
+    let original = fs::read(&shape)?;
+    fs::write(&shape, b"damaged shape fixture")?;
+    assert!(fixture.operations.analyze(project, vec![]).is_err());
+    assert!(fixture
+        .operations
+        .repository_explanation_evidence(project, first.analysis.identity)
+        .is_err());
+    let result = fixture
+        .operations
+        .repair(project, "derived-analysis", Vec::new())?;
+    let repaired = result.operation.value.ok_or("repaired analysis")?;
+    assert!(repaired.stored_at.is_file());
+    assert_eq!(fs::read(&shape)?, original);
+    assert!(first.stored_at.is_file());
+    fixture
+        .operations
+        .repository_explanation_evidence(project, first.analysis.identity)?;
+    fixture
+        .operations
+        .repository_explanation_evidence(project, repaired.analysis.identity)?;
+    let mut saved = fs::read_dir(parent.join("quarantine"))?;
+    assert_eq!(
+        fs::read(saved.next().ok_or("quarantined blob")??.path())?,
+        b"damaged shape fixture"
+    );
+    assert!(saved.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn analysis_publication_survives_cleanup_error_and_prunes_only_exact_cache_members(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Storage maintenance", Some(&fixture.repository))?
+        .project
+        .id;
+    let first = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("analysis")?;
+    let parent = first.stored_at.parent().ok_or("Analysis directory")?;
+    let unrecognized = parent.join("blobs/unrecognized-directory");
+    fs::create_dir(&unrecognized)?;
+    let stale_cache = parent.join("cache").join(format!(
+        "{}-{}.snapshot",
+        first.analysis.identity,
+        "1".repeat(64)
+    ));
+    fs::write(&stale_cache, b"unbound cache")?;
+    let clean = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("new analysis")?;
+    assert_ne!(first.analysis.identity, clean.analysis.identity);
+    assert!(clean.storage_maintenance_diagnostic.is_none());
+    assert!(unrecognized.is_dir());
+    assert!(!stale_cache.exists());
+    assert_eq!(fs::read_dir(parent.join("cache"))?.count(), 2);
+
+    let obstructed = parent
+        .join("blobs")
+        .join(format!("{}.shape", "2".repeat(64)));
+    fs::create_dir(&obstructed)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_volicord"))
+        .arg("--runtime")
+        .arg(operations.layout().root())
+        .args(["--project", &project.to_string(), "--json", "analyze"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let published: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let diagnostic = published["storage_maintenance_diagnostic"]
+        .as_str()
+        .ok_or("maintenance diagnostic")?;
+    assert!(diagnostic.contains("incomplete storage maintenance"));
+    assert_eq!(fs::read_dir(parent.join("cache"))?.count(), 2);
+    assert!(obstructed.is_dir());
+    let id = volicord_operations::AnalysisSnapshotId::from_hex(
+        published["analysis_snapshot"]
+            .as_str()
+            .ok_or("published identity")?,
+    )?;
+    operations.repository_explanation_evidence(project, id)?;
+    Ok(())
+}
+
+#[test]
 fn forced_reindex_discards_prior_snapshot_and_observes_current_repository(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture()?;

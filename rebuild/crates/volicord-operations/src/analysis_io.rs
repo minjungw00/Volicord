@@ -26,7 +26,7 @@ const BLOB_RAW_MAGIC: &[u8] = b"VOLICORD-BLOB-RAW1\0";
 const BLOB_ZSTD_MAGIC: &[u8] = b"VOLICORD-BLOB-ZSTD1\0";
 const ANALYSIS_CACHE_MAGIC: &[u8] = b"VOLICORD-ANALYSIS-CACHE1\0";
 const ANALYSIS_CACHE_EXTENSION: &str = "snapshot";
-const ANALYSIS_MANIFEST_BYTE_LIMIT: u64 = 16 << 20;
+pub(crate) const ANALYSIS_MANIFEST_BYTE_LIMIT: u64 = 16 << 20;
 const CHUNK_MIN_BYTES: usize = 8 * 1024;
 const CHUNK_MAX_BYTES: usize = 32 * 1024;
 const CHUNK_WINDOW_BYTES: usize = 63;
@@ -78,6 +78,28 @@ impl EncodedAnalysis {
 }
 
 impl AnalysisManifest {
+    pub(crate) fn cache_path(&self, project_directory: &Path) -> Option<PathBuf> {
+        self.cache_sha256
+            .as_deref()
+            .filter(|hash| is_blob_digest(hash))
+            .map(|hash| analysis_cache_path(project_directory, self.identity, hash))
+    }
+
+    pub(crate) fn blob_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.shape_blobs
+            .iter()
+            .map(|hash| format!("{hash}.shape"))
+            .chain([
+                format!("{}.metadata", self.metadata_blob),
+                format!("{}.values", self.values_blob),
+            ])
+            .chain(
+                self.values_base_blob
+                    .iter()
+                    .map(|hash| format!("{hash}.values")),
+            )
+    }
+
     pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         let manifest = serde_json::to_vec(self)
             .map_err(|error| Error::with_source("cannot encode Analysis manifest", error))?;
@@ -279,7 +301,7 @@ pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
     Ok(manifest)
 }
 
-fn is_blob_digest(hash: &str) -> bool {
+pub(crate) fn is_blob_digest(hash: &str) -> bool {
     hash.len() == 64
         && hash
             .bytes()
@@ -537,11 +559,8 @@ fn read_cached_projection<T: serde::de::DeserializeOwned>(
     matches: impl Fn(&T) -> bool,
 ) -> Option<T> {
     use std::io::Seek;
-    let expected = manifest
-        .cache_sha256
-        .as_deref()
-        .filter(|hash| is_blob_digest(hash))?;
-    let path = analysis_cache_path(path.parent()?, manifest.identity, expected);
+    let path = manifest.cache_path(path.parent()?)?;
+    let expected = manifest.cache_sha256.as_deref()?;
     let mut file = volicord_local_platform::open_regular_file(&path).ok()?;
     if digest_reader(&mut file).ok()? != expected {
         return None;

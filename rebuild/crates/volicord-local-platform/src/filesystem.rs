@@ -553,18 +553,24 @@ impl GitWorktreeLayout {
 
     /// Check control paths before invoking Git, which opens them itself.
     pub fn check_status_controls(&self) -> Result<(), RepositoryPathError> {
+        for path in [
+            self.common_dir.join("config"),
+            self.git_dir.join("config.worktree"),
+            self.git_dir.join("index"),
+            self.common_dir.join("packed-refs"),
+        ] {
+            check_optional_regular_file(&path)?;
+        }
         let mut head = self.read_head()?;
         for _ in 0..8 {
             let Some(reference) = head.strip_prefix("ref: ") else {
-                return check_optional_regular_file(&self.common_dir.join("packed-refs"));
+                return Ok(());
             };
             let directory = self.reference_directory(reference)?;
             let bytes =
                 match read_regular_file_bounded(&directory.join(reference), CONTROL_FILE_LIMIT) {
                     Ok(bytes) => bytes,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        return check_optional_regular_file(&self.common_dir.join("packed-refs"));
-                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                     Err(error) => return Err(path_error(error)),
                 };
             head =

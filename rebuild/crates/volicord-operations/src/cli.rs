@@ -2095,7 +2095,7 @@ fn analyze(
         .as_ref()
         .ok_or_else(|| Error::new("analysis ended without an inspectable result"))?;
     let summary = complete_repository_analysis_json(&analysis.analysis);
-    Ok(json!({
+    let mut value = json!({
         "operation":if rebuild {"analysis_rebuild"} else {"analyze"}, "operation_id":result.operation_id.to_string(), "state":debug_name(result.state),
         "duration_micros":result.duration_micros, "repository_snapshot":analysis.repository.identity.to_string(), "analysis_snapshot":analysis.analysis.identity.to_string(),
         "stored_at":analysis.stored_at, "completed_scopes":result.partial.completed_scopes, "partial_scopes":result.partial.partial_scopes,
@@ -2104,7 +2104,11 @@ fn analyze(
         "diagnostics_omitted_count":summary["diagnostics_omitted_count"], "diagnostic":result.diagnostic
         ,"repository_scope":result.requested_scope,
         "human_summary":crate::model::human_repository_analysis_summary(&analysis.analysis)
-    }))
+    });
+    if let Some(diagnostic) = &analysis.storage_maintenance_diagnostic {
+        value["storage_maintenance_diagnostic"] = json!(diagnostic);
+    }
+    Ok(value)
 }
 
 fn repair_json(operation: &str, result: crate::RepairOutcome) -> Result<Value, Error> {
@@ -2113,7 +2117,7 @@ fn repair_json(operation: &str, result: crate::RepairOutcome) -> Result<Value, E
             Error::new("derived reconstruction ended without an inspectable result")
         })?;
     let summary = bounded_repository_analysis_json(&analysis.analysis);
-    Ok(json!({
+    let mut value = json!({
         "operation":operation,
         "operation_id":result.operation.operation_id.to_string(),
         "state":debug_name(result.operation.state),
@@ -2131,7 +2135,11 @@ fn repair_json(operation: &str, result: crate::RepairOutcome) -> Result<Value, E
         "diagnostics":summary["diagnostics"],
         "diagnostics_omitted_count":summary["diagnostics_omitted_count"],
         "diagnostic":result.operation.diagnostic,
-    }))
+    });
+    if let Some(diagnostic) = &analysis.storage_maintenance_diagnostic {
+        value["storage_maintenance_diagnostic"] = json!(diagnostic);
+    }
+    Ok(value)
 }
 
 fn portable(

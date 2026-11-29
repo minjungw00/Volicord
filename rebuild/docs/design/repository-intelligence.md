@@ -602,8 +602,8 @@ store 진단은 다른 책임이며, 최신 payload 실패를 과거 graph의 cu
 않는다. Graph read는 manifest가 지목한 durable blob의 content identity를 확인한다.
 매니페스트에 기록된 해시와 열린 일반 파일의 해시가 일치하는 rebuildable cache만 사용할 수
 있다. Decode에 사용된 바이트도 같은 해시로 검증한다. 캐시는 newest snapshot과 earliest
-retained baseline에 유지하며, 없거나 손상되면 durable payload를 직접 읽는다. 캐시 쓰기와
-정리 실패에도 영구 분석은 게시할 수 있다.
+retained baseline의 매니페스트가 지정한 정확한 파일만 유지한다. 캐시가 없거나 손상되면
+durable payload를 직접 읽는다. 캐시 쓰기와 정리 실패에도 영구 분석은 게시할 수 있다.
 Normal request의 cache miss와 explicit health/repair는 같은 verified normalized
 shape/value reader를 사용한다. Container punctuation과 scalar references를 직접
 순회하고 기존 typed domain decoder에 값을 전달하며, 전체 JSON 복사본을 만들지 않는다.
@@ -638,9 +638,10 @@ value reconstruction은 packed input과 complete-base scratch를 JSON/typed grap
 token stream을 복원한 뒤 exact current Analysis Snapshot schema를 검사한다.
 Blob 재사용도 열린 일반 파일에서 확인한다. Shape는 32 KiB 조각과 해당 저장 헤더 크기로
 제한한다. 큰 value와 metadata는 고정 크기 버퍼로 해시를 검사한 뒤 검증된 내용을 해석한다.
-Git 상태 명령을 실행하기 전에 HEAD와 참조 파일을 검사한다. 이 파일을 읽을 수 없으면
-작업 트리 상태를 unavailable로 기록하고 파일 분석을 계속한다. 이 상태는 관측 동등성이나
-변경 귀속을 뒷받침할 수 없다.
+Git 상태 명령을 실행하기 전에 설정, 인덱스, HEAD 및 참조 파일의 유형을 검사한다.
+필요한 파일을 읽을 수 없거나 Git 상태 명령이 유효한 결과를 내지 못하면 작업 트리 상태를
+unavailable로 기록하고 파일 분석을 계속한다. 이 상태는 관측 동등성이나 변경 귀속을
+뒷받침할 수 없다.
 Pretty-printing과 physical blob partition은 durable domain meaning의 일부가 아니다.
 Metadata는 full graph/value보다 작은 별도 payload이며, normalization scratch를 해제한
 뒤 압축 수준 3과 bounded 8 MiB 긴 거리 매칭으로 전체 inventory/capability coverage의
@@ -682,6 +683,9 @@ managed derived evidence가 명시한 historical Analysis identity는 그 immuta
 retained되는 동안 계속 reachable하다. Ordinary analysis와 forced reindex는 readable history를
 삭제하지 않는다. Repair는 새 complete root를 먼저 게시하고 이미 unreadable한 manifest만
 detach한 뒤 어떤 retained manifest에서도 reachable하지 않은 crash residue blob만 삭제한다.
+공유 blob이 손상된 경우 명시적 Repair는 검증한 대체 파일을 먼저 준비하고 손상본을
+격리한 뒤 교체한다. 다시 읽을 수 있게 된 역사적 매니페스트는 유지한다. 게시 후 정리에
+실패하면 새 분석과 정리 진단을 함께 반환한다. 파일 이름과 유형이 확인된 관리 파일만 회수한다.
 불명확하거나 읽을 수 없는 manifest가 있으면 ordinary collection은 fail closed한다. 따라서
 canonical context는 blob 생존에 의존하지 않으며 orphan Derived blob은 실제 회수 가능하다.
 

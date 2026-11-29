@@ -203,46 +203,34 @@ fn measure_file(
     manifest: &AnalysisManifest,
     analysis: &AnalysisSnapshot,
 ) -> Result<AnalysisFileFootprint, Error> {
-    let bytes = fs::read(path)
-        .map_err(|error| Error::with_source("cannot measure Analysis Snapshot", error))?;
+    let bytes = volicord_local_platform::read_regular_file_bounded(
+        path,
+        crate::analysis_io::ANALYSIS_MANIFEST_BYTE_LIMIT,
+    )
+    .map_err(|error| Error::with_source("cannot measure Analysis Snapshot", error))?;
     let blobs = crate::analysis_io::blob_dir(path)?;
-    let mut paths = vec![
-        path.to_path_buf(),
-        blobs.join(format!("{}.metadata", manifest.metadata_blob)),
-    ];
-    paths.extend(
-        manifest
-            .shape_blobs
-            .iter()
-            .map(|hash| blobs.join(format!("{hash}.shape"))),
-    );
-    paths.push(blobs.join(format!("{}.values", manifest.values_blob)));
-    if let Some(base) = &manifest.values_base_blob {
-        paths.push(blobs.join(format!("{base}.values")));
-    }
-    let cache_directory = path
+    let project_directory = path
         .parent()
-        .ok_or_else(|| Error::new("Analysis Snapshot has no Project directory"))?
-        .join("cache");
-    if cache_directory.exists() {
-        let prefix = format!("{}-", analysis.identity);
-        for entry in fs::read_dir(cache_directory)
-            .map_err(|error| Error::with_source("cannot inspect Analysis read caches", error))?
-        {
-            let entry = entry
-                .map_err(|error| Error::with_source("cannot inspect Analysis read cache", error))?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(&prefix))
-            {
-                paths.push(entry.path());
-            }
+        .ok_or_else(|| Error::new("Analysis Snapshot has no Project directory"))?;
+    let mut paths = vec![path.to_path_buf()];
+    paths.extend(manifest.blob_names().map(|name| blobs.join(name)));
+    if let Some(cache) = manifest.cache_path(project_directory) {
+        if fs::symlink_metadata(&cache).is_ok_and(|metadata| metadata.is_file()) {
+            paths.push(cache);
         }
     }
     let metadata = paths
         .iter()
-        .map(fs::metadata)
+        .map(|path| {
+            let metadata = fs::symlink_metadata(path)?;
+            if metadata.is_file() {
+                Ok(metadata)
+            } else {
+                Err(std::io::Error::other(
+                    "expected a regular Analysis storage file",
+                ))
+            }
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| Error::with_source("cannot inspect Analysis Snapshot storage", error))?;
     let entity_count = analysis.structural_facts.len() as u64;

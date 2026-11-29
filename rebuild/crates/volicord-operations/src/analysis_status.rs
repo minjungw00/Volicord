@@ -68,10 +68,14 @@ impl LocalOperations {
                 operation_id: operation.to_string(),
                 completed_at_unix_micros: completed,
                 failed: result.is_err(),
-                diagnostic: result
-                    .as_ref()
-                    .err()
-                    .map(|e| e.message().chars().take(1024).collect()),
+                diagnostic: match result {
+                    Err(error) => Some(error.message()),
+                    Ok(operation) => operation
+                        .value
+                        .as_ref()
+                        .and_then(|analysis| analysis.storage_maintenance_diagnostic.as_deref()),
+                }
+                .map(|message| message.chars().take(1024).collect()),
             },
         };
         self.layout().prepare_private_paths()?;

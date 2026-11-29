@@ -573,14 +573,7 @@ impl LocalOperations {
             CancellationFlag::default(),
         )?;
         if result.state != OperationState::Succeeded {
-            return Err(Error::new(format!(
-                "Git worktree status observation failed; operation {}; diagnostic: {}",
-                result.operation_id,
-                result
-                    .diagnostic
-                    .as_deref()
-                    .unwrap_or("process did not exit successfully")
-            )));
+            return Ok(RepositoryWorktreeObservation::Unavailable);
         }
         let outcome = result.value.ok_or_else(|| {
             Error::new("Git worktree status observation has no preserved process result")
@@ -588,8 +581,9 @@ impl LocalOperations {
         let bytes = fs::read(outcome.stdout.path()).map_err(|error| {
             Error::with_source("cannot read preserved Git worktree status stdout", error)
         })?;
-        let observation = DirtyObservation::from_porcelain_v2(&bytes)
-            .map_err(|error| Error::with_source("cannot parse Git worktree status", error))?;
+        let Ok(observation) = DirtyObservation::from_porcelain_v2(&bytes) else {
+            return Ok(RepositoryWorktreeObservation::Unavailable);
+        };
         Ok(RepositoryWorktreeObservation::Git {
             status_fingerprint: observation.fingerprint().to_owned(),
             dirty_paths: observation.dirty_paths().to_vec(),
@@ -695,7 +689,7 @@ impl LocalOperations {
         let (repository, analysis) =
             analyze_repository_semantics(SemanticAnalysisRequest::new(structural))
                 .map_err(|error| Error::with_source("repository analysis failed", error))?;
-        let stored_at = if replace_existing {
+        let stored = if replace_existing {
             self.replace_analysis(&analysis, known_corrupt_manifests)?
         } else {
             self.store_analysis(&analysis)?
@@ -736,13 +730,20 @@ impl LocalOperations {
             } else {
                 OperationState::Partial
             };
-        let diagnostic = (state == OperationState::Partial).then(|| {
+        let capability_diagnostic = (state == OperationState::Partial).then(|| {
             format!(
                 "repository analysis is partial: {} partial, {} failed, {unavailable_count} unavailable, {unsupported_count} unsupported, and {stale_count} stale capability scopes; inspect capability_reports and diagnostics for causes, usable remainder, and safe next actions",
                 partial_scopes.len(),
                 failed_scopes.len(),
             )
         });
+        let diagnostic = match (
+            capability_diagnostic,
+            stored.maintenance_diagnostic.as_deref(),
+        ) {
+            (Some(capability), Some(maintenance)) => Some(format!("{capability}. {maintenance}")),
+            (capability, maintenance) => capability.or_else(|| maintenance.map(str::to_owned)),
+        };
         let duration = duration_micros(monotonic.elapsed());
         Ok(LongOperationResult {
             operation_id,
@@ -768,7 +769,8 @@ impl LocalOperations {
                 repository_observation_basis: repository.observation_equivalence_basis(&analysis),
                 repository,
                 analysis,
-                stored_at,
+                stored_at: stored.path,
+                storage_maintenance_diagnostic: stored.maintenance_diagnostic,
             }),
             diagnostic,
         })
@@ -4435,7 +4437,7 @@ impl LocalOperations {
             .map_err(|error| Error::with_source("cannot record current-host user Source", error))
     }
 
-    fn store_analysis(&self, analysis: &AnalysisSnapshot) -> Result<PathBuf, Error> {
+    fn store_analysis(&self, analysis: &AnalysisSnapshot) -> Result<StoredAnalysis, Error> {
         let _mutation = self.layout.acquire_mutation_lock()?;
         let directory = self
             .layout
@@ -4444,16 +4446,18 @@ impl LocalOperations {
             Error::with_source("cannot create private Project analysis directory", error)
         })?;
         let path = directory.join(format!("{}.json", analysis.identity));
-        publish_analysis(&path, analysis)?;
-        collect_orphan_analysis_blobs(&directory)?;
-        Ok(path)
+        publish_analysis(&path, analysis, None)?;
+        Ok(StoredAnalysis::after_publication(
+            path,
+            collect_orphan_analysis_blobs(&directory),
+        ))
     }
 
     fn replace_analysis(
         &self,
         analysis: &AnalysisSnapshot,
         known_corrupt_manifests: Option<&[PathBuf]>,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<StoredAnalysis, Error> {
         let _mutation = self.layout.acquire_mutation_lock()?;
         let project_id = analysis.project.identity();
         let destination = self.layout.analysis_project_dir(project_id);
@@ -4462,12 +4466,26 @@ impl LocalOperations {
         })?;
         let file_name = format!("{}.json", analysis.identity);
         let path = destination.join(&file_name);
-        publish_analysis(&path, analysis)?;
+        let quarantine = destination.join("quarantine");
+        publish_analysis(&path, analysis, Some(&quarantine))?;
+        let maintenance = self
+            .detach_unreadable_analyses(&destination, &path, project_id, known_corrupt_manifests)
+            .and_then(|()| collect_orphan_analysis_blobs(&destination));
+        Ok(StoredAnalysis::after_publication(path, maintenance))
+    }
+
+    fn detach_unreadable_analyses(
+        &self,
+        destination: &Path,
+        published: &Path,
+        project_id: ProjectId,
+        known_corrupt_manifests: Option<&[PathBuf]>,
+    ) -> Result<(), Error> {
         // A repair publishes a complete new root first. Readable immutable history is retained;
         // only payloads already proven unusable are then detached.
         let candidates = match known_corrupt_manifests {
             Some(candidates) => candidates.to_vec(),
-            None => fs::read_dir(&destination)
+            None => fs::read_dir(destination)
                 .map_err(|error| Error::with_source("cannot inspect repaired analysis", error))?
                 .map(|entry| {
                     entry.map(|entry| entry.path()).map_err(|error| {
@@ -4477,7 +4495,9 @@ impl LocalOperations {
                 .collect::<Result<Vec<_>, Error>>()?,
         };
         for candidate in candidates {
-            if candidate == path || candidate.extension().and_then(OsStr::to_str) != Some("json") {
+            if candidate == published
+                || candidate.extension().and_then(OsStr::to_str) != Some("json")
+            {
                 continue;
             }
             if AnalysisHeader::read(&candidate, project_id)
@@ -4491,8 +4511,7 @@ impl LocalOperations {
                 })?;
             }
         }
-        collect_orphan_analysis_blobs(&destination)?;
-        Ok(path)
+        Ok(())
     }
 
     fn project_analysis_entry_count(&self, project_id: ProjectId) -> Result<u64, Error> {
@@ -5222,6 +5241,7 @@ fn process_state(observation: &volicord_local_platform::ProcessObservation) -> O
 fn publish_analysis(
     destination: &Path,
     analysis: &AnalysisSnapshot,
+    quarantine: Option<&Path>,
 ) -> Result<PublicationOutcome, Error> {
     let project_directory = destination
         .parent()
@@ -5233,15 +5253,21 @@ fn publish_analysis(
         Error::with_source("cannot create private Analysis blob directory", error)
     })?;
     for (hash, shape) in &encoded.shapes {
-        publish_content_blob(&blob_directory.join(format!("{hash}.shape")), shape)?;
+        publish_content_blob(
+            &blob_directory.join(format!("{hash}.shape")),
+            shape,
+            quarantine,
+        )?;
     }
     publish_content_blob(
         &blob_directory.join(format!("{}.values", encoded.values_hash)),
         &encoded.values,
+        quarantine,
     )?;
     publish_content_blob(
         &blob_directory.join(format!("{}.metadata", encoded.metadata_hash)),
         &encoded.metadata,
+        quarantine,
     )?;
     let mut manifest = encoded.into_manifest();
     manifest.cache_sha256 = publish_analysis_cache(project_directory, analysis).ok();
@@ -5275,16 +5301,23 @@ fn publish_analysis_cache(
     Ok(hash)
 }
 
-fn publish_content_blob(destination: &Path, bytes: &[u8]) -> Result<(), Error> {
-    match volicord_local_platform::open_regular_file(destination) {
-        Ok(file) => return verify_existing_analysis_blob(file, bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(Error::with_source(
-                "cannot open existing Analysis blob",
-                error,
-            ))
-        }
+enum ExistingAnalysisBlob {
+    Missing,
+    Verified,
+    Damaged(fs::Metadata),
+}
+
+fn publish_content_blob(
+    destination: &Path,
+    bytes: &[u8],
+    quarantine: Option<&Path>,
+) -> Result<(), Error> {
+    let existing = inspect_analysis_blob(destination, bytes)?;
+    if matches!(existing, ExistingAnalysisBlob::Verified) {
+        return Ok(());
+    }
+    if matches!(existing, ExistingAnalysisBlob::Damaged(_)) && quarantine.is_none() {
+        return Err(Error::new("Analysis content-addressed blob collision"));
     }
     let parent = destination
         .parent()
@@ -5293,38 +5326,99 @@ fn publish_content_blob(destination: &Path, bytes: &[u8]) -> Result<(), Error> {
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|error| Error::with_source("cannot write staged Analysis blob", error))?;
-    if stage.install_outcome(destination)? == NoReplacePublicationOutcome::DestinationExists {
-        let existing = volicord_local_platform::open_regular_file(destination)
-            .map_err(|error| Error::with_source("cannot open concurrent Analysis blob", error))?;
-        verify_existing_analysis_blob(existing, bytes)?;
+    if let (ExistingAnalysisBlob::Damaged(original), Some(quarantine)) = (existing, quarantine) {
+        file.rewind()
+            .map_err(|error| Error::with_source("cannot rewind staged Analysis blob", error))?;
+        if !verify_analysis_blob_bytes(file, bytes)? {
+            return Err(Error::new("staged replacement Analysis blob changed"));
+        }
+        return stage.replace_damaged_blob(destination, &original, quarantine);
+    }
+    drop(file);
+    if stage.install_outcome(destination)? == NoReplacePublicationOutcome::DestinationExists
+        && !matches!(
+            inspect_analysis_blob(destination, bytes)?,
+            ExistingAnalysisBlob::Verified
+        )
+    {
+        return Err(Error::new(
+            "Analysis content-addressed blob changed during publication",
+        ));
     }
     Ok(())
 }
 
-fn verify_existing_analysis_blob(mut file: fs::File, expected: &[u8]) -> Result<(), Error> {
+fn inspect_analysis_blob(path: &Path, bytes: &[u8]) -> Result<ExistingAnalysisBlob, Error> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ExistingAnalysisBlob::Missing)
+        }
+        Err(error) => {
+            return Err(Error::with_source(
+                "cannot inspect existing Analysis blob",
+                error,
+            ))
+        }
+    };
+    if metadata.is_dir() {
+        return Err(Error::new(
+            "Analysis content-addressed blob path is a directory",
+        ));
+    }
+    if !metadata.is_file() {
+        return Ok(ExistingAnalysisBlob::Damaged(metadata));
+    }
+    let file = volicord_local_platform::open_regular_file(path)
+        .map_err(|error| Error::with_source("cannot open existing Analysis blob", error))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| Error::with_source("cannot identify existing Analysis blob", error))?;
+    if !same_filesystem_entry(&metadata, &opened) {
+        return Err(Error::new("Analysis blob changed before verification"));
+    }
+    if verify_analysis_blob_bytes(file, bytes)? {
+        Ok(ExistingAnalysisBlob::Verified)
+    } else {
+        Ok(ExistingAnalysisBlob::Damaged(metadata))
+    }
+}
+
+fn verify_analysis_blob_bytes(mut file: fs::File, expected: &[u8]) -> Result<bool, Error> {
     let read_error = |error| Error::with_source("cannot verify existing Analysis blob", error);
-    let collision = || Error::new("Analysis content-addressed blob collision");
     if file.metadata().map_err(read_error)?.len() != expected.len() as u64 {
-        return Err(collision());
+        return Ok(false);
     }
     let mut buffer = [0; 64 * 1024];
     for chunk in expected.chunks(buffer.len()) {
         file.read_exact(&mut buffer[..chunk.len()])
             .map_err(read_error)?;
         if buffer[..chunk.len()] != *chunk {
-            return Err(collision());
+            return Ok(false);
         }
     }
-    if file.read(&mut buffer[..1]).map_err(read_error)? != 0 {
-        return Err(collision());
-    }
-    Ok(())
+    Ok(file.read(&mut buffer[..1]).map_err(read_error)? == 0)
 }
 
-fn collect_orphan_analysis_blobs(project_directory: &Path) -> Result<u64, Error> {
+struct StoredAnalysis {
+    path: PathBuf,
+    maintenance_diagnostic: Option<String>,
+}
+
+impl StoredAnalysis {
+    fn after_publication(path: PathBuf, maintenance: Result<(), Error>) -> Self {
+        Self {
+            path,
+            maintenance_diagnostic: maintenance.err().map(|error| {
+                format!("Analysis published with incomplete storage maintenance: {error}")
+            }),
+        }
+    }
+}
+
+fn collect_orphan_analysis_blobs(project_directory: &Path) -> Result<(), Error> {
     let mut reachable = BTreeSet::new();
-    let mut newest: Option<(i64, AnalysisSnapshotId)> = None;
-    let mut oldest: Option<(i64, AnalysisSnapshotId)> = None;
+    let mut cached = BTreeMap::new();
     for entry in fs::read_dir(project_directory).map_err(|error| {
         Error::with_source("cannot inspect Analysis manifests for collection", error)
     })? {
@@ -5338,68 +5432,107 @@ fn collect_orphan_analysis_blobs(project_directory: &Path) -> Result<u64, Error>
             Ok(manifest) => manifest,
             // An unreadable manifest may still describe blobs. Repair detaches it before GC;
             // ordinary publication fails closed rather than guessing reachability.
-            Err(_) => return Ok(0),
-        };
-        let candidate = (manifest.generated_at_unix_micros, manifest.identity);
-        if newest.is_none_or(|current| candidate > current) {
-            newest = Some(candidate);
-        }
-        if oldest.is_none_or(|current| candidate < current) {
-            oldest = Some(candidate);
-        }
-        reachable.extend(
-            manifest
-                .shape_blobs
-                .into_iter()
-                .map(|hash| format!("{hash}.shape")),
-        );
-        reachable.insert(format!("{}.metadata", manifest.metadata_blob));
-        reachable.insert(format!("{}.values", manifest.values_blob));
-        if let Some(base) = manifest.values_base_blob {
-            reachable.insert(format!("{base}.values"));
-        }
-    }
-    let blob_directory = project_directory.join("blobs");
-    if !blob_directory.exists() {
-        return Ok(0);
-    }
-    let mut deleted = 0;
-    for entry in fs::read_dir(&blob_directory).map_err(|error| {
-        Error::with_source("cannot inspect Analysis blobs for collection", error)
-    })? {
-        let entry = entry
-            .map_err(|error| Error::with_source("cannot inspect Analysis blob entry", error))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !reachable.contains(&name) {
-            fs::remove_file(entry.path()).map_err(|error| {
-                Error::with_source("cannot collect unreachable Analysis blob", error)
-            })?;
-            deleted += 1;
-        }
-    }
-    let cache_directory = project_directory.join("cache");
-    if fs::symlink_metadata(&cache_directory).is_ok_and(|metadata| metadata.is_dir()) {
-        let retained_prefixes = newest
-            .into_iter()
-            .chain(oldest)
-            .map(|(_, identity)| format!("{identity}-"))
-            .collect::<BTreeSet<_>>();
-        for entry in fs::read_dir(&cache_directory)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-        {
-            let retain = entry.file_name().to_str().is_some_and(|name| {
-                retained_prefixes
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-            });
-            if !retain && fs::remove_file(entry.path()).is_ok() {
-                deleted += 1;
+            Err(error) => {
+                return Err(Error::with_source(
+                    "cannot establish Analysis blob reachability",
+                    error,
+                ))
             }
+        };
+        cached.insert(
+            (manifest.generated_at_unix_micros, manifest.identity),
+            manifest.cache_path(project_directory),
+        );
+        reachable.extend(manifest.blob_names());
+    }
+    let retained_caches: BTreeSet<_> = cached
+        .values()
+        .take(1)
+        .chain(cached.values().rev().take(1))
+        .flatten()
+        .collect();
+    let blobs = collect_managed_analysis_files(&project_directory.join("blobs"), |name| {
+        is_analysis_blob_name(name) && !reachable.contains(name)
+    });
+    let caches = collect_managed_analysis_files(&project_directory.join("cache"), |name| {
+        is_analysis_cache_name(name)
+            && !retained_caches.contains(&project_directory.join("cache").join(name))
+    });
+    blobs.and(caches)
+}
+
+fn collect_managed_analysis_files(
+    directory: &Path,
+    is_orphan: impl Fn(&str) -> bool,
+) -> Result<(), Error> {
+    let problem = |error| {
+        Error::with_source(
+            format!("cannot collect Analysis files in {}", directory.display()),
+            error,
+        )
+    };
+    match fs::symlink_metadata(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(problem(error)),
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(Error::new(format!(
+                "Analysis storage is not a directory: {}",
+                directory.display()
+            )))
+        }
+        Ok(_) => {}
+    }
+    let mut error = None;
+    for entry in fs::read_dir(directory).map_err(problem)? {
+        let result = (|| {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| is_orphan(name) || is_analysis_stage_name(name))
+            {
+                if !entry.file_type()?.is_file() {
+                    return Err(std::io::Error::other(format!(
+                        "managed Analysis path is not a regular file: {}",
+                        entry.path().display()
+                    )));
+                }
+                fs::remove_file(entry.path())?;
+            }
+            Ok(())
+        })();
+        if let Err(issue) = result {
+            error.get_or_insert_with(|| problem(issue));
         }
     }
-    Ok(deleted)
+    error.map_or(Ok(()), Err)
+}
+
+fn is_analysis_blob_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(hash, kind)| {
+        matches!(kind, "shape" | "values" | "metadata") && crate::analysis_io::is_blob_digest(hash)
+    })
+}
+
+fn is_analysis_cache_name(name: &str) -> bool {
+    name.strip_suffix(".snapshot")
+        .and_then(|name| name.split_once('-'))
+        .is_some_and(|(identity, hash)| {
+            is_lower_hex(identity, 64) && crate::analysis_io::is_blob_digest(hash)
+        })
+}
+
+fn is_analysis_stage_name(name: &str) -> bool {
+    name.strip_prefix(".volicord-publish-")
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .is_some_and(|id| is_lower_hex(id, 32))
+}
+
+fn is_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(crate) fn publish_bytes_no_replace(
@@ -5536,12 +5669,63 @@ impl PublicationStage {
         result.map_err(|error| Error::with_source("no-replace publication failed", error))
     }
 
-    fn owns_entry(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        fs::symlink_metadata(&self.path).is_ok_and(|named| {
-            named.dev() == self.identity.dev() && named.ino() == self.identity.ino()
-        })
+    fn replace_damaged_blob(
+        self,
+        destination: &Path,
+        damaged: &fs::Metadata,
+        quarantine: &Path,
+    ) -> Result<(), Error> {
+        let original_is_named = |path: &Path| {
+            fs::symlink_metadata(path)
+                .is_ok_and(|metadata| same_filesystem_entry(&metadata, damaged))
+        };
+        if !self.owns_entry() || !original_is_named(destination) {
+            return Err(Error::new("Analysis blob changed before repair"));
+        }
+        volicord_local_platform::ensure_private_directory(quarantine).map_err(|error| {
+            Error::with_source("cannot prepare Analysis blob quarantine", error)
+        })?;
+        let name = destination
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| Error::new("damaged Analysis blob has no file name"))?;
+        let saved = quarantine.join(format!("{}-{name}", new_operation_id()?));
+        fs::hard_link(destination, &saved).map_err(|error| {
+            Error::with_source("cannot isolate the damaged Analysis blob", error)
+        })?;
+        if !original_is_named(&saved) {
+            return Err(Error::new("Analysis blob changed while being isolated"));
+        }
+        fs::File::open(quarantine)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| {
+                Error::with_source("cannot synchronize isolated Analysis blob", error)
+            })?;
+        if !self.owns_entry() || !original_is_named(destination) {
+            return Err(Error::new("Analysis blob changed before replacement"));
+        }
+        fs::rename(&self.path, destination).map_err(|error| {
+            Error::with_source("cannot replace the damaged Analysis blob", error)
+        })?;
+        let parent = destination
+            .parent()
+            .ok_or_else(|| Error::new("Analysis blob has no parent"))?;
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| {
+                Error::with_source("cannot synchronize the repaired Analysis blob", error)
+            })
     }
+
+    fn owns_entry(&self) -> bool {
+        fs::symlink_metadata(&self.path)
+            .is_ok_and(|named| same_filesystem_entry(&named, &self.identity))
+    }
+}
+
+fn same_filesystem_entry(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    left.dev() == right.dev() && left.ino() == right.ino()
 }
 
 impl Drop for PublicationStage {
@@ -6176,14 +6360,14 @@ mod performance_tests {
                 .ok_or("HEAD reference")?,
         );
         let packed = git.join("packed-refs");
-        for path in [&head, &loose, &packed] {
+        for path in [head, loose, packed, git.join("config"), git.join("index")] {
             let saved = path.with_extension("saved");
             let present = path.exists();
             if present {
-                fs::rename(path, &saved)?;
+                fs::rename(&path, &saved)?;
             }
             assert!(std::process::Command::new("mkfifo")
-                .arg(path)
+                .arg(&path)
                 .status()?
                 .success());
             let outcome = operations
@@ -6201,11 +6385,20 @@ mod performance_tests {
                 .iter()
                 .any(|entry| entry.area.path == "main.py"));
             assert_eq!(read_analysis(&outcome.stored_at)?, outcome.analysis);
-            fs::remove_file(path)?;
+            fs::remove_file(&path)?;
             if present {
-                fs::rename(saved, path)?;
+                fs::rename(saved, &path)?;
             }
         }
+        fs::write(git.join("index"), b"unreadable Git index format")?;
+        let outcome = operations
+            .analyze(project, Vec::new())?
+            .value
+            .ok_or("Analysis")?;
+        assert_eq!(
+            outcome.analysis.repository_worktree,
+            RepositoryWorktreeObservation::Unavailable
+        );
         Ok(())
     }
 
@@ -6251,17 +6444,17 @@ mod performance_tests {
         let original = home.path().join("original.shape");
         fs::write(&original, b"unchanged")?;
         std::os::unix::fs::symlink(&original, &target)?;
-        assert!(publish_content_blob(&target, b"unchanged").is_err());
+        assert!(publish_content_blob(&target, b"unchanged", None).is_err());
         assert!(fs::symlink_metadata(&target)?.is_symlink());
         fs::remove_file(&target)?;
         assert!(std::process::Command::new("mkfifo")
             .arg(&target)
             .status()?
             .success());
-        assert!(publish_content_blob(&target, b"unchanged").is_err());
+        assert!(publish_content_blob(&target, b"unchanged", None).is_err());
         fs::remove_file(&target)?;
-        publish_content_blob(&target, b"unchanged")?;
-        publish_content_blob(&target, b"unchanged")?;
+        publish_content_blob(&target, b"unchanged", None)?;
+        publish_content_blob(&target, b"unchanged", None)?;
         assert_eq!(fs::read(target)?, b"unchanged");
         Ok(())
     }

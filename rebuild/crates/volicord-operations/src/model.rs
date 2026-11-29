@@ -339,6 +339,8 @@ pub struct AnalysisOutcome {
     pub repository: RepositorySnapshot,
     pub analysis: AnalysisSnapshot,
     pub stored_at: PathBuf,
+    /// A post-publication storage maintenance issue alongside usable Analysis.
+    pub storage_maintenance_diagnostic: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
