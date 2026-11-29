@@ -530,5 +530,14 @@ class LineageCaptureBoundsTests(unittest.TestCase):
                 read_lineage_artifact(root, 'source/' + metadata.name)
 
 
+def check_collection_reader_regressions():
+    suite = unittest.TestSuite([
+        CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),
+        CollectionTests('test_reader_verifies_each_requested_language_with_unavailable_snapshot_rows'),
+    ])
+    if not unittest.TextTestRunner().run(suite).wasSuccessful():
+        raise AssertionError('collection reader coverage regressions failed')
+
+
 if __name__ == '__main__':
     unittest.main()

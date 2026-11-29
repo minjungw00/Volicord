@@ -1012,11 +1012,13 @@ def main() -> int:
     from long_lived_project_self_test import check_long_lived_project_regressions
     from repository_state_self_test import check_repository_state_regressions
     from evidence_controls_self_test import check_evidence_control_regressions
+    from collection_runs_self_test import check_collection_reader_regressions
     check_resume_regressions()
     check_long_lived_project_regressions()
     check_document_realization_regressions()
     check_repository_state_regressions()
     check_evidence_control_regressions()
+    check_collection_reader_regressions()
     original_clean = harness.git_clean
     harness.git_clean = lambda _path: True
     try:
