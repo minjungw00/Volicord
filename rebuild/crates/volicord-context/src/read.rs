@@ -99,10 +99,26 @@ pub struct CanonicalReadBasis {
 
 impl Store {
     /// Returns the provider- and analyzer-independent authoritative input for
-    /// later Recall projections. All lists use explicit byte-identity or
+    /// later Recall projections from one committed snapshot. All lists use explicit byte-identity or
     /// `(recorded_at, identity)` ordering; local paths and access observations
     /// are neither returned nor used as tie-breakers.
     pub fn read_canonical_basis(
+        &self,
+        project_id: ProjectId,
+        options: CanonicalReadOptions,
+    ) -> Result<CanonicalReadBasis, Error> {
+        // The record getters share this connection. Keep their queries and
+        // the history/relationship queries in the same deferred read transaction.
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(read_error)?;
+        let basis = self.read_canonical_snapshot(project_id, options)?;
+        snapshot.commit().map_err(read_error)?;
+        Ok(basis)
+    }
+
+    fn read_canonical_snapshot(
         &self,
         project_id: ProjectId,
         options: CanonicalReadOptions,

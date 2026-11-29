@@ -32,6 +32,8 @@ type layout 또는 public API field를 뜻하지 않는다.
    않는다.
 7. User는 canonical memory를 inspect, correct, supersede와 forget할 최종
    authority를 가진다.
+8. 한 Canonical 읽기 응답의 현재 상태, 리비전 이력과 관계는 동일한 커밋
+   스냅샷에서 읽는다.
 
 ## 2. Information class
 

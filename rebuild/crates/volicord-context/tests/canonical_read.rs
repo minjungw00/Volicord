@@ -17,6 +17,67 @@ fn operation(value: u8) -> OperationId {
     OperationId::from_bytes([value; 16])
 }
 
+#[test]
+fn canonical_basis_keeps_current_project_and_history_in_the_same_commit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Barrier};
+    use volicord_context::CanonicalRecordKind;
+
+    let directory = tempdir()?;
+    let path = directory.path().join("canonical.sqlite3");
+    let mut writer = Store::open(&path)?;
+    let project = writer
+        .create_project(operation(0), "Project revision 1")?
+        .value;
+    let reader = Store::open_read_only(&path)?;
+    let start = Arc::new(Barrier::new(2));
+    let writer_start = Arc::clone(&start);
+    let id = project.id;
+    let history_id = id.to_string();
+    let update = std::thread::spawn(move || -> Result<(), volicord_context::Error> {
+        writer_start.wait();
+        for revision in 1..=300_u64 {
+            let operation_id = OperationId::from_bytes(u128::from(revision).to_le_bytes());
+            writer.rename_project(
+                operation_id,
+                id,
+                revision,
+                format!("Project revision {}", revision + 1),
+            )?;
+        }
+        Ok(())
+    });
+    start.wait();
+    let reads = (|| -> Result<(), Box<dyn std::error::Error>> {
+        for _ in 0..300 {
+            let basis = reader.read_canonical_basis(id, CanonicalReadOptions::default())?;
+            let history = basis
+                .revisions
+                .iter()
+                .find(|item| {
+                    item.record_kind == CanonicalRecordKind::Project
+                        && item.record_identity == history_id
+                })
+                .ok_or("Project revision history is missing")?;
+            if history.revisions.last() != Some(&basis.project.revision) {
+                return Err(format!(
+                    "Project revision {} was read with latest history revision {:?}",
+                    basis.project.revision,
+                    history.revisions.last()
+                )
+                .into());
+            }
+        }
+        Ok(())
+    })();
+    update
+        .join()
+        .map_err(|_| "concurrent Project writer panicked")??;
+    reads?;
+    assert_eq!(reader.get_project(id)?.revision, 301);
+    Ok(())
+}
+
 fn store(path: &Path, ids: &[u8]) -> Result<Store, volicord_context::Error> {
     Store::open_with(
         path,
