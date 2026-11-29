@@ -142,6 +142,34 @@ fn captured_checkpoints_preserve_actual_assertions_targets_and_retest_across_res
 }
 
 #[test]
+fn repeated_reports_keep_one_execution_and_the_original_checkpoint_order(
+) -> Result<(), Box<dyn Error>> {
+    let f = fixture()?;
+    let repeated = f
+        .ops
+        .record_work_check(f.project, recording(f.work, f.passed.source_id, true))?;
+    let report = f.ops.read_work_verification(f.project, f.work)?;
+    let source = f.passed.source_id.to_string();
+    let mut executions = report
+        .executions
+        .iter()
+        .filter(|run| run.source_id == source);
+    let run = executions.next().ok_or("command execution")?;
+    assert!(executions.next().is_none());
+    assert_eq!(
+        run.checkpoint_reports
+            .iter()
+            .map(|row| row.checkpoint_id.clone())
+            .collect::<Vec<_>>(),
+        [
+            f.passed.checkpoint_id.to_string(),
+            repeated.checkpoint_id.to_string()
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn comparable_partial_retest_preserves_detail_and_catalogue_failure_warning(
 ) -> Result<(), Box<dyn Error>> {
     use volicord_projections::{ReportedCheckState, RetestComparison, WorkCatalogueQuery};

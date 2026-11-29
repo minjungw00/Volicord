@@ -8,9 +8,11 @@ use warning::{resolves_failed_report, WarningIndex};
 
 use crate::WorkStateObservation;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use volicord_context::{
-    AssertionState, CanonicalReadBasis, CheckTargetRelation, CommandTermination, ScopedCheckRun,
-    SourcePayload, VerificationState,
+    AssertionState, CanonicalReadBasis, CheckRetestBasis, CheckTargetRelation, CheckpointId,
+    CommandTermination, ScopedCheckRun, SourceId, SourcePayload, SourceReadBasis, VerificationFact,
+    VerificationState,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -327,95 +329,162 @@ pub(crate) fn verification_report(
     canonical: &CanonicalReadBasis,
     states: &[WorkStateObservation],
 ) -> WorkVerificationReport {
-    let mut checks: Vec<_> = states
+    let facts = states
         .iter()
-        .flat_map(|s| {
-            s.verification
-                .iter()
-                .enumerate()
-                .map(|(index, fact)| VerificationReading {
-                    original: VerificationReference {
-                        checkpoint_id: s.checkpoint_id.to_string(),
-                        checkpoint_revision: s.checkpoint_revision,
-                        verification_index: index,
-                    },
-                    reported_at_unix_micros: s.observed_at.as_unix_micros(),
-                    reported_state: fact.state.into(),
-                    original_outcome: fact.outcome.clone(),
-                    source_id: fact.source_id.map(|id| id.to_string()),
-                    intended_check: fact.scoped_run.as_ref().map_or(
-                        EvidenceDetail::NotObserved,
-                        |run| {
-                            EvidenceDetail::Observed(format!(
-                                "{}: {}",
-                                run.declaration.key, run.declaration.purpose
-                            ))
-                        },
-                    ),
-                    assertion_result: fact
-                        .scoped_run
-                        .as_ref()
-                        .filter(|r| r.assertion_state != AssertionState::NotObserved)
-                        .map_or(EvidenceDetail::NotObserved, |run| {
-                            EvidenceDetail::Observed(format!(
-                                "Operator reported {:?}: {}",
-                                run.assertion_state, run.declaration.assertion
-                            ))
-                        }),
-                    scoped_run: fact
-                        .scoped_run
-                        .clone()
-                        .map_or(EvidenceDetail::NotObserved, EvidenceDetail::Observed),
-                    declared_coverage: fact
-                        .scoped_run
-                        .as_ref()
-                        .and_then(|r| r.declaration.coverage.clone())
-                        .map_or(EvidenceDetail::NotObserved, EvidenceDetail::Observed),
-                    declared_environment: fact
-                        .scoped_run
-                        .as_ref()
-                        .and_then(|r| r.declaration.environment.clone())
-                        .map_or(EvidenceDetail::NotObserved, EvidenceDetail::Observed),
-                    applicability: if s.later_changed_checkpoint_ids.is_empty() {
-                        if fact
-                            .scoped_run
-                            .as_ref()
-                            .is_some_and(|r| r.target_unchanged_during_run)
-                        {
-                            VerificationApplicability::CapturedArtifactsAtExecution
-                        } else {
-                            VerificationApplicability::Unknown
-                        }
-                    } else {
-                        VerificationApplicability::HistoricalAfterRecordedChange
-                    },
-                    later_changed_checkpoint_ids: s
-                        .later_changed_checkpoint_ids
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect(),
-                    retest_comparison: RetestComparison::Unresolved,
-                })
+        .flat_map(|state| {
+            verification_facts(
+                state.checkpoint_id,
+                state.checkpoint_revision,
+                &state.verification,
+            )
         })
-        .collect();
-    let comparisons = checks
-        .iter()
-        .map(|c| compare_retest(c, &checks))
-        .collect::<Vec<_>>();
-    for (check, comparison) in checks.iter_mut().zip(comparisons) {
-        check.retest_comparison = comparison;
-    }
-    let mut executions = Vec::new();
-    for id in checks
-        .iter()
-        .filter_map(|c| c.source_id.as_deref())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        if let Some(execution) = execution_reading(canonical, id, &checks) {
-            executions.push(execution);
+        .collect::<BTreeMap<_, _>>();
+    let mut reports_by_source = BTreeMap::<SourceId, Vec<VerificationReference>>::new();
+    let mut checks = Vec::with_capacity(facts.len());
+    for state in states {
+        for (index, fact) in state.verification.iter().enumerate() {
+            let original = VerificationReference {
+                checkpoint_id: state.checkpoint_id.to_string(),
+                checkpoint_revision: state.checkpoint_revision,
+                verification_index: index,
+            };
+            if let Some(source) = fact.source_id {
+                reports_by_source
+                    .entry(source)
+                    .or_default()
+                    .push(original.clone());
+            }
+            checks.push(verification_reading(state, fact, original, &facts));
         }
     }
+    let executions = execution_readings(canonical, reports_by_source);
     WorkVerificationReport { checks, executions }
+}
+
+/// Resolve a set of command Sources and their already ordered report links in one pass.
+pub fn execution_readings(
+    canonical: &CanonicalReadBasis,
+    mut reports_by_source: BTreeMap<SourceId, Vec<VerificationReference>>,
+) -> Vec<ExecutionReading> {
+    if reports_by_source.is_empty() {
+        return Vec::new();
+    }
+    let mut executions = canonical
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let reports = reports_by_source.remove(&source.source.id)?;
+            build_execution_reading(source, reports)
+        })
+        .collect::<Vec<_>>();
+    executions.sort_unstable_by(|left, right| left.source_id.cmp(&right.source_id));
+    executions
+}
+
+type VerificationFactKey = (CheckpointId, u64, usize, Option<SourceId>);
+
+fn verification_facts(
+    checkpoint: CheckpointId,
+    revision: u64,
+    facts: &[VerificationFact],
+) -> impl Iterator<Item = (VerificationFactKey, &VerificationFact)> {
+    facts
+        .iter()
+        .enumerate()
+        .map(move |(index, fact)| ((checkpoint, revision, index, fact.source_id), fact))
+}
+
+fn retest_key(link: &CheckRetestBasis) -> VerificationFactKey {
+    (
+        link.checkpoint_id,
+        link.checkpoint_revision,
+        link.verification_index,
+        Some(link.source_id),
+    )
+}
+
+fn compare_recorded_retest(
+    run: &ScopedCheckRun,
+    facts: &BTreeMap<VerificationFactKey, &VerificationFact>,
+) -> RetestComparison {
+    let prior = run
+        .retest
+        .as_ref()
+        .and_then(|link| facts.get(&retest_key(link)))
+        .and_then(|fact| fact.scoped_run.as_ref());
+    compare_retest_runs(run, prior)
+}
+
+fn verification_reading(
+    s: &WorkStateObservation,
+    fact: &VerificationFact,
+    original: VerificationReference,
+    facts: &BTreeMap<VerificationFactKey, &VerificationFact>,
+) -> VerificationReading {
+    VerificationReading {
+        original,
+        reported_at_unix_micros: s.observed_at.as_unix_micros(),
+        reported_state: fact.state.into(),
+        original_outcome: fact.outcome.clone(),
+        source_id: fact.source_id.map(|id| id.to_string()),
+        intended_check: fact
+            .scoped_run
+            .as_ref()
+            .map_or(EvidenceDetail::NotObserved, |run| {
+                EvidenceDetail::Observed(format!(
+                    "{}: {}",
+                    run.declaration.key, run.declaration.purpose
+                ))
+            }),
+        assertion_result: fact
+            .scoped_run
+            .as_ref()
+            .filter(|r| r.assertion_state != AssertionState::NotObserved)
+            .map_or(EvidenceDetail::NotObserved, |run| {
+                EvidenceDetail::Observed(format!(
+                    "Operator reported {:?}: {}",
+                    run.assertion_state, run.declaration.assertion
+                ))
+            }),
+        scoped_run: fact
+            .scoped_run
+            .clone()
+            .map_or(EvidenceDetail::NotObserved, EvidenceDetail::Observed),
+        declared_coverage: fact
+            .scoped_run
+            .as_ref()
+            .and_then(|r| r.declaration.coverage.clone())
+            .map_or(EvidenceDetail::NotObserved, EvidenceDetail::Observed),
+        declared_environment: fact
+            .scoped_run
+            .as_ref()
+            .and_then(|r| r.declaration.environment.clone())
+            .map_or(EvidenceDetail::NotObserved, EvidenceDetail::Observed),
+        applicability: if s.later_changed_checkpoint_ids.is_empty() {
+            if fact
+                .scoped_run
+                .as_ref()
+                .is_some_and(|r| r.target_unchanged_during_run)
+            {
+                VerificationApplicability::CapturedArtifactsAtExecution
+            } else {
+                VerificationApplicability::Unknown
+            }
+        } else {
+            VerificationApplicability::HistoricalAfterRecordedChange
+        },
+        later_changed_checkpoint_ids: s
+            .later_changed_checkpoint_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        retest_comparison: fact
+            .scoped_run
+            .as_ref()
+            .map_or(RetestComparison::Unresolved, |run| {
+                compare_recorded_retest(run, facts)
+            }),
+    }
 }
 
 pub fn execution_reading(
@@ -427,6 +496,18 @@ pub fn execution_reading(
         .sources
         .iter()
         .find(|s| s.source.id.to_string() == id)?;
+    let reports = checks
+        .iter()
+        .filter(|c| c.source_id.as_deref() == Some(id))
+        .map(|c| c.original.clone())
+        .collect();
+    build_execution_reading(source, reports)
+}
+
+fn build_execution_reading(
+    source: &SourceReadBasis,
+    checkpoint_reports: Vec<VerificationReference>,
+) -> Option<ExecutionReading> {
     let SourcePayload::CommandExecution {
         command_label,
         invocation_fingerprint,
@@ -437,7 +518,7 @@ pub fn execution_reading(
         return None;
     };
     Some(ExecutionReading {
-        source_id: id.into(),
+        source_id: source.source.id.to_string(),
         source_revision: 1,
         source_status: ExecutionSourceStatus {
             availability: match source.availability {
@@ -470,11 +551,7 @@ pub fn execution_reading(
         observation_fingerprint: None,
         environment: EvidenceDetail::NotObserved,
         assertion_result: EvidenceDetail::NotObserved,
-        checkpoint_reports: checks
-            .iter()
-            .filter(|c| c.source_id.as_deref() == Some(id))
-            .map(|c| c.original.clone())
-            .collect(),
+        checkpoint_reports,
     })
 }
 
@@ -516,33 +593,6 @@ pub fn work_verification_publication_basis(
             },
         )
         .collect()
-}
-
-fn compare_retest(
-    current: &VerificationReading,
-    checks: &[VerificationReading],
-) -> RetestComparison {
-    let EvidenceDetail::Observed(run) = &current.scoped_run else {
-        return RetestComparison::Unresolved;
-    };
-    let Some(link) = &run.retest else {
-        return RetestComparison::Unresolved;
-    };
-    let reference = VerificationReference {
-        checkpoint_id: link.checkpoint_id.to_string(),
-        checkpoint_revision: link.checkpoint_revision,
-        verification_index: link.verification_index,
-    };
-    let prior = checks
-        .iter()
-        .find(|c| {
-            c.original == reference && c.source_id.as_deref() == Some(&link.source_id.to_string())
-        })
-        .and_then(|c| match &c.scoped_run {
-            EvidenceDetail::Observed(r) => Some(r),
-            _ => None,
-        });
-    compare_retest_runs(run, prior)
 }
 
 fn compare_retest_runs(run: &ScopedCheckRun, prior: Option<&ScopedCheckRun>) -> RetestComparison {
@@ -614,27 +664,15 @@ fn compare_retest_runs(run: &ScopedCheckRun, prior: Option<&ScopedCheckRun>) -> 
 pub(crate) fn unresolved_failed_report_status(
     checkpoints: &[&volicord_context::Checkpoint],
 ) -> (Vec<VerificationReference>, bool) {
-    use std::collections::BTreeMap;
     let facts = checkpoints
         .iter()
-        .flat_map(|cp| {
-            cp.verification
-                .iter()
-                .enumerate()
-                .map(move |(index, fact)| ((cp.id, cp.revision, index, fact.source_id), fact))
-        })
+        .flat_map(|cp| verification_facts(cp.id, cp.revision, &cp.verification))
         .collect::<BTreeMap<_, _>>();
     let resolved = facts.values().filter_map(|fact| {
         let run = fact.scoped_run.as_ref()?;
         let link = run.retest.as_ref()?;
-        let key = (
-            link.checkpoint_id,
-            link.checkpoint_revision,
-            link.verification_index,
-            Some(link.source_id),
-        );
-        let prior = facts.get(&key).and_then(|fact| fact.scoped_run.as_ref());
-        resolves_failed_report(fact.state.into(), &compare_retest_runs(run, prior)).map(|_| key)
+        resolves_failed_report(fact.state.into(), &compare_recorded_retest(run, &facts))
+            .map(|_| retest_key(link))
     });
     let mut warnings = WarningIndex::new(resolved);
     let last_change = checkpoints

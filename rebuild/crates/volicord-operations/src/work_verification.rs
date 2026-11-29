@@ -1,7 +1,7 @@
 //! Enrich canonical verification with explicitly retained same-Work process
 //! metadata. Independent of generated prose and citation/excerpt selection.
 use crate::{Error, LocalOperations};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use volicord_context::{CanonicalReadBasis, ContextItemId, ProjectId, SourceId};
 use volicord_projections::*;
 
@@ -26,7 +26,7 @@ impl LocalOperations {
         projection: &mut ProjectProjection,
     ) {
         let records = self.privacy_status(canonical.project.id);
-        let mut associations: BTreeMap<ContextItemId, Vec<SourceId>> = BTreeMap::new();
+        let mut associations: BTreeMap<ContextItemId, BTreeSet<SourceId>> = BTreeMap::new();
         if let Ok(records) = &records {
             for record in &records.managed_derived {
                 if record.kind != volicord_privacy::ManagedDerivedKind::SourceObservation {
@@ -44,7 +44,7 @@ impl LocalOperations {
                         associations
                             .entry(ContextItemId::from_bytes(work))
                             .or_default()
-                            .push(SourceId::from_bytes(source));
+                            .insert(SourceId::from_bytes(source));
                     }
                 }
             }
@@ -66,18 +66,32 @@ impl LocalOperations {
                     .get(&work.work_item_id)
                     .cloned()
                     .unwrap_or_default();
-                for id in &source_ids {
-                    if !report
-                        .executions
-                        .iter()
-                        .any(|e| e.source_id == id.to_string())
-                    {
-                        if let Some(execution) =
-                            execution_reading(canonical, &id.to_string(), &report.checks)
+                let existing = report
+                    .executions
+                    .iter()
+                    .map(|run| run.source_id.as_str())
+                    .collect::<BTreeSet<_>>();
+                let mut missing_runs = source_ids
+                    .iter()
+                    .filter_map(|id| {
+                        let key = id.to_string();
+                        (!existing.contains(key.as_str())).then(|| (key, (*id, Vec::new())))
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                if !missing_runs.is_empty() {
+                    for check in &report.checks {
+                        if let Some((_, reports)) = check
+                            .source_id
+                            .as_deref()
+                            .and_then(|id| missing_runs.get_mut(id))
                         {
-                            report.executions.push(execution);
+                            reports.push(check.original.clone());
                         }
                     }
+                    report.executions.extend(execution_readings(
+                        canonical,
+                        missing_runs.into_values().collect(),
+                    ));
                 }
                 for execution in &mut report.executions {
                     let source = SourceId::from_bytes(

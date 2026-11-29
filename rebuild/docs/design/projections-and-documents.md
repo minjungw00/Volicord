@@ -3657,6 +3657,9 @@ is Passed. A Partial report can retain an observed passing assertion and the
 original warning stays visible.
 It does not turn the explanation's validity icon into a test verdict. Counts remain
 Checkpoint reports, never tests; unrelated later passes do not clear the warning.
+The read projection indexes report identities and groups reports by Command Source
+within the request. Retest comparison keeps the original Checkpoint revision and
+report position, and execution links follow the original report order.
 
 Work links from the live catalogue carry `from=list` and the same typed query,
 state, order, page and visible basis, alongside exact Project/Work/UI/content
