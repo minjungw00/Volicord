@@ -600,8 +600,9 @@ Local snapshot selection은 Project/format/filename identity와 observation-time
 schema/identity 검사를 통과해야 한다. 명시적 health/repair 진단은 historical snapshot도
 하나씩 full decode하여 corruption을 보고한다. 최신 graph를 읽는 projection과 전체
 store 진단은 다른 책임이며, 최신 payload 실패를 과거 graph의 current 판정으로 숨기지
-않는다. Header와 전체 매니페스트는 동일한 형식 검사를 사용한다. 형식이 지원되지
-않는 경우와 현재 형식의 손상은 health 및 repair에서 구분한다.
+않는다. Header와 전체 매니페스트는 동일한 스키마 버전을 확인한다. 저장 코덱 지원
+여부는 선택된 본문을 읽거나 전체 이력을 진단할 때 검사한다. 지원되지 않는 본문과
+현재 형식의 손상은 health 및 repair에서 구분한다.
 Graph read는 manifest가 지목한 durable blob의 content identity를 확인한다.
 매니페스트에 기록된 해시와 열린 일반 파일의 해시가 일치하는 rebuildable cache만 사용할 수
 있다. Decode에 사용된 바이트도 같은 해시로 검증한다. 캐시는 newest snapshot과 earliest
@@ -619,7 +620,8 @@ Derived read cache로 durable validation을 대체하지 않는다. Wire format,
 complete graph는 그대로이며 historical compatibility 경로가 아니다.
 읽기에 성공했을 때와 실패했을 때 모두 관찰한 파일을 다시 확인한다. Repair는 새
 분석을 게시한 뒤에도 동일한 저장소 관찰이 유효할 때만 손상되거나 지원되지 않는
-매니페스트를 분리한다. 검사 중 변경된 파일은 가용성 문제로 보고하고 보존한다.
+매니페스트를 분리한다. 확인된 디렉터리에서 참조 파일이 계속 누락된 경우도 여기에
+포함된다. 접근할 수 없거나 검사 중 변경된 파일은 가용성 문제로 보고하고 보존한다.
 Value delta는 검증된 raw/compressed envelope에서 직접 적용한다. Decoded complete
 base와 복원 value stream은 필요하지만, 전체 decoded delta는 별도로 보유하지 않는다.
 Literal scratch는 64 KiB이며 operation/copy/literal/output bounds, envelope의 exact

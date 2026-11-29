@@ -5,7 +5,8 @@ use crate::error::AnalysisStorageProblem;
 use crate::Error;
 use std::{
     collections::{BTreeMap, VecDeque},
-    fs,
+    error::Error as _,
+    fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -31,13 +32,17 @@ impl FileStamp {
             ))
             .with_analysis_storage_unavailable());
         }
-        Ok(Self {
+        Ok(Self::from_metadata(&metadata))
+    }
+
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        Self {
             device: metadata.dev(),
             inode: metadata.ino(),
             size: metadata.len(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
             changed: (metadata.ctime(), metadata.ctime_nsec()),
-        })
+        }
     }
 
     fn matches(self, path: &Path) -> bool {
@@ -97,6 +102,44 @@ impl AnalysisSelection {
 pub(crate) struct AnalysisValidationReceipt {
     manifest: (PathBuf, FileStamp),
     blobs: Vec<(PathBuf, FileStamp)>,
+    missing_blob: Option<MissingBlob>,
+}
+
+struct MissingBlob {
+    directory: PathBuf,
+    directory_stamp: FileStamp,
+    path: PathBuf,
+}
+
+impl MissingBlob {
+    fn directory_stamp(path: &Path) -> Result<FileStamp, Error> {
+        let metadata = fs::symlink_metadata(path).map_err(|error| {
+            analysis_file_error("cannot inspect Analysis blob directory", error)
+        })?;
+        if !metadata.is_dir() {
+            return Err(Error::new("Analysis blob directory is unavailable")
+                .with_analysis_storage_unavailable());
+        }
+        Ok(FileStamp::from_metadata(&metadata))
+    }
+
+    fn observe(directory: PathBuf, path: PathBuf) -> Result<Self, Error> {
+        Ok(Self {
+            directory_stamp: Self::directory_stamp(&directory)?,
+            directory,
+            path,
+        })
+    }
+
+    fn is_current(&self) -> bool {
+        let unchanged_directory = || {
+            Self::directory_stamp(&self.directory).is_ok_and(|stamp| stamp == self.directory_stamp)
+        };
+        unchanged_directory()
+            && fs::symlink_metadata(&self.path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            && unchanged_directory()
+    }
 }
 
 pub(crate) struct AnalysisValidationFailure {
@@ -189,12 +232,29 @@ impl AnalysisValidationReceipt {
         let receipt = Self {
             manifest: (path.to_owned(), FileStamp::read(path)?),
             blobs: Vec::new(),
+            missing_blob: None,
         };
         let (manifest, mut receipt) = receipt.finish(read_project_manifest(path, project))?;
         let directory = blob_dir(path)?;
         for name in manifest.blob_names() {
             let path = directory.join(name);
-            let stamp = FileStamp::read(&path)?;
+            let stamp = match FileStamp::read(&path) {
+                Ok(stamp) => stamp,
+                Err(error)
+                    if error
+                        .source()
+                        .and_then(|source| source.downcast_ref::<io::Error>())
+                        .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound) =>
+                {
+                    let unavailable_blob = Error::new(format!(
+                        "referenced Analysis blob is missing: {}",
+                        path.display()
+                    ));
+                    receipt.missing_blob = Some(MissingBlob::observe(directory, path)?);
+                    return receipt.finish(Err(unavailable_blob));
+                }
+                Err(error) => return Err(error.into()),
+            };
             receipt.blobs.push((path, stamp));
         }
         receipt.require_current()?;
@@ -216,6 +276,10 @@ impl AnalysisValidationReceipt {
         std::iter::once(&self.manifest)
             .chain(&self.blobs)
             .all(|(path, stamp)| stamp.matches(path))
+            && self
+                .missing_blob
+                .as_ref()
+                .is_none_or(MissingBlob::is_current)
     }
 
     fn require_current(&self) -> Result<(), Error> {
@@ -237,6 +301,48 @@ mod tests {
     use crate::analysis_io::read_analysis_from_manifest;
     use crate::{LocalOperations, RuntimeLayout};
     use std::error::Error as StdError;
+
+    #[test]
+    fn a_restored_blob_invalidates_a_missing_blob_observation() -> Result<(), Box<dyn StdError>> {
+        let fixture = tempfile::tempdir()?;
+        let repository = fixture.path().join("repo");
+        fs::create_dir(&repository)?;
+        fs::write(repository.join("fixture.py"), "VALUE = 7\n")?;
+        let operations = LocalOperations::new(RuntimeLayout::new(fixture.path().join("runtime"))?);
+        let project = operations
+            .initialize_project("Restored blob", Some(&repository))?
+            .project
+            .id;
+        let path = operations
+            .analyze(project, vec![])?
+            .value
+            .ok_or("analysis")?
+            .stored_at;
+        let manifest = read_project_manifest(&path, project)?;
+        let blob = blob_dir(&path)?.join(manifest.blob_names().next().ok_or("blob")?);
+        let bytes = fs::read(&blob)?;
+        fs::remove_file(&blob)?;
+        let Err(failure) = AnalysisValidationReceipt::read(&path, project, |manifest| {
+            read_analysis_from_manifest(&path, manifest)
+        }) else {
+            return Err("expected a missing blob".into());
+        };
+        assert!(failure
+            .error
+            .to_string()
+            .contains("Analysis blob is missing"));
+        fs::write(&blob, bytes)?;
+        assert_eq!(
+            failure
+                .detach()
+                .expect_err("the restored snapshot must survive")
+                .analysis_storage_problem(),
+            AnalysisStorageProblem::Unavailable,
+        );
+        assert!(path.is_file());
+        assert!(read_analysis_from_manifest(&path, &manifest).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn failed_reads_and_detachment_require_the_same_storage_observation(

@@ -839,6 +839,53 @@ fn repair_preserves_an_analysis_when_only_read_access_is_lost(
 }
 
 #[test]
+fn repair_detaches_a_manifest_with_a_confirmed_missing_historical_blob(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Missing historical analysis", Some(&fixture.repository))?
+        .project
+        .id;
+    let older = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("older analysis")?
+        .stored_at;
+    fs::write(
+        fixture.repository.join("src/main.py"),
+        "def answer():\n    return 7\n",
+    )?;
+    let latest = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("latest analysis")?
+        .stored_at;
+    let old_manifest: serde_json::Value = serde_json::from_slice(&fs::read(&older)?)?;
+    let latest_manifest: serde_json::Value = serde_json::from_slice(&fs::read(&latest)?)?;
+    let missing = old_manifest["metadata_blob"]
+        .as_str()
+        .ok_or("metadata blob")?;
+    assert_ne!(Some(missing), latest_manifest["metadata_blob"].as_str());
+    fs::remove_file(
+        older
+            .parent()
+            .ok_or("analysis directory")?
+            .join("blobs")
+            .join(format!("{missing}.metadata")),
+    )?;
+    assert!(operations.health(Some(project)).issues.iter().any(|issue| {
+        issue.kind == HealthIssueKind::Corrupt && issue.detail.contains("Analysis blob is missing")
+    }));
+    let repair = operations.repair(project, "derived-analysis", vec![])?;
+    assert_eq!(repair.discarded_entries, 1);
+    assert!(!older.exists());
+    assert!(latest.is_file());
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    Ok(())
+}
+
+#[test]
 fn cached_analysis_validation_observes_same_length_rewrites_with_restored_mtime(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture()?;
@@ -1163,6 +1210,30 @@ fn latest_snapshot_selection_is_bounded_and_health_still_audits_history(
             second.analysis.identity
         );
     }
+    let old_bytes = fs::read(&first.stored_at)?;
+    let mut unsupported: serde_json::Value = serde_json::from_slice(&old_bytes)?;
+    unsupported["storage_format"] = serde_json::json!("unsupported-historical-codec");
+    fs::write(&first.stored_at, serde_json::to_vec(&unsupported)?)?;
+    let recall = fixture.operations.recall(project)?;
+    assert_eq!(recall.snapshots.len(), 1);
+    assert_eq!(
+        recall.snapshots[0].analysis_snapshot,
+        second.analysis.identity
+    );
+    assert!(fixture
+        .operations
+        .health(Some(project))
+        .issues
+        .iter()
+        .any(|issue| issue.kind == HealthIssueKind::Unsupported));
+    fs::write(&first.stored_at, &old_bytes)?;
+    let latest_bytes = fs::read(&second.stored_at)?;
+    let mut unsupported: serde_json::Value = serde_json::from_slice(&latest_bytes)?;
+    unsupported["storage_format"] = serde_json::json!("unsupported-selected-codec");
+    fs::write(&second.stored_at, serde_json::to_vec(&unsupported)?)?;
+    assert!(fixture.operations.recall(project)?.snapshots.is_empty());
+    fs::write(&second.stored_at, latest_bytes)?;
+
     // An older graph is not decoded to select the latest graph. Explicit health
     // inspection must still discover corruption in that historical payload.
     let mut historical: serde_json::Value = serde_json::from_slice(&fs::read(&first.stored_at)?)?;
