@@ -283,9 +283,10 @@ pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
     if manifest.format_kind != ANALYSIS_SNAPSHOT_KIND
         || manifest.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION
         || manifest.storage_format != STORAGE_FORMAT
+        || analysis_manifest_name(path) != Some(&manifest.identity.to_string())
     {
         return Err(Error::new(
-            "Analysis manifest uses an unsupported current storage format",
+            "Analysis manifest has incompatible format or filename identity",
         ));
     }
     if manifest.shape_blobs.is_empty()
@@ -299,6 +300,37 @@ pub(crate) fn read_manifest(path: &Path) -> Result<AnalysisManifest, Error> {
         return Err(Error::new("Analysis manifest has an invalid blob identity"));
     }
     Ok(manifest)
+}
+
+pub(crate) fn analysis_manifest_name(path: &Path) -> Option<&str> {
+    path.file_name()?
+        .to_str()?
+        .strip_suffix(".json")
+        .filter(|name| is_blob_digest(name))
+}
+
+pub(crate) fn analysis_manifest_paths(directory: &Path) -> Result<Vec<PathBuf>, Error> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(Error::with_source(
+                "cannot inspect Analysis manifest directory",
+                error,
+            ))
+        }
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| Error::with_source("cannot inspect Analysis manifest entry", error))?
+            .path();
+        if analysis_manifest_name(&path).is_some() {
+            paths.push(path);
+        }
+    }
+    paths.sort_unstable();
+    Ok(paths)
 }
 
 pub(crate) fn is_blob_digest(hash: &str) -> bool {
@@ -701,20 +733,9 @@ pub(crate) fn digest_reader(mut reader: impl Read) -> std::io::Result<String> {
 pub(crate) fn reusable_base_values(
     project_directory: &Path,
 ) -> Result<Option<PackedAnalysisValues>, Error> {
-    if !project_directory.exists() {
-        return Ok(None);
-    }
     let mut complete_bases = Vec::<(i64, String, String, PathBuf)>::new();
     let mut shape_bases = Vec::<(i64, String, PathBuf)>::new();
-    for entry in std::fs::read_dir(project_directory)
-        .map_err(|error| Error::with_source("cannot inspect Analysis values bases", error))?
-    {
-        let path = entry
-            .map_err(|error| Error::with_source("cannot inspect Analysis values base", error))?
-            .path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
+    for path in analysis_manifest_paths(project_directory)? {
         let manifest = match read_manifest(&path) {
             Ok(value) => value,
             Err(_) => continue,
@@ -1298,7 +1319,7 @@ impl AnalysisHeader {
         if header.format_kind != ANALYSIS_SNAPSHOT_KIND
             || header.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION
             || header.project.identity() != project_id
-            || path.file_stem().and_then(|name| name.to_str()) != Some(&header.identity.to_string())
+            || analysis_manifest_name(path) != Some(&header.identity.to_string())
         {
             return Err(Error::new(
                 "Analysis Snapshot header has incompatible format, identity, or Project binding",

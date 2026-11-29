@@ -1,6 +1,7 @@
 use crate::analysis_io::{
-    analysis_cache_path, blob_dir, digest_file, digest_reader, encode_analysis, read_analysis,
-    read_analysis_durable, read_manifest, write_analysis_cache, AnalysisHeader,
+    analysis_cache_path, analysis_manifest_name, analysis_manifest_paths, blob_dir, digest_file,
+    digest_reader, encode_analysis, read_analysis, read_analysis_durable, read_manifest,
+    write_analysis_cache, AnalysisHeader,
 };
 use crate::forgetting::{ForgettingOperationRecord, ForgettingState, ForgettingStore};
 use crate::guarded::{
@@ -770,6 +771,7 @@ impl LocalOperations {
                 repository,
                 analysis,
                 stored_at: stored.path,
+                detached_manifests: stored.detached_manifests,
                 storage_maintenance_diagnostic: stored.maintenance_diagnostic,
             }),
             diagnostic,
@@ -832,7 +834,6 @@ impl LocalOperations {
                 "derived analysis is readable; forced verification rebuild requested".to_owned()
             }
         };
-        let discarded_entries = self.project_analysis_entry_count(project_id)?;
         let corrupt_paths = corrupt_manifests
             .into_iter()
             .map(|(path, _)| path)
@@ -846,7 +847,10 @@ impl LocalOperations {
             kind: RepairKind::DerivedAnalysisRepair,
             affected_scope: format!("project:{project_id}:derived-analysis"),
             diagnosis,
-            discarded_entries,
+            discarded_entries: operation
+                .value
+                .as_ref()
+                .map_or(0, |value| value.detached_manifests),
             operation,
         })
     }
@@ -856,13 +860,15 @@ impl LocalOperations {
         project_id: ProjectId,
         excluded_paths: Vec<String>,
     ) -> Result<RepairOutcome, Error> {
-        let discarded_entries = self.project_analysis_entry_count(project_id)?;
         let operation = self.rebuild_analysis(project_id, excluded_paths)?;
         Ok(RepairOutcome {
             kind: RepairKind::DerivedRebuild,
             affected_scope: format!("project:{project_id}:derived-analysis"),
             diagnosis: "forced derived-analysis reconstruction requested".into(),
-            discarded_entries,
+            discarded_entries: operation
+                .value
+                .as_ref()
+                .map_or(0, |value| value.detached_manifests),
             operation,
         })
     }
@@ -4449,6 +4455,7 @@ impl LocalOperations {
         publish_analysis(&path, analysis, None)?;
         Ok(StoredAnalysis::after_publication(
             path,
+            0,
             collect_orphan_analysis_blobs(&directory),
         ))
     }
@@ -4468,67 +4475,67 @@ impl LocalOperations {
         let path = destination.join(&file_name);
         let quarantine = destination.join("quarantine");
         publish_analysis(&path, analysis, Some(&quarantine))?;
-        let maintenance = self
-            .detach_unreadable_analyses(&destination, &path, project_id, known_corrupt_manifests)
-            .and_then(|()| collect_orphan_analysis_blobs(&destination));
-        Ok(StoredAnalysis::after_publication(path, maintenance))
+        let mut detached_manifests = 0;
+        let maintenance = Self::detach_unreadable_analyses(
+            &destination,
+            &path,
+            project_id,
+            known_corrupt_manifests,
+            &mut detached_manifests,
+        )
+        .and_then(|()| collect_orphan_analysis_blobs(&destination));
+        Ok(StoredAnalysis::after_publication(
+            path,
+            detached_manifests,
+            maintenance,
+        ))
     }
 
     fn detach_unreadable_analyses(
-        &self,
         destination: &Path,
         published: &Path,
         project_id: ProjectId,
         known_corrupt_manifests: Option<&[PathBuf]>,
+        detached_manifests: &mut u64,
     ) -> Result<(), Error> {
         // A repair publishes a complete new root first. Readable immutable history is retained;
         // only payloads already proven unusable are then detached.
+        let listed;
         let candidates = match known_corrupt_manifests {
-            Some(candidates) => candidates.to_vec(),
-            None => fs::read_dir(destination)
-                .map_err(|error| Error::with_source("cannot inspect repaired analysis", error))?
-                .map(|entry| {
-                    entry.map(|entry| entry.path()).map_err(|error| {
-                        Error::with_source("cannot inspect repaired analysis entry", error)
-                    })
-                })
-                .collect::<Result<Vec<_>, Error>>()?,
+            Some(candidates) => candidates,
+            None => {
+                listed = analysis_manifest_paths(destination)?;
+                &listed
+            }
         };
+        let mut failure = None;
         for candidate in candidates {
-            if candidate == published
-                || candidate.extension().and_then(OsStr::to_str) != Some("json")
+            if candidate == published || analysis_manifest_name(candidate).is_none() {
+                continue;
+            }
+            if AnalysisHeader::read(candidate, project_id)
+                .and_then(|_| read_analysis_durable(candidate))
+                .is_ok()
             {
                 continue;
             }
-            if AnalysisHeader::read(&candidate, project_id)
-                .and_then(|header| {
-                    read_analysis_durable(&candidate).map(|snapshot| (header, snapshot))
-                })
-                .is_err()
-            {
-                fs::remove_file(&candidate).map_err(|error| {
-                    Error::with_source("cannot detach corrupt Analysis manifest", error)
-                })?;
+            match remove_unreadable_manifest(candidate) {
+                Ok(true) => *detached_manifests += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    failure.get_or_insert_with(|| {
+                        Error::with_source(
+                            format!(
+                                "cannot detach corrupt Analysis manifest {}",
+                                candidate.display()
+                            ),
+                            error,
+                        )
+                    });
+                }
             }
         }
-        Ok(())
-    }
-
-    fn project_analysis_entry_count(&self, project_id: ProjectId) -> Result<u64, Error> {
-        let directory = self.layout.analysis_project_dir(project_id);
-        if !directory.exists() {
-            return Ok(0);
-        }
-        fs::read_dir(directory)
-            .map_err(|error| Error::with_source("cannot inspect Project analysis directory", error))
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| {
-                        entry.path().extension().and_then(OsStr::to_str) == Some("json")
-                    })
-                    .count() as u64
-            })
+        failure.map_or(Ok(()), Err)
     }
 
     pub(crate) fn observe_projection_repository(
@@ -4607,23 +4614,7 @@ impl LocalOperations {
     }
 
     pub(crate) fn analysis_paths(&self, project_id: ProjectId) -> Result<Vec<PathBuf>, Error> {
-        let directory = self.layout.analysis_project_dir(project_id);
-        if !directory.exists() {
-            return Ok(Vec::new());
-        }
-        fs::read_dir(directory)
-            .map_err(|error| Error::with_source("cannot inspect analysis directory", error))?
-            .filter_map(|entry| match entry {
-                Ok(entry) if entry.path().extension().and_then(OsStr::to_str) == Some("json") => {
-                    Some(Ok(entry.path()))
-                }
-                Ok(_) => None,
-                Err(error) => Some(Err(Error::with_source(
-                    "cannot inspect analysis entry",
-                    error,
-                ))),
-            })
-            .collect()
+        analysis_manifest_paths(&self.layout.analysis_project_dir(project_id))
     }
 
     fn check_analyses_profiled(
@@ -5402,13 +5393,19 @@ fn verify_analysis_blob_bytes(mut file: fs::File, expected: &[u8]) -> Result<boo
 
 struct StoredAnalysis {
     path: PathBuf,
+    detached_manifests: u64,
     maintenance_diagnostic: Option<String>,
 }
 
 impl StoredAnalysis {
-    fn after_publication(path: PathBuf, maintenance: Result<(), Error>) -> Self {
+    fn after_publication(
+        path: PathBuf,
+        detached_manifests: u64,
+        maintenance: Result<(), Error>,
+    ) -> Self {
         Self {
             path,
+            detached_manifests,
             maintenance_diagnostic: maintenance.err().map(|error| {
                 format!("Analysis published with incomplete storage maintenance: {error}")
             }),
@@ -5416,19 +5413,27 @@ impl StoredAnalysis {
     }
 }
 
+fn remove_unreadable_manifest(path: &Path) -> std::io::Result<bool> {
+    let removal = fs::symlink_metadata(path).and_then(|metadata| {
+        if !metadata.is_file() {
+            return Err(std::io::Error::other(
+                "managed Analysis manifest is not a regular file",
+            ));
+        }
+        fs::remove_file(path)
+    });
+    match removal {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn collect_orphan_analysis_blobs(project_directory: &Path) -> Result<(), Error> {
     let mut reachable = BTreeSet::new();
     let mut cached = BTreeMap::new();
-    for entry in fs::read_dir(project_directory).map_err(|error| {
-        Error::with_source("cannot inspect Analysis manifests for collection", error)
-    })? {
-        let path = entry
-            .map_err(|error| Error::with_source("cannot inspect Analysis manifest entry", error))?
-            .path();
-        if path.extension().and_then(OsStr::to_str) != Some("json") {
-            continue;
-        }
-        let manifest = match crate::analysis_io::read_manifest(&path) {
+    for path in analysis_manifest_paths(project_directory)? {
+        let manifest = match read_manifest(&path) {
             Ok(manifest) => manifest,
             // An unreadable manifest may still describe blobs. Repair detaches it before GC;
             // ordinary publication fails closed rather than guessing reachability.

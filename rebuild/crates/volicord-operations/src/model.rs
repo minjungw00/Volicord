@@ -339,6 +339,8 @@ pub struct AnalysisOutcome {
     pub repository: RepositorySnapshot,
     pub analysis: AnalysisSnapshot,
     pub stored_at: PathBuf,
+    /// Unreadable managed manifests detached after publishing this Analysis.
+    pub detached_manifests: u64,
     /// A post-publication storage maintenance issue alongside usable Analysis.
     pub storage_maintenance_diagnostic: Option<String>,
 }
@@ -578,6 +580,7 @@ pub struct RepairOutcome {
     pub kind: RepairKind,
     pub affected_scope: String,
     pub diagnosis: String,
+    /// The number of managed Analysis manifests this operation removed.
     pub discarded_entries: u64,
     pub operation: LongOperationResult<AnalysisOutcome>,
 }

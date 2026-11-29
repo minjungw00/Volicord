@@ -1,4 +1,6 @@
-use crate::analysis_io::{read_analysis_from_manifest, read_manifest, AnalysisManifest};
+use crate::analysis_io::{
+    analysis_manifest_name, read_analysis_from_manifest, read_manifest, AnalysisManifest,
+};
 use crate::{Error, LocalOperations};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -279,23 +281,36 @@ fn allocated_tree(root: &Path) -> Result<(u64, Option<u64>, u64), Error> {
     for entry in fs::read_dir(root)
         .map_err(|error| Error::with_source("cannot inspect Analysis storage", error))?
     {
-        let path = entry
-            .map_err(|error| Error::with_source("cannot inspect Analysis storage entry", error))?
-            .path();
-        if path.is_dir() {
+        let entry = entry
+            .map_err(|error| Error::with_source("cannot inspect Analysis storage entry", error))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|error| {
+            Error::with_source("cannot inspect Analysis storage entry type", error)
+        })?;
+        if kind.is_dir()
+            && matches!(
+                entry.file_name().to_str(),
+                Some("blobs" | "cache" | "quarantine")
+            )
+        {
             for blob in fs::read_dir(path)
                 .map_err(|error| Error::with_source("cannot inspect Analysis blobs", error))?
             {
+                let blob = blob
+                    .map_err(|error| Error::with_source("cannot inspect Analysis blob", error))?;
                 let metadata = blob
-                    .map_err(|error| Error::with_source("cannot inspect Analysis blob", error))?
                     .metadata()
                     .map_err(|error| Error::with_source("cannot inspect Analysis blob", error))?;
+                if !metadata.is_file() {
+                    continue;
+                }
                 logical += metadata.len();
                 physical += physical_bytes(&metadata).unwrap_or(0);
                 blobs += 1;
             }
-        } else {
-            let metadata = fs::metadata(path)
+        } else if kind.is_file() && analysis_manifest_name(&path).is_some() {
+            let metadata = entry
+                .metadata()
                 .map_err(|error| Error::with_source("cannot inspect Analysis manifest", error))?;
             logical += metadata.len();
             physical += physical_bytes(&metadata).unwrap_or(0);

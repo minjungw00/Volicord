@@ -686,6 +686,9 @@ detach한 뒤 어떤 retained manifest에서도 reachable하지 않은 crash res
 공유 blob이 손상된 경우 명시적 Repair는 검증한 대체 파일을 먼저 준비하고 손상본을
 격리한 뒤 교체한다. 다시 읽을 수 있게 된 역사적 매니페스트는 유지한다. 게시 후 정리에
 실패하면 새 분석과 정리 진단을 함께 반환한다. 파일 이름과 유형이 확인된 관리 파일만 회수한다.
+관리 매니페스트 이름은 소문자 64자리 Analysis Snapshot 식별자와 `.json` 확장자로 구성된다.
+다른 파일 이름은 검색, 상태 진단 및 정리 대상에서 제외한다. Repair와 reindex의 `discarded_entries`는
+해당 작업이 실제로 제거한 매니페스트 수다. 일부 정리가 실패해도 성공한 제거 수와 진단을 함께 반환한다.
 불명확하거나 읽을 수 없는 manifest가 있으면 ordinary collection은 fail closed한다. 따라서
 canonical context는 blob 생존에 의존하지 않으며 orphan Derived blob은 실제 회수 가능하다.
 

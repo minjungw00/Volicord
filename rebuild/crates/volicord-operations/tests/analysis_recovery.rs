@@ -571,6 +571,7 @@ fn doctor_replaces_damaged_content_addressed_blob_and_preserves_restored_history
     let result = fixture
         .operations
         .repair(project, "derived-analysis", Vec::new())?;
+    assert_eq!(result.discarded_entries, 0);
     let repaired = result.operation.value.ok_or("repaired analysis")?;
     assert!(repaired.stored_at.is_file());
     assert_eq!(fs::read(&shape)?, original);
@@ -653,7 +654,84 @@ fn analysis_publication_survives_cleanup_error_and_prunes_only_exact_cache_membe
 }
 
 #[test]
-fn forced_reindex_discards_prior_snapshot_and_observes_current_repository(
+fn analysis_maintenance_excludes_files_outside_the_manifest_inventory(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Managed manifests", Some(&fixture.repository))?
+        .project
+        .id;
+    let first = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("initial analysis")?;
+    let directory = first.stored_at.parent().ok_or("analysis directory")?;
+    let footprint = operations.analysis_storage_footprint(project)?;
+    let notes = directory.join("user-notes.json");
+    let alias = directory.join(format!(
+        "{}.json",
+        first.analysis.identity.to_string().to_uppercase()
+    ));
+    fs::write(&notes, b"user notes")?;
+    let original = fs::read(&first.stored_at)?;
+    fs::write(&alias, &original)?;
+    assert_eq!(operations.analysis_storage_footprint(project)?, footprint);
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    assert!(!operations.recall(project)?.snapshots.is_empty());
+    let ordinary = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("ordinary analysis")?;
+    assert!(ordinary.storage_maintenance_diagnostic.is_none());
+    assert_eq!(
+        operations
+            .repair(project, "derived-analysis", vec![])?
+            .discarded_entries,
+        0
+    );
+    assert_eq!(operations.reindex(project, vec![])?.discarded_entries, 0);
+    assert_eq!(fs::read(&notes)?, b"user notes");
+    assert_eq!(fs::read(&alias)?, original);
+    assert_eq!(fs::read(&first.stored_at)?, original);
+    assert_eq!(operations.health(Some(project)).state, HealthState::Healthy);
+    Ok(())
+}
+
+#[test]
+fn analysis_maintenance_reports_successful_detachments_alongside_cleanup_failures(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = fixture()?;
+    let operations = &fixture.operations;
+    let project = operations
+        .initialize_project("Partial maintenance", Some(&fixture.repository))?
+        .project
+        .id;
+    let first = operations
+        .analyze(project, vec![])?
+        .value
+        .ok_or("initial analysis")?;
+    let directory = first.stored_at.parent().ok_or("analysis directory")?;
+    let obstructed = directory.join(format!("{}.json", "0".repeat(64)));
+    let corrupt = directory.join(format!("{}.json", "f".repeat(64)));
+    fs::create_dir(&obstructed)?;
+    fs::copy(&first.stored_at, &corrupt)?;
+    let repair = operations.repair(project, "derived-analysis", vec![])?;
+    assert_eq!(repair.discarded_entries, 1);
+    let analysis = repair.operation.value.ok_or("published analysis")?;
+    assert!(analysis
+        .storage_maintenance_diagnostic
+        .as_deref()
+        .is_some_and(|detail| detail.contains("not a regular file")));
+    assert!(analysis.stored_at.is_file());
+    assert!(obstructed.is_dir());
+    assert!(!corrupt.exists());
+    assert!(first.stored_at.is_file());
+    Ok(())
+}
+
+#[test]
+fn forced_reindex_keeps_readable_history_and_observes_current_repository(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture()?;
     let initialized = fixture
@@ -689,7 +767,7 @@ fn forced_reindex_discards_prior_snapshot_and_observes_current_repository(
         .operations
         .reindex(initialized.project.id, Vec::new())?;
     assert_eq!(rebuilt.kind, RepairKind::DerivedRebuild);
-    assert_eq!(rebuilt.discarded_entries, 1);
+    assert_eq!(rebuilt.discarded_entries, 0);
     let value = rebuilt.operation.value.ok_or("rebuilt analysis missing")?;
     assert_ne!(value.repository.identity, first.repository.identity);
     assert_ne!(
