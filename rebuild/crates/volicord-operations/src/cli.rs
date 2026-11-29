@@ -1037,6 +1037,11 @@ fn advanced_command() -> Command {
         .subcommand(records_command())
         .subcommand(Command::new("candidates").about("Inspect bounded Session Candidate metadata"))
         .subcommand(
+            Command::new("first-publication-evidence")
+                .hide(true)
+                .arg(path_arg("input", "input", "Bounded local validation input").required(true)),
+        )
+        .subcommand(
             Command::new("checkpoint")
                 .about("Record a source-grounded Checkpoint")
                 .arg(Arg::new("kind").required(true).value_parser([
@@ -1655,6 +1660,12 @@ fn dispatch_advanced(
         "candidates" => candidates(operations, project),
         "checkpoint" => checkpoint(operations, project, args),
         "guarded" => dispatch_guarded(operations, project, args),
+        "first-publication-evidence" => {
+            let input = read_bounded_input(required_path(args, "input")?)?;
+            let requests = serde_json::from_value(input)
+                .map_err(|_| Error::new("invalid first publication evidence input"))?;
+            operations.first_publication_evidence(project, requests)
+        }
         _ => Err(Error::new("unsupported advanced action")),
     }
 }

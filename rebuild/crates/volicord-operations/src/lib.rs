@@ -13,6 +13,7 @@ mod error;
 mod evidence;
 mod explanation;
 mod explanation_assessment;
+mod explanation_first_publication;
 mod explanation_production;
 mod explanation_reader_review;
 pub use explanation_assessment::{DiagramAssessmentOutcome, ExplanationDiagramAssessment};

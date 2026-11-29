@@ -1560,6 +1560,12 @@ this materialization choice changes no format, analysis identity, output bound o
 availability meaning. SQLite scanning and complete dependency metadata can still
 grow with history; this is not a constant-time or universal capacity guarantee.
 
+A bounded local campaign evidence read recognizes only the first committed
+publication for each subject and language. It uses the shared publication
+admission and Source authority checks, then hashes the exact prose and diagram
+projection. Body output requires the caller to provide the matching digest.
+Ordinary Product readers retain their existing current-publication selection.
+
 Repository map의 topology 선택은 borrowed entity/relation identity, kind와 endpoint를
 사용한다. Canonical-linked importance, connected endpoint retention, deterministic ordering과
 omission accounting을 먼저 확정하고, 선택된 항목의 Source/range/freshness/uncertainty/
