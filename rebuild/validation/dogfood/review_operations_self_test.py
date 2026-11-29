@@ -1024,6 +1024,32 @@ class ProjectionTests(unittest.TestCase):
             captures.validate(ops.encoded(value))
 
 
+class ReviewPackageBudgetTests(unittest.TestCase):
+    def test_declared_aggregate_is_rejected_before_payload_open(self):
+        with tempfile.TemporaryDirectory() as location:
+            root = Path(location)
+            data = b"x" * 8
+            artifacts = {f"artifact{i}": {"bytes": len(data), "sha256": ops.digest(data)}
+                for i in range(4)}
+            package = {"kind": "dogfood_qualitative_review_package", "schema_version": 2,
+                "package_id": "test", "preparation_sha256": "test", "artifacts": artifacts}
+            accessed = []
+
+            def read(path, maximum=None):
+                accessed.append((path.name, maximum))
+                return ops.encoded(package) if path.name == "package.json" else data
+
+            with patch.object(ops, "MAX_PACKAGE_BYTES", 12), patch.object(ops, "MAX_FILE_BYTES", 8):
+                with self.assertRaisesRegex(ValueError, "package exceeds byte bound"):
+                    ops.verified_package_bytes(root, read_member=read)
+                self.assertEqual(accessed, [("package.json", None)])
+                package["artifacts"] = dict(list(artifacts.items())[:2])
+                accessed.clear()
+                with self.assertRaisesRegex(ValueError, "preparation hash mismatch"):
+                    ops.verified_package_bytes(root, read_member=read)
+                self.assertEqual(accessed, [("package.json", None), ("artifact0", 8), ("artifact1", 8)])
+
+
 class WorkflowTests(unittest.TestCase):
     def test_selected_language_readers_are_complete_copied_inputs_without_runtime_or_raw(self):
         target = self.target()
@@ -2324,7 +2350,7 @@ class WorkflowTests(unittest.TestCase):
 
 def run_workflow_tests():
     result = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(cls)
-        for cls in (ProjectionTests, WorkflowTests)]))
+        for cls in (ProjectionTests, ReviewPackageBudgetTests, WorkflowTests)]))
     if not result.wasSuccessful():
         raise AssertionError("qualitative review operations self-test failed")
 

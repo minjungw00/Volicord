@@ -6,7 +6,8 @@ No repository/rollout instruction is executed, and no provider is contacted.
 """
 from __future__ import annotations
 from publication import publish_directory
-from evidence_paths import MAX_FILE_BYTES, bounded_read, digest, encoded, safe_path
+from evidence_paths import (MAX_FILE_BYTES, bounded_read, digest, encoded, safe_path,
+                            valid_capture_sha256)
 
 import copy
 import base64
@@ -273,13 +274,18 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
     c = campaign_api()
     files, evidence, samples, unavailable, findings = {}, {}, [], [], {}
     diagnostics = {}
+    remaining = MAX_PACKAGE_BYTES
 
     def add(identity, data, surface, sample_id, origin, *, sample_ids=None, suffix=".json"):
+        nonlocal remaining
         review.require(len(data) <= MAX_FILE_BYTES and len(files) < MAX_FILES, "review selection exceeds artifact bounds")
-        require_review_artifact_safe(data)
+        review.require(len(data) <= remaining, "review package exceeds byte bound")
         name = "evidence/" + identity + suffix
+        review.require(name not in files and identity not in evidence, "duplicate review artifact identity")
+        require_review_artifact_safe(data)
         pointers, line_count = locators(data)
         files[name] = data
+        remaining -= len(data)
         evidence[identity] = {"path": name, "bytes": len(data), "sha256": digest(data),
             "sample_id": sample_id, "surface": surface, "origin": origin,
             "sample_ids": list(sample_ids or ([sample_id] if sample_id is not None else [])),
@@ -290,7 +296,10 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
         binding = manifest["artifacts"].get(name)
         if binding is None:
             return None
-        data = bounded_read(safe_path(root, name), MAX_FILE_BYTES)
+        review.require(type(binding.get("bytes")) is int and 0 <= binding["bytes"] <= MAX_FILE_BYTES,
+                       "invalid evidence-set source byte bound")
+        review.require(binding["bytes"] <= remaining, "review package exceeds byte bound")
+        data = bounded_read(safe_path(root, name), binding["bytes"])
         review.require(binding == {"bytes": len(data), "sha256": digest(data)}, "evidence-set source hash mismatch")
         return add(identity, data, surface, sample_id,
             {"kind": "evidence_set_member", "path": name, **binding},
@@ -527,7 +536,6 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
                 findings[finding_id] = {"sample_id": sample_id, "finding": copy.deepcopy(finding)}
         add("machine-findings", encoded(findings), "machine_findings", None,
             {"kind": "machine_run_projection", "run_id": evaluation["run_id"]})
-    review.require(sum(map(len, files.values())) <= MAX_PACKAGE_BYTES, "review package exceeds byte bound")
     return files, {"samples": samples, "journey_samples": journey_samples, "cli_samples": cli_samples,
         "live_viewer_sample": c.journey_id("volicord"), "evidence": evidence,
         "machine_findings": findings}, unavailable
@@ -1162,15 +1170,22 @@ def _load_package(root, *, read_member=None):
         "invalid review package")
     artifacts = package["artifacts"]
     review.require(isinstance(artifacts, dict) and 2 <= len(artifacts) <= MAX_FILES + 2, "invalid review package inventory")
-    contents, total = {}, 0
+    limit = MAX_PACKAGE_BYTES + MAX_FILE_BYTES
+    declared = 0
     for name, binding in artifacts.items():
         review.require(name not in {"draft.json", "package.json"} and not name.startswith("recorded/"), "mutable/recorded data cannot alter review preparation")
-        data = read_member(safe_path(root, name))
-        require_review_artifact_safe(data)
-        total += len(data)
+        review.require(isinstance(binding, dict) and set(binding) == {"bytes", "sha256"}
+            and type(binding["bytes"]) is int and 0 <= binding["bytes"] <= MAX_FILE_BYTES
+            and valid_capture_sha256(binding["sha256"]), "invalid review package artifact binding")
+        declared += binding["bytes"]
+        review.require(declared <= limit, "review package exceeds byte bound")
+    contents, remaining = {}, limit
+    for name, binding in artifacts.items():
+        data = read_member(safe_path(root, name), min(remaining, binding["bytes"]))
         review.require(binding == {"bytes": len(data), "sha256": digest(data)}, "review package artifact hash mismatch")
+        require_review_artifact_safe(data)
+        remaining -= len(data)
         contents[name] = data
-    review.require(total <= MAX_PACKAGE_BYTES + MAX_FILE_BYTES, "review package exceeds byte bound")
     data = contents.get("preparation.json", b"")
     review.require(digest(data) == package["preparation_sha256"], "review preparation hash mismatch")
     preparation = json.loads(data)
