@@ -267,7 +267,7 @@ class EvidenceControlTests(unittest.TestCase):
             self.assertEqual(os.waitstatus_to_exitcode(status), 29)
 
         # Use a manifest with only the staged fixture files.
-        c.write_json(c.inventory_path(stage), {"kind": "phase8_dogfood_evidence_inventory", "artifacts": {}})
+        c.write_json(c.inventory_path(stage), c.load_inventory(self.root) | {"artifacts": {}})
         interrupt(journal)
         self.assertFalse(journal.exists())
         self.assertEqual(c.load_campaign(self.root)["collection_state"], "pending")
@@ -278,6 +278,8 @@ class EvidenceControlTests(unittest.TestCase):
         self.assertTrue(marker["artifacts"])
         with self.assertRaisesRegex(c.CampaignError, "batch publication is incomplete"):
             c.load_campaign(self.root)
+        with self.assertRaisesRegex(c.CampaignError, "batch publication is incomplete"):
+            c.collection_runs.verify_publication(self.root)
         self.assertEqual({name: (self.root / name).read_bytes() for name in baseline}, baseline)
 
     def test_failed_commit_sync_reports_visible_resource_and_retains_recovery(self):
