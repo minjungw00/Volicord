@@ -1101,6 +1101,9 @@ Product reads from the original campaign. Explanation packages are checked and
 retained, not regenerated, and no resource observer is started.
 Direct collection and reprocessing record post-session process outcomes with
 the same runner. A timed-out export remains failed even when it leaves a file.
+The first-publication ZIP is written and verified in a private sibling
+directory, then published at a new destination. A failed write or verification
+can be retried with the same destination.
 SIGTERM to the campaign or first-publication CLI runs process-group cleanup
 and exits with the signal-derived status. An interrupted call preserves any
 completed process record in private local diagnostics. For oversized output,

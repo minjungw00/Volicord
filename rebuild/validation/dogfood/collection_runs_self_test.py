@@ -1016,6 +1016,46 @@ sys.stderr.buffer.write(b'x' * ((1 << 20) + 1))
 
 
 class CollectionCommandTests(unittest.TestCase):
+    def test_first_publication_zip_can_retry_after_interruption_or_verification_failure(self):
+        journey = {'journey_id': 'authored', 'project_id': 'fixture-project',
+                   'ordered_work_item_ids': ['fixture-work']}
+        collected = c.CollectedEvidence(
+            campaign={'candidate_binary': sys.executable, 'candidate_head': '0' * 40,
+                      'journeys': {'authored': {'runtime_home': 'unused'}}},
+            manifest={'candidate_head': '0' * 40, 'campaign_id': 'fixture-campaign', 'artifacts': {},
+                      'collection_run': {'run_id': 'fixture'}, 'journey_final_evidence': [journey]},
+            data=b'', publication=None)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(c, 'read_collected_evidence',
+                                                                    return_value=collected):
+            root = Path(temporary)
+            destination = root / 'first-publications.zip'
+            write = zipfile.ZipFile.writestr
+
+            def interrupted(archive, name, data):
+                write(archive, name, data)
+                self.assertFalse(destination.exists())
+                raise SystemExit(143)
+
+            with patch.object(zipfile.ZipFile, 'writestr', interrupted), self.assertRaises(SystemExit):
+                first_publications.export(root, destination)
+            self.assertEqual(list(root.iterdir()), [])
+            with patch.object(zipfile.ZipFile, 'testzip', return_value='corrupt.html'), \
+                    self.assertRaisesRegex(c.CampaignError, 'archive did not verify'):
+                first_publications.export(root, destination)
+            self.assertEqual(list(root.iterdir()), [])
+
+            result = first_publications.export(root, destination)
+            published = destination.read_bytes()
+            self.assertEqual(result['sha256'], hashlib.sha256(published).hexdigest())
+            with zipfile.ZipFile(destination) as archive:
+                self.assertIsNone(archive.testzip())
+                self.assertEqual(set(archive.namelist()),
+                                 {'authored-ko.html', 'authored-en.html', 'index.html', 'first-publications.json'})
+            with self.assertRaises(FileExistsError):
+                first_publications.export(root, destination)
+            self.assertEqual(list(root.iterdir()), [destination])
+            self.assertEqual(destination.read_bytes(), published)
+
     def test_sigterm_keeps_process_receipt_through_both_entrypoints(self):
         driver = """import os, runpy, subprocess, sys, time
 from pathlib import Path
@@ -1195,6 +1235,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
+        CollectionCommandTests('test_first_publication_zip_can_retry_after_interruption_or_verification_failure'),
         CollectionCommandTests('test_sigterm_keeps_process_receipt_through_both_entrypoints'),
         CollectionCommandTests('test_cli_observation_confirms_descendant_cleanup_before_reading_streams'),
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),

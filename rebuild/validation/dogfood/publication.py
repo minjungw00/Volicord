@@ -120,6 +120,29 @@ def publish_directory(destination, files):
         os.close(descriptor)
 
 
+@contextmanager
+def publish_file(destination):
+    """Stage and verify a private file before linking it at a new destination."""
+    destination = destination.absolute()
+    descriptor = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        parent = Path('/proc/self/fd') / str(descriptor)
+        with tempfile.TemporaryDirectory(prefix=".publication-", dir=parent) as scratch:
+            staged = Path(scratch) / destination.name
+            yield staged
+            staged.chmod(0o600)
+            with staged.open("rb") as stream:
+                os.fsync(stream.fileno())
+            _require_named_directory(descriptor, destination.parent)
+            os.link(staged, parent / destination.name)
+            try:
+                _confirm_publication_directory(descriptor, destination.parent)
+            except OSError as error:
+                raise PublicationDurabilityError(destination, error) from error
+    finally:
+        os.close(descriptor)
+
+
 def _require_named_directory(descriptor, path):
     if not os.path.samestat(os.fstat(descriptor), path.stat()):
         raise OSError(errno.ESTALE, 'publication parent moved', path)

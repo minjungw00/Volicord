@@ -10,6 +10,8 @@ import tempfile
 import time
 import zipfile
 
+from publication import publish_file
+
 
 SUPERVISOR_LEASE = 'supervisor-lease.json'
 
@@ -174,8 +176,7 @@ def capture_diagnostic(report, execution: Path, destination: Path):
         files[f'{key}/manifest.json'] = manifest
     files['execution-status.json'] = (json.dumps(report, indent=2, sort_keys=True) + '\n').encode()
     inventory = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-    with tempfile.TemporaryDirectory(prefix='.reader-diagnostic-', dir=destination.parent) as scratch:
-        path = Path(scratch) / 'reader-diagnostic.zip'
+    with publish_file(destination) as path:
         with zipfile.ZipFile(path, 'x', zipfile.ZIP_DEFLATED) as archive:
             for name, data in sorted(files.items()):
                 archive.writestr(name, data)
@@ -183,5 +184,3 @@ def capture_diagnostic(report, execution: Path, destination: Path):
         with zipfile.ZipFile(path) as archive:
             if archive.testzip() is not None:
                 raise ValueError('reader diagnostic archive verification failed')
-        os.chmod(path, 0o600)
-        os.link(path, destination)

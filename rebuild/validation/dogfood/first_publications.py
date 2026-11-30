@@ -17,6 +17,7 @@ from collection_runs import (
 )
 from evidence_paths import bounded_read, decode_json_object, digest, sha256
 import explanation_evidence
+from publication import publish_file
 
 
 SCOPE = re.compile(r'explanation:(work_name|work_summary|work|decision|repository):([0-9a-f]+):(en|ko)')
@@ -406,13 +407,16 @@ This review archive records different publication times and has no claims about
 unpublished drafts or the rendered Viewer at those times.</p><ul>''' + ''.join(links) + '</ul>')
     manifest['presentation_sha256'] = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}
     files['first-publications.json'] = json.dumps(manifest, ensure_ascii=False, indent=2) + '\n'
-    with zipfile.ZipFile(destination, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for name, text in files.items():
-            archive.writestr(name, text)
-    with zipfile.ZipFile(destination) as archive:
-        if archive.testzip() is not None or any(archive.read(name) != text.encode() for name, text in files.items()):
-            raise CampaignError('first publication archive did not verify')
-    return {'archive': str(destination), 'sha256': sha256(destination),
+    with publish_file(destination) as staged:
+        with zipfile.ZipFile(staged, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for name, text in files.items():
+                archive.writestr(name, text)
+        with zipfile.ZipFile(staged) as archive:
+            if (archive.namelist() != list(files) or archive.testzip() is not None
+                    or any(archive.read(name) != text.encode() for name, text in files.items())):
+                raise CampaignError('first publication archive did not verify')
+        archive_sha256 = sha256(staged)
+    return {'archive': str(destination), 'sha256': archive_sha256,
             'states': {state: sum(e['state'] == state for j in manifest['journeys'].values() for e in j['entries'])
                        for state in ('preserved', 'unavailable', 'not_observed')}}
 
