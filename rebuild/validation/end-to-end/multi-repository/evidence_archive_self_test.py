@@ -1254,7 +1254,8 @@ def rewrite_archive(
 
 def rehearsal_archive_controls(root):
     names = ('missing', 'execution', 'order', 'nonzero', 'candidate', 'binary', 'fixture',
-        'producer', 'inner', 'summary', 'streams', 'duplicate', 'teardown', 'dependency', 'private')
+        'producer', 'inner', 'summary', 'streams', 'duplicate', 'teardown', 'dependency', 'private',
+        'forced_cleanup', 'stop', 'outcome')
     for name in names:
         value = payloads()
         capsule = value['capsule.json']
@@ -1266,8 +1267,8 @@ def rehearsal_archive_controls(root):
         elif name == 'order':
             process['started_at'] = stage['execution']['started_at'] = '2026-08-21T00:00:00.000000+00:00'
         elif name == 'nonzero':
-            process['exit_code'] = stage['execution']['exit_code'] = 1
-            process['wrapper_exit_code'] = stage['execution']['wrapper_exit_code'] = 1
+            process['exit_code'] = stage['execution']['process']['exit_code'] = 1
+            process['wrapper_exit_code'] = stage['execution']['process']['wrapper_exit_code'] = 1
         elif name == 'candidate': result['candidate_head'] = '0' * 40
         elif name == 'binary': result['executables']['volicord-mcp'] = '0' * 64
         elif name == 'fixture': result['fixture_sha256'] = '0' * 64
@@ -1275,6 +1276,9 @@ def rehearsal_archive_controls(root):
         elif name == 'inner': result['pipeline']['expected_inner_verdict'] = 'qualified'
         elif name == 'summary': stage['result_sha256'] = '0' * 64
         elif name == 'streams': process['streams']['stdout']['sha256'] = '0' * 64
+        elif name == 'forced_cleanup': process['cleanup']['signals_sent'] = [15]
+        elif name == 'stop': process['stop_cause'] = {'kind': 'wait_failure'}
+        elif name == 'outcome': process['outcome'] = 'failed'
         elif name == 'duplicate': value['processes.json']['processes'].append(copy.deepcopy(process))
         elif name == 'teardown': result['teardown'] = 'failed'
         elif name == 'dependency': capsule['dependency_snapshot']['dogfood_rehearsal']['inputs']['rehearsal.py']['sha256'] = '0' * 64
@@ -1285,6 +1289,8 @@ def rehearsal_archive_controls(root):
         write_fixture_archive(archive, candidate_head=HEAD, payloads=value, source_final_summary_sha256=None)
         verified = run_verifier(archive)
         assert verified.returncode == 1, ('rehash contradiction accepted', name, verified.stdout)
+        if name in ('forced_cleanup', 'stop', 'outcome'):
+            assert 'rehearsal execution is inconsistent' in verified.stderr, verified.stderr
     # A bounded failed stage remains a verifiable blocked archive, never ready.
     value = payloads()
     capsule = value['capsule.json']
@@ -1296,9 +1302,9 @@ def rehearsal_archive_controls(root):
     stage.update(status='failed', result=None, result_sha256=None)
     del value['dogfood-rehearsal.json']
     process = value['processes.json']['processes'][0]
-    process['exit_code'] = stage['execution']['exit_code'] = 1
-    process['wrapper_exit_code'] = stage['execution']['wrapper_exit_code'] = 1
-    process['outcome'] = 'failed'
+    process['exit_code'] = stage['execution']['process']['exit_code'] = 1
+    process['wrapper_exit_code'] = stage['execution']['process']['wrapper_exit_code'] = 1
+    process['outcome'] = stage['execution']['process']['outcome'] = 'failed'
     archive = root / 'rehearsal-failed-bounded.tar.gz'
     write_fixture_archive(archive, candidate_head=HEAD, payloads=value, source_final_summary_sha256=None)
     verified = run_verifier(archive)

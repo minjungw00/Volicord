@@ -655,6 +655,13 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     elif archive_status == "verification_failed":
         if evidence_archive.get("verification_status") != "failed":
             errors.append("capsule archive verification failure lacks failed verification state")
+    if "verification_interruption" in evidence_archive:
+        interruption = evidence_archive["verification_interruption"]
+        if (archive_status != "verification_failed" or not gate_evidence.valid_process_view(interruption)
+                or interruption["stop_signal"] not in (2, 15) or interruption["stopped"] is not True
+                or interruption["outcome"] != "terminated"
+                or interruption["wrapper_exit_code"] != 128 + interruption["stop_signal"]):
+            errors.append("capsule archive verification interruption is inconsistent")
     phase_8_ready = capsule.get("phase_8_ready")
     if not isinstance(phase_8_ready, bool):
         errors.append("capsule phase_8_ready must be a boolean")
@@ -1296,9 +1303,9 @@ def self_test_capsule() -> dict[str, Any]:
     capsule["dependency_snapshot"]["dogfood_rehearsal"] = REHEARSAL["dependencies"](Path(__file__).resolve().parents[2])
     capsule["contract_coverage_execution"] = {"status": "passed"}
     with tempfile.TemporaryDirectory(prefix="explicit-fake-rehearsal-") as directory:
-        result, execution, path = fake["fake_owner"](Path(directory) / "dogfood-rehearsal", head,
+        _, execution, path = fake["fake_owner"](Path(directory) / "dogfood-rehearsal", head,
             capsule["final_summary_sha256"], "fixture-gate")
-        capsule["dogfood_rehearsal"] = REHEARSAL["stage_evidence"](result, execution, path, head,
+        capsule["dogfood_rehearsal"] = REHEARSAL["stage_evidence"](execution, path, head,
             capsule["final_summary_sha256"], "fixture-gate", capsule["dependency_snapshot"]["dogfood_rehearsal"])
     return capsule
 

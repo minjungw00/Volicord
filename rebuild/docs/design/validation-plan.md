@@ -1381,7 +1381,20 @@ portable receipt from its own wrapper. Independent archive verification compares
 its child and wrapper exits, outcome, spawn and stop observations, and cleanup
 with the capsule. Readiness requires a completed, cooperatively cleaned wrapper.
 Archive verification hashes, parses, and returns the capsule from one bounded
-regular-file read. Campaign reuse consumes that verified snapshot directly.
+regular-file read. Campaign preparation retains one verified technical
+observation and checks the installed executable digests against that same
+capsule. Replacing the input pair during installation cannot change the
+evidence used by the preparation.
+The rehearsal uses the same process success and cleanup rule as later stages.
+The gate parses and hashes one bounded result read. Retained stdout and stderr
+identities come from bounded regular-file reads. Missing stream identities
+block rehearsal success and remain visible on a failed rehearsal.
+Independent verification compares the complete rehearsal process observation
+and stream identities with the retained wrapper.
+If SIGINT or SIGTERM interrupts archive verification, the gate retains the
+invocation receipt in its run directory, publishes a terminal verification
+failure with the interruption and cleanup observation, and returns the signal
+exit status. An interrupted archive is ineligible for technical reuse.
 Final success likewise requires each ordered exact argv once, numeric exit code
 0, succeeded outcome, and no spawn error or termination. The gate checks the
 saved summary before issuing the Final binding. Missing, unreadable, invalid,

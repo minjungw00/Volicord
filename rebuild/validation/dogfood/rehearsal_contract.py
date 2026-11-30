@@ -4,6 +4,10 @@ import copy
 import json
 from pathlib import Path
 import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+import gate_evidence
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -556,44 +560,35 @@ def not_run_stage():
         'result_sha256': None, 'result': None, 'execution': None}
 
 
+EXECUTION_TIMES = ('duration_ms', 'started_at', 'ended_at')
+EXECUTION_STREAMS = ('stdout', 'stderr')
+
+
 def bounded_execution(value):
-    streams = {}
-    for key in ('stdout', 'stderr'):
-        path = value.get(key)
-        if not path:
-            streams[key] = None
-        else:
-            try:
-                body = Path(path).read_bytes()
-                streams[key] = {'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()}
-            except OSError:
-                streams[key] = None
-    return {'exit_code': value.get('exit_code'), 'wrapper_exit_code': value.get('wrapper_exit_code'),
-        'termination': value.get('termination'), 'spawn_error': value.get('spawn_error') is not None,
-        'duration_ms': value.get('duration_ms'), 'started_at': value.get('started_at'),
-        'ended_at': value.get('ended_at'), **streams}
+    return {'process': gate_evidence.process_view(value),
+        **{key: value.get(key) for key in EXECUTION_TIMES},
+        **{key: gate_evidence.stream_identity(value.get(key)) for key in EXECUTION_STREAMS}}
 
 
-def stage_evidence(result, execution, path, candidate, final_hash, invocation, dependency):
+def stage_evidence(execution, path, candidate, final_hash, invocation, dependency):
+    artifact = gate_evidence.read_artifact(path)
     retained = None
     try:
-        if path.is_file() and json.loads(path.read_bytes()) == result:
-            retained = validate_retained_result(result, candidate, expected_from_dependencies(dependency))
-    except (ValueError, OSError, TypeError, KeyError, AttributeError):
+        if artifact.value is not None and gate_evidence.evidence_sha256(artifact.value) == artifact.sha256:
+            retained = validate_retained_result(artifact.value, candidate, expected_from_dependencies(dependency))
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
     evidence = {'contract': CONTRACT, 'status': 'failed', 'invocation_count': 1,
-        'result_sha256': sha256(path) if retained is not None else None,
+        'result_sha256': artifact.sha256 if retained is not None else None,
         'result': retained, 'execution': bounded_execution(execution)}
-    if execution.get('spawn_error') is not None:
+    process = evidence['execution']['process']
+    if process['spawn_failed']:
         evidence['status'] = 'environment_blocked'
         return evidence
     try:
-        require(type(execution.get('exit_code')) is int and execution.get('exit_code') == 0
-            and type(execution.get('wrapper_exit_code')) is int and execution.get('wrapper_exit_code') == 0
-            and execution.get('termination') is None, 'rehearsal process failed')
-        require(path.is_file() and json.loads(path.read_bytes()) == result, 'rehearsal result is missing or changed')
-        validate_result(result, candidate, expected_identities=expected_from_dependencies(dependency))
-        binding = result['gate_binding']
+        require(gate_evidence.process_passed(process), 'rehearsal process failed')
+        require(retained is not None and retained['status'] == 'passed', 'rehearsal result did not pass')
+        binding = retained['gate_binding']
         require(binding['gate_invocation'] == invocation and binding['final_sha256'] == final_hash,
             'rehearsal is not bound to this gate Final')
         evidence['status'] = 'passed'
@@ -623,24 +618,27 @@ def validate_stage(capsule):
     require(type(stage['invocation_count']) is int and stage['invocation_count'] == 1,
         'rehearsal must execute exactly once')
     execution = stage['execution']
-    require(isinstance(execution, dict) and set(execution) == {'exit_code', 'wrapper_exit_code', 'termination', 'spawn_error', 'duration_ms', 'started_at', 'ended_at', 'stdout', 'stderr'},
+    require(isinstance(execution, dict) and set(execution) == {'process', *EXECUTION_TIMES, *EXECUTION_STREAMS}
+        and gate_evidence.valid_process_view(execution['process']),
         'rehearsal execution evidence is missing')
     require(capsule.get('final_aggregate', {}).get('status') == 'succeeded'
         and capsule.get('contract_coverage_execution', {}).get('status') == 'passed',
         'rehearsal ran before passed Final/mapped tests')
-    require(type(execution['spawn_error']) is bool and isinstance(execution['duration_ms'], (int, float))
+    require(type(execution['duration_ms']) in (int, float)
         and execution['duration_ms'] >= 0, 'invalid rehearsal execution observations')
     from datetime import datetime
     require(datetime.fromisoformat(execution['ended_at']) >= datetime.fromisoformat(execution['started_at']),
         'rehearsal execution timestamps reversed')
-    for name in ('stdout', 'stderr'):
+    for name in EXECUTION_STREAMS:
         stream = execution[name]
+        if stream is None and status != 'passed':
+            continue
         require(isinstance(stream, dict) and set(stream) == {'bytes', 'sha256'}
             and type(stream['bytes']) is int and stream['bytes'] >= 0
             and isinstance(stream['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', stream['sha256']),
             'missing rehearsal execution stream identity')
     if status != 'passed':
-        require((status == 'environment_blocked') is execution['spawn_error'], 'rehearsal failure classification changed')
+        require((status == 'environment_blocked') is execution['process']['spawn_failed'], 'rehearsal failure classification changed')
         require(not later and capsule.get('phase_8_ready') is not True
             and capsule.get('blocking_classification') in {'dogfood_rehearsal_failed', 'dogfood_rehearsal_environment_blocked'},
             'failed rehearsal cannot permit external stages/readiness')
@@ -651,9 +649,7 @@ def validate_stage(capsule):
         require(stage['result_sha256'] is None or re.fullmatch(r'[0-9a-f]{64}', str(stage['result_sha256'])),
             'invalid failed rehearsal result identity')
         return False
-    require(type(execution['exit_code']) is int and execution['exit_code'] == 0
-        and type(execution['wrapper_exit_code']) is int and execution['wrapper_exit_code'] == 0
-        and execution['termination'] is None and execution['spawn_error'] is False,
+    require(gate_evidence.process_passed(execution['process']),
         'passed rehearsal has unsuccessful execution')
     result = stage['result']
     validate_result(result, capsule['validated_candidate_head'], expected_identities=expected)

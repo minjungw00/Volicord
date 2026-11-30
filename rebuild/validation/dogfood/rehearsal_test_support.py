@@ -168,6 +168,7 @@ def fake_owner(root, candidate, final_hash, invocation):
         'started_at': '2026-08-21T00:00:02.000000+00:00',
         'ended_at': '2026-08-21T00:00:02.001000+00:00', 'duration_ms': 1.0,
         'outcome': 'succeeded', 'exit_code': 0, 'wrapper_exit_code': 0,
+        'cleanup': {'complete': True, 'signals_sent': [], 'error_kinds': []},
         'termination': None, 'spawn_error': None, 'stdout': str(stdout), 'stderr': str(stderr)}
     (invocation_dir / 'result.json').write_text(json.dumps(execution))
     return result, execution, path
@@ -176,9 +177,9 @@ def fake_owner(root, candidate, final_hash, invocation):
 def attach_stage(capsule, gate_dir, candidate, final_hash):
     capsule['gate_invocation'] = gate_dir.name
     capsule.setdefault('dependency_snapshot', {})['dogfood_rehearsal'] = contract.dependencies(ROOT)
-    result, execution, path = fake_owner(gate_dir / 'dogfood-rehearsal', candidate, final_hash, gate_dir.name)
+    _, execution, path = fake_owner(gate_dir / 'dogfood-rehearsal', candidate, final_hash, gate_dir.name)
     capsule['final_aggregate'] = {'status': 'succeeded'}
     capsule['contract_coverage_execution'] = {'status': 'passed'}
-    capsule['dogfood_rehearsal'] = contract.stage_evidence(result, execution, path, candidate,
+    capsule['dogfood_rehearsal'] = contract.stage_evidence(execution, path, candidate,
         final_hash, gate_dir.name, capsule['dependency_snapshot']['dogfood_rehearsal'])
     return capsule['dogfood_rehearsal']

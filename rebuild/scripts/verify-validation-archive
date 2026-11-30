@@ -788,8 +788,10 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         capsule.get("phase_8_ready") is not False
         or not isinstance(evidence, dict)
         or evidence.get("status") != "pending"
+        or "verification_interruption" in evidence
         or gate_result.get("status") != "blocked"
         or gate_result.get("evidence_archive_status") != "pending"
+        or "verification_interruption" in gate_result
     ):
         fail("archive does not contain a truthful pre-verification gate snapshot")
     capsule_bytes = contents[f"{ROOT}/capsule.json"]
@@ -846,9 +848,9 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         if invocations:
             process, execution = invocations[0], stage['execution']
             if (process['argv'][0] != 'rehearsal.py'
-                or any(process[k] != execution[k] for k in ('exit_code', 'wrapper_exit_code', 'termination', 'duration_ms', 'started_at', 'ended_at'))
-                or process['streams'] != {k: execution[k] for k in ('stdout', 'stderr')}
-                or (process['spawn']['status'] == 'failed') != execution['spawn_error']):
+                or gate_evidence.portable_process_view(process) != execution['process']
+                or any(process[k] != execution[k] for k in rehearsal['EXECUTION_TIMES'])
+                or process['streams'] != {k: execution[k] for k in rehearsal['EXECUTION_STREAMS']}):
                 fail('rehearsal execution is inconsistent with retained wrapper')
             from datetime import datetime
             start, end = (datetime.fromisoformat(process[k]) for k in ('started_at', 'ended_at'))

@@ -617,10 +617,7 @@ def sanitized_execution(
         "termination": value.get("termination"),
         **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
         **({"cleanup": value["cleanup"]} if gate_evidence.valid_cleanup(value.get("cleanup")) else {}),
-        "streams": {name: ({"bytes": Path(value[name]).stat().st_size,
-            "sha256": sha256_bytes(Path(value[name]).read_bytes())}
-            if isinstance(value.get(name), str) and Path(value[name]).is_file() else None)
-            for name in ("stdout", "stderr")},
+        "streams": {name: gate_evidence.stream_identity(value.get(name)) for name in ("stdout", "stderr")},
         "spawn": {
             "status": "failed" if spawn_error is not None else "started",
             "error_type": (

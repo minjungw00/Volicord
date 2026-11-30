@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import signal
 import sys
 import tarfile
 import tempfile
@@ -756,7 +757,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 execution['working_directory'] = str(candidate)
                 execution['argv'][0] = str(candidate / 'rebuild/validation/dogfood/rehearsal.py')
                 (kwargs['gate_directory'] / 'dogfood-rehearsal-invocation/result.json').write_text(json.dumps(execution))
-                return value, execution, path
+                return execution, path
 
             kwargs["rehearsal_owner"] = rehearsal
             return original_orchestrate(**kwargs,
@@ -824,8 +825,13 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
 
         original_run = namespace['run_in_directory']
         damage_v11 = False
+        verification_signal = None
 
         def run_command(directory, argv, *, env=None):
+            if verification_signal is not None and directory.name == 'evidence-archive-verification':
+                return original_run(directory, (sys.executable, '-c',
+                    'import os, signal, sys, time; os.kill(os.getppid(), int(sys.argv[1])); time.sleep(30)',
+                    str(verification_signal)), env=env)
             if argv[:2] == (str(gate.HARNESS), 'run'):
                 _, execution = owners.v11(cls.candidate, owners.final_path,
                     Path(argv[argv.index('--output-dir') + 1]))
@@ -870,6 +876,20 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 result_archive = Path(json.loads((result_path.parent / 'evidence-archive.json').read_bytes())['path'])
                 cls.final_controls[final_control] = (result_path, result_archive, json.loads(result_stdout.getvalue()))
             final_control = None
+            cls.archive_interruptions = {}
+            previous_term = signal.getsignal(signal.SIGTERM)
+            runner['process_capture'].install_cli_termination_handler()
+            try:
+                for verification_signal in (signal.SIGINT, signal.SIGTERM):
+                    result_stdout, result_stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(result_stdout), contextlib.redirect_stderr(result_stderr):
+                        exit_code = runner['run_gate'](arguments)
+                    result_path = Path(next(line.removeprefix('evidence capsule: ')
+                        for line in result_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
+                    cls.archive_interruptions[verification_signal] = (exit_code, result_path)
+            finally:
+                signal.signal(signal.SIGTERM, previous_term)
+                verification_signal = None
             owners.final_passes = False
             failed_stdout, failed_stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(failed_stdout), contextlib.redirect_stderr(failed_stderr):
@@ -946,6 +966,32 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         self.assertEqual(self.invalid_capsule['evidence_archive']['verification_status'], 'passed')
         self.assertEqual(policy.verify_technical(self.candidate, self.invalid_path,
             self.invalid_archive)['state'], 'failed')
+
+    def test_archive_interruption_keeps_terminal_gate_result(self):
+        import runpy
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        for number, (exit_code, path) in self.archive_interruptions.items():
+            with self.subTest(signal=number):
+                capsule = json.loads(path.read_bytes())
+                archive = capsule['evidence_archive']
+                result = json.loads((path.parent / 'gate-result.json').read_bytes())
+                execution = json.loads((path.parent / 'evidence-archive-verification/result.json').read_bytes())
+                interruption = archive['verification_interruption']
+                self.assertEqual(exit_code, 128 + number)
+                self.assertEqual(result['verification_interruption'], interruption)
+                self.assertEqual(interruption, self.gate.gate_evidence.process_view(execution))
+                self.assertEqual(interruption['stop_signal'], number)
+                self.assertTrue(interruption['cleanup']['complete'])
+                self.assertEqual(result['evidence_archive_status'], 'verification_failed')
+                self.assertEqual(result['blocking_classification'], 'evidence_archive_verification_failed')
+                self.assertFalse(capsule['phase_8_ready'])
+                self.assertFalse((path.parent / 'evidence-archive.json').exists())
+                self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+                contradictory = copy.deepcopy(capsule)
+                contradictory['evidence_archive']['verification_interruption']['wrapper_exit_code'] = 0
+                self.assertTrue(reporter['capsule_contract_errors'](contradictory))
+                with self.assertRaisesRegex(ValueError, 'capsule/archive binding mismatch'):
+                    policy.verify_technical(self.candidate, path, path.parent / archive['filename'])
 
     def test_failed_and_interrupted_final_keep_verifiable_gate_reports(self):
         for reason, (path, archive, capsule) in self.final_controls.items():
@@ -1204,6 +1250,49 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             changed[name]['sha256'] = 'f' * 64
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'candidate executable mismatch'):
                 policy.verify_technical(self.candidate, self.path, self.archive, candidate_artifacts=changed)
+
+    def test_preparation_binds_executables_to_the_first_verified_snapshot(self):
+        import campaign as c
+        import campaign_self_test as support
+
+        parent = Path(self.temp.name)
+        original_bind = c.bind_candidate_artifacts
+        for mismatched_executable in (False, True):
+            with self.subTest(mismatched_executable=mismatched_executable):
+                input_directory = parent / f'swap-evidence-{mismatched_executable}'
+                input_directory.mkdir()
+                capsule = input_directory / 'capsule.json'
+                archive = input_directory / self.archive.name
+                shutil.copyfile(self.path, capsule)
+                shutil.copyfile(self.archive, archive)
+
+                def bind_after_replacement(binary):
+                    bindings = original_bind(binary)
+                    shutil.copyfile(self.failed_path, capsule)
+                    shutil.copyfile(self.failed_archive, archive)
+                    if mismatched_executable:
+                        bindings['volicord']['sha256'] = 'f' * 64
+                    return bindings
+
+                root = parent / f'swap-preparation-{mismatched_executable}'
+                def prepare():
+                    support.prepare(root, parent / f'swap-sources-{mismatched_executable}', self.binary,
+                        capsule_path=capsule, archive_path=archive)
+
+                with patch.object(c, 'ROOT', self.collector_repository), \
+                     patch.object(harness, 'git_head', return_value=self.candidate), \
+                     patch.object(c, 'bind_candidate_artifacts', side_effect=bind_after_replacement), \
+                     patch.object(policy, 'read_technical', wraps=policy.read_technical) as verify:
+                    if mismatched_executable:
+                        with self.assertRaisesRegex(ValueError, 'candidate executable mismatch'):
+                            prepare()
+                        self.assertFalse((root / 'preparation.json').exists())
+                    else:
+                        prepare()
+                        retained = c.read_json(root / 'preparation.json')['technical_gate']
+                        self.assertEqual(retained['state'], 'passed')
+                        self.assertEqual(retained['archive_sha256'], self.capsule['evidence_archive']['sha256'])
+                    verify.assert_called_once_with(self.candidate, capsule, archive)
 
     def test_preparation_rejects_inapplicable_supplied_technical_evidence(self):
         import campaign as c

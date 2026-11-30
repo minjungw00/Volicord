@@ -1074,7 +1074,7 @@ def orchestrate(
     final_commands: Sequence[Sequence[str]],
     final_owner: Callable[[], tuple[dict[str, Any], Path]],
     final_binding_owner: Callable[[str, Path, str], None] | None = None,
-    rehearsal_owner: Callable[[str, Path], tuple[dict[str, Any] | None, dict[str, Any], Path]],
+    rehearsal_owner: Callable[[str, Path], tuple[dict[str, Any], Path]],
     provider_owner: Callable[[str], tuple[dict[str, Any] | None, dict[str, Any], Path]],
     preflight_owner: Callable[[str, Path], tuple[dict[str, Any] | None, dict[str, Any]]],
     v11_owner: Callable[[str, Path, Path], dict[str, Any]],
@@ -1191,8 +1191,8 @@ def orchestrate(
             ), counts
 
     counts["dogfood_rehearsal"] += 1
-    result, execution, result_path = rehearsal_owner(candidate_head, final_path)
-    rehearsal = REHEARSAL["stage_evidence"](result, execution, result_path, candidate_head,
+    execution, result_path = rehearsal_owner(candidate_head, final_path)
+    rehearsal = REHEARSAL["stage_evidence"](execution, result_path, candidate_head,
         final_hash, gate_directory.name, admission["dependency_snapshot"]["dogfood_rehearsal"])
     if rehearsal["status"] != "passed":
         return capsule_with_rehearsal(admission=admission, candidate_head=candidate_head,

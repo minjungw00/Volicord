@@ -326,11 +326,12 @@ def assert_bounded_artifact_reads(root: Path) -> None:
     os.mkfifo(fifo)
     code = (
         "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-        "from gate_evidence import read_artifact; print(read_artifact(Path(sys.argv[2])).error)"
+        "from gate_evidence import read_artifact, stream_identity; "
+        "print(read_artifact(Path(sys.argv[2])).error, stream_identity(sys.argv[2]))"
     )
     probe = subprocess.run([sys.executable, "-B", "-c", code, str(REBUILD_ROOT / "validation/shared"), str(fifo)],
                            capture_output=True, text=True, timeout=5, check=True)
-    assert_self_test(probe.stdout.strip() == "unreadable_result", "nonregular evidence fails without waiting")
+    assert_self_test(probe.stdout.strip() == "unreadable_result None", "nonregular evidence fails without waiting")
 
 
 def assert_runner_parent_signal(root: Path, number: signal.Signals, *, aggregate: bool = False) -> None:
@@ -695,12 +696,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
         execution = bound_v11_runner(run_directory / "dogfood-rehearsal-invocation",
             (str(gate.DOGFOOD_REHEARSAL), "--candidate-head", candidate_head,
              "--final-artifact", str(final_path), "--output", str(output)))
-        path = output / "result.json"
-        try:
-            result = json.loads(path.read_bytes())
-        except (OSError, ValueError):
-            result = None
-        return result, execution, path
+        return execution, output / "result.json"
 
     def provider_owner(
         candidate_head: str,
@@ -791,13 +787,16 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
     capsule = gate.stage_evidence_archive(capsule)
 
     def current_gate_result() -> dict[str, object]:
+        archive = capsule["evidence_archive"]
         return {
             "kind": "validation_gate_result",
             "candidate_head": capsule.get("validated_candidate_head"),
             "status": "passed" if capsule["phase_8_ready"] else "blocked",
             "blocking_classification": capsule["blocking_classification"],
             "invocation_counts": invocation_counts,
-            "evidence_archive_status": capsule["evidence_archive"]["status"],
+            "evidence_archive_status": archive["status"],
+            **({"verification_interruption": archive["verification_interruption"]}
+               if "verification_interruption" in archive else {}),
         }
 
     write_json(run_directory / "capsule.json", capsule)
@@ -827,33 +826,29 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
             })
             write_json(run_directory / "capsule.json", capsule)
             write_json(run_directory / "gate-result.json", current_gate_result())
-            verification_execution, _verification_directory = run_focused(
-                "evidence-archive-verification",
-                (
-                    str(EVIDENCE_ARCHIVE_VERIFIER),
-                    str(archive_identity["path"]),
-                    "--expected-candidate",
-                    candidate_head,
-                ),
+            verification_argv = (
+                str(EVIDENCE_ARCHIVE_VERIFIER), str(archive_identity["path"]),
+                "--expected-candidate", candidate_head,
             )
-            verification = None
-            stdout_path = verification_execution.get("stdout")
-            if verification_execution["wrapper_exit_code"] == 0 and stdout_path:
-                try:
-                    verification = json.loads(Path(str(stdout_path)).read_text(encoding="utf-8"))
-                except (OSError, TypeError, json.JSONDecodeError):
-                    verification = None
-            if not isinstance(verification, dict):
+            try:
+                execution = run_in_directory(run_directory / "evidence-archive-verification", verification_argv)
+            except ValidationInterrupted as error:
+                interruption_exit_code = interruption_exit_code or error.code
                 capsule = gate.fail_evidence_archive(capsule, "verification")
+                capsule["evidence_archive"]["verification_interruption"] = gate_evidence.process_view(error.evidence)
             else:
-                try:
-                    capsule = gate.complete_evidence_archive(
-                        capsule, archive_identity, verification
-                    )
-                except ValueError:
+                stdout_path = execution.get("stdout")
+                verification = (gate_evidence.read_artifact(Path(str(stdout_path))).value
+                                if gate_evidence.command_passed(execution) and stdout_path else None)
+                if verification is None:
                     capsule = gate.fail_evidence_archive(capsule, "verification")
                 else:
-                    write_json(run_directory / "evidence-archive.json", archive_identity)
+                    try:
+                        capsule = gate.complete_evidence_archive(capsule, archive_identity, verification)
+                    except ValueError:
+                        capsule = gate.fail_evidence_archive(capsule, "verification")
+                    else:
+                        write_json(run_directory / "evidence-archive.json", archive_identity)
     else:
         capsule = gate.fail_evidence_archive(capsule, "creation")
     publication_check("archive_publication")

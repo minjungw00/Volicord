@@ -254,10 +254,23 @@ def combine(evaluation, specs, reviews, technical, *, evidence_validity="valid",
     return result
 
 
-def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifacts=None):
-    """Read-only reuse of the maintained gate's independent verifier and capsule contract."""
+class TechnicalEvidence:
+    """The observation and executable identities from the same verified capsule."""
+
+    def __init__(self, observation, executables=None):
+        self.observation = observation
+        self._executables = executables
+
+    def verify_executables(self, candidate_artifacts):
+        if self.observation["state"] == "passed":
+            review.require({name: binding["sha256"] for name, binding in candidate_artifacts.items()}
+                == self._executables, "technical gate candidate executable mismatch")
+
+
+def read_technical(candidate, capsule_path, archive_path):
+    """Read and verify one retained gate snapshot without executing its owners."""
     if capsule_path is None and archive_path is None:
-        return {"state": "not_provided"}
+        return TechnicalEvidence({"state": "not_provided"})
     review.require(capsule_path is not None and archive_path is not None, "technical evidence requires capsule and archive")
     import runpy
     import campaign
@@ -286,15 +299,20 @@ def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifac
     # JSON encoding also distinguishes booleans from numerically equal values.
     review.require(operations.encoded(capsule) == operations.encoded(expected),
         "final capsule differs from verified archive completion/publication")
-    if candidate_artifacts is not None and capsule["phase_8_ready"]:
-        review.require({name: binding["sha256"] for name, binding in candidate_artifacts.items()}
-            == capsule["dogfood_rehearsal"]["result"]["executables"],
-            "technical gate candidate executable mismatch")
-    return {"rehearsal": {key: capsule["dogfood_rehearsal"][key]
+    observation = {"rehearsal": {key: capsule["dogfood_rehearsal"][key]
             for key in ("contract", "status", "result_sha256")},
         "state": "passed" if capsule["phase_8_ready"] else "failed", "candidate_head": candidate,
         "capsule_sha256": operations.digest(data), "archive_sha256": verification["archive_sha256"],
         "verification": "maintained_independent_archive_and_capsule_contract", "execution": "reused"}
+    executables = capsule["dogfood_rehearsal"]["result"]["executables"] if capsule["phase_8_ready"] else None
+    return TechnicalEvidence(observation, executables)
+
+
+def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifacts=None):
+    evidence = read_technical(candidate, capsule_path, archive_path)
+    if candidate_artifacts is not None:
+        evidence.verify_executables(candidate_artifacts)
+    return evidence.observation
 
 
 def qualify(root, evaluation_path, output, *, candidate, review_roots=(), capsule_path=None, archive_path=None):

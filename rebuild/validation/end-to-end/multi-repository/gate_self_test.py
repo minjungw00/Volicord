@@ -229,8 +229,9 @@ class Owners:
 
     def rehearsal(self, candidate_head, final_path, invocation):
         self.counts['rehearsal'] += 1
-        return REHEARSAL_TEST.fake_owner(self.root / 'dogfood-rehearsal', candidate_head,
+        _, execution, path = REHEARSAL_TEST.fake_owner(self.root / 'dogfood-rehearsal', candidate_head,
             gate.sha256(final_path), invocation)
+        return execution, path
 
     def preflight(self, candidate_head: str, final_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         self.counts["preflight"] += 1
@@ -817,15 +818,20 @@ def assert_rehearsal_controls(root):
     admitted = admission(root / 'admission', authorization=gate.AUTHORIZATION_ASSERTION,
         provider_authorization=gate.PROVIDER_AUTHORIZATION_ASSERTION, provider_model='synthetic-model')
     mutations = ('failure', 'tooling', 'timeout', 'signal', 'missing', 'candidate', 'binary',
-        'fixture', 'producer', 'binding', 'duplicate_process', 'teardown', 'inner', 'zero_samples', 'missing_stream', 'bool_exit')
+        'fixture', 'producer', 'binding', 'duplicate_process', 'teardown', 'inner', 'zero_samples',
+        'missing_stream', 'bool_exit', 'forced_cleanup', 'stop', 'outcome')
     for mutation in mutations:
         case = root / mutation
         owners = Owners(case / 'owners')
         original = owners.rehearsal
         def rehearsal(head, final, invocation):
-            value, execution, path = original(head, final, invocation)
+            execution, path = original(head, final, invocation)
+            value = json.loads(path.read_bytes())
             if mutation == 'missing_stream': execution['stdout'] = None
             elif mutation == 'bool_exit': execution['exit_code'] = False
+            elif mutation == 'forced_cleanup': execution['cleanup']['signals_sent'] = [15]
+            elif mutation == 'stop': execution['stop_cause'] = {'kind': 'wait_failure'}
+            elif mutation == 'outcome': execution['outcome'] = 'failed'
             elif mutation == 'failure': execution.update(exit_code=1, wrapper_exit_code=1)
             elif mutation == 'tooling': execution.update(exit_code=None, wrapper_exit_code=127, spawn_error='FileNotFoundError: fixture executable')
             elif mutation == 'timeout': execution.update(exit_code=1, wrapper_exit_code=1, termination={'kind': 'timeout'})
@@ -842,7 +848,7 @@ def assert_rehearsal_controls(root):
             elif mutation == 'zero_samples': value['pipeline']['resource_sample_count'] = 0
             value['result_id'] = gate.REHEARSAL['digest']({k: v for k, v in value.items() if k != 'result_id'})
             if mutation != 'missing': path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
-            return value, execution, path
+            return execution, path
         owners.rehearsal = rehearsal
         capsule, counts = run_orchestration(case / 'gate', admitted, owners)
         assert counts['dogfood_rehearsal'] == 1 and counts['final'] == 1
@@ -852,11 +858,8 @@ def assert_rehearsal_controls(root):
         assert capsule['live_provider_qualification']['status'] == capsule['official_v11']['status'] == 'not_run'
         assert capsule['blocking_classification'] == ('dogfood_rehearsal_environment_blocked' if mutation == 'tooling' else 'dogfood_rehearsal_failed')
         if mutation == 'missing_stream':
-            try: gate.REHEARSAL['validate_stage'](capsule)
-            except ValueError: pass
-            else: raise AssertionError('missing execution stream accepted')
-        else:
-            assert gate.REHEARSAL['validate_stage'](capsule) is False
+            assert capsule['dogfood_rehearsal']['execution']['stdout'] is None
+        assert gate.REHEARSAL['validate_stage'](capsule) is False
     passed_owners = Owners(root / 'passed-owners')
     capsule, counts = run_orchestration(root / 'passed-gate', admitted, passed_owners)
     assert gate.REHEARSAL['validate_stage'](capsule) is True and counts['dogfood_rehearsal'] == 1

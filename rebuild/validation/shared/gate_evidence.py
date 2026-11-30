@@ -62,6 +62,16 @@ def bounded_artifact_bytes(path: Path, maximum: int = MAX_RESULT_BYTES) -> bytes
     return data
 
 
+def stream_identity(path):
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        body = bounded_artifact_bytes(Path(path))
+    except (OSError, ValueError):
+        return None
+    return {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+
+
 def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult:
     try:
         body = bounded_artifact_bytes(path, maximum)
@@ -118,6 +128,19 @@ def process_passed(observed):
             and observed.get("termination_signal") is None and observed.get("stop_signal") is None
             and not any(observed.get(key) for key in ("terminated", "stopped", "spawn_failed"))
             and cooperative_cleanup(observed.get("cleanup")))
+
+
+def valid_process_view(observed):
+    return (isinstance(observed, dict) and set(observed) == set(process_view({}))
+            and all(observed[key] is None or _integer(observed[key]) is not None
+                    for key in ("exit_code", "wrapper_exit_code", "termination_signal", "stop_signal"))
+            and observed["outcome"] in (None, *PROCESS_OUTCOMES)
+            and all(type(observed[key]) is bool for key in ("terminated", "stopped", "spawn_failed"))
+            and (observed["cleanup"] is None or valid_cleanup(observed["cleanup"])))
+
+
+def portable_process_view(execution):
+    return process_view(execution, spawn_failed=execution["spawn"]["status"] == "failed")
 
 
 def command_passed(execution):
@@ -186,12 +209,7 @@ def capsule_stage_errors(capsule):
             execution = stage.get("execution")
             if (status not in ("passed", "failed") or "reported_status" not in stage
                     or stage["reported_status"] not in (None, "passed", "failed")
-                    or not isinstance(execution, dict) or set(execution) != set(process_view({}))
-                    or any(value is not None and _integer(value) is None for key, value in execution.items()
-                           if key in ("exit_code", "wrapper_exit_code", "termination_signal", "stop_signal"))
-                    or execution["outcome"] not in (None, *PROCESS_OUTCOMES)
-                    or any(type(execution[key]) is not bool for key in ("terminated", "stopped", "spawn_failed"))
-                    or (execution["cleanup"] is not None and not valid_cleanup(execution["cleanup"]))):
+                    or not valid_process_view(execution)):
                 errors.append(f"invalid {name} execution receipt")
             elif status == "passed" and (stage["reported_status"] != "passed" or not process_passed(execution)):
                 errors.append(f"{name} passed without successful execution and reported evidence")
@@ -221,7 +239,7 @@ def retained_stage_errors(capsule, processes):
             errors.append(f"{name} invocation count disagrees with retained process evidence")
         elif attempted:
             process = matches[0]
-            observed = process_view(process, spawn_failed=process["spawn"]["status"] == "failed")
+            observed = portable_process_view(process)
             if process["argv"][:2] != ["harness.py", subcommand] or observed != stage.get("execution"):
                 errors.append(f"{name} disagrees with its retained wrapper")
     return errors

@@ -1191,7 +1191,8 @@ def prepare_campaign(
     require_current_candidate(candidate_head)
     evidence_purpose.validate(purpose)
     import qualification_policy
-    technical = qualification_policy.verify_technical(candidate_head, capsule_path, archive_path)
+    technical_evidence = qualification_policy.read_technical(candidate_head, capsule_path, archive_path)
+    technical = technical_evidence.observation
     if technical["state"] == "failed":
         raise CampaignError("campaign technical prerequisite failed")
     definition = harness.load_definition()
@@ -1213,11 +1214,7 @@ def prepare_campaign(
     root.chmod(0o700)
     binary = candidate_binary.resolve() if candidate_binary else install_candidate(root)
     candidate_artifacts = bind_candidate_artifacts(binary)
-    if technical["state"] == "passed":
-        # Recheck the retained evidence with the actual installed executable binding.
-        # Candidate equality remains mandatory even when binaries are identical.
-        technical = qualification_policy.verify_technical(candidate_head, capsule_path, archive_path,
-            candidate_artifacts=candidate_artifacts)
+    technical_evidence.verify_executables(candidate_artifacts)
     realization_route = (document_realization.route(binary)
         if document_realization.required(document_language, viewer_locale) else None)
     journeys = {}
