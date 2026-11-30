@@ -527,9 +527,10 @@ sheet. Volicord A → Resume A → B → C shares one Project, workspace and Run
 Home while retaining three Work identities. Small-Python and Polyglot each
 have their own Project, workspace and Runtime Home.
 Supply retained `--gate-capsule <capsule> --gate-archive <archive>` to `prepare`
-for read-only technical verification and installed executable binding. Missing
-evidence remains `not_provided`; failed or invalid supplied evidence is a real
-prerequisite failure, never an automatic gate invocation. `qualify` independently
+for read-only technical verification and installed executable binding. Keep
+the matching terminal `gate-result.json` beside the capsule when copying
+evidence. Missing evidence remains `not_provided`; failed or invalid supplied
+evidence is a prerequisite failure. `qualify` independently
 rechecks the same exact-candidate technical inputs. See the
 [responsibility/reuse matrix](../docs/design/validation-plan.md#32-validation-responsibility-and-evidence-reuse).
 
@@ -918,6 +919,12 @@ a passed top-level gate by themselves. Archive creation or verification failure
 publishes a corresponding blocked capsule with `phase_8_ready = false`; no final
 or V11 retry is performed.
 
+The terminal `gate-result.json` binds the exact capsule bytes. The gate checks
+for interruption after syncing the result and before atomically replacing the
+pending result. An interruption delivered after the replacement preserves the
+committed verdict. Later consumers require the matching terminal result, so a
+capsule left by an interrupted or failed publication cannot qualify.
+
 Independent archive verification proves membership, hashes, modes, bounds,
 candidate agreement and prohibited-content integrity. It does not replay Final,
 provider or V11 commands, inspect mapped test semantics, or independently establish
@@ -1011,7 +1018,8 @@ Only that final state may set `phase_8_ready = true`.
 
 Generic maintained reports keep the one-argument shape check. A V11 conclusion
 must use the capsule-backed semantic mode so the checker compares structured
-capsule values to the relevant report sections:
+capsule values to the relevant report sections. Copy the matching terminal
+`gate-result.json` to the same directory as the copied capsule.
 
 ```text
 rebuild/scripts/check-validation-report \

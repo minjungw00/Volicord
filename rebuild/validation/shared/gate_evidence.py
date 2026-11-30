@@ -17,6 +17,7 @@ PROCESS_OUTCOMES = ("succeeded", "failed", "terminated", "spawn_failed", "build_
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 SUMMARY_WRITE_FAILED = "summary_write_failed"
 COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
+GATE_DIAGNOSTIC_KIND = "validation_gate_diagnostic_capsule"
 STAGE_INVOCATIONS = {
     "live_provider_qualification": ("live-provider-qualification", "--live"),
     "official_v11": ("official-v11-invocation", "run"),
@@ -38,6 +39,14 @@ class ArtifactResult(NamedTuple):
     value: dict | None
     sha256: str | None
     error: str | None
+
+
+class CommandSetupError(OSError):
+    def __init__(self, directory: Path, artifact: str):
+        super().__init__("could not prepare command capture")
+        self.directory = directory
+        self.artifact = artifact
+        self.completed_commands = []
 
 
 class CommandReceiptWriteError(OSError):
@@ -99,6 +108,22 @@ def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult
     if not isinstance(value, dict):
         return ArtifactResult(None, digest, "invalid_result")
     return ArtifactResult(value, digest, None)
+
+
+def terminal_result_matches(result, capsule, capsule_hash):
+    archive = capsule.get("evidence_archive")
+    ready = capsule.get("phase_8_ready")
+    return (isinstance(archive, dict) and archive.get("status") in (
+                "not_run", "creation_failed", "verification_failed", "verified")
+            and type(ready) is bool and (not ready or archive["status"] == "verified")
+            and isinstance(capsule_hash, str) and re.fullmatch(r"[0-9a-f]{64}", capsule_hash) is not None
+            and isinstance(result, dict) and result.get("kind") == "validation_gate_result"
+            and result.get("candidate_head") == capsule.get("validated_candidate_head")
+            and result.get("capsule_sha256") == capsule_hash
+            and result.get("status") == ("passed" if capsule.get("phase_8_ready") is True else "blocked")
+            and result.get("evidence_archive_status") == archive["status"]
+            and result.get("blocking_classification") == capsule.get("blocking_classification")
+            and "lifecycle_failure" not in result)
 
 
 def _integer(value):

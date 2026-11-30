@@ -349,12 +349,13 @@ Version probe는 fixed non-secret command만 사용하며 environment variable, 
 username 또는 unrelated host metadata를 수집하지 않는다. Capsule은 Credential/API/session
 token, `auth.json` content, credential content나 reusable fingerprint, source body, full
 command log, raw provider payload와 private prompt body를 포함하지 않는다. 따라서 raw
-`.local` evidence가 session 뒤 삭제돼도 copied capsule은 독립 conclusion handoff로
+`.local` evidence가 session 뒤 삭제돼도 copied capsule과 terminal gate result는 독립 conclusion handoff로
 충분하며, ignored artifact의 cross-session persistence는 maintained contract가 아니다.
 
 `check-validation-report`의 기본 one-report mode는 기존 generic report shape만 검사한다.
 V11 documentation conclusion은 `--capsule <copied-capsule.json>`을 함께 전달하는 semantic
-mode를 사용한다. 이 mode는 raw `.local` artifact를 읽거나 추론하지 않고 capsule의
+mode를 사용한다. Capsule과 `gate-result.json`을 같은 디렉터리에 복사한다.
+이 mode는 terminal verdict와 capsule의 바이트 해시를 대조하고, raw `.local` artifact를 읽거나 추론하지 않고 capsule의
 structured value를 report section과 비교해 candidate/environment/tool/dependency,
 exact command/configuration, final/V11 hash와 count, credential audit, `phase_8_ready` 및
 Decision revisit-trigger state가 실제로 기록됐는지 검사한다. Capsule에 value가 있는데도
@@ -1385,6 +1386,14 @@ regular-file read. Campaign preparation retains one verified technical
 observation and checks the installed executable digests against that same
 capsule. Replacing the input pair during installation cannot change the
 evidence used by the preparation.
+The final gate result is written atomically after the capsule. The gate checks
+for interruption after syncing the result and before atomically replacing the
+pending result. The terminal result binds the exact capsule bytes. Technical
+reuse requires that result alongside the capsule and the independently verified archive.
+A pending result or an unmatched capsule cannot qualify. The gate retains a
+local diagnostic verdict for interruption or storage failure during assessment
+or publication and indicates the active phase. Command capture setup errors
+identify the failed artifact before a child is created.
 The rehearsal uses the same process success and cleanup rule as later stages.
 The gate parses and hashes one bounded result read. Retained stdout and stderr
 identities come from bounded regular-file reads. Missing stream identities
@@ -1817,8 +1826,9 @@ role within one journey. The five Work states are `frozen` before activation.
 Preparation assigns no expected semantic behavior, evaluator-private profile,
 materiality quota, Learning obligation, provisional review, or semantic seal.
 `prepare --gate-capsule CAPSULE --gate-archive ARCHIVE` consumes applicable
-retained evidence through `qualification_policy.verify_technical()` and binds
-installed executable hashes. Preparation records `technical_gate`; absent inputs
+retained evidence and binds installed executable hashes. Preserve the terminal
+`gate-result.json` in the capsule's directory when copying the evidence.
+Preparation records `technical_gate`; absent inputs
 are `not_provided`, failed supplied prerequisites and invalid inputs are rejected,
 and no technical execution is started. Default `resource_observation: not_selected`
 is recorded in existing preparation; `--observe-resources` records `selected`

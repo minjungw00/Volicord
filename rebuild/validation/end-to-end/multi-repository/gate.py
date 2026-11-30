@@ -1084,6 +1084,7 @@ def orchestrate(
     pre_final_check_owner: Callable[[str], Check] = pre_final_repository_check,
     candidate_check_owner: Callable[[str], Check] = pre_final_repository_check,
     contract_execution_owner: Callable[[dict[str, Any]], Check] = contract_execution_check,
+    progress: Callable[[str, dict[str, int]], None] | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     rehearsal = REHEARSAL["not_run_stage"]()
     provider_stage = None
@@ -1104,6 +1105,11 @@ def orchestrate(
         return capsule, counts
 
     counts = {"final": 0, "dogfood_rehearsal": 0, "provider_live_qualification": 0, "preflight": 0, "official_v11": 0, "credential_audit": 0}
+    def enter(phase):
+        if progress is not None:
+            progress(phase, counts)
+
+    enter("pre_final")
     candidate_head = admission.get("candidate_head")
     if not admission.get("eligible"):
         capsule = capsule_with_rehearsal(
@@ -1146,6 +1152,7 @@ def orchestrate(
             final_summary=error.summary, final_result_error=error.result_error,
             pre_final_check=pre_final,
         ), counts
+    enter("final_assessment")
     final_summary, final_hash, final_error = gate_evidence.read_artifact(final_path)
     if final_error is None and final_summary != reported_final:
         final_error = "result_mismatch"
@@ -1194,6 +1201,7 @@ def orchestrate(
 
     counts["dogfood_rehearsal"] += 1
     execution, result_path = rehearsal_owner(candidate_head, final_path)
+    enter("rehearsal_assessment")
     rehearsal = REHEARSAL["stage_evidence"](execution, result_path, candidate_head,
         final_hash, gate_directory.name, admission["dependency_snapshot"]["dogfood_rehearsal"])
     if rehearsal["status"] != "passed":
@@ -1209,6 +1217,7 @@ def orchestrate(
 
     counts["provider_live_qualification"] += 1
     provider_report, provider_execution, provider_path = provider_owner(candidate_head)
+    enter("provider_assessment")
     retained = gate_evidence.read_artifact(provider_path)
     expected_provider_model = admission.get("gate_configuration", {}).get("provider_model")
     reported_passed = provider_qualification_passed(provider_report, candidate_head, expected_provider_model)
@@ -1247,6 +1256,7 @@ def orchestrate(
 
     counts["preflight"] += 1
     preflight, preflight_execution = preflight_owner(candidate_head, final_path)
+    enter("preflight_assessment")
     if not command_completed(preflight_execution) or not preflight or preflight.get("status") != "passed":
         return capsule_with_rehearsal(
             admission=admission,
@@ -1270,6 +1280,7 @@ def orchestrate(
         counts["credential_audit"] += 1
         audit, audit_execution = audit_owner(output_directory)
         audit_stage = gate_evidence.audit_view(audit, audit_execution)
+    enter("v11_assessment")
     v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
     v11_accepted = (
         gate_evidence.command_passed(v11_execution)

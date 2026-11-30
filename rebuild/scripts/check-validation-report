@@ -129,7 +129,7 @@ def check(path: Path) -> list[str]:
     return check_shape_text(path.read_text(encoding="utf-8"))
 
 
-def copied_capsule(path: Path) -> dict[str, Any]:
+def copied_evidence_path(path: Path) -> Path:
     resolved = path.resolve(strict=True)
     try:
         resolved.relative_to(REPOSITORY_ROOT)
@@ -148,10 +148,21 @@ def copied_capsule(path: Path) -> dict[str, Any]:
                 "capsule-backed documentation validation requires an explicit copy "
                 "outside ignored repository runtime evidence"
             )
-    value = json.loads(resolved.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError("capsule root must be an object")
-    return value
+    return resolved
+
+
+def copied_capsule(path: Path) -> dict[str, Any]:
+    resolved = copied_evidence_path(path)
+    capsule = gate_evidence.read_artifact(resolved)
+    if capsule.value is None:
+        raise ValueError("capsule must be a bounded JSON object")
+    terminal_path = resolved.with_name("gate-result.json")
+    if not terminal_path.is_file():
+        raise ValueError("capsule requires its matching terminal gate result")
+    terminal = gate_evidence.read_artifact(copied_evidence_path(terminal_path)).value
+    if not gate_evidence.terminal_result_matches(terminal, capsule.value, capsule.sha256):
+        raise ValueError("capsule requires its matching terminal gate result")
+    return capsule.value
 
 
 def mapping(value: Any, label: str, errors: list[str]) -> dict[str, Any]:
@@ -1763,6 +1774,24 @@ def self_test() -> int:
         external_capsule = Path(directory) / "copied-capsule.json"
         capsule_bytes = (json.dumps(fully_passed, sort_keys=True) + "\n").encode("utf-8")
         external_capsule.write_bytes(capsule_bytes)
+        terminal = Path(directory) / "gate-result.json"
+        for premature in (None, {"status": "blocked", "evidence_archive_status": "pending"}):
+            if premature is not None:
+                terminal.write_bytes(gate_evidence.encoded(premature))
+            try:
+                copied_capsule(external_capsule)
+            except ValueError as error:
+                assert "matching terminal gate result" in str(error)
+            else:
+                raise AssertionError("uncommitted documentation capsule was accepted")
+        terminal.write_bytes(gate_evidence.encoded({
+            "kind": "validation_gate_result",
+            "candidate_head": fully_passed["validated_candidate_head"],
+            "status": "passed",
+            "blocking_classification": None,
+            "evidence_archive_status": "verified",
+            "capsule_sha256": gate_evidence.read_artifact(external_capsule).sha256,
+        }))
         external_value = copied_capsule(external_capsule)
         assert external_value == fully_passed
         assert check_capsule_semantics(fully_passed_report, external_value) == []

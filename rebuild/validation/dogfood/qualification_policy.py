@@ -274,6 +274,7 @@ def read_technical(candidate, capsule_path, archive_path):
     review.require(capsule_path is not None and archive_path is not None, "technical evidence requires capsule and archive")
     import runpy
     import campaign
+    import gate_evidence
     verifier = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/verify-validation-archive"))
     capsule_checker = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/check-validation-report"))
     verification, prior = verifier["verify_snapshot"](archive_path, candidate)
@@ -299,10 +300,14 @@ def read_technical(candidate, capsule_path, archive_path):
     # JSON encoding also distinguishes booleans from numerically equal values.
     review.require(operations.encoded(capsule) == operations.encoded(expected),
         "final capsule differs from verified archive completion/publication")
+    capsule_hash = operations.digest(data)
+    terminal = gate_evidence.read_artifact(capsule_path.with_name("gate-result.json")).value
+    review.require(gate_evidence.terminal_result_matches(terminal, capsule, capsule_hash),
+        "technical evidence lacks the matching terminal gate result")
     observation = {"rehearsal": {key: capsule["dogfood_rehearsal"][key]
             for key in ("contract", "status", "result_sha256")},
         "state": "passed" if capsule["phase_8_ready"] else "failed", "candidate_head": candidate,
-        "capsule_sha256": operations.digest(data), "archive_sha256": verification["archive_sha256"],
+        "capsule_sha256": capsule_hash, "archive_sha256": verification["archive_sha256"],
         "verification": "maintained_independent_archive_and_capsule_contract", "execution": "reused"}
     executables = capsule["dogfood_rehearsal"]["result"]["executables"] if capsule["phase_8_ready"] else None
     return TechnicalEvidence(observation, executables)

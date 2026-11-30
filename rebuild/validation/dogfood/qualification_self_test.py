@@ -931,10 +931,10 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             real_write = runner['write_json']
             capture = runner['process_capture'].capture_command
             for failure in ('02', 'evidence-archive-verification'):
-                def refuse_receipt(path, value):
+                def refuse_receipt(path, value, **kwargs):
                     if path.name == 'result.json' and path.parent.name == failure:
                         raise OSError('local receipt persistence failure')
-                    return real_write(path, value)
+                    return real_write(path, value, **kwargs)
 
                 def bounded_local_capture(argv, **kwargs):
                     # Run harmless stand-ins for the expensive Final commands while
@@ -953,6 +953,90 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     exit_code = runner['run_gate'](arguments)
                 completed_run, = set(run_root.glob('*v11-gate-*')) - prior
                 cls.receipt_failures[failure] = (exit_code, completed_run)
+            cls.lifecycle_failures = {}
+            check_repository = gate.pre_final_repository_check
+            sync = os.fsync
+            publication_checks = 0
+
+            def signal_assessment(*args):
+                os.kill(os.getpid(), signal.SIGTERM)
+                raise AssertionError('SIGTERM did not interrupt assessment')
+
+            def signal_publication(*args):
+                nonlocal publication_checks
+                publication_checks += 1
+                if publication_checks == 2:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return check_repository(*args)
+
+            def refuse_setup(path, value, **kwargs):
+                if path.parent.name == 'evidence-archive-verification' and path.name == 'command.json':
+                    raise OSError('local verification command setup failure')
+                return real_write(path, value, **kwargs)
+
+            def refuse_terminal(path, value, **kwargs):
+                if path.name == 'gate-result.json' and value.get('status') == 'passed':
+                    capsule_path = path.with_name('capsule.json')
+                    cls.uncommitted_capsule = capsule_path.read_bytes()
+                    cls.pending_result = path.read_bytes()
+                    raise OSError('local terminal verdict storage failure')
+                return real_write(path, value, **kwargs)
+
+            def signal_after_final_capsule(path, value, **kwargs):
+                real_write(path, value, **kwargs)
+                if path.name == 'capsule.json' and value.get('phase_8_ready') is True:
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+            def signal_before_terminal_replace(path, value, **kwargs):
+                if path.name != 'gate-result.json' or value.get('status') != 'passed':
+                    return real_write(path, value, **kwargs)
+
+                def sync_then_signal(descriptor):
+                    sync(descriptor)
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+                with patch.object(os, 'fsync', side_effect=sync_then_signal):
+                    return real_write(path, value, **kwargs)
+
+            replace = Path.replace
+
+            def signal_after_terminal_replace(path, value, **kwargs):
+                if path.name != 'gate-result.json' or value.get('status') != 'passed':
+                    return real_write(path, value, **kwargs)
+
+                def replace_then_signal(temporary, target):
+                    destination = replace(temporary, target)
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    return destination
+
+                with patch.object(Path, 'replace', replace_then_signal):
+                    return real_write(path, value, **kwargs)
+
+            runner['process_capture'].install_cli_termination_handler()
+            try:
+                for label, injection in (
+                    ('assessment', patch.object(gate, 'read_v11_result', side_effect=signal_assessment)),
+                    ('publication', patch.object(gate, 'pre_final_repository_check', side_effect=signal_publication)),
+                    ('setup', patch.dict(namespace, write_json=refuse_setup)),
+                    ('terminal', patch.dict(namespace, write_json=refuse_terminal)),
+                    ('draft_signal', patch.dict(namespace, write_json=signal_after_final_capsule)),
+                    ('terminal_flush_signal', patch.dict(namespace, write_json=signal_before_terminal_replace)),
+                ):
+                    prior = set(run_root.glob('*v11-gate-*'))
+                    with injection, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        exit_code = runner['run_gate'](arguments)
+                    completed_run, = set(run_root.glob('*v11-gate-*')) - prior
+                    cls.lifecycle_failures[label] = (exit_code, completed_run)
+                prior = set(run_root.glob('*v11-gate-*'))
+                committed_stdout, committed_stderr = io.StringIO(), io.StringIO()
+                with patch.dict(namespace, write_json=signal_after_terminal_replace), \
+                     contextlib.redirect_stdout(committed_stdout), contextlib.redirect_stderr(committed_stderr):
+                    exit_code = runner['run_gate'](arguments)
+                completed_run, = set(run_root.glob('*v11-gate-*')) - prior
+                cls.committed_with_signal = (exit_code, completed_run, committed_stdout.getvalue(),
+                    committed_stderr.getvalue())
+            finally:
+                signal.signal(signal.SIGTERM, previous_term)
             owners.final_passes = False
             failed_stdout, failed_stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(failed_stdout), contextlib.redirect_stderr(failed_stderr):
@@ -1123,6 +1207,66 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.assertFalse((root / 'evidence-archive.json').exists())
                 self.assertFalse((root / 'evidence-archive-verification').exists())
                 self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+
+    def test_gate_lifecycle_faults_retain_actual_progress_and_block(self):
+        expected = {
+            'assessment': (143, 'v11_assessment', 'interrupted', 'not_run'),
+            'publication': (143, 'archive_publication', 'interrupted', 'publication_failed'),
+            'setup': (2, 'archive_verification', 'command_setup_failed', 'verification_failed'),
+            'terminal': (2, 'terminal_publication', 'local_io_failed', 'publication_failed'),
+            'draft_signal': (143, 'terminal_publication', 'interrupted', 'publication_failed'),
+            'terminal_flush_signal': (143, 'terminal_publication', 'interrupted', 'publication_failed'),
+        }
+        for label, (exit_code, root) in self.lifecycle_failures.items():
+            with self.subTest(fault=label):
+                capsule = json.loads((root / 'capsule.json').read_bytes())
+                result = json.loads((root / 'gate-result.json').read_bytes())
+                failure = result['lifecycle_failure']
+                self.assertEqual((exit_code, failure['phase'], failure['reason'],
+                    result['evidence_archive_status']), expected[label])
+                self.assertFalse(capsule['phase_8_ready'])
+                self.assertEqual(capsule['lifecycle_failure'], failure)
+                self.assertEqual(result['status'], 'blocked')
+                self.assertEqual(result['invocation_counts']['credential_audit'], 1)
+                self.assertEqual(capsule['command_receipts']['credential_retention_audit']['outcome'], 'succeeded')
+                if label == 'setup':
+                    self.assertEqual(failure['setup_artifact'], 'command.json')
+                    self.assertNotIn('archive_verification', capsule['command_receipts'])
+                if label == 'publication':
+                    self.assertEqual(capsule['command_receipts']['archive_verification']['outcome'], 'succeeded')
+
+    def test_signal_after_terminal_replacement_preserves_committed_verdict(self):
+        exit_code, root, stdout, stderr = self.committed_with_signal
+        archive, = root.glob('validation-evidence-*.tar.gz')
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(json.loads(stdout)['phase_8_ready'])
+        self.assertIn(str(root / 'capsule.json'), stderr)
+        self.assertEqual(policy.verify_technical(self.candidate, root / 'capsule.json', archive)['state'], 'passed')
+
+    def test_technical_reuse_requires_the_committed_terminal_verdict(self):
+        import runpy
+        report_checker = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        _, root = self.lifecycle_failures['terminal']
+        archive, = root.glob('validation-evidence-*.tar.gz')
+        directory = Path(self.temp.name) / 'uncommitted-technical-evidence'
+        directory.mkdir()
+        capsule = directory / 'capsule.json'
+        capsule.write_bytes(self.uncommitted_capsule)
+        self.assertTrue(json.loads(self.uncommitted_capsule)['phase_8_ready'])
+        terminal = directory / 'gate-result.json'
+        with self.assertRaisesRegex(ValueError, 'matching terminal gate result'):
+            policy.verify_technical(self.candidate, capsule, archive)
+        with self.assertRaisesRegex(ValueError, 'matching terminal gate result'):
+            report_checker['copied_capsule'](capsule)
+        terminal.write_bytes(self.pending_result)
+        with self.assertRaisesRegex(ValueError, 'matching terminal gate result'):
+            policy.verify_technical(self.candidate, capsule, archive)
+        with self.assertRaisesRegex(ValueError, 'matching terminal gate result'):
+            report_checker['copied_capsule'](capsule)
+        different_commit = self.path.with_name('gate-result.json').read_bytes()
+        terminal.write_bytes(different_commit)
+        with self.assertRaisesRegex(ValueError, 'matching terminal gate result'):
+            policy.verify_technical(self.candidate, capsule, archive)
 
     def test_failed_and_interrupted_final_keep_verifiable_gate_reports(self):
         for reason, (path, archive, capsule) in self.final_controls.items():
@@ -1396,6 +1540,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 archive = input_directory / self.archive.name
                 shutil.copyfile(self.path, capsule)
                 shutil.copyfile(self.archive, archive)
+                shutil.copyfile(self.path.with_name('gate-result.json'), input_directory / 'gate-result.json')
 
                 def bind_after_replacement(binary):
                     bindings = original_bind(binary)
