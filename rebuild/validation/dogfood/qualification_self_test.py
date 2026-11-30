@@ -787,16 +787,26 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 return value, execution
             if argv[1] == 'preflight':
                 return owners.preflight(cls.candidate, Path(argv[-1]))
-            if argv[1] == 'run':
-                return owners.v11(cls.candidate, owners.final_path,
-                    Path(argv[argv.index('--output-dir') + 1]))
             assert argv[1] == 'credential-audit', argv
             return owners.audit(Path(argv[-1]))
+
+        original_run = namespace['run_in_directory']
+        damage_v11 = False
+
+        def run_command(directory, argv, *, env=None):
+            if argv[:2] == (str(gate.HARNESS), 'run'):
+                _, execution = owners.v11(cls.candidate, owners.final_path,
+                    Path(argv[argv.index('--output-dir') + 1]))
+                if damage_v11:
+                    (owners.v11_root / 'result.json').write_bytes(b'{"partial":')
+                return execution
+            return original_run(directory, argv, env=env)
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.dict(fixtures, HEAD=cls.candidate, FINAL_COMMANDS=namespace['FINAL_COMMANDS']), \
                 patch.dict(namespace, load_gate_module=lambda: gate,
-                    load_evidence_archive_module=lambda: archive_builder, run_aggregate=aggregate), \
+                    load_evidence_archive_module=lambda: archive_builder, run_aggregate=aggregate,
+                    run_in_directory=run_command), \
                 patch.object(archive_builder, 'create_review_archive', side_effect=archive), \
                 patch.object(gate, 'evaluate_admission', return_value=admitted), \
                 patch.object(gate, 'orchestrate', side_effect=orchestrate), \
@@ -808,6 +818,12 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 gate.PROVIDER_AUTHORIZATION_ASSERTION, '--provider-model', 'synthetic-model']
             code = runner['run_gate'](arguments)
             assert owners.counts == {'rehearsal': 1, 'final': 1, 'provider': 1, 'preflight': 1, 'v11': 1, 'audit': 1}
+            invalid_stdout, invalid_stderr = io.StringIO(), io.StringIO()
+            damage_v11 = True
+            with contextlib.redirect_stdout(invalid_stdout), contextlib.redirect_stderr(invalid_stderr):
+                invalid_code = runner['run_gate'](arguments)
+            assert invalid_code == 1 and owners.counts['audit'] == 2
+            damage_v11 = False
             owners.final_passes = False
             failed_stdout, failed_stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(failed_stdout), contextlib.redirect_stderr(failed_stderr):
@@ -832,6 +848,12 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         cls.failed_capsule = json.loads(failed_stdout.getvalue())
         cls.failed_archive = Path(json.loads(
             (cls.failed_path.parent / 'evidence-archive.json').read_bytes())['path'])
+
+        cls.invalid_path = Path(next(line.removeprefix('evidence capsule: ')
+            for line in invalid_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
+        cls.invalid_capsule = json.loads(invalid_stdout.getvalue())
+        cls.invalid_archive = Path(json.loads(
+            (cls.invalid_path.parent / 'evidence-archive.json').read_bytes())['path'])
 
         cls.blocked_path = Path(next(line.removeprefix('evidence capsule: ')
             for line in blocked_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
@@ -865,6 +887,13 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         path.write_bytes(policy.operations.encoded(changed))
         with self.assertRaises(ValueError):
             policy.verify_technical(self.candidate, path, self.failed_archive)
+
+    def test_malformed_v11_retains_verifiable_failure(self):
+        self.assertEqual(self.invalid_capsule['blocking_classification'], 'v11_failed')
+        self.assertEqual(self.invalid_capsule['official_v11']['result_error'], 'invalid_result')
+        self.assertEqual(self.invalid_capsule['evidence_archive']['verification_status'], 'passed')
+        self.assertEqual(policy.verify_technical(self.candidate, self.invalid_path,
+            self.invalid_archive)['state'], 'failed')
 
     def test_successful_producer_capsule_is_consumed(self):
         before = self.owners.counts.copy()

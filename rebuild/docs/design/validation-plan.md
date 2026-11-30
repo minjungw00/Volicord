@@ -1365,7 +1365,11 @@ result validator rechecks these against raw public-operation observations;
 capsule/report/archive verification rechecks the sanitized relation proof,
 technical identity, and derived target coverage. A passed status or count alone
 does not qualify. The gate consumes the maintained V11 validator rather than a
-separate top-level success predicate. Final success likewise requires each ordered
+separate top-level success predicate. The gate validates and hashes the same
+retained result bytes. A missing, unreadable or invalid result produces a failed
+capsule with a bounded diagnostic, any available raw-byte hash and the independent
+credential audit. Step and assessment claims are projected only from a valid
+result. Final success likewise requires each ordered
 exact argv once, numeric exit code 0, succeeded outcome, and no spawn error or
 termination; command/failure counts and aggregate outcome must agree with leaves.
 

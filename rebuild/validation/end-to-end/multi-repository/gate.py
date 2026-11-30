@@ -708,14 +708,36 @@ def final_summary_view(summary: dict[str, Any]) -> dict[str, Any]:
 exact_final_passed = final_evidence.exact_final_passed
 
 
-def v11_passed(result: dict[str, Any] | None, run_root: Path, expected_model: str | None) -> bool:
+def valid_v11_result(result: Any, run_root: Path, expected_model: str | None) -> bool:
     if not isinstance(result, dict):
         return False
     try:
         v11_evidence.validate_result(result, run_root=run_root, expected_model=expected_model)
-    except (AssertionError, KeyError, TypeError, ValueError, AttributeError):
+    except (AssertionError, KeyError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
         return False
-    return result["status"] == "passed" and result["phase_8_ready"] is True
+    return True
+
+
+def v11_passed(result: Any, run_root: Path, expected_model: str | None) -> bool:
+    return valid_v11_result(result, run_root, expected_model) and result["phase_8_ready"] is True
+
+
+def read_v11_result(run_root: Path, expected_model: str | None) -> tuple[dict | None, str | None, str | None]:
+    """Read, hash and validate the same saved bytes before projecting a capsule."""
+    try:
+        body = (run_root / "result.json").read_bytes()
+    except FileNotFoundError:
+        return None, None, "missing_result"
+    except OSError:
+        return None, None, "unreadable_result"
+    digest = hashlib.sha256(body).hexdigest()
+    try:
+        result = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None, digest, "invalid_result"
+    if not valid_v11_result(result, run_root, expected_model):
+        return None, digest, "invalid_result"
+    return result, digest, None
 
 
 def provider_qualification_passed(
@@ -858,6 +880,7 @@ def make_capsule(
     provider_qualification_status: str = "not_run",
     v11_result: dict[str, Any] | None = None,
     v11_result_hash: str | None = None,
+    v11_result_error: str | None = None,
     credential_audit: dict[str, Any] | None = None,
     pre_final_check: Check | None = None,
     contract_execution: Check | None = None,
@@ -909,7 +932,8 @@ def make_capsule(
             "evidence": provider_qualification,
         },
         "official_v11": {
-            "status": v11_result.get("status", "not_run") if v11_result else "not_run",
+            "status": v11_result["status"] if v11_result else ("failed" if v11_result_error else "not_run"),
+            **({"result_error": v11_result_error} if v11_result_error else {}),
             "result_sha256": v11_result_hash,
             "schema_version": v11_result.get("schema_version") if v11_result else None,
             "technical_contract": v11_result.get("technical_contract") if v11_result else None,
@@ -1050,9 +1074,11 @@ def run_json_command(
     stdout_path = execution.get("stdout")
     if stdout_path:
         try:
-            value = json.loads(Path(str(stdout_path)).read_text(encoding="utf-8"))
-        except (OSError, TypeError, json.JSONDecodeError):
-            value = None
+            parsed = json.loads(Path(str(stdout_path)).read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                value = parsed
+        except (OSError, TypeError, ValueError, RecursionError):
+            pass
     return value, execution
 
 
@@ -1065,7 +1091,7 @@ def orchestrate(
     rehearsal_owner: Callable[[str, Path], tuple[dict[str, Any] | None, dict[str, Any], Path]],
     provider_owner: Callable[[str], tuple[dict[str, Any] | None, dict[str, Any], Path]],
     preflight_owner: Callable[[str, Path], tuple[dict[str, Any] | None, dict[str, Any]]],
-    v11_owner: Callable[[str, Path, Path], tuple[dict[str, Any] | None, dict[str, Any]]],
+    v11_owner: Callable[[str, Path, Path], dict[str, Any]],
     audit_owner: Callable[[Path], tuple[dict[str, Any] | None, dict[str, Any]]],
     pre_final_check_owner: Callable[[str], Check] = pre_final_repository_check,
     candidate_check_owner: Callable[[str], Check] = pre_final_repository_check,
@@ -1212,7 +1238,7 @@ def orchestrate(
 
     output_directory = gate_directory / "official-v11"
     counts["official_v11"] += 1
-    v11_result, v11_execution = v11_owner(candidate_head, final_path, output_directory)
+    v11_execution = v11_owner(candidate_head, final_path, output_directory)
     counts["credential_audit"] += 1
     audit, audit_execution = audit_owner(output_directory)
     audit = audit or {
@@ -1221,11 +1247,10 @@ def orchestrate(
         "credential_content_match_count": 0,
         "scan_error_count": 1,
     }
-    v11_path = output_directory / "result.json"
-    v11_hash = sha256(v11_path) if v11_path.is_file() else None
+    v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
     v11_accepted = (
         v11_execution.get("exit_code", v11_execution.get("wrapper_exit_code")) == 0
-        and v11_passed(v11_result, output_directory, expected_provider_model)
+        and v11_result is not None and v11_result["phase_8_ready"] is True
         and v11_result.get("validated_production_head") == candidate_head
         and v11_result.get("final_gate_artifact") == str(final_path.resolve())
         and v11_result.get("qualification", {}).get("final_sha256") == final_hash
@@ -1260,6 +1285,7 @@ def orchestrate(
         provider_qualification_status="passed",
         v11_result=v11_result,
         v11_result_hash=v11_hash,
+        v11_result_error=v11_result_error,
         credential_audit=audit,
         pre_final_check=pre_final,
         final_artifact_produced=True,

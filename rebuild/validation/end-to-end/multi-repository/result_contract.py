@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 
@@ -447,6 +448,20 @@ def capsule_technical_errors(official: Any, outcomes: Any = None) -> list[str]:
     status = official.get("status")
     count = official.get("required_step_count")
     counts = official.get("status_counts")
+    result_error = official.get("result_error")
+    if result_error is not None:
+        digest = official.get("result_sha256")
+        digest_valid = (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+                        if result_error == "invalid_result" else digest is None)
+        if (result_error not in ("missing_result", "unreadable_result", "invalid_result")
+                or not digest_valid or status != "failed" or official.get("phase_8_ready") is not False
+                or type(count) is not int or count != 0 or counts != {}
+                or official.get("required_by_target") != {} or outcomes not in ([], None)
+                or any(official.get(field) is not None for field in (
+                    "schema_version", "technical_contract", "workload_identity",
+                    "multi_work_continuity", "performance"))):
+            return ["unavailable V11 result has inconsistent failure evidence"]
+        return []
     if status == "not_run":
         if (official.get("schema_version") is not None
                 or official.get("technical_contract") is not None

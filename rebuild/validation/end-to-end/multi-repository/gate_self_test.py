@@ -380,7 +380,7 @@ def run_orchestration(root: Path, admitted: dict[str, Any], owners: Owners, cand
         contract_execution_owner=execution_checker or (lambda summary: passed("contract_coverage_execution", execution_owner="exact_candidate_final_workspace_tests", mapped_test_count=12)),
         provider_owner=owners.provider,
         preflight_owner=owners.preflight,
-        v11_owner=owners.v11,
+        v11_owner=lambda *args: owners.v11(*args)[1],
         audit_owner=owners.audit,
         candidate_check_owner=candidate_checker or (lambda candidate_head: passed("candidate_continuity",
             head_unchanged=True, dirty_entry_count=0)),
@@ -542,6 +542,43 @@ def assert_mcp_cleanup_evidence(result: dict[str, Any], run_root: Path) -> None:
         evidence["probe"] = harness.v11_evidence.validate_codex_probe(
             changed_transcript, FIXTURE_PROJECT_ID, Path(observed_runtime))
         assert not gate.v11_passed(result, run_root, "synthetic-model")
+
+
+def assert_unusable_v11_results(root: Path, admitted: dict[str, Any]) -> None:
+    for variant in ("missing_result", "unreadable_result", "invalid_json",
+                    "array_result", "null_repository", "malformed_probe"):
+        class DamagedResultOwner(Owners):
+            def v11(self, *args):
+                result, execution = super().v11(*args)
+                path = self.v11_root / "result.json"
+                if variant in ("missing_result", "unreadable_result"):
+                    path.unlink()
+                    if variant == "unreadable_result":
+                        path.mkdir()
+                elif variant == "invalid_json":
+                    path.write_bytes(b'{"truncated":')
+                elif variant == "array_result":
+                    path.write_bytes(b'["no-result-object"]')
+                elif variant == "null_repository":
+                    result["repositories"][0] = None
+                    harness.write_json(path, result)
+                else:
+                    steps = result["repositories"][0]["steps"]
+                    steps["codex_mcp_connection"]["evidence"]["authenticated"] = None
+                    harness.write_json(path, result)
+                return result, execution
+
+        owner = DamagedResultOwner(root / variant / "owner")
+        capsule, counts = run_orchestration(root / variant / "gate", admitted, owner)
+        official = capsule["official_v11"]
+        expected_error = variant if variant in ("missing_result", "unreadable_result") else "invalid_result"
+        assert counts["credential_audit"] == 1 and capsule["credential_retention_audit"]["status"] == "passed"
+        assert capsule["phase_8_ready"] is False and capsule["blocking_classification"] == "v11_failed"
+        assert official["status"] == "failed" and official["result_error"] == expected_error
+        path = owner.v11_root / "result.json"
+        assert official["result_sha256"] == (gate.sha256(path) if path.is_file() else None)
+        assert capsule["authenticated_codex_outcomes"] == []
+        assert not harness.result_contract.capsule_technical_errors(official, [])
 
 
 def assert_maintained_contract_admission(root: Path) -> None:
@@ -882,6 +919,7 @@ def main() -> int:
             provider_model="synthetic-model",
         )
         assert admitted["eligible"] is True
+        assert_unusable_v11_results(root / "unusable-v11-results", admitted)
         owners = Owners(root / "success-owners")
         old = root / "older-unrelated-final.json"
         old.write_text('{"outcome":"succeeded","failure_count":0}\n', encoding="utf-8")
@@ -964,6 +1002,7 @@ def main() -> int:
                 result["repositories"][0]["steps"]["ordinary_work"]["status"] = "failed"
                 result["counts"]["passed"] -= 1
                 result["counts"]["failed"] += 1
+                harness.write_json(self.v11_root / "result.json", result)
                 return result, execution
         rejected, _ = run_orchestration(root / "failed-leaf-gate", admitted,
                                         FailedLeafOwners(root / "failed-leaf-owners"))
@@ -977,6 +1016,7 @@ def main() -> int:
                     result, execution = super().v11(*args)
                     report = result["performance"]
                     report["observed"][metric] = report["limits"][metric] + 1
+                    harness.write_json(self.v11_root / "result.json", result)
                     return result, execution
             rejected, _ = run_orchestration(
                 root / f"performance-{metric}-gate", admitted,
@@ -997,6 +1037,7 @@ def main() -> int:
                         result[field] = value
                     else:
                         result["qualification"][field] = value
+                    harness.write_json(self.v11_root / "result.json", result)
                     return result, execution
             rejected, _ = run_orchestration(root / f"stale-{field}-gate", admitted,
                                             StaleBindingOwners(root / f"stale-{field}-owners"))

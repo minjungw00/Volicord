@@ -496,6 +496,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     official = mapping(capsule.get("official_v11"), "official_v11", errors)
     official_status = nonempty_string(official.get("status"), "official_v11.status", errors)
     official_started = official_status != "not_run"
+    official_result_error = official.get("result_error")
     required_step_count = official.get("required_step_count")
     if not isinstance(required_step_count, int) or required_step_count < 0:
         errors.append("capsule official_v11.required_step_count must be a nonnegative integer")
@@ -508,7 +509,10 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     official_ready = official.get("phase_8_ready")
     if not isinstance(official_ready, bool):
         errors.append("capsule official_v11.phase_8_ready must be a boolean")
-    if official_started:
+    if official_result_error is not None:
+        # The technical contract validates the diagnostic and absent coverage.
+        optional_digest(official.get("result_sha256"), "official_v11.result_sha256", errors)
+    elif official_started:
         if official_status not in {"passed", "failed"}:
             errors.append("capsule started official V11 status is invalid")
         digest(official.get("result_sha256"), "official_v11.result_sha256", errors)
@@ -767,9 +771,9 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
             ):
                 errors.append("capsule passed official V11 requires every authenticated target to pass")
 
-    if not official_started:
+    if not official_started or official_result_error is not None:
         if assessment != "not_run" or trigger_value is not None or source_value is not None:
-            errors.append("capsule official-V11-not-run state contains revisit assessment evidence")
+            errors.append("capsule without a usable official V11 result contains revisit assessment evidence")
     elif assessment == "reported_by_official_v11":
         if not triggers_available or not source_valid:
             errors.append("capsule official revisit assessment lacks bounded source-backed evidence")

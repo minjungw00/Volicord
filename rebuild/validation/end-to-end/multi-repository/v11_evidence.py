@@ -429,14 +429,24 @@ def validate_result(result: dict[str, Any], *, run_root: Path | None = None,
         raise AssertionError("V11 result has the wrong repository target contract")
     statuses: list[str] = []
     for repository in repositories:
-        if set(repository.get("steps", {})) != set(
+        steps = repository.get("steps")
+        if not isinstance(steps, dict) or set(steps) != set(
             result_contract.required_steps_for_target(repository["class"])
         ):
             raise AssertionError(f"incomplete V11 steps for {repository.get('class')}")
-        for value in repository["steps"].values():
-            if value.get("status") not in ALLOWED_STATUS:
-                raise AssertionError("invalid per-step status")
+        for value in steps.values():
+            if (not isinstance(value, dict) or not isinstance(value.get("evidence"), dict)
+                    or value.get("status") not in ALLOWED_STATUS):
+                raise AssertionError("invalid per-step status or evidence")
             statuses.append(value["status"])
+        project_id = repository.get("project_id")
+        if project_id is not None and (not isinstance(project_id, str) or not project_id):
+            raise AssertionError("invalid V11 target Project identity")
+        connection = steps["codex_mcp_connection"]["evidence"]
+        if "authenticated" in connection:
+            authenticated = connection["authenticated"]
+            if not isinstance(authenticated, dict) or authenticated.get("status") not in ALLOWED_STATUS:
+                raise AssertionError("invalid V11 authenticated probe status")
     volicord = repositories[0]
     lifecycle = volicord["steps"]["multi_work_continuity"]
     if lifecycle["status"] == "passed":

@@ -538,9 +538,8 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
         candidate_head: str,
         final_path: Path,
         output_directory: Path,
-    ) -> tuple[dict[str, object] | None, dict[str, object]]:
-        _, execution = gate.run_json_command(
-            bound_v11_runner,
+    ) -> dict[str, object]:
+        return bound_v11_runner(
             run_directory / "official-v11-invocation",
             (
                 str(gate.HARNESS), "run", "--validated-head", candidate_head,
@@ -548,9 +547,6 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
                 "--model", provider_model or "",
             ),
         )
-        result_path = output_directory / "result.json"
-        result = json.loads(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None
-        return result, execution
 
     def audit_owner(output_directory: Path) -> tuple[dict[str, object] | None, dict[str, object]]:
         return gate.run_json_command(
