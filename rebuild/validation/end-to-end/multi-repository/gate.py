@@ -265,6 +265,26 @@ def git_output(*arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(["git", *arguments], 127, "", type(error).__name__)
 
 
+def dirty_entry_summary(line: str) -> str:
+    """Keep the short status and path in admission diagnostics."""
+    kind, _, path = line.partition(" ")
+    if kind in ("?", "!"):
+        return kind * 2 + " " + path
+    path_index = {"1": 8, "2": 9, "u": 10}.get(kind)
+    if path_index is None:
+        return line
+    fields = line.split(" ", path_index)
+    if len(fields) != path_index + 1:
+        return line
+    path = fields[path_index]
+    if kind == "2":
+        destination, separator, source = path.partition("\t")
+        if not separator:
+            return line
+        path = f"{source} -> {destination}"
+    return f"{fields[1].replace('.', ' ')} {path}"
+
+
 def repository_check() -> tuple[Check, str | None]:
     # Keep the HEAD identity and dirty entries from the same Git observation.
     result = git_output("--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=true",
@@ -276,7 +296,7 @@ def repository_check() -> tuple[Check, str | None]:
         heads = [line.removeprefix("# branch.oid ") for line in lines if line.startswith("# branch.oid ")]
         if len(heads) == 1 and re.fullmatch(r"[0-9a-f]{40}", heads[0]):
             head = heads[0]
-        dirty_entries = [line for line in lines if line and not line.startswith("# ")]
+        dirty_entries = [dirty_entry_summary(line) for line in lines if line and not line.startswith("# ")]
     dirty_count = len(dirty_entries) if dirty_entries is not None else None
     passed = head is not None and dirty_count == 0
     return (

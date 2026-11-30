@@ -703,7 +703,9 @@ def assert_dirty_candidate_admission(root: Path) -> None:
     import subprocess
     def dirty_git(*arguments):
         assert arguments[-4:] == ("status", "--porcelain=v2", "--branch", "--untracked-files=all")
-        output = f"# branch.oid {HEAD}\n# branch.head (detached)\n1 .M N... tracked\n? untracked\n"
+        objects = f"{'b' * 40} {'b' * 40}"
+        output = (f"# branch.oid {HEAD}\n# branch.head (detached)\n"
+                  f"1 .M N... 100644 100644 100644 {objects} tracked\n? untracked\n")
         return subprocess.CompletedProcess(["git", *arguments], 0, output, "")
     with patch.object(gate, "git_output", side_effect=dirty_git) as git:
         candidate_check, head = gate.repository_check()
@@ -711,6 +713,8 @@ def assert_dirty_candidate_admission(root: Path) -> None:
     assert head == HEAD
     assert candidate_check["status"] == "environment_blocked"
     assert candidate_check["details"]["dirty_entry_count"] == 2
+    assert candidate_check["details"]["dirty_entries"] == [" M tracked", "?? untracked"]
+    assert gate.dirty_entry_summary("2 R. N... 100644 100644 100644 h h R100 new\told") == "R  old -> new"
     for header in ("", "# branch.oid (initial)\n", f"# branch.oid {HEAD}\n# branch.oid {HEAD}\n"):
         with patch.object(gate, "git_output", return_value=subprocess.CompletedProcess([], 0, header)):
             unbound, head = gate.repository_check()
