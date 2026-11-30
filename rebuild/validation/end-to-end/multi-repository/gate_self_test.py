@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from typing import Any, Sequence
 
+from execution_controls_self_test import record_successful_prerequisites
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -315,6 +316,7 @@ class Owners:
                 probe=harness.validate_codex_probe(probe_stdout.read_text(), "synthetic-project"))
             steps["codex_mcp_connection"]["evidence"] = {"authenticated": authenticated}
             steps["project_binding"]["evidence"] = {"project_id": "synthetic-project"}
+            record_successful_prerequisites(steps)
             repositories.append({
                 "class": target, "project_id": "synthetic-project", "steps": steps,
                 **({"multi_work_rehearsal": lifecycle_raw} if lifecycle_raw is not None else {}),
@@ -934,6 +936,10 @@ def main() -> int:
         assert gate_consumed_result_contract(owners.v11_result) == (
             gate_consumed_result_contract(real_builder_result)
         )
+        timed_out = copy.deepcopy(real_builder_result)
+        timed_out["repositories"][0]["steps"]["project_binding"]["evidence"]["operation"].update(
+            exit_code=0, outcome="terminated", stop_cause={"kind": "timeout"})
+        assert not gate.v11_passed(timed_out)
         assert gate_consumed_result_contract(owners.v11_result)["result_fields"] == sorted({
             "status", "phase_8_ready", "counts", "repositories",
             "active_decision_revisit_triggers",

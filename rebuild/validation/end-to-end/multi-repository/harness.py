@@ -475,6 +475,23 @@ class Recorder:
         return result
 
 
+def process_exited(operation: Any) -> bool:
+    """Check whether a recorded process ended normally and completed cleanup."""
+    if not isinstance(operation, dict) or type(operation.get("exit_code")) is not int:
+        return False
+    cleanup = operation.get("cleanup")
+    return (
+        operation["exit_code"] >= 0
+        and all(operation.get(field) is None for field in ("termination", "stop_cause", "spawn_error"))
+        and ("cleanup" not in operation or (isinstance(cleanup, dict) and cleanup.get("complete") is True))
+    )
+
+
+def process_succeeded(operation: Any) -> bool:
+    return (process_exited(operation) and operation["exit_code"] == 0
+            and operation.get("outcome") == "succeeded")
+
+
 def decoded(result: dict[str, Any]) -> str:
     return Path(result["stdout"]).read_text(encoding="utf-8")
 
@@ -612,13 +629,13 @@ def cli_json(
     if runtime is not None:
         argv += ["--runtime", str(runtime)]
     result = recorder.run(label, argv + list(args), env, cwd=cwd)
-    if result["exit_code"] != 0:
+    if not process_succeeded(result):
         return None, result
     try:
         value = json.loads(decoded(result))
     except json.JSONDecodeError:
         return None, result
-    return value, result
+    return (value if isinstance(value, dict) else None), result
 
 
 def qualify_candidate_dependency_failures(
@@ -700,7 +717,7 @@ def qualify_candidate_dependency_failures(
                 mcp_result is not None and mcp_result.get("health") == expected,
                 mcp_result is not None and mcp_result.get("candidates") == [],
                 issue_preserved,
-                cleanup.get("exit_code") == 0,
+                process_exited(cleanup) and cleanup["exit_code"] == 0,
             ))
             observations.append({
                 "fault": fault,
@@ -1142,11 +1159,10 @@ def candidate_repository_source_basis(
 
 
 def unsupported_cli(*operations: dict[str, Any]) -> bool:
-    attempted = [operation for operation in operations if operation.get("exit_code") is not None]
-    return bool(attempted) and any(
-        operation.get("exit_code") == 2
-        or "unsupported" in stderr_text(operation).lower()
-        for operation in attempted
+    return any(
+        process_exited(operation) and operation.get("outcome") == "failed"
+        and (operation["exit_code"] == 2 or "unsupported" in stderr_text(operation).lower())
+        for operation in operations
     )
 
 
@@ -1207,7 +1223,7 @@ def staged_codex_authentication(
 
 def git_revision(recorder: Recorder, repository: Path, env: dict[str, str]) -> str:
     result = recorder.run("git-revision", ["git", "rev-parse", "HEAD"], env, cwd=repository)
-    return decoded(result).strip() if result["exit_code"] == 0 else "unavailable"
+    return decoded(result).strip() if process_succeeded(result) else "unavailable"
 
 
 def prepare_repository(kind: str, destination: Path, recorder: Recorder, env: dict[str, str]) -> dict[str, str]:
@@ -1215,7 +1231,7 @@ def prepare_repository(kind: str, destination: Path, recorder: Recorder, env: di
         result = recorder.run(
             "clone-volicord", ["git", "clone", "--quiet", "--no-hardlinks", str(ROOT), str(destination)], env
         )
-        if result["exit_code"] != 0:
+        if not process_succeeded(result):
             raise RuntimeError(stderr_text(result))
     else:
         source = SMALL_FIXTURE if kind == "small-python" else POLYGLOT_FIXTURE
@@ -1226,7 +1242,7 @@ def prepare_repository(kind: str, destination: Path, recorder: Recorder, env: di
             ["git", "-c", "user.name=V11", "-c", "user.email=v11@example.invalid", "commit", "--quiet", "-m", "fixture"],
         ):
             result = recorder.run("fixture-git", argv, env, cwd=destination)
-            if result["exit_code"] != 0:
+            if not process_succeeded(result):
                 raise RuntimeError(stderr_text(result))
     return {"revision": git_revision(recorder, destination, env), "content_sha256": tree_hash(destination)}
 
@@ -1295,8 +1311,7 @@ def authenticated_codex(
     if retention["status"] != "passed":
         return step("failed", "authenticated credential retention audit failed",
                     credential_audit=retention, operation=result)
-    if (result["exit_code"] != 0 or result.get("termination") is not None
-        or result.get("spawn_error") is not None or result.get("outcome") != "succeeded"):
+    if not process_succeeded(result):
         return step("environment_blocked", "authenticated Codex turn did not complete", operation=result)
     try:
         proof = validate_codex_probe(decoded(result), project_id)
@@ -1513,7 +1528,7 @@ def rehearse_target(
     )
     cli = prefix / "bin/volicord"
     mcp_binary = prefix / "bin/volicord-mcp"
-    installation_only = install["exit_code"] == 0 and not (codex_home / "config.toml").exists()
+    installation_only = process_succeeded(install) and not (codex_home / "config.toml").exists()
     activation = recorder.run(
         "codex-enable",
         [str(cli), "--repository", str(repository), "codex", "enable"],
@@ -1524,7 +1539,7 @@ def rehearse_target(
         f'[projects.{json.dumps(str(repository.resolve()))}]\ntrust_level = "trusted"\n',
         encoding="utf-8",
     )
-    installed = installation_only and activation["exit_code"] == 0 and all(
+    installed = installation_only and process_succeeded(activation) and all(
         path.is_file() and path.stat().st_mode & stat.S_IXUSR
         for path in (cli, prefix / "bin/volicord-viewer", mcp_binary)
     )
@@ -2761,8 +2776,8 @@ def rehearse_target(
     )
     restart_ok = bool(
         checkpoint_status == "passed" and expected and recall_before
-        and recall_op.get("exit_code") == 0 and resolved_after_ok and recall_after_ok
-        and restart_cli_reading_op.get("exit_code") == 0 and restart_mcp_reading_ok
+        and process_succeeded(recall_op) and resolved_after_ok and recall_after_ok
+        and process_succeeded(restart_cli_reading_op) and restart_mcp_reading_ok
         and continue_ok and read_inspection_ok and continue_inspection_ok
         and recall_after.get("learning_context_health", {}).get("state") == "available"
         and learning_recall_ok and not restart_errors
@@ -2803,7 +2818,7 @@ def rehearse_target(
             recorder, "clone-bind", cli, env, "--project", project_id,
             "--repository", str(clone), "bind", runtime=clone_runtime
         )
-    portability_ok = bool(exported and clone_result["exit_code"] == 0 and imported and bound)
+    portability_ok = bool(exported and process_succeeded(clone_result) and imported and bound)
     portability_status = "passed" if portability_ok else (
         "unsupported" if unsupported_cli(export_op, import_op, bind_op) else "failed"
     )
@@ -2988,7 +3003,7 @@ def rehearse_target(
         fixture_env = env
         cleanup_seed_op = {"exit_code": None}
     deletion = None
-    if deletion_authorization and disposable_source and cleanup_seed_op.get("exit_code") == 0:
+    if deletion_authorization and disposable_source and process_succeeded(cleanup_seed_op):
         deletion, deletion_op = cli_json(
             recorder, "forget-source", cli, env, "--project", project_id,
             "advanced", "records", "forget", "source", disposable_source["identity"],
@@ -3012,7 +3027,7 @@ def rehearse_target(
         )
         cleanup_control = (
             json.loads(cleanup_control_result.read_text(encoding="utf-8"))
-            if cleanup_inspect_op["exit_code"] == 0 and cleanup_control_result.is_file()
+            if process_succeeded(cleanup_inspect_op) and cleanup_control_result.is_file()
             else None
         )
     else:
@@ -3210,14 +3225,27 @@ def authenticated_target_passed(repository: dict[str, Any]) -> bool:
             return False
         authenticated = repository["steps"]["codex_mcp_connection"]["evidence"]["authenticated"]
         operation = authenticated["evidence"]["operation"]
-        if (authenticated["status"] != "passed" or type(operation.get("exit_code")) is not int
-            or operation["exit_code"] != 0 or operation.get("outcome") != "succeeded"
-            or operation.get("termination") is not None or operation.get("spawn_error") is not None):
+        if authenticated["status"] != "passed" or not process_succeeded(operation):
             return False
         proof = validate_codex_probe(decoded(operation), project_id)
         return proof == authenticated["evidence"]["probe"]
     except (KeyError, TypeError, ValueError, OSError):
         return False
+
+
+def required_cli_processes_succeeded(repository: dict[str, Any]) -> bool:
+    # These are the successful prerequisite commands, separate from the
+    # deliberately failing controls retained in other steps.
+    required = {
+        "clean_install": ("operation", "repository_activation"),
+        "project_binding": ("operation",),
+        "restart_recall": ("cli_operation", "cli_full_reading_operation"),
+        "portable_clone": ("export_operation", "clone_operation", "import_operation", "bind_operation"),
+    }
+    return all(
+        process_succeeded(repository["steps"][step_name].get("evidence", {}).get(field))
+        for step_name, fields in required.items() for field in fields
+    )
 
 
 def v11_readiness(
@@ -3230,6 +3258,7 @@ def v11_readiness(
         and all(set(repository.get("steps", {})) == set(
             result_contract.required_steps_for_target(repository["class"]))
                 and all(value.get("status") == "passed" for value in repository["steps"].values())
+                and required_cli_processes_succeeded(repository)
                 and authenticated_target_passed(repository) for repository in repositories)
         and assessment.get("decision_revisit_trigger_assessment") == OFFICIAL_REVISIT_ASSESSMENT
         and assessment.get("active_decision_revisit_triggers") == []
@@ -3972,6 +4001,7 @@ def assert_current_materiality_review_contract(source: str) -> None:
 
 def assert_qualification_publication() -> None:
     from unittest.mock import patch
+    from execution_controls_self_test import record_successful_prerequisites
 
     with tempfile.TemporaryDirectory(prefix="volicord-v11-publication-self-check-") as directory:
         root = Path(directory)
@@ -4017,6 +4047,7 @@ def assert_qualification_publication() -> None:
                     operation={"exit_code": 0, "outcome": "succeeded", "spawn_error": None,
                                "termination": None, "stdout": str(probe)},
                     probe=validate_codex_probe(probe.read_text(), "synthetic-project"))}
+                record_successful_prerequisites(steps)
                 return {
                     "class": name, "project_id": "synthetic-project", "steps": steps,
                     **({"multi_work_rehearsal": raw} if name == "volicord" else {}),

@@ -103,6 +103,18 @@ def run_armed(h, recorder, label, argv, env, armed, *,
     return result, armed_state
 
 
+def record_successful_prerequisites(steps):
+    def completed():
+        return {"outcome": "succeeded", "exit_code": 0, "termination": None,
+                "stop_cause": None, "spawn_error": None, "cleanup": {"complete": True}}
+
+    steps["clean_install"]["evidence"].update(operation=completed(), repository_activation=completed())
+    steps["project_binding"]["evidence"]["operation"] = completed()
+    steps["restart_recall"]["evidence"].update(cli_operation=completed(), cli_full_reading_operation=completed())
+    steps["portable_clone"]["evidence"].update(export_operation=completed(), clone_operation=completed(),
+                                                import_operation=completed(), bind_operation=completed())
+
+
 def self_check(h):
     with tempfile.TemporaryDirectory(prefix="volicord-v11-execution-") as temporary:
         root = Path(temporary)
@@ -288,6 +300,8 @@ def self_check(h):
         assert success["stop_cause"] is None and success["termination"] is None
         assert Path(success["stdout"]).read_text() == "stdout\n"
         assert Path(success["stderr"]).read_text() == "stderr\n"
+        assert h.process_succeeded(success)
+        assert not h.process_succeeded(success | {"cleanup": {"complete": False}})
 
         # This control measures the whole spawned command's bounded timeout.
         # It requires no interpreter setup, marker, output or handler to beat the
@@ -327,7 +341,8 @@ def self_check(h):
                            "descendant_pid=child.pid\n")
             # Publish an atomic acknowledgement only AFTER streams and the entire
             # process tree are armed, so file existence is a complete setup fact.
-            source += ("print('before-stop',flush=True)\n"
+            stdout = '{"project_id":"fixture-project"}' if mode == "term-exit-zero" else "before-stop"
+            source += (f"print({stdout!r},flush=True)\n"
                        "print('error-before-stop',file=sys.stderr,flush=True)\n"
                        f"armed=Path({str(armed)!r})\n"
                        "temporary=armed.with_suffix('.tmp')\n"
@@ -349,11 +364,15 @@ def self_check(h):
             assert RECORDER_ARM_DELAY_SECONDS < time.monotonic() - started < completion_bound
             assert result["stop_cause"] == {"kind": "timeout", "timeout_seconds": RECORDER_ARMED_COMMAND_TIMEOUT_SECONDS}
             assert result["outcome"] == "terminated" and result["cleanup"]["complete"]
-            assert Path(result["stdout"]).read_text() == "before-stop\n"
+            assert Path(result["stdout"]).read_text() == stdout + "\n"
             assert Path(result["stderr"]).read_text() == "error-before-stop\n"
             if mode == "term-exit-zero":
                 assert result["exit_code"] == 0 and result["termination"] is None
                 assert result["cleanup"]["signals_sent"] == [int(signal.SIGTERM)]
+                with patch.object(recorder, "run", return_value=result):
+                    value, receipt = h.cli_json(recorder, "project-init", Path(sys.executable), env, "init")
+                assert value is None and receipt == result
+                assert not h.unsupported_cli(result | {"exit_code": 2})
             else:
                 assert result["termination"]["number"] == (15 if mode == "term" else 9)
                 assert result["exit_code"] is None

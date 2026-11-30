@@ -1395,7 +1395,9 @@ preview and reports the number of earlier bytes omitted. Linux command/MCP
 sessions use bounded process-group TERM/KILL cleanup, including descendants after
 leader exit. Recorder evidence separates timeout or interruption cause, final
 numeric exit/signal and cleanup completion. Failed cleanup prevents successful
-execution. Parent SIGINT/SIGTERM unwinds this
+execution. V11 admits CLI output only after a successful Recorder outcome.
+V11 readiness rechecks the prerequisite process receipts for installation,
+Project binding, restart reads and portable clone operations. Parent SIGINT/SIGTERM unwinds this
 local boundary. Short fake-server/process regressions run within the maintained
 harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`
 to check that a large stderr record retains the final failure cause.
