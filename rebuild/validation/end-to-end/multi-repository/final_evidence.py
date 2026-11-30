@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
+from process_capture import cooperative_cleanup
+
 BINDING_PATH_ENV = "VOLICORD_GATE_FINAL_BINDING"
 BINDING_HASH_ENV = "VOLICORD_GATE_FINAL_BINDING_SHA256"
 
@@ -25,6 +27,9 @@ def exact_final_passed(summary: dict[str, Any], final_commands: Sequence[Sequenc
                 and value.get("argv") == list(expected)
                 and value.get("outcome") == "succeeded"
                 and type(value.get("exit_code")) is int and value["exit_code"] == 0
+                and type(value.get("wrapper_exit_code", 0)) is int and value.get("wrapper_exit_code", 0) == 0
+                and value.get("stop_cause") is None
+                and ("cleanup" not in value or cooperative_cleanup(value["cleanup"]))
                 and "termination" in value and value["termination"] is None
                 and "spawn_error" in value and value["spawn_error"] is None
                 for value, expected in zip(commands, final_commands))

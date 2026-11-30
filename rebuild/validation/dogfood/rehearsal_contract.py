@@ -24,6 +24,7 @@ PRODUCER_FILES = ("rehearsal.py", "rehearsal_support.py", "launch_boundary_suppo
     "publication.py", "qualification_policy.py", "result_lineage.py", "resource_observer.py", "harness.py",
     "harness_contract_tests.py", "harness_entrypoint.py", "../shared/mcp_frames.py", "../shared/process_capture.py",
     "../end-to-end/multi-repository/harness.py", "../end-to-end/multi-repository/performance.py",
+    "../end-to-end/multi-repository/v11_evidence.py", "../end-to-end/multi-repository/result_contract.py",
     "evaluation.json", "evaluation_runs.py", "machine_findings.py", "machine-policy.json",
     "answer_projection.py", "support_evidence.py", "authority_obligations.py", "cli_observations.py",
     "qualitative_review.py", "work_scope.py", "workload_intents.py", "identity_provenance.py", "repository_state.py",

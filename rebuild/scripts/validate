@@ -28,8 +28,11 @@ os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 REBUILD_ROOT = REPOSITORY_ROOT / "rebuild"
 ARTIFACT_ROOT = REBUILD_ROOT / ".local" / "validation"
+# A nested validation CLI needs time to unwind and record its own child groups.
+COMMAND_CLEANUP_GRACE_SECONDS = 5.0
 sys.path.insert(0, str(REBUILD_ROOT / "validation/shared"))
 import build_boundary
+import process_capture
 GATE_MODULE_PATH = REBUILD_ROOT / "validation/end-to-end/multi-repository/gate.py"
 GATE_SELF_TEST = REBUILD_ROOT / "validation/end-to-end/multi-repository/gate_self_test.py"
 GATE_ENTRYPOINT_SELF_TEST = (
@@ -136,81 +139,87 @@ def run_in_directory(
         "working_directory": str(REPOSITORY_ROOT),
         "started_at": started_at,
     }
-    write_json(run_directory / "command.json", metadata)
+    completion = None
+    spawn_error = None
+    with process_capture.defer_interruptions() as interruption:
+        write_json(run_directory / "command.json", metadata)
+        with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
+            try:
+                if boundary_error:
+                    raise ValueError(boundary_error)
+                completion = process_capture.capture_command(
+                    list(argv), cwd=REPOSITORY_ROOT, env=env, stdout=stdout_file, stderr=stderr_file,
+                    timeout=None, cleanup_grace_seconds=COMMAND_CLEANUP_GRACE_SECONDS,
+                    interruption=interruption,
+                )
+            except (KeyboardInterrupt, SystemExit) as error:
+                if interruption.error is not error:
+                    raise
+            except (OSError, ValueError) as error:
+                spawn_error = f"{type(error).__name__}: {error}"
+                stderr_file.write((spawn_error + "\n").encode("utf-8", errors="replace"))
 
-    return_code: int | None = None
-    spawn_error: str | None = None
-    with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
-        try:
-            if boundary_error:
-                raise ValueError(boundary_error)
-            completed = subprocess.run(
-                list(argv),
-                cwd=REPOSITORY_ROOT,
-                stdin=subprocess.DEVNULL,
-                stdout=stdout_file,
-                stderr=stderr_file,
-                check=False,
-                shell=False,
-                env=env,
-            )
-            return_code = completed.returncode
-        except (OSError, ValueError) as error:
-            spawn_error = f"{type(error).__name__}: {error}"
-            stderr_file.write((spawn_error + "\n").encode("utf-8", errors="replace"))
-
-    if build_boundary.CONTEXT in effective_env and boundary_error is None:
-        try:
-            build_boundary.check(effective_env)
-        except (OSError, ValueError, KeyError) as error:
-            boundary_error = str(error)
-    ended = time.monotonic_ns()
-    signal_number = -return_code if return_code is not None and return_code < 0 else None
-    signal_name = None
-    if signal_number is not None:
-        try:
-            signal_name = signal.Signals(signal_number).name
-        except ValueError:
-            signal_name = "UNKNOWN"
-    numeric_exit_code = return_code if return_code is not None and return_code >= 0 else None
-    wrapper_exit_code = (
-        127
-        if spawn_error is not None
-        else 128 + signal_number
-        if signal_number is not None
-        else numeric_exit_code
-    )
-    outcome = (
-        "spawn_failed"
-        if spawn_error is not None
-        else "terminated"
-        if signal_number is not None
-        else "succeeded"
-        if numeric_exit_code == 0
-        else "failed"
-    )
-    result: dict[str, object] = {
-        **metadata,
-        "build_boundary_error": boundary_error,
-        "ended_at": utc_now(),
-        "duration_ms": round((ended - started) / 1_000_000, 3),
-        "outcome": outcome,
-        "exit_code": numeric_exit_code,
-        "wrapper_exit_code": wrapper_exit_code,
-        "termination": (
-            {"kind": "signal", "number": signal_number, "name": signal_name}
-            if signal_number is not None
-            else None
-        ),
-        "spawn_error": spawn_error,
-        "stdout": str(stdout_path),
-        "stderr": str(stderr_path),
-    }
-    if boundary_error:
-        result["wrapper_exit_code"] = 2
-        result["outcome"] = "build_boundary_refused"
-    write_json(run_directory / "result.json", result)
+        if build_boundary.CONTEXT in effective_env and boundary_error is None and interruption.error is None:
+            try:
+                build_boundary.check(effective_env)
+            except (OSError, ValueError, KeyError) as error:
+                boundary_error = str(error)
+        return_code = completion.returncode if completion else None
+        cleanup = completion.cleanup if completion else None
+        signal_number = -return_code if return_code is not None and return_code < 0 else None
+        signal_name = None
+        if signal_number is not None:
+            try:
+                signal_name = signal.Signals(signal_number).name
+            except ValueError:
+                signal_name = "UNKNOWN"
+        exit_code = return_code if return_code is not None and return_code >= 0 else None
+        if boundary_error:
+            outcome, wrapper_exit_code = "build_boundary_refused", 2
+        elif spawn_error is not None:
+            outcome, wrapper_exit_code = "spawn_failed", 127
+        elif signal_number is not None:
+            outcome, wrapper_exit_code = "terminated", 128 + signal_number
+        elif exit_code == 0 and process_capture.cooperative_cleanup(cleanup):
+            outcome, wrapper_exit_code = "succeeded", 0
+        else:
+            outcome, wrapper_exit_code = "failed", exit_code or 1
+        result: dict[str, object] = {
+            **metadata,
+            "build_boundary_error": boundary_error,
+            "ended_at": utc_now(),
+            "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+            "outcome": outcome,
+            "exit_code": exit_code,
+            "wrapper_exit_code": wrapper_exit_code,
+            "termination": (
+                {"kind": "signal", "number": signal_number, "name": signal_name}
+                if signal_number is not None else None
+            ),
+            "stop_cause": None,
+            "cleanup": cleanup,
+            "spawn_error": spawn_error,
+            "stdout": str(stdout_path),
+            "stderr": str(stderr_path),
+        }
+        requested_signal = interruption.signal_number
+        if requested_signal is not None:
+            record_interrupted_command(result, requested_signal)
+        elif completion is not None and completion.interruption is not None:
+            result.update(outcome="failed", wrapper_exit_code=1,
+                          stop_cause={"kind": "wait_failure", "error_kind": type(completion.interruption).__name__})
+        result_path = run_directory / "result.json"
+        write_json(result_path, result)
+        if requested_signal is None and interruption.signal_number is not None:
+            record_interrupted_command(result, interruption.signal_number)
+            write_json(result_path, result)
+        interruption.check()
     return result
+
+
+def record_interrupted_command(result: dict[str, object], requested_signal: int) -> None:
+    result.update(outcome="terminated", wrapper_exit_code=128 + requested_signal,
+                  stop_cause={"kind": "interruption", "signal": requested_signal})
 
 
 def run_focused(label: str, argv: Sequence[str]) -> tuple[dict[str, object], Path]:
@@ -250,6 +259,61 @@ def run_aggregate(
 def assert_self_test(condition: bool, message: str) -> None:
     if not condition:
         raise AssertionError(message)
+
+
+def assert_runner_parent_signal(root: Path, number: signal.Signals) -> None:
+    label = f"{root.name}-{number.name}"
+    ready = root / f"{number.name}.json"
+    program = """import json, os, signal, subprocess, sys
+from pathlib import Path
+
+def stop(_number, _frame):
+    print('child stopped cooperatively', flush=True)
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, stop)
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+Path(sys.argv[1]).write_text(json.dumps(os.getpid()))
+child.wait(timeout=20)
+"""
+    wrapper = subprocess.Popen(
+        [str(Path(__file__).resolve()), "focused", label, "--", sys.executable, "-c", program, str(ready)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    group = None
+    try:
+        deadline = time.monotonic() + 5
+        while group is None and time.monotonic() < deadline and wrapper.poll() is None:
+            try:
+                group = json.loads(ready.read_bytes())
+            except (FileNotFoundError, ValueError):
+                time.sleep(0.02)
+        assert_self_test(type(group) is int, "child group readiness")
+        wrapper.send_signal(number)
+        assert_self_test(wrapper.wait(timeout=10) == 128 + number, "wrapper signal exit")
+        artifacts, = ARTIFACT_ROOT.glob(f"*-{safe_label(label)}-*")
+        result = json.loads((artifacts / "result.json").read_bytes())
+        assert_self_test(result["stop_cause"] == {"kind": "interruption", "signal": number}
+                         and result["outcome"] == "terminated"
+                         and result["exit_code"] == 0 and result["termination"] is None,
+                         "parent request is independent from child exit")
+        assert_self_test(result["cleanup"]["complete"] and not process_capture.process_group_active(group),
+                         "parent signal cleans child and descendant")
+        assert_self_test((artifacts / "stdout.log").read_bytes() == b"child stopped cooperatively\n",
+                         "interrupted command stdout is retained")
+    finally:
+        if wrapper.poll() is None:
+            wrapper.terminate()
+            try:
+                wrapper.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                wrapper.kill()
+                wrapper.wait(timeout=5)
+        if group is not None and process_capture.process_group_active(group):
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def self_test() -> int:
@@ -301,6 +365,18 @@ def self_test() -> int:
             and termination["number"] == signal.SIGTERM,
             "termination outcome",
         )
+        for number in (signal.SIGTERM, signal.SIGINT):
+            assert_runner_parent_signal(root, number)
+
+        orphan = run_in_directory(root / "descendant", (python, "-c",
+            "import os,subprocess,sys; "
+            "subprocess.Popen([sys.executable,'-c','import time; time.sleep(20)']); "
+            "print(os.getpid())"))
+        group = int(Path(orphan["stdout"]).read_bytes())
+        assert_self_test(orphan["exit_code"] == 0 and orphan["wrapper_exit_code"] == 1
+                         and orphan["outcome"] == "failed" and orphan["cleanup"]["complete"]
+                         and orphan["cleanup"]["signals_sent"] == [signal.SIGTERM]
+                         and not process_capture.process_group_active(group), "forced descendant cleanup")
 
     expected_final = (
         "cargo metadata --manifest-path rebuild/Cargo.toml --no-deps --format-version 1",
@@ -341,6 +417,10 @@ def self_test() -> int:
             "exact argv preservation",
             "missing command",
             "termination reporting" if hasattr(signal, "SIGTERM") else "termination reporting skipped",
+            "parent SIGTERM and SIGINT retain exit and cleanup evidence" if hasattr(signal, "SIGTERM")
+            else "parent interruption skipped",
+            "forced descendant cleanup fails the wrapper" if hasattr(signal, "SIGTERM")
+            else "descendant cleanup skipped",
             "exact final command contract",
             "non-fail-fast fake aggregate",
         ],
@@ -752,4 +832,8 @@ def main(arguments: Sequence[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    process_capture.install_cli_termination_handler()
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        raise SystemExit(128 + signal.SIGINT) from None

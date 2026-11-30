@@ -935,6 +935,8 @@ def main() -> int:
         for label, mutation in (
             ("failed-final-leaf", {"outcome": "failed", "exit_code": 9}),
             ("nonzero-final-exit", {"exit_code": 9}),
+            ("nonzero-final-wrapper", {"wrapper_exit_code": 1}),
+            ("forced-final-cleanup", {"cleanup": {"complete": True, "signals_sent": [15], "error_kinds": []}}),
             ("terminated-final", {"termination": {"kind": "signal"}}),
             ("spawn-failed-final", {"spawn_error": "synthetic failure"}),
         ):
@@ -1008,6 +1010,14 @@ def main() -> int:
                                         FailedLeafOwners(root / "failed-leaf-owners"))
         if rejected["phase_8_ready"]:
             accepted_mutations.append("failed-v11-leaf-gate")
+        class FailedWrapperOwner(Owners):
+            def v11(self, *args):
+                result, execution = super().v11(*args)
+                return result, execution | {"wrapper_exit_code": 1}
+
+        rejected, _ = run_orchestration(root / "failed-wrapper-gate", admitted,
+                                        FailedWrapperOwner(root / "failed-wrapper-owner"))
+        assert rejected["phase_8_ready"] is False and rejected["blocking_classification"] == "v11_failed"
         if accepted_mutations:
             raise AssertionError(f"contradictory aggregates accepted: {accepted_mutations}")
         for metric in harness.performance_module.METRICS:

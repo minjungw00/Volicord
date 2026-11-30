@@ -239,7 +239,7 @@ def check(name: str, status: str, summary: str, **details: Any) -> Check:
 
 
 def command_check(name: str, result: dict[str, Any], summary: str) -> Check:
-    passed = result.get("wrapper_exit_code", result.get("exit_code")) == 0
+    passed = command_completed(result)
     return check(
         name,
         "passed" if passed else "failed",
@@ -247,6 +247,12 @@ def command_check(name: str, result: dict[str, Any], summary: str) -> Check:
         outcome=result.get("outcome"),
         exit_code=result.get("wrapper_exit_code", result.get("exit_code")),
     )
+
+
+def command_completed(result: dict[str, Any]) -> bool:
+    wrapper = result.get("wrapper_exit_code", result.get("exit_code"))
+    child = result.get("exit_code", 0)
+    return type(wrapper) is int and wrapper == 0 and type(child) is int and child == 0
 
 
 def git_output(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -697,6 +703,7 @@ def final_summary_view(summary: dict[str, Any]) -> dict[str, Any]:
                 "outcome": value.get("outcome"),
                 "exit_code": value.get("exit_code"),
                 "termination": value.get("termination"),
+                **({"cleanup": value["cleanup"]} if value.get("cleanup") is not None else {}),
                 "spawn_error": value.get("spawn_error") is not None,
                 "duration_ms": value.get("duration_ms"),
             }
@@ -1195,7 +1202,7 @@ def orchestrate(
     provider_hash = sha256(provider_path) if provider_path.is_file() else None
     expected_provider_model = admission.get("gate_configuration", {}).get("provider_model")
     if (
-        provider_execution.get("exit_code", provider_execution.get("wrapper_exit_code")) != 0
+        not command_completed(provider_execution)
         or not provider_qualification_passed(
             provider_qualification, candidate_head, expected_provider_model
         )
@@ -1220,7 +1227,7 @@ def orchestrate(
 
     counts["preflight"] += 1
     preflight, preflight_execution = preflight_owner(candidate_head, final_path)
-    if preflight_execution.get("exit_code", preflight_execution.get("wrapper_exit_code")) != 0 or not preflight or preflight.get("status") != "passed":
+    if not command_completed(preflight_execution) or not preflight or preflight.get("status") != "passed":
         return capsule_with_rehearsal(
             admission=admission,
             candidate_head=candidate_head,
@@ -1249,7 +1256,7 @@ def orchestrate(
     }
     v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
     v11_accepted = (
-        v11_execution.get("exit_code", v11_execution.get("wrapper_exit_code")) == 0
+        command_completed(v11_execution)
         and v11_result is not None and v11_result["phase_8_ready"] is True
         and v11_result.get("validated_production_head") == candidate_head
         and v11_result.get("final_gate_artifact") == str(final_path.resolve())
@@ -1257,7 +1264,7 @@ def orchestrate(
         and v11_result.get("qualification", {}).get("gate_invocation") == gate_directory.name
     )
     audit_passed = (
-        audit_execution.get("exit_code", audit_execution.get("wrapper_exit_code")) == 0
+        command_completed(audit_execution)
         and audit.get("status") == "passed"
     )
     blocking = None if v11_accepted and audit_passed else (

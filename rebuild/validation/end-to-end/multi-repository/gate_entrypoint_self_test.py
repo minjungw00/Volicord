@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from typing import Any, Sequence
 
@@ -23,6 +24,7 @@ EVIDENCE_ARCHIVE_VERIFIER = ROOT / "rebuild/scripts/verify-validation-archive"
 GATE = HERE / "gate.py"
 RESOURCE_ESTIMATE = HERE / "resource-estimate.json"
 HARNESS = HERE / "harness.py"
+sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
 AUTHORIZATION_ASSERTION = "v11-openai-codex-project-health-three-targets"
 PROVIDER_AUTHORIZATION_ASSERTION = "openai-codex-background-semantic-bounded-rust-v1"
 ENTRYPOINT_INVOCATIONS: list[str] = []

@@ -1401,7 +1401,11 @@ and descendants after leader exit. Incomplete process observations fall back to
 checking group existence and cannot prevent a termination attempt. Recorder
 evidence separates timeout or interruption cause, final
 numeric exit/signal and cleanup completion. Failed cleanup prevents successful
-execution. V11 admits CLI output only after a successful Recorder outcome.
+execution. The upper validation runner owns the command group too. On parent
+SIGINT or SIGTERM it stops the group, records the request, the observed child
+outcome and cleanup, then exits with the parent signal's exit status. A child
+exit of zero with forced descendant cleanup is a failed wrapper outcome.
+V11 admits CLI output only after a successful Recorder outcome.
 Unreadable stdout or malformed JSON is recorded on the consuming V11 step as
 an output error. The original process result and its captured streams remain
 separate evidence. Project binding validates the returned Project identity and

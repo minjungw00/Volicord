@@ -25,9 +25,11 @@ def install_cli_termination_handler():
 class Interruption:
     def __init__(self):
         self.error = None
+        self.signal_number = None
 
     def remember(self, number, _frame):
         if self.error is None:
+            self.signal_number = number
             self.error = KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
 
     def check(self):
@@ -128,6 +130,11 @@ def cleanup_process_group(process, grace_seconds=1.0, kill_seconds=1.0):
     return {"complete": complete and not errors, "signals_sent": sent, "error_kinds": errors[:8]}
 
 
+def cooperative_cleanup(cleanup):
+    return (isinstance(cleanup, dict) and cleanup.get("complete") is True
+            and cleanup.get("signals_sent") == [] and cleanup.get("error_kinds") == [])
+
+
 def start_process_group(argv, **kwargs):
     """Start a child whose dedicated group can be cleaned independently."""
     return subprocess.Popen(argv, start_new_session=True, **kwargs)
@@ -154,10 +161,10 @@ def starting_process_group(argv, *, cleanup_grace_seconds, **kwargs):
 
 
 def wait_for_command(process, timeout, interruption):
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         interruption.check()
-        remaining = deadline - time.monotonic()
+        remaining = 0.05 if deadline is None else deadline - time.monotonic()
         try:
             process.wait(timeout=max(0, min(remaining, 0.05)))
             return

@@ -75,10 +75,10 @@ def direct_mcp_connection_succeeded(evidence: Any, runtime: Path) -> bool:
     if not isinstance(evidence, dict) or evidence.get("health_ok") is not True:
         return False
     closed = evidence.get("cleanup")
-    return (healthy_runtime(evidence.get("health"), runtime) and mcp_cleanup_confirmed(closed)
+    return (isinstance(closed, dict) and healthy_runtime(evidence.get("health"), runtime)
             and type(closed.get("exit_code")) is int and closed["exit_code"] == 0
             and all(key in closed and closed[key] is None for key in ("termination", "stop_cause"))
-            and closed["cleanup"].get("signals_sent") == [])
+            and process_capture.cooperative_cleanup(closed.get("cleanup")))
 
 
 class RequiredCommand(NamedTuple):
