@@ -16,7 +16,7 @@ from unittest.mock import patch
 from typing import Any, Sequence
 
 from execution_controls_self_test import (
-    FIXTURE_PROJECT_ID, record_fixture_authenticated, record_successful_prerequisites,
+    FIXTURE_PROJECT_ID, record_fixture_authenticated, record_fixture_operation, record_successful_prerequisites,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -477,6 +477,22 @@ def assert_command_receipt_bindings(result: dict[str, Any], run_root: Path, scra
         evidence["operation"] = resealed
         assert harness.retained_command_matches(resealed, "project-init", run_root)
         assert not gate.v11_passed(replaced, run_root), invalid
+
+    portable_result = copy.deepcopy(result)
+    portable = portable_result["repositories"][0]["steps"]["portable_clone"]["evidence"]
+    binding = portable["binding"]
+    bind_operation = portable["bind_operation"]
+    for changed in ({"project_id": "f" * 32}, {"path": str(scratch)}, {"operation": "other"}):
+        portable["binding"] = binding | changed
+        portable["bind_operation"] = bind_operation
+        assert not gate.v11_passed(portable_result, run_root), changed
+
+        recorded = record_fixture_operation(
+            harness, run_root, "clone-bind", bind_operation["argv"],
+            Path(bind_operation["working_directory"]), json.dumps(portable["binding"]))
+        assert harness.retained_command_matches(recorded, "clone-bind", run_root)
+        portable["bind_operation"] = recorded
+        assert not gate.v11_passed(portable_result, run_root), changed
 
 
 def assert_maintained_contract_admission(root: Path) -> None:

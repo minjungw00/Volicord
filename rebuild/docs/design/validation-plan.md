@@ -1421,6 +1421,9 @@ against the retained operation receipt under its own V11 output directory.
 Receipts bind each captured stream's byte count and SHA-256 after process
 cleanup. The gate verifies the retained streams and replays Project
 initialization to confirm the reported Project ID and exact checkout path.
+Portable clone verification checks the bind response against the expected
+Project and destination clone during execution. The gate replays that same
+check and compares the verified response with the reported binding.
 The derived recovery control verifies the exact Project and Snapshot in the
 isolated Runtime's managed Analysis directory before replacing its manifest
 with the corruption fixture. Scope or identity failure leaves the entry intact.

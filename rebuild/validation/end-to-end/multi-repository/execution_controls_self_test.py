@@ -131,16 +131,48 @@ def record_successful_prerequisites(h, steps, run_root, target, project_id):
     for step_name, fields in h.REQUIRED_CLI_EVIDENCE.items():
         for field, label in fields.items():
             command = commands[label]
-            output = (json.dumps({"project_id": project_id, "binding": {"path": str(command.cwd)}})
-                      if label == "project-init" else "{}\n")
-            steps[step_name]["evidence"][field] = record_fixture_operation(
-                h, run_root, label, command.argv, command.cwd, output)
+            evidence = steps[step_name]["evidence"]
+            output = {}
+            if label == "project-init":
+                output = {"project_id": project_id, "binding": {"path": str(command.cwd)}}
+            elif label == "clone-bind":
+                output = {"operation": "project_bind", "project_id": project_id,
+                          "path": str(run_root / "work" / target / "clone")}
+                evidence.update(binding=output, binding_error=None)
+            evidence[field] = record_fixture_operation(
+                h, run_root, label, command.argv, command.cwd, json.dumps(output))
 
 
 def record_fixture_authenticated(h, run_root, target, output):
     repository = run_root / "work" / target / "repository"
     argv = h.authenticated_probe_argv("codex", "synthetic-model", repository, "authored fixture prompt")
     return record_fixture_operation(h, run_root, "authenticated-codex", argv, h.ROOT, output)
+
+
+def check_portable_binding(h, root):
+    target = "small-python"
+    clone = root / "work" / target / "clone"
+    commands = h.required_cli_commands(target, root, FIXTURE_PROJECT_ID)
+    receipts = {
+        label: record_fixture_operation(h, root, label, commands[label].argv, commands[label].cwd,
+                                        json.dumps({"operation": label}))
+        for label in ("bundle-export", "clone-target", "bundle-import")
+    }
+    response = {"operation": "project_bind", "project_id": FIXTURE_PROJECT_ID, "path": str(clone)}
+    bind = commands["clone-bind"]
+    for changed, error in (
+        ({}, None),
+        ({"operation": "other"}, "invalid_binding_response"),
+        ({"project_id": "2" * 32}, "clone_binding_project_mismatch"),
+        ({"path": str(clone.parent / "repository")}, "clone_binding_path_mismatch"),
+    ):
+        bound = response | changed
+        receipts["clone-bind"] = record_fixture_operation(
+            h, root, "clone-bind", bind.argv, bind.cwd, json.dumps(bound))
+        status, evidence = h.evaluate_portable_clone(receipts.__getitem__, FIXTURE_PROJECT_ID, clone)
+        assert status == ("passed" if error is None else "failed")
+        assert evidence["binding"] == bound
+        assert evidence["binding_error"] == error
 
 
 def check_cli_output_attribution(h, root, env):
@@ -402,6 +434,7 @@ def self_check(h):
     with tempfile.TemporaryDirectory(prefix="volicord-v11-execution-") as temporary:
         root = Path(temporary)
         env = dict(os.environ)
+        check_portable_binding(h, root)
         check_cli_output_attribution(h, root, env)
         check_mcp_interruption(h, root)
         sequence = 0

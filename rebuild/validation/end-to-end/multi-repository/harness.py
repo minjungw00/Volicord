@@ -576,7 +576,7 @@ REQUIRED_CLI_EVIDENCE = {
                        "import_operation": "bundle-import", "bind_operation": "clone-bind"},
 }
 MAX_OPERATION_RECEIPT_BYTES = 64 * 1024
-MAX_PROJECT_INIT_STDOUT_BYTES = 1024 * 1024
+MAX_PROJECT_BINDING_STDOUT_BYTES = 1024 * 1024
 MAX_AUTHENTICATED_PROBE_STDOUT_BYTES = 32 * 1024 * 1024
 
 
@@ -1559,6 +1559,39 @@ def project_binding(value: dict[str, Any] | None, repository: Path) -> tuple[str
     if binding["path"] != str(repository.resolve()):
         return None, "clone_binding_path_mismatch"
     return project_id, None
+
+
+def portable_binding_error(value: Any, project_id: str, clone: Path) -> str | None:
+    if value is None:
+        return "binding_response_unavailable"
+    if not isinstance(value, dict) or value.get("operation") != "project_bind":
+        return "invalid_binding_response"
+    if value.get("project_id") != project_id:
+        return "clone_binding_project_mismatch"
+    if value.get("path") != str(clone):
+        return "clone_binding_path_mismatch"
+    return None
+
+
+def evaluate_portable_clone(
+    record_required: Callable[[str], dict[str, Any]], project_id: str, clone: Path
+) -> tuple[str, dict[str, Any]]:
+    exported, export_op = read_cli_output(record_required("bundle-export"))
+    clone_result = record_required("clone-target")
+    imported, import_op = read_cli_output(record_required("bundle-import"))
+    bound, bind_op = (None, {"exit_code": None})
+    if imported:
+        bound, bind_op = read_cli_output(record_required("clone-bind"))
+    binding_error = portable_binding_error(bound, project_id, clone)
+    passed = bool(exported and process_succeeded(clone_result) and imported and binding_error is None)
+    status = "passed" if passed else (
+        "unsupported" if unsupported_cli(export_op, import_op, bind_op) else "failed"
+    )
+    return status, {
+        "export": exported, "export_operation": export_op, "clone_operation": clone_result,
+        "import_result": imported, "import_operation": import_op, "binding": bound,
+        "bind_operation": bind_op, "binding_error": binding_error,
+    }
 
 
 class TargetProgress:
@@ -2946,20 +2979,13 @@ def run_target(
 
     progress.begin("portable_clone")
     base_bundle = target_root / "base.volicord.json"
-    exported, export_op = read_cli_output(record_required("bundle-export"))
-    clone_result = record_required("clone-target")
-    imported, import_op = read_cli_output(record_required("bundle-import"))
-    bound, bind_op = (None, {"exit_code": None})
-    if imported:
-        bound, bind_op = read_cli_output(record_required("clone-bind"))
-    portability_ok = bool(exported and process_succeeded(clone_result) and imported and bound)
-    portability_status = "passed" if portability_ok else (
-        "unsupported" if unsupported_cli(export_op, import_op, bind_op) else "failed"
-    )
+    portability_status, portability_evidence = evaluate_portable_clone(record_required, project_id, clone)
+    portability_ok = portability_status == "passed"
     steps["portable_clone"] = step(
-        portability_status, "portable bundle imported and explicitly rebound in another clone",
-        export=exported, export_operation=export_op, clone_operation=clone_result,
-        import_result=imported, import_operation=import_op, binding=bound, bind_operation=bind_op,
+        portability_status,
+        "portable bundle imported and explicitly rebound in another clone" if portability_ok
+        else "portable bundle did not establish the expected clone binding",
+        **portability_evidence,
     )
 
     if target_kind == "volicord" and multi_work_evidence is not None:
@@ -3433,11 +3459,18 @@ def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path)
                 return False
     try:
         operation = repository["steps"]["project_binding"]["evidence"]["operation"]
-        initialized = json.loads(verified_stdout(operation, MAX_PROJECT_INIT_STDOUT_BYTES))
+        initialized = json.loads(verified_stdout(operation, MAX_PROJECT_BINDING_STDOUT_BYTES))
         if not isinstance(initialized, dict):
             return False
         observed_project, error = project_binding(initialized, commands["project-init"].cwd)
-        return error is None and observed_project == project_id
+        if error is not None or observed_project != project_id:
+            return False
+        portable = repository["steps"]["portable_clone"]["evidence"]
+        rebound = json.loads(verified_stdout(portable["bind_operation"], MAX_PROJECT_BINDING_STDOUT_BYTES))
+        clone = run_root / "work" / repository["class"] / "clone"
+        return (portable.get("binding_error") is None
+                and portable_binding_error(rebound, project_id, clone) is None
+                and rebound == portable.get("binding"))
     except (KeyError, TypeError, ValueError, OSError, RecursionError):
         return False
 
