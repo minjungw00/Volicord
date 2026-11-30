@@ -1712,6 +1712,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
              lambda c: c['decision_revisit_trigger_source'].update(content_sha256='b' * 64)),
             ('missing-candidate-source', 'candidate Decision register',
              lambda c: c['dependency_snapshot']['qualification_inputs'].pop(evidence.DECISION_REGISTER_PATH)),
+            ('incomplete-candidate-source', 'candidate Decision register',
+             lambda c: c['dependency_snapshot']['qualification_inputs'][evidence.DECISION_REGISTER_PATH].pop('bytes')),
         ):
             with self.subTest(label=label):
                 terminal = copy.deepcopy(self.capsule)
@@ -1734,7 +1736,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         evidence = self.gate.gate_evidence
         verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
         reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
-        for condition in ('both-register-claims', 'missing-tracked-register', 'failed-blocker'):
+        for condition in ('both-register-claims', 'missing-tracked-register', 'failed-blocker', 'malformed-archive-state'):
             with self.subTest(condition=condition):
                 original = self.invalid_archive if condition == 'failed-blocker' else self.archive
                 values = self.archive_payloads(original)
@@ -1745,6 +1747,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 elif condition == 'missing-tracked-register':
                     values['tracked-files.json']['files'] = [item for item in values['tracked-files.json']['files']
                         if item['path'] != evidence.DECISION_REGISTER_PATH]
+                elif condition == 'malformed-archive-state':
+                    capsule['evidence_archive']['status'] = []
                 else:
                     capsule['blocking_classification'] = 'final_failed'
                     terminal = copy.deepcopy(self.invalid_capsule)
@@ -1756,8 +1760,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 values['gate-result.json'] = evidence.gate_result_projection(capsule)
                 target = self.path.parent / f'candidate-input-{condition}.tar.gz'
                 self.write_archive(target, values)
-                diagnostic = ('official V11 blocker classification' if condition == 'failed-blocker'
-                              else 'qualification input differs from candidate tracked file')
+                diagnostic = {'failed-blocker': 'official V11 blocker classification',
+                              'malformed-archive-state': 'truthful pre-verification gate snapshot'}.get(
+                                  condition, 'qualification input differs from candidate tracked file')
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     verifier['verify_snapshot'](target, self.candidate)
                 with self.assertRaisesRegex(ValueError, diagnostic):

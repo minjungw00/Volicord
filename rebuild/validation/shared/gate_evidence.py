@@ -255,6 +255,16 @@ def qualification_input_identity(path, body):
     return identity
 
 
+def valid_qualification_input(path, identity):
+    keys = {"bytes", "sha256"}
+    if path == PROVIDER_SOURCE_PATH:
+        keys.add("content_sha256")
+    return (isinstance(identity, dict) and identity.keys() == keys
+            and type(identity["bytes"]) is int and 0 < identity["bytes"] <= QUALIFICATION_INPUTS[path]
+            and valid_digest(identity["sha256"])
+            and (path != PROVIDER_SOURCE_PATH or valid_digest(identity["content_sha256"])))
+
+
 def qualification_input(capsule, path):
     dependencies = capsule.get("dependency_snapshot")
     inputs = dependencies.get("qualification_inputs") if isinstance(dependencies, dict) else None
@@ -264,7 +274,7 @@ def qualification_input(capsule, path):
 
 def decision_source_matches(result, identity):
     source = result.get("decision_revisit_trigger_source")
-    return (revisit_assessment_complete(result) and valid_digest(identity.get("sha256"))
+    return (revisit_assessment_complete(result) and valid_qualification_input(DECISION_REGISTER_PATH, identity)
             and source["content_sha256"] == identity["sha256"])
 
 
@@ -531,10 +541,9 @@ def provider_qualification_passed(evidence, candidate_head, expected_model, sour
         and fixture.get("id") == "background-provider-bounded-rust-v1"
         and fixture.get("source_locator") == PROVIDER_SOURCE_LOCATOR
         and type(fixture.get("source_count")) is int and fixture["source_count"] == 1
-        and type(source_identity.get("bytes")) is int and valid_digest(source_identity.get("sha256"))
+        and valid_qualification_input(PROVIDER_SOURCE_PATH, source_identity)
         and type(fixture.get("original_bytes")) is int and type(fixture.get("maintained_bytes")) is int
         and fixture["original_bytes"] == fixture["maintained_bytes"] == source_identity["bytes"]
-        and valid_digest(source_identity.get("content_sha256"))
         and fixture.get("content_sha256") == source_identity["content_sha256"]
         and type(fixture.get("transmitted_bytes")) is int
         and 0 < fixture["transmitted_bytes"] <= fixture["original_bytes"] <= PROVIDER_MAX_SOURCE_BYTES
@@ -816,6 +825,8 @@ def stage_lifecycle_errors(capsule):
         expected = "v11_failed"
     elif official == audit == "passed":
         archive_status = status("evidence_archive")
+        if archive_status not in ("not_run", "pending", "creation_failed", "verification_failed", "verified"):
+            return ["invalid evidence archive lifecycle state"]
         expected = {"pending": ARCHIVE_PENDING_BLOCKER, "creation_failed": "evidence_archive_creation_failed",
                     "verification_failed": "evidence_archive_verification_failed"}.get(archive_status)
     else:

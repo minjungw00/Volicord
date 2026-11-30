@@ -567,6 +567,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
             errors.append(f"capsule credential audit count must be an integer: {key}")
     evidence_archive = mapping(capsule.get("evidence_archive"), "evidence_archive", errors)
     archive_status = evidence_archive.get("status")
+    if not isinstance(archive_status, str):
+        archive_status = None
     if archive_status not in {
         "not_run", "pending", "creation_failed", "verification_failed", "verified"
     }:
@@ -1335,6 +1337,9 @@ def self_test() -> int:
         assert any("phase_8_ready" in error for error in check_capsule_semantics(report, fully_passed))
     assert not check_capsule_semantics(fully_passed_report.replace(
         readiness, "\n| Readiness | `phase_8_ready = true` |\n", 1), fully_passed)
+    malformed_archive = copy.deepcopy(fully_passed)
+    malformed_archive["evidence_archive"]["status"] = []
+    assert any("archive lifecycle" in error for error in capsule_contract_errors(malformed_archive))
 
     for mutation in ('missing', 'execution', 'inner', 'summary', 'dependency', 'duplicate', 'binding', 'private'):
         invalid = copy.deepcopy(fully_passed)
