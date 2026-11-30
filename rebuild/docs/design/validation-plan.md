@@ -231,12 +231,16 @@ management/inspection tests are not required entry points or compatibility gates
 The mapping's owner is `exact_candidate_final_workspace_tests`. Static inspection
 accepts only direct integration-test declarations with plain `#[test]`, strips
 comments/literals, and rejects ignored/conditional/nested/ordinary declarations.
-After successful Final, the gate requires each mapped source to be a test target
-in Final's actual Cargo metadata and each unique mapped name to have exactly one
-`ok` record in Final's preserved workspace test stdout. Omitted/ignored/ambiguous
-execution is `contract_coverage_execution_failed` and starts no provider or V11.
-The capsule preserves this separate result. Registry/checker success does not prove
-the domain adequacy or semantic correctness of the test bodies.
+After successful Final, the gate resolves each mapped source to one package and
+test target in the captured Cargo metadata. The existing Cargo runner observes
+each compiled test executable in the Final attempt and keeps its paired start
+and completion receipts and test outcomes. The gate requires exactly one
+successful result for each mapped source and test name from that executable.
+The capsule binds the complete coverage receipt to the candidate mapping, the
+captured metadata and test streams, the target inventory, and the Final receipt
+scope. The independent archive and later readers check those same bindings.
+Missing or conflicting proof, an interrupted executable, or a result from
+another target blocks qualification before either external stage.
 
 Authenticated V11은 installed Codex CLI가 사용하는 OpenAI Codex service를 destination으로
 하고, 세 target(`volicord`, `small-python`, `polyglot-medium`)에서 installed
@@ -1425,7 +1429,11 @@ completed Decision-register assessment with no active revisit triggers, along
 with the required stage outcomes and same-session Final evidence. V11 reads
 the register from the exact candidate commit. Its source digest must match
 the candidate input observed by the gate and the archive's candidate file
-inventory. A missing or unreadable register retains an unassessed result.
+inventory. The accepted Decision inventory and active trigger list must match
+the facts derived from those bytes. An unknown status or an unreadable register
+retains an unassessed result. An unavailable V11 result retains a not-run
+assessment and null trigger and source fields. An empty trigger list requires
+a completed assessment.
 The archive and report also use the same stage and failure blocker validation.
 Dogfood reapplies these checks when reading a retained verdict.
 Capsule-backed reports compare exact field assignments in the required sections.

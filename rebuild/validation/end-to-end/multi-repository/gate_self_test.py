@@ -228,6 +228,8 @@ class Owners:
                 for index, command in enumerate(FINAL_COMMANDS)
             ],
         }
+        REHEARSAL_TEST.attach_fake_test_targets(summary["commands"],
+            gate.dependency_snapshot(HEAD)["qualification_inputs"][gate_evidence.COVERAGE_MAPPING_PATH])
         self.final_path = directory / "summary.json"
         self.final_path.write_text(json.dumps(summary), encoding="utf-8")
         return summary, self.final_path
@@ -409,7 +411,8 @@ def run_orchestration(root: Path, admitted: dict[str, Any], owners: Owners, cand
         final_owner=owners.final,
         verify_final_owner=verify_fixture_final,
         rehearsal_owner=lambda head, final: owners.rehearsal(head, final, root.name),
-        contract_execution_owner=execution_checker or (lambda summary: passed("contract_coverage_execution", execution_owner="exact_candidate_final_workspace_tests", mapped_test_count=12)),
+        contract_execution_owner=execution_checker or (lambda summary: REHEARSAL_TEST.fake_contract_evidence(
+            summary["commands"], gate_evidence.qualification_input(admitted, gate_evidence.COVERAGE_MAPPING_PATH))),
         provider_owner=owners.provider,
         preflight_owner=lambda head, final: owners.preflight(head, final, root.name),
         v11_owner=lambda *args: owners.v11(*args)[1],
@@ -790,26 +793,53 @@ def assert_dirty_candidate_admission(root: Path) -> None:
 def assert_contract_execution(root: Path) -> None:
     root.mkdir(parents=True)
     mapping = json.loads(gate.CONTRACT_COVERAGE.with_name('contract-coverage.json').read_text())
-    sources = sorted({item[1] for contract in mapping['contracts'] for item in contract['evidence']})
-    names = sorted({item[2] for contract in mapping['contracts'] for item in contract['evidence']})
-    metadata_path, output_path = root / 'metadata.json', root / 'tests.log'
-    metadata = {'workspace_members': ['fixture'], 'packages': [
-        {'id': 'fixture', 'targets': [{'src_path': str(ROOT / source), 'kind': ['test'], 'test': True}
-                                    for source in sources]}]}
+    tests = gate_evidence.mapped_test_coordinates(mapping)
+    sources = sorted({source for source, _ in tests})
+    context_hash = "f" * 64
+    scope = REHEARSAL_TEST.FAKE_TEST_RECEIPT_SCOPE
+    receipt_dir = root / "receipts"
+    receipt_dir.mkdir()
+    for index, source in enumerate(sources):
+        binary = {"path": str(root / f"binary-{index}"), "sha256": "e" * 64}
+        compiler = f"compiler-{index}.json"
+        observation = {"binary": binary, "execution_id": f"{index:032x}", "context_sha256": context_hash,
+                       "final_test_scope": scope}
+        entries = {
+            compiler: {"kind": "compiler", "context_sha256": context_hash, "argv": ["rustc", "--test"],
+                       "exit_code": 0, "outputs": [binary], "inputs": [{"path": str(ROOT / source)}]},
+            f"started-{index}.json": {"kind": "execution_started", **observation, "compiler_receipts": [compiler]},
+            f"finished-{index}.json": {"kind": "execution_finished", **observation, "exit_code": 0,
+                                      "test_stdout": gate_evidence.bytes_identity(b"test stdout"),
+                                      "test_results": [[name, "ok"] for relative, name in tests if relative == source]},
+        }
+        for name, entry in entries.items():
+            (receipt_dir / name).write_bytes(gate_evidence.encoded(entry))
+    metadata_path, output_path = root / "metadata.json", root / "tests.log"
+    metadata = {"workspace_members": ["fixture"], "packages": [
+        {"id": "fixture", "name": "fixture", "targets": [
+            {"src_path": str(ROOT / source), "name": Path(source).stem, "kind": ["test"], "test": True}
+            for source in sources]}]}
     metadata_path.write_text(json.dumps(metadata))
-    output_path.write_text(''.join(f'test {name} ... ok\n' for name in names))
+    output_path.write_text("fixture test output\n")
     def captured(path):
-        return {'stdout': str(path), 'streams': {'stdout': gate_evidence.bytes_identity(path.read_bytes())}}
-    summary = {'commands': [captured(metadata_path), {}, {}, captured(output_path)]}
-    assert gate.contract_execution_check(summary)['status'] == 'passed'
-    for output in ('', ''.join(f'test {name} ... ignored\n' for name in names)):
-        output_path.write_text(output)
-        assert gate.contract_execution_check(summary)['status'] == 'failed'
-        changed_summary = {'commands': [captured(metadata_path), {}, {}, captured(output_path)]}
-        assert gate.contract_execution_check(changed_summary)['status'] == 'failed'
-    output_path.write_text(''.join(f'test {name} ... ok\n' for name in names))
-    metadata_path.write_text(json.dumps(metadata | {'workspace_members': []}))
-    assert gate.contract_execution_check(summary)['status'] == 'failed'
+        return {"stdout": str(path), "build_context_sha256": context_hash,
+                "streams": {"stdout": gate_evidence.bytes_identity(path.read_bytes())}}
+    summary = {"commands": [captured(metadata_path) | {"test_receipt_scope": scope,
+        "mapped_test_targets": {source: ["fixture", Path(source).stem] for source in sources}},
+        {}, {}, captured(output_path) | {"test_receipt_scope": scope}]}
+    with patch.object(gate.build_boundary, "read_context", return_value={"candidate_head": HEAD, "receipts": str(receipt_dir)}), \
+         patch.dict(os.environ, {gate.build_boundary.CONTEXT_HASH: context_hash}):
+        assert gate.contract_execution_check(summary)["status"] == "passed"
+        finish = receipt_dir / "finished-0.json"
+        saved = finish.read_bytes()
+        finish.unlink()
+        assert gate.contract_execution_check(summary)["status"] == "failed"
+        finish.write_bytes(saved)
+        output_path.write_text("changed artifact")
+        assert gate.contract_execution_check(summary)["status"] == "failed"
+        output_path.write_text("fixture test output\n")
+        metadata_path.write_text(json.dumps(metadata | {"workspace_members": []}))
+        assert gate.contract_execution_check(summary)["status"] == "failed"
     admitted = admission(root / 'admission', authorization=gate.AUTHORIZATION_ASSERTION,
         provider_authorization=gate.PROVIDER_AUTHORIZATION_ASSERTION, provider_model='synthetic-model')
     owners = Owners(root / 'owners')
@@ -1376,7 +1406,10 @@ def main() -> int:
         active_assessment = copy.deepcopy(harness.read_decision_revisit_assessment(HEAD))
         active_assessment["active_decision_revisit_triggers"] = ["Q3"]
         owners = Owners(root / "active-trigger-owners", revisit_assessment=active_assessment)
-        capsule, counts = run_orchestration(root / "active-trigger-gate", admitted, owners)
+        active_admission = copy.deepcopy(admitted)
+        active_identity = active_admission["dependency_snapshot"]["qualification_inputs"][gate_evidence.DECISION_REGISTER_PATH]
+        active_identity["decision_register"]["active_decision_revisit_triggers"] = ["Q3"]
+        capsule, counts = run_orchestration(root / "active-trigger-gate", active_admission, owners)
         assert counts["official_v11"] == 1
         assert capsule["blocking_classification"] == "v11_failed"
         assert capsule["active_decision_revisit_triggers"] == ["Q3"]

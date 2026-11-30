@@ -78,7 +78,7 @@ fixture_spec.loader.exec_module(multi_work_fixture)
 # They cannot establish a clean production candidate; the actual gate owns that proof.
 def synthetic_tracked_files(repository_root, candidate):
     files = []
-    for relative in (*builder.TRACKED_EVIDENCE_PATHS, *gate_evidence.QUALIFICATION_INPUTS):
+    for relative in dict.fromkeys((*builder.TRACKED_EVIDENCE_PATHS, *gate_evidence.QUALIFICATION_INPUTS)):
         path = repository_root / relative
         mode = '100755' if path.stat().st_mode & 0o111 else '100644'
         body = path.read_bytes()
@@ -182,6 +182,9 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
     inputs = {path: gate_evidence.qualification_input_identity(path, (ROOT / path).read_bytes())
               for path in gate_evidence.QUALIFICATION_INPUTS}
     capsule['dependency_snapshot']['qualification_inputs'] = inputs
+    capsule.setdefault('decision_revisit_trigger_assessment', 'not_run')
+    capsule.setdefault('active_decision_revisit_triggers', None)
+    capsule.setdefault('decision_revisit_trigger_source', None)
     capsule['preflight'] = {'status': 'not_run'}
     configuration = capsule.setdefault('gate_configuration', {})
     configuration['same_session_artifact_flow'] = gate_evidence.same_session_artifact_flow(capsule)
@@ -200,9 +203,12 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
     for index, command in enumerate(final['commands']):
         command.update(REHEARSAL_TEST['fake_final_interval'](index))
         command['streams'] = {name: gate_evidence.bytes_identity(b'') for name in gate_evidence.STREAM_NAMES}
+    REHEARSAL_TEST['attach_fake_test_targets'](final['commands'], inputs[gate_evidence.COVERAGE_MAPPING_PATH])
     capsule['final_summary_sha256'] = builder.sha256_bytes(builder.json_bytes(final))
     REHEARSAL_TEST['attach_stage'](capsule, gate, candidate, capsule['final_summary_sha256'])
     capsule["final_aggregate"] = GATE["final_summary_view"](final)
+    capsule['contract_coverage_execution'] = REHEARSAL_TEST['fake_contract_evidence'](
+        final['commands'], inputs[gate_evidence.COVERAGE_MAPPING_PATH])
     if capsule.get('official_v11', {}).get('status') in ('passed', 'failed'):
         evidence = successful_provider_evidence(candidate)
         capsule['live_provider_qualification'] = {
@@ -213,11 +219,13 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
         capsule['official_v11']['final_use'] = final_use
         capsule['official_v11']['qualification'] = REHEARSAL_TEST['fake_v11_qualification'](
             candidate, gate.name, capsule['final_summary_sha256'])
+        decision_input = inputs[gate_evidence.DECISION_REGISTER_PATH]
+        ids = decision_input['decision_register']['assessed_decision_ids']
         capsule.update(decision_revisit_trigger_assessment=gate_evidence.REVISIT_ASSESSMENT,
             active_decision_revisit_triggers=[], decision_revisit_trigger_source={
                 'kind': 'accepted_decision_register', 'path': gate_evidence.DECISION_REGISTER_PATH,
-                'content_sha256': inputs[gate_evidence.DECISION_REGISTER_PATH]['sha256'],
-                'assessed_decision_ids': ['Q1'], 'assessed_decision_count': 1,
+                'content_sha256': decision_input['sha256'],
+                'assessed_decision_ids': ids, 'assessed_decision_count': len(ids),
             })
     if capsule.get('live_provider_qualification', {}).get('status') == 'passed':
         configuration['provider_model'] = capsule['live_provider_qualification']['evidence']['provider']['model']

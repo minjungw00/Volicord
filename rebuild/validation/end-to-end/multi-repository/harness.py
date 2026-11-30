@@ -199,7 +199,6 @@ def material_boundary_review(
         }
         for category in ENGINEERING_EFFECT_CATEGORIES
     ]
-DECISION_HEADING = re.compile(r"^## \d+\. (Q[0-9]+(?:-[A-Z])?) —", re.MULTILINE)
 
 
 def sha256(path: Path) -> str:
@@ -227,57 +226,18 @@ def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def decision_revisit_assessment(
-    source: str,
-    *,
-    source_sha256: str,
-    source_path: str = v11_evidence.DECISION_REGISTER_PATH,
-) -> dict[str, Any]:
-    """Read the maintained Decision register's explicit current trigger state."""
-    headings = list(DECISION_HEADING.finditer(source))
-    if not headings:
-        raise ValueError("the accepted Decision register has no Question decisions")
-    decision_ids = [match.group(1) for match in headings]
-    if len(decision_ids) != len(set(decision_ids)):
-        raise ValueError("the accepted Decision register repeats a Question decision ID")
-
-    accepted_ids: list[str] = []
-    for index, match in enumerate(headings):
-        block_end = headings[index + 1].start() if index + 1 < len(headings) else len(source)
-        block = source[match.end():block_end]
-        statuses = re.findall(r"^- 상태: `([^`]+)`$", block, re.MULTILINE)
-        if len(statuses) != 1:
-            raise ValueError(f"Decision {match.group(1)} has no unambiguous maintained status")
-        if statuses[0] == "accepted":
-            accepted_ids.append(match.group(1))
-            if block.count("- 재검토 조건:") != 1:
-                raise ValueError(
-                    f"accepted Decision {match.group(1)} has no unambiguous revisit-trigger section"
-                )
-
-    unresolved = re.findall(r"^- 미해결 필수 제품 질문: (.+)$", source, re.MULTILINE)
-    if len(unresolved) != 1:
-        raise ValueError("the Decision register has no unambiguous unresolved-question state")
-    active: list[str]
-    if unresolved[0].strip() == "없음":
-        active = []
-    else:
-        active = v11_evidence.DECISION_ID.findall(unresolved[0])
-        normalized = re.sub(r"[` ,·]", "", unresolved[0])
-        if not active or normalized != "".join(active):
-            raise ValueError("the Decision register unresolved-question state is not a bounded ID list")
-        if len(active) != len(set(active)) or any(value not in accepted_ids for value in active):
-            raise ValueError("the Decision register names an unknown or duplicate active trigger")
-
+def decision_revisit_assessment(source: str, *, source_sha256: str) -> dict[str, Any]:
+    facts = gate_evidence.decision_register_facts(source)
+    ids = facts["assessed_decision_ids"]
     return {
-        "decision_revisit_trigger_assessment": v11_evidence.OFFICIAL_REVISIT_ASSESSMENT,
-        "active_decision_revisit_triggers": active,
+        "decision_revisit_trigger_assessment": gate_evidence.REVISIT_ASSESSMENT,
+        "active_decision_revisit_triggers": facts["active_decision_revisit_triggers"],
         "decision_revisit_trigger_source": {
             "kind": "accepted_decision_register",
-            "path": source_path,
+            "path": gate_evidence.DECISION_REGISTER_PATH,
             "content_sha256": source_sha256,
-            "assessed_decision_ids": accepted_ids,
-            "assessed_decision_count": len(accepted_ids),
+            "assessed_decision_ids": ids,
+            "assessed_decision_count": len(ids),
         },
     }
 
@@ -328,6 +288,11 @@ def assert_candidate_decision_source() -> None:
         active_head = commit()
         assert read_decision_revisit_assessment(active_head, repository_root=repository)[
             "active_decision_revisit_triggers"] == ["Q3"]
+        source.write_bytes(baseline.replace(b"`accepted`\n", b"`acceptd`\n", 1))
+        invalid_head = commit()
+        invalid = read_decision_revisit_assessment(invalid_head, repository_root=repository)
+        assert gate_evidence.failed_revisit_assessment_valid(invalid)
+        assert invalid["decision_revisit_trigger_source"]["assessed_decision_ids"] == []
         source.unlink()
         missing_head = commit()
         unavailable = read_decision_revisit_assessment(missing_head, repository_root=repository)

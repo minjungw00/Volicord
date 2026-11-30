@@ -583,6 +583,8 @@ def sanitized_execution(
         "termination": value.get("termination"),
         **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
         **({"cleanup": value["cleanup"]} if gate_evidence.valid_cleanup(value.get("cleanup")) else {}),
+        **({"test_receipt_scope": value["test_receipt_scope"]} if "test_receipt_scope" in value else {}),
+        **({"mapped_test_targets": value["mapped_test_targets"]} if "mapped_test_targets" in value else {}),
         "streams": gate_evidence.execution_streams(value),
         "spawn": {
             "status": "failed" if spawn_error is not None else "started",
@@ -672,7 +674,7 @@ def collected_processes(gate_directory: Path, repository_root: Path) -> dict[str
 
 def tracked_file_evidence(repository_root: Path, candidate_head: str) -> dict[str, Any]:
     files = []
-    for relative in (*TRACKED_EVIDENCE_PATHS, *gate_evidence.QUALIFICATION_INPUTS):
+    for relative in dict.fromkeys((*TRACKED_EVIDENCE_PATHS, *gate_evidence.QUALIFICATION_INPUTS)):
         completed = subprocess.run(
             ["git", "--no-replace-objects", "ls-tree", candidate_head, "--", relative],
             cwd=repository_root,

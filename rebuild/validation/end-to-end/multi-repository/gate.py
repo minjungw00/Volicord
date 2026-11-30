@@ -24,6 +24,7 @@ REBUILD_ROOT = ROOT / "rebuild"
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "harness.py"
 sys.path.insert(0, str(REBUILD_ROOT / "validation/shared"))
+import build_boundary
 import candidate_repository
 import gate_evidence
 _evidence_spec = importlib.util.spec_from_file_location("gate_v11_evidence", HERE / "v11_evidence.py")
@@ -674,11 +675,28 @@ def contract_execution_check(summary: dict[str, Any]) -> Check:
         assert spec is not None and spec.loader is not None
         coverage = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(coverage)
-        mapping = json.loads(coverage.DEFAULT_MAPPING.read_text(encoding="utf-8"))
-        metadata = gate_evidence.decode_json_object(gate_evidence.read_bound_stream(summary['commands'][0], "stdout"))
-        coverage.validate_workspace_targets(mapping, metadata)
-        output = gate_evidence.read_bound_stream(summary['commands'][3], "stdout").decode("utf-8")
-        evidence = coverage.validate_execution(mapping, output)
+        context = build_boundary.read_context()
+        context_hash = os.environ[build_boundary.CONTEXT_HASH]
+        mapping_body = candidate_repository.read_blob(
+            ROOT, context["candidate_head"], gate_evidence.COVERAGE_MAPPING_PATH,
+            gate_evidence.QUALIFICATION_INPUTS[gate_evidence.COVERAGE_MAPPING_PATH])
+        mapping = gate_evidence.decode_json_object(mapping_body)
+        metadata_leaf, test_leaf = summary["commands"][0], summary["commands"][3]
+        if any(leaf["build_context_sha256"] != context_hash for leaf in (metadata_leaf, test_leaf)):
+            raise ValueError("mapped-test leaves differ from the current build context")
+        metadata = gate_evidence.decode_json_object(gate_evidence.read_bound_stream(metadata_leaf, "stdout"))
+        gate_evidence.read_bound_stream(test_leaf, "stdout")
+        if metadata_leaf.get("mapped_test_targets") != coverage.validate_workspace_targets(mapping, metadata):
+            raise ValueError("retained mapped test targets differ from Final Cargo metadata")
+        receipts = {}
+        for path in Path(context["receipts"]).glob("*.json"):
+            artifact = gate_evidence.read_artifact(path)
+            if artifact.error is not None:
+                raise ValueError("unreadable Final build or execution receipt")
+            receipts[path.name] = artifact.value
+        rows = coverage.validate_execution(mapping, metadata, receipts, test_leaf["test_receipt_scope"], context_hash)
+        evidence = gate_evidence.coverage_execution_details(
+            rows, gate_evidence.bytes_identity(mapping_body)["sha256"], metadata_leaf, test_leaf)
     except (AssertionError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
         return check(name, "failed", "mapped tests lack exact-candidate Final execution evidence",
                      error_type=type(error).__name__)
@@ -712,6 +730,8 @@ def final_summary_view(summary: dict[str, Any], result_error: str | None = None)
                 "termination": value.get("termination"),
                 **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
                 **({"cleanup": value["cleanup"]} if value.get("cleanup") is not None else {}),
+                **({"test_receipt_scope": value["test_receipt_scope"]} if "test_receipt_scope" in value else {}),
+                **({"mapped_test_targets": value["mapped_test_targets"]} if "mapped_test_targets" in value else {}),
                 "spawn_error": value.get("spawn_error") is not None,
                 "duration_ms": value.get("duration_ms"),
                 **{key: value.get(key) for key in gate_evidence.EXECUTION_TIMES},
@@ -1110,7 +1130,12 @@ def orchestrate(
                                  pre_final_check=pre_final)
 
     contract_execution = contract_execution_owner(final_summary)
-    if contract_execution.get("status") != "passed":
+    if not gate_evidence.coverage_execution_matches(
+            contract_execution, final_summary_view(final_summary),
+            gate_evidence.qualification_input(admission, gate_evidence.COVERAGE_MAPPING_PATH)):
+        if contract_execution.get("status") == "passed":
+            contract_execution = check("contract_coverage_execution", "failed",
+                                       "mapped-test evidence does not bind the candidate mapping and Final")
         return capsule_with_rehearsal(
             admission=admission, candidate_head=candidate_head,
             blocking_classification="contract_coverage_execution_failed",

@@ -928,7 +928,15 @@ prerequisites from the retained stage evidence. They require a completed,
 source-backed Decision assessment with an empty active-trigger list. V11 reads
 the register from the exact candidate commit. The gate retains the candidate
 input identities and independent verification compares them with the archive's
-candidate file inventory. The provider harness checks that its fixture bytes
+candidate file inventory. The assessed IDs and triggers must match the
+candidate register facts. Invalid register states remain unassessed, and an
+unavailable V11 result retains a null trigger list.
+For mapped tests, the Final runner keeps scoped start and completion receipts
+for the actual test binaries and associates them with Cargo's package and
+target inventory. The gate, archive verifier, report checker and Dogfood check
+the complete coverage receipt against that inventory, the candidate mapping
+and the retained Final stream identities.
+The provider harness checks that its fixture bytes
 match the candidate before invoking Cargo, rejects ambiguous output, and binds
 the receipt's original and transmitted sizes to that one source. A valid
 receipt requires the configured model, the candidate's original size, and a

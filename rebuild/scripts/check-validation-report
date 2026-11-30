@@ -631,21 +631,6 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     phase_8_ready = capsule.get("phase_8_ready")
     if not isinstance(phase_8_ready, bool):
         errors.append("capsule phase_8_ready must be a boolean")
-    trigger_value = capsule.get("active_decision_revisit_triggers")
-    triggers_available = isinstance(trigger_value, list)
-    triggers = trigger_value if triggers_available else []
-    trigger_ids_valid = triggers_available and all(
-        isinstance(value, str) and re.fullmatch(r"Q[0-9]+(?:-[A-Z])?", value)
-        for value in triggers
-    )
-    if triggers_available and not trigger_ids_valid:
-        errors.append("capsule active Decision revisit triggers must be bounded Decision IDs")
-    if trigger_ids_valid and len(triggers) != len(set(triggers)):
-        errors.append("capsule active Decision revisit triggers must be unique")
-    assessment = capsule.get("decision_revisit_trigger_assessment")
-    if not isinstance(assessment, str) or not assessment:
-        errors.append("capsule decision_revisit_trigger_assessment must be a nonempty string")
-    source_value = capsule.get("decision_revisit_trigger_source")
     outcomes = sequence(capsule.get("authenticated_codex_outcomes"), "authenticated_codex_outcomes", errors)
     outcome_targets: list[str] = []
     for index, value in enumerate(outcomes):
@@ -698,20 +683,6 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     ):
         errors.append("capsule passed official V11 requires every authenticated target to pass")
 
-    if not official_started or official_result_error is not None:
-        if assessment != "not_run" or trigger_value is not None or source_value is not None:
-            errors.append("capsule without a usable official V11 result contains revisit assessment evidence")
-    elif assessment == "reported_by_official_v11":
-        if not gate_evidence.revisit_assessment_complete(capsule):
-            errors.append("capsule official revisit assessment lacks bounded source-backed evidence")
-    elif assessment == "official_v11_assessment_failed":
-        if trigger_value is not None:
-            errors.append("capsule failed revisit assessment must not project an empty trigger list")
-        if official_status == "passed":
-            errors.append("capsule passed official V11 cannot have an unassessable revisit result")
-    else:
-        errors.append("capsule started official V11 lacks an official revisit assessment state")
-
     technical_prerequisites_passed = gate_evidence.technical_prerequisites_passed(capsule)
     fully_passed = (technical_prerequisites_passed and blocking is None and archive_verified
                     and archive_prerequisites is True)
@@ -721,8 +692,6 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         errors.append("capsule fully passed unified V11 gate must mark phase_8_ready true")
     if not fully_passed and phase_8_ready is not False:
         errors.append("capsule non-passing lifecycle must mark phase_8_ready false")
-    if official_status == "passed" and assessment != "reported_by_official_v11":
-        errors.append("capsule passed V11 requires the official revisit-trigger assessment")
     if archive_status != "pending":
         errors.extend(gate_evidence.archive_prerequisite_errors(capsule))
     if technical_prerequisites_passed and not archive_verified:
@@ -795,7 +764,8 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
     dependencies = capsule["dependency_snapshot"]
     for path in gate_evidence.QUALIFICATION_INPUTS:
         for key, value in gate_evidence.qualification_input(capsule, path).items():
-            require(inputs, "Input repositories and revisions", f"qualification_inputs.{path}.{key}", value, errors)
+            if key in ("bytes", "sha256", "content_sha256"):
+                require(inputs, "Input repositories and revisions", f"qualification_inputs.{path}.{key}", value, errors)
     for name in DEPENDENCY_IDENTITIES:
         identity = dependencies[name]
         require(inputs, "Input repositories and revisions", f"{name}.path", identity["path"], errors)
@@ -851,6 +821,11 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
     for key, value in configuration["same_session_artifact_flow"].items():
         require(commands_section, "Commands and configuration", f"same_session_artifact_flow.{key}", value, errors)
     final = capsule["final_aggregate"]
+    contract_execution = capsule.get("contract_coverage_execution", {})
+    if isinstance(contract_execution, dict) and contract_execution.get("status") == "passed":
+        for key in ("execution_owner", "mapping_sha256", "mapped_test_count"):
+            require(coverage, "Coverage and failures", f"contract_coverage_execution.{key}",
+                    contract_execution["details"][key], errors)
     if final["status"] != "not_run":
         for key in ("status", "command_count", "failure_count"):
             require(commands_section, "Commands and configuration", f"final_aggregate.{key}", final[key], errors)
@@ -997,6 +972,8 @@ def self_test_capsule() -> dict[str, Any]:
         for path in gate_evidence.QUALIFICATION_INPUTS
     }
     provider_source = qualification_inputs[gate_evidence.PROVIDER_SOURCE_PATH]
+    decision_input = qualification_inputs[gate_evidence.DECISION_REGISTER_PATH]
+    decision_ids = decision_input["decision_register"]["assessed_decision_ids"]
     fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
     tools = {
         name: {
@@ -1023,6 +1000,7 @@ def self_test_capsule() -> dict[str, Any]:
             zip(FINAL_COMMAND_LABELS, FINAL_COMMANDS), start=1
         )
     ]
+    fake["attach_fake_test_targets"](final_commands, qualification_inputs[gate_evidence.COVERAGE_MAPPING_PATH])
     capsule = {
         "kind": "validation_handoff_capsule",
         "gate_invocation": "fixture-gate",
@@ -1154,8 +1132,8 @@ def self_test_capsule() -> dict[str, Any]:
             "kind": "accepted_decision_register",
             "path": "rebuild/docs/design/open-decisions.md",
             "content_sha256": qualification_inputs[gate_evidence.DECISION_REGISTER_PATH]["sha256"],
-            "assessed_decision_ids": ["Q1", "Q2", "Q3"],
-            "assessed_decision_count": 3,
+            "assessed_decision_ids": decision_ids,
+            "assessed_decision_count": len(decision_ids),
         },
         "evidence_archive": {
             "status": "verified",
@@ -1187,7 +1165,8 @@ def self_test_capsule() -> dict[str, Any]:
     capsule["official_v11"]["qualification"] = fake["fake_v11_qualification"](
         head, capsule["gate_invocation"], capsule["final_summary_sha256"])
     capsule["dependency_snapshot"]["dogfood_rehearsal"] = REHEARSAL["dependencies"](Path(__file__).resolve().parents[2])
-    capsule["contract_coverage_execution"] = {"status": "passed"}
+    capsule["contract_coverage_execution"] = fake["fake_contract_evidence"](
+        final_commands, qualification_inputs[gate_evidence.COVERAGE_MAPPING_PATH])
     with tempfile.TemporaryDirectory(prefix="explicit-fake-rehearsal-") as directory:
         _, execution, path = fake["fake_owner"](Path(directory) / "dogfood-rehearsal", head,
             capsule["final_summary_sha256"], "fixture-gate")
@@ -1214,7 +1193,11 @@ def self_test_report(capsule: dict[str, Any]) -> str:
             if capsule["validated_candidate_head"] is not None
             else ()
         ),
-        *flat_lines(capsule["dependency_snapshot"]),
+        *flat_lines({key: value for key, value in capsule["dependency_snapshot"].items()
+                     if key != "qualification_inputs"}),
+        *(f"qualification_inputs.{path}.{key} = {scalar_text(value)}"
+          for path, identity in capsule["dependency_snapshot"].get("qualification_inputs", {}).items()
+          for key, value in identity.items() if key in ("bytes", "sha256", "content_sha256")),
         *(f"fixture.{fixture['id']}.content_sha256 = {fixture['content_sha256']}"
           for fixture in capsule["required_identities"]["fixtures"]),
     ))
@@ -1261,6 +1244,11 @@ def self_test_report(capsule: dict[str, Any]) -> str:
                 "required_by_target": official["required_by_target"],
             },
         }))
+    coverage = capsule.get("contract_coverage_execution", {})
+    if coverage.get("status") == "passed" and isinstance(coverage.get("details"), dict):
+        content["Coverage and failures"] += "\n" + "\n".join(
+            f"contract_coverage_execution.{key} = {scalar_text(coverage['details'][key])}"
+            for key in ("execution_owner", "mapping_sha256", "mapped_test_count"))
     if observed_values:
         content["Observed results"] = "\n".join(flat_lines(observed_values))
     audit_lines = (
@@ -1411,6 +1399,7 @@ def self_test() -> int:
         "status": "not_run", "command_count": 0, "failure_count": 0, "commands": [],
     }
     admission_blocked["final_summary_sha256"] = None
+    admission_blocked["contract_coverage_execution"] = {"status": "not_run"}
     without_official_v11(admission_blocked)
     without_provider(admission_blocked)
     assert check_capsule_semantics(
@@ -1445,6 +1434,7 @@ def self_test() -> int:
         FLOW_KEYS[2]: False,
     }
     final_failed["final_aggregate"]["status"] = "failed"
+    final_failed["contract_coverage_execution"] = {"status": "not_run"}
     final_failed["final_aggregate"]["failure_count"] = 1
     final_failed["final_aggregate"]["commands"][0].update({
         "outcome": "failed", "exit_code": 9,
@@ -1528,6 +1518,8 @@ def self_test() -> int:
 
     active_trigger = copy.deepcopy(official_failed)
     active_trigger["active_decision_revisit_triggers"] = ["Q3"]
+    active_trigger["dependency_snapshot"]["qualification_inputs"][gate_evidence.DECISION_REGISTER_PATH][
+        "decision_register"]["active_decision_revisit_triggers"] = ["Q3"]
     assert check_capsule_semantics(
         self_test_report(active_trigger), active_trigger
     ) == []

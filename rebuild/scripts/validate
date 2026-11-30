@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import uuid
 import time
 from typing import Callable, Sequence
 
@@ -162,6 +163,8 @@ def observe_command(
         "started_at": started_at,
         "started_monotonic_ns": started,
     }
+    if build_boundary.FINAL_TEST_SCOPE in effective_env:
+        metadata["test_receipt_scope"] = effective_env[build_boundary.FINAL_TEST_SCOPE]
     completion = None
     spawn_error = None
     with ExitStack() as outputs:
@@ -197,7 +200,22 @@ def observe_command(
         for name, stream in zip(gate_evidence.STREAM_NAMES, (stdout_file, stderr_file)):
             try:
                 stream.seek(0)
-                streams[name] = gate_evidence.bytes_identity(gate_evidence.bounded_output_bytes(stream))
+                body = gate_evidence.bounded_output_bytes(stream)
+                streams[name] = gate_evidence.bytes_identity(body)
+                if name == "stdout" and "test_receipt_scope" in metadata and tuple(argv) == FINAL_COMMANDS[0]:
+                    try:
+                        import contract_coverage
+                        import candidate_repository
+
+                        path = gate_evidence.COVERAGE_MAPPING_PATH
+                        context = build_boundary.read_context(effective_env)
+                        mapping = candidate_repository.read_blob(
+                            REPOSITORY_ROOT, context["candidate_head"], path, gate_evidence.QUALIFICATION_INPUTS[path])
+                        metadata["mapped_test_targets"] = contract_coverage.validate_workspace_targets(
+                            gate_evidence.decode_json_object(mapping), gate_evidence.decode_json_object(body),
+                            REPOSITORY_ROOT)
+                    except (AssertionError, OSError, ValueError, TypeError, KeyError):
+                        metadata["mapped_test_targets"] = None
             except (OSError, ValueError):
                 streams[name] = None
 
@@ -305,6 +323,7 @@ def run_aggregate(
     aggregate_directory = new_run_directory(label)
     started_at = utc_now()
     started = time.monotonic_ns()
+    final_scope = (uuid.uuid4().hex if label == "final" and build_boundary.CONTEXT in os.environ else None)
     results: list[dict[str, object]] = []
     def mark_stopped(summary, number):
         summary["unstarted_commands"] = [list(command) for command in commands[len(results):]]
@@ -329,7 +348,11 @@ def run_aggregate(
                 for index, command in enumerate(commands, start=1):
                     interruption.check()
                     command_directory = aggregate_directory / f"{index:02d}"
-                    result = run_in_directory(command_directory, command)
+                    if final_scope and tuple(command) in (FINAL_COMMANDS[0], FINAL_COMMANDS[-1]):
+                        env = os.environ.copy() | {build_boundary.FINAL_TEST_SCOPE: final_scope}
+                        result = run_in_directory(command_directory, command, env=env)
+                    else:
+                        result = run_in_directory(command_directory, command)
                     results.append({**result, "artifact_directory": str(command_directory)})
             except (ValidationInterrupted, gate_evidence.CommandReceiptWriteError) as error:
                 results.append({**error.evidence, "artifact_directory": str(error.directory)})

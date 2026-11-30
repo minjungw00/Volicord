@@ -155,7 +155,9 @@ def make_candidate(parent: Path) -> tuple[Path, dict[str, str], Path, Path]:
         "# synthetic gate-entrypoint fixture\nversion = 4\n", encoding="utf-8"
     )
     (candidate / "rebuild/validation/shared/contract-coverage.json").write_text(
-        "{}\n", encoding="utf-8"
+        json.dumps({"contracts": [{"evidence": [
+            ["mcp", "rebuild/crates/volicord-host/tests/mcp.rs", "synthetic_test"]
+        ]}]}), encoding="utf-8"
     )
     mcp_test = candidate / "rebuild/crates/volicord-host/tests/mcp.rs"
     mcp_test.parent.mkdir(parents=True, exist_ok=True)

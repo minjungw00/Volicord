@@ -739,6 +739,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             dependency_evidence=gate.dependency_snapshot(cls.candidate))
         assert not blocked_admission['eligible']
         original_orchestrate = gate.orchestrate
+        rehearsal_fixtures = runpy.run_path(str(root / 'rebuild/validation/dogfood/rehearsal_test_support.py'))
         stopped_directory = None
         admission_control = None
 
@@ -781,9 +782,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
 
             kwargs["rehearsal_owner"] = rehearsal
             return original_orchestrate(**kwargs,
-                contract_execution_owner=lambda summary: gate.check(
-                    'contract_coverage_execution', 'passed', 'synthetic execution coverage',
-                    execution_owner='exact_candidate_final_workspace_tests', mapped_test_count=12))
+                contract_execution_owner=lambda summary: rehearsal_fixtures['fake_contract_evidence'](
+                    summary['commands'], gate.gate_evidence.qualification_input(
+                        admitted, gate.gate_evidence.COVERAGE_MAPPING_PATH)))
 
         final_control = None
 
@@ -1710,6 +1711,10 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
              lambda c: c['decision_revisit_trigger_source'].update(assessed_decision_count=True)),
             ('wrong-register-digest', 'candidate Decision register',
              lambda c: c['decision_revisit_trigger_source'].update(content_sha256='b' * 64)),
+            ('incomplete-register-assessment', 'candidate Decision register',
+             lambda c: c['decision_revisit_trigger_source'].update(
+                 assessed_decision_ids=c['decision_revisit_trigger_source']['assessed_decision_ids'][:1],
+                 assessed_decision_count=1)),
             ('missing-candidate-source', 'candidate Decision register',
              lambda c: c['dependency_snapshot']['qualification_inputs'].pop(evidence.DECISION_REGISTER_PATH)),
             ('incomplete-candidate-source', 'candidate Decision register',
@@ -1736,9 +1741,11 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         evidence = self.gate.gate_evidence
         verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
         reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
-        for condition in ('both-register-claims', 'missing-tracked-register', 'failed-blocker', 'malformed-archive-state'):
+        for condition in ('both-register-claims', 'missing-tracked-register', 'failed-blocker',
+                          'malformed-archive-state', 'empty-triggers-with-invalid-result'):
             with self.subTest(condition=condition):
-                original = self.invalid_archive if condition == 'failed-blocker' else self.archive
+                invalid_result = condition in ('failed-blocker', 'empty-triggers-with-invalid-result')
+                original = self.invalid_archive if invalid_result else self.archive
                 values = self.archive_payloads(original)
                 capsule = values['capsule.json']
                 if condition == 'both-register-claims':
@@ -1749,6 +1756,14 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                         if item['path'] != evidence.DECISION_REGISTER_PATH]
                 elif condition == 'malformed-archive-state':
                     capsule['evidence_archive']['status'] = []
+                elif condition == 'empty-triggers-with-invalid-result':
+                    capsule.update(active_decision_revisit_triggers=[],
+                        decision_revisit_trigger_assessment=evidence.FAILED_REVISIT_ASSESSMENT)
+                    terminal = copy.deepcopy(self.invalid_capsule)
+                    terminal.update(active_decision_revisit_triggers=[],
+                        decision_revisit_trigger_assessment=evidence.FAILED_REVISIT_ASSESSMENT)
+                    self.assertTrue(any('without a usable official V11 result' in error
+                                        for error in reporter['capsule_contract_errors'](terminal)))
                 else:
                     capsule['blocking_classification'] = 'final_failed'
                     terminal = copy.deepcopy(self.invalid_capsule)
@@ -1761,8 +1776,37 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 target = self.path.parent / f'candidate-input-{condition}.tar.gz'
                 self.write_archive(target, values)
                 diagnostic = {'failed-blocker': 'official V11 blocker classification',
+                              'empty-triggers-with-invalid-result': 'without a usable official V11 result',
                               'malformed-archive-state': 'truthful pre-verification gate snapshot'}.get(
                                   condition, 'qualification input differs from candidate tracked file')
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    verifier['verify_snapshot'](target, self.candidate)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    policy.verify_technical(self.candidate, self.path, target)
+
+    def test_mapped_coverage_requires_complete_bound_execution_receipts(self):
+        import runpy
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        diagnostic = 'mapped-test coverage lacks exact Final execution evidence'
+        for label, mutate in (
+            ('details', lambda stage: stage.pop('details')),
+            ('count', lambda stage: stage['details'].update(mapped_test_count=0)),
+            ('receipt', lambda stage: stage['details']['mapped_tests'][0].pop('execution_sha256')),
+            ('mapping', lambda stage: stage['details'].update(mapping_sha256='b' * 64)),
+            ('scope', lambda stage: stage['details'].update(receipt_scope='b' * 32)),
+            ('package', lambda stage: stage['details']['mapped_tests'][0].update(package='other-package')),
+            ('target', lambda stage: stage['details']['mapped_tests'][0].update(target='other-target')),
+            ('stdout', lambda stage: stage['details']['test_stdout'].update(sha256='b' * 64)),
+        ):
+            with self.subTest(label=label):
+                terminal = copy.deepcopy(self.capsule)
+                mutate(terminal['contract_coverage_execution'])
+                self.assertTrue(any(diagnostic in error for error in reporter['capsule_contract_errors'](terminal)))
+                values = self.archive_payloads(self.archive)
+                mutate(values['capsule.json']['contract_coverage_execution'])
+                target = self.path.parent / f'mapped-coverage-{label}.tar.gz'
+                self.write_archive(target, values)
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     verifier['verify_snapshot'](target, self.candidate)
                 with self.assertRaisesRegex(ValueError, diagnostic):

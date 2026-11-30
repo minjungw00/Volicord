@@ -15,7 +15,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 INSTALLER = ROOT / "rebuild/install.sh"
 DECISION_REGISTER_PATH = gate_evidence.DECISION_REGISTER_PATH
-DECISION_ID = re.compile(r"Q[0-9]+(?:-[A-Z])?")
 
 
 def _load_sibling(name):
@@ -39,7 +38,7 @@ ALLOWED_STATUS = {
     "skipped",
 }
 OFFICIAL_REVISIT_ASSESSMENT = gate_evidence.REVISIT_ASSESSMENT
-FAILED_REVISIT_ASSESSMENT = "official_v11_assessment_failed"
+FAILED_REVISIT_ASSESSMENT = gate_evidence.FAILED_REVISIT_ASSESSMENT
 
 
 def process_exited(operation: Any) -> bool:
@@ -478,28 +477,11 @@ def validate_workload(result: dict[str, Any], run_root: Path | None, expected_mo
         or any(type(value) is not int for value in result.get("counts", {}).values())):
         raise AssertionError("V11 result status counts do not match repository steps")
     assessment = result.get("decision_revisit_trigger_assessment")
-    triggers = result.get("active_decision_revisit_triggers")
-    source = result.get("decision_revisit_trigger_source")
-    if assessment not in {OFFICIAL_REVISIT_ASSESSMENT, FAILED_REVISIT_ASSESSMENT}:
-        raise AssertionError("V11 result has an invalid revisit-trigger assessment state")
     if assessment == OFFICIAL_REVISIT_ASSESSMENT:
         if not gate_evidence.revisit_assessment_complete(result):
             raise AssertionError("official V11 revisit evidence is not grounded in its Decision source")
-    else:
-        if triggers is not None:
-            raise AssertionError("unassessable V11 revisit evidence must not become an empty list")
-        if (not isinstance(source, dict) or source.get("kind") != "accepted_decision_register"
-                or source.get("path") != DECISION_REGISTER_PATH):
-            raise AssertionError("V11 result is missing Decision-register source identity")
-        source_hash = source.get("content_sha256")
-        if source_hash is not None and not gate_evidence.valid_digest(source_hash):
-            raise AssertionError("V11 result has an invalid Decision-register digest")
-        assessed_ids = source.get("assessed_decision_ids")
-        count = source.get("assessed_decision_count")
-        if (not isinstance(assessed_ids, list) or type(count) is not int or count != len(assessed_ids)
-                or not all(isinstance(value, str) and DECISION_ID.fullmatch(value) for value in assessed_ids)
-                or len(assessed_ids) != len(set(assessed_ids))):
-            raise AssertionError("V11 result has invalid assessed Decision identities")
+    elif not gate_evidence.failed_revisit_assessment_valid(result):
+        raise AssertionError("unassessable V11 revisit evidence must preserve an unknown trigger state")
     performance = result.get("performance")
     if performance is not None:
         qualified = performance_module.qualify(performance.get("observed", {}), performance_module.maintained_limits())

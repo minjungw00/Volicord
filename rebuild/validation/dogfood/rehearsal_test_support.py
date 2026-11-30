@@ -7,6 +7,26 @@ from types import SimpleNamespace
 
 contract = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("rehearsal_contract.py"))))
 ROOT = Path(__file__).resolve().parents[3]
+import gate_evidence
+
+FAKE_TEST_RECEIPT_SCOPE = "a" * 32
+
+
+def attach_fake_test_targets(commands, mapping):
+    commands[0].update(test_receipt_scope=FAKE_TEST_RECEIPT_SCOPE,
+        mapped_test_targets={source: [Path(source).parts[2], Path(source).stem]
+                             for source, _ in mapping["mapped_tests"]})
+    commands[-1]["test_receipt_scope"] = FAKE_TEST_RECEIPT_SCOPE
+
+
+def fake_contract_evidence(commands, mapping):
+    rows = [
+        {"source": source, "test": test, "package": Path(source).parts[2],
+         "target": Path(source).stem, "execution_sha256": "d" * 64}
+        for source, test in mapping["mapped_tests"]
+    ]
+    return {"name": "contract_coverage_execution", "status": "passed", "summary": "synthetic test receipts",
+            "details": gate_evidence.coverage_execution_details(rows, mapping["sha256"], commands[0], commands[-1])}
 
 
 def fake_final_interval(index=None):

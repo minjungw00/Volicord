@@ -22,6 +22,7 @@ import uuid
 
 CONTEXT = "VOLICORD_BUILD_CONTEXT"
 CONTEXT_HASH = "VOLICORD_BUILD_CONTEXT_SHA256"
+FINAL_TEST_SCOPE = "VOLICORD_FINAL_TEST_SCOPE"
 ROOT = Path(__file__).resolve().parents[3]
 
 LAYOUT_NOTICES = {
@@ -244,7 +245,8 @@ def prepare(root, directory, environment, *, toolchain=None):
     rejected = sorted(k for k, v in env.items() if v and (
         (k.startswith('CARGO_') and k not in allowed_cargo)
         or k.startswith(('RUSTFLAGS', 'RUSTDOCFLAGS', 'RUSTC', 'SCCACHE_', 'CCACHE_'))
-        or k in {'RUSTDOC', 'RUSTUP_TOOLCHAIN', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'AR'}))
+        or k in {FINAL_TEST_SCOPE, 'RUSTDOC', 'RUSTUP_TOOLCHAIN', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+                 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'AR'}))
     if rejected:
         raise ValueError('qualification refuses inherited compiler/cache/output settings: ' + ', '.join(rejected))
     configs = configurations(root, env)
@@ -428,12 +430,42 @@ def execute(argv):
     if not matches:
         raise ValueError('executed binary has no matching gate compiler receipt')
     execution_id = uuid.uuid4().hex
+    scope = os.environ.get(FINAL_TEST_SCOPE)
+    scope_fields = {'final_test_scope': scope} if scope is not None else {}
     receipt(value, {'kind': 'execution_started', 'execution_id': execution_id,
-                    'binary': binary, 'compiler_receipts': matches, 'argv': argv})
+                    'binary': binary, 'compiler_receipts': matches, 'argv': argv, **scope_fields})
     # Preserve Cargo jobserver descriptors, just as a transparent exec wrapper does.
-    code = subprocess.call(argv, close_fds=False)
-    receipt(value, {'kind': 'execution_finished', 'execution_id': execution_id, 'binary': binary, 'exit_code': code})
+    if scope is not None:
+        code, observations = run_final_test_binary(argv)
+        scope_fields.update(observations)
+    else:
+        code = subprocess.call(argv, close_fds=False)
+    receipt(value, {'kind': 'execution_finished', 'execution_id': execution_id,
+                    'binary': binary, 'exit_code': code, **scope_fields})
     return code
+
+
+def run_final_test_binary(argv):
+    from contract_coverage import libtest_records
+    from gate_evidence import MAX_RESULT_BYTES, bytes_identity
+
+    env = dict(os.environ)
+    del env[FINAL_TEST_SCOPE]
+    body = bytearray()
+    size = 0
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, env=env, close_fds=False) as child:
+        assert child.stdout is not None
+        while chunk := child.stdout.read1(64 * 1024):
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            size += len(chunk)
+            if size <= MAX_RESULT_BYTES:
+                body.extend(chunk)
+        code = child.wait()
+    if size > MAX_RESULT_BYTES:
+        raise ValueError("Final test binary output exceeds its receipt bound")
+    return code, {"test_stdout": bytes_identity(body),
+                  "test_results": libtest_records(body.decode("utf-8", errors="replace"))}
 
 
 def cargo_profile(item):

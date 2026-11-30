@@ -23,8 +23,15 @@ PROVIDER_SOURCE_PATH = ("rebuild/validation/privacy/background-provider-qualific
                         "fixtures/bounded-rust/" + PROVIDER_SOURCE_LOCATOR)
 V11_TARGETS = ("volicord", "small-python", "polyglot-medium")
 REVISIT_ASSESSMENT = "reported_by_official_v11"
+FAILED_REVISIT_ASSESSMENT = "official_v11_assessment_failed"
 DECISION_REGISTER_PATH = "rebuild/docs/design/open-decisions.md"
-QUALIFICATION_INPUTS = {DECISION_REGISTER_PATH: 256 * 1024, PROVIDER_SOURCE_PATH: PROVIDER_MAX_SOURCE_BYTES}
+COVERAGE_MAPPING_PATH = "rebuild/validation/shared/contract-coverage.json"
+COVERAGE_EXECUTION_OWNER = "exact_candidate_final_workspace_tests"
+DECISION_ID = re.compile(r"Q[0-9]+(?:-[A-Z])?")
+DECISION_HEADING = re.compile(r"^## \d+\. (" + DECISION_ID.pattern + r") —", re.MULTILINE)
+DECISION_STATUSES = {"accepted", "delegated", "deferred", "out_of_scope", "superseded"}
+QUALIFICATION_INPUTS = {DECISION_REGISTER_PATH: 256 * 1024, PROVIDER_SOURCE_PATH: PROVIDER_MAX_SOURCE_BYTES,
+                        COVERAGE_MAPPING_PATH: 256 * 1024}
 PROCESS_OUTCOMES = ("succeeded", "failed", "terminated", "spawn_failed", "build_boundary_refused")
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 SUMMARY_WRITE_FAILED = "summary_write_failed"
@@ -252,6 +259,16 @@ def qualification_input_identity(path, body):
         locator = PROVIDER_SOURCE_LOCATOR.encode("utf-8")
         framed = len(locator).to_bytes(8, "big") + locator + len(body).to_bytes(8, "big") + body
         identity["content_sha256"] = hashlib.sha256(framed).hexdigest()
+    elif path == DECISION_REGISTER_PATH:
+        try:
+            identity["decision_register"] = decision_register_facts(body.decode("utf-8"))
+        except ValueError:
+            identity["decision_register"] = None
+    elif path == COVERAGE_MAPPING_PATH:
+        try:
+            identity["mapped_tests"] = mapped_test_coordinates(decode_json_object(body))
+        except (KeyError, TypeError, ValueError):
+            identity["mapped_tests"] = None
     return identity
 
 
@@ -259,10 +276,18 @@ def valid_qualification_input(path, identity):
     keys = {"bytes", "sha256"}
     if path == PROVIDER_SOURCE_PATH:
         keys.add("content_sha256")
+    elif path == DECISION_REGISTER_PATH:
+        keys.add("decision_register")
+    elif path == COVERAGE_MAPPING_PATH:
+        keys.add("mapped_tests")
     return (isinstance(identity, dict) and identity.keys() == keys
             and type(identity["bytes"]) is int and 0 < identity["bytes"] <= QUALIFICATION_INPUTS[path]
             and valid_digest(identity["sha256"])
-            and (path != PROVIDER_SOURCE_PATH or valid_digest(identity["content_sha256"])))
+            and (path != PROVIDER_SOURCE_PATH or valid_digest(identity["content_sha256"]))
+            and (path != DECISION_REGISTER_PATH or identity["decision_register"] is None
+                 or valid_decision_register_facts(identity["decision_register"]))
+            and (path != COVERAGE_MAPPING_PATH or identity["mapped_tests"] is None
+                 or valid_mapped_test_coordinates(identity["mapped_tests"])))
 
 
 def qualification_input(capsule, path):
@@ -275,7 +300,11 @@ def qualification_input(capsule, path):
 def decision_source_matches(result, identity):
     source = result.get("decision_revisit_trigger_source")
     return (revisit_assessment_complete(result) and valid_qualification_input(DECISION_REGISTER_PATH, identity)
-            and source["content_sha256"] == identity["sha256"])
+            and source["content_sha256"] == identity["sha256"]
+            and identity["decision_register"] == {
+                "assessed_decision_ids": source["assessed_decision_ids"],
+                "active_decision_revisit_triggers": result["active_decision_revisit_triggers"],
+            })
 
 
 def qualification_input_errors(capsule, tracked):
@@ -285,8 +314,71 @@ def qualification_input_errors(capsule, tracked):
     provider = capsule.get("live_provider_qualification")
     if isinstance(provider, dict) and provider.get("status") == "passed":
         required.append(PROVIDER_SOURCE_PATH)
+    coverage = capsule.get("contract_coverage_execution")
+    if isinstance(coverage, dict) and coverage.get("status") == "passed":
+        required.append(COVERAGE_MAPPING_PATH)
     return [f"qualification input differs from candidate tracked file: {path}" for path in required
             if tracked.get(path, {}).get("qualification_input") != qualification_input(capsule, path)]
+
+
+def valid_mapped_test_coordinates(rows):
+    return (isinstance(rows, list) and bool(rows) and all(
+        isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
+        and re.fullmatch(r"rebuild/crates/[a-zA-Z0-9_-]+/tests/[a-zA-Z0-9_-]+\.rs", row[0])
+        and isinstance(row[1], str) and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", row[1])
+        for row in rows) and rows == [list(row) for row in sorted({tuple(row) for row in rows})])
+
+
+def mapped_test_coordinates(mapping):
+    rows = [list(row) for row in sorted({(source, test) for contract in mapping["contracts"]
+                                       for _, source, test in contract["evidence"]})]
+    if not valid_mapped_test_coordinates(rows):
+        raise ValueError("invalid mapped test coordinates")
+    return rows
+
+
+def valid_test_receipt_scope(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
+def coverage_execution_details(rows, mapping_digest, metadata_leaf, test_leaf):
+    return {"schema_version": 1, "execution_owner": COVERAGE_EXECUTION_OWNER, "mapping_sha256": mapping_digest,
+            "mapped_test_count": len(rows), "mapped_tests": rows, "receipt_scope": test_leaf["test_receipt_scope"],
+            "metadata_stdout": metadata_leaf["streams"]["stdout"], "test_stdout": test_leaf["streams"]["stdout"]}
+
+
+def coverage_execution_matches(stage, final, mapping):
+    if (not isinstance(stage, dict) or stage.get("status") != "passed"
+            or not isinstance(final, dict) or final.get("status") != "succeeded"
+            or not valid_qualification_input(COVERAGE_MAPPING_PATH, mapping)
+            or mapping["mapped_tests"] is None):
+        return False
+    details = stage.get("details")
+    commands = final.get("commands")
+    if not isinstance(details, dict) or not isinstance(commands, list) or not commands:
+        return False
+    metadata, test = commands[0], commands[-1]
+    rows = details.get("mapped_tests")
+    if (not isinstance(rows, list) or not all(
+            isinstance(row, dict) and row.keys() == {"source", "test", "package", "target", "execution_sha256"}
+            and all(isinstance(row[key], str) and re.fullmatch(r"[A-Za-z0-9_-]+", row[key])
+                    for key in ("package", "target")) and valid_digest(row["execution_sha256"]) for row in rows)
+            or [[row["source"], row["test"]] for row in rows] != mapping["mapped_tests"]):
+        return False
+    if (not isinstance(metadata, dict) or not isinstance(test, dict)
+            or metadata.get("test_receipt_scope") != test.get("test_receipt_scope")):
+        return False
+    targets = metadata.get("mapped_test_targets")
+    if (not isinstance(targets, dict) or targets.keys() != {source for source, _ in mapping["mapped_tests"]}
+            or any(targets[row["source"]] != [row["package"], row["target"]] for row in rows)):
+        return False
+    try:
+        expected = coverage_execution_details(rows, mapping["sha256"], metadata, test)
+    except (KeyError, TypeError):
+        return False
+    return (valid_test_receipt_scope(expected["receipt_scope"])
+            and all(valid_stream_identity(expected[field]) for field in ("metadata_stdout", "test_stdout"))
+            and encoded(details) == encoded(expected))
 
 
 def admission_blocker(statuses):
@@ -335,6 +427,63 @@ def admission_receipt_errors(capsule, receipt):
     return []
 
 
+def decision_register_facts(source):
+    """Interpret the maintained register once for V11 and candidate input evidence."""
+    headings = list(DECISION_HEADING.finditer(source))
+    if not headings:
+        raise ValueError("the accepted Decision register has no Question decisions")
+    decision_ids = [match.group(1) for match in headings]
+    if len(decision_ids) != len(set(decision_ids)):
+        raise ValueError("the accepted Decision register repeats a Question decision ID")
+
+    accepted_ids: list[str] = []
+    for index, match in enumerate(headings):
+        block_end = headings[index + 1].start() if index + 1 < len(headings) else len(source)
+        block = source[match.end():block_end]
+        statuses = re.findall(r"^- 상태: `([^`]+)`$", block, re.MULTILINE)
+        if len(statuses) != 1:
+            raise ValueError(f"Decision {match.group(1)} has no unambiguous maintained status")
+        if statuses[0] not in DECISION_STATUSES:
+            raise ValueError(f"Decision {match.group(1)} has an unknown maintained status")
+        if statuses[0] == "accepted":
+            accepted_ids.append(match.group(1))
+            if block.count("- 재검토 조건:") != 1:
+                raise ValueError(
+                    f"accepted Decision {match.group(1)} has no unambiguous revisit-trigger section"
+                )
+
+    if not accepted_ids:
+        raise ValueError("the Decision register has no accepted Question decisions")
+
+    unresolved = re.findall(r"^- 미해결 필수 제품 질문: (.+)$", source, re.MULTILINE)
+    if len(unresolved) != 1:
+        raise ValueError("the Decision register has no unambiguous unresolved-question state")
+    active: list[str]
+    if unresolved[0].strip() == "없음":
+        active = []
+    else:
+        active = DECISION_ID.findall(unresolved[0])
+        normalized = re.sub(r"[` ,·]", "", unresolved[0])
+        if not active or normalized != "".join(active):
+            raise ValueError("the Decision register unresolved-question state is not a bounded ID list")
+        if len(active) != len(set(active)) or any(value not in accepted_ids for value in active):
+            raise ValueError("the Decision register names an unknown or duplicate active trigger")
+
+    return {"assessed_decision_ids": accepted_ids, "active_decision_revisit_triggers": active}
+
+
+def valid_decision_register_facts(facts):
+    if not isinstance(facts, dict) or facts.keys() != {"assessed_decision_ids", "active_decision_revisit_triggers"}:
+        return False
+    ids = facts["assessed_decision_ids"]
+    triggers = facts["active_decision_revisit_triggers"]
+    return (isinstance(ids, list) and bool(ids)
+            and all(isinstance(value, str) and DECISION_ID.fullmatch(value) for value in ids)
+            and len(set(ids)) == len(ids) and isinstance(triggers, list)
+            and all(isinstance(value, str) and value in ids for value in triggers)
+            and len(set(triggers)) == len(triggers))
+
+
 def assessed_decision_ids(source):
     if not isinstance(source, dict):
         return None
@@ -360,6 +509,38 @@ def no_active_revisit_triggers(capsule):
     return revisit_assessment_complete(capsule) and capsule["active_decision_revisit_triggers"] == []
 
 
+def failed_revisit_assessment_valid(result):
+    source = result.get("decision_revisit_trigger_source")
+    return (result.get("decision_revisit_trigger_assessment") == FAILED_REVISIT_ASSESSMENT
+            and "active_decision_revisit_triggers" in result and result["active_decision_revisit_triggers"] is None
+            and isinstance(source, dict) and source.get("kind") == "accepted_decision_register"
+            and source.get("path") == DECISION_REGISTER_PATH and "content_sha256" in source
+            and (source["content_sha256"] is None or valid_digest(source["content_sha256"]))
+            and source.get("assessed_decision_ids") == []
+            and type(source.get("assessed_decision_count")) is int and source["assessed_decision_count"] == 0)
+
+
+def capsule_revisit_errors(capsule, *, has_result, official_passed):
+    assessment = capsule.get("decision_revisit_trigger_assessment")
+    if not has_result:
+        if official_passed:
+            return ["passed official V11 requires a usable result and a completed Decision assessment"]
+        if not all(key in capsule and capsule[key] == expected for key, expected in (
+                ("decision_revisit_trigger_assessment", "not_run"),
+                ("active_decision_revisit_triggers", None), ("decision_revisit_trigger_source", None))):
+            return ["capsule without a usable official V11 result contains inconsistent revisit assessment evidence"]
+        return []
+    errors = []
+    if official_passed and not no_active_revisit_triggers(capsule):
+        errors.append("passed official V11 requires a completed Decision assessment with no active revisit triggers")
+    if assessment == REVISIT_ASSESSMENT:
+        if not decision_source_matches(capsule, qualification_input(capsule, DECISION_REGISTER_PATH)):
+            errors.append("Decision assessment disagrees with the candidate Decision register")
+    elif not failed_revisit_assessment_valid(capsule):
+        errors.append("capsule has invalid unassessed V11 revisit evidence")
+    return errors
+
+
 def technical_prerequisites_passed(capsule):
     """Compute readiness from observed stages, independently of archive state and claimed readiness."""
     def stage(name):
@@ -372,7 +553,8 @@ def technical_prerequisites_passed(capsule):
             and capsule.get("blocking_classification") != "candidate_changed_during_qualification"
             and final.get("status") == "succeeded"
             and type(final.get("failure_count")) is int and final["failure_count"] == 0
-            and stage("contract_coverage_execution").get("status") == "passed"
+            and coverage_execution_matches(stage("contract_coverage_execution"), final,
+                                           qualification_input(capsule, COVERAGE_MAPPING_PATH))
             and stage("dogfood_rehearsal").get("status") == "passed"
             and all(stage(name).get("status") == "passed" for name in STAGE_INVOCATIONS)
             and capsule_provider_evidence_passed(capsule)
@@ -845,6 +1027,10 @@ def capsule_stage_errors(capsule):
     official = capsule.get("official_v11")
     configuration = capsule.get("gate_configuration")
     flow = same_session_artifact_flow(capsule)
+    coverage = capsule.get("contract_coverage_execution")
+    if isinstance(coverage, dict) and coverage.get("status") == "passed" and not coverage_execution_matches(
+            coverage, capsule.get("final_aggregate"), qualification_input(capsule, COVERAGE_MAPPING_PATH)):
+        errors.append("passed mapped-test coverage lacks exact Final execution evidence")
     if not isinstance(configuration, dict) or configuration.get("same_session_artifact_flow") != flow:
         errors.append("same-session artifact flow disagrees with retained Final use")
     for name, stage in (("preflight", preflight), ("official_v11", official)):
@@ -863,17 +1049,13 @@ def capsule_stage_errors(capsule):
     if isinstance(official, dict):
         qualification = official.get("qualification")
         has_result = official.get("status") in ("passed", "failed") and official.get("result_error") is None
+        errors += capsule_revisit_errors(capsule, has_result=has_result, official_passed=official.get("status") == "passed")
         if has_result:
             errors += v11_qualification_errors(qualification, capsule.get("validated_candidate_head"),
                 capsule.get("gate_invocation"), capsule.get("final_summary_sha256"))
             if isinstance(qualification, dict) and (official.get("status") == "passed"
                     and qualification.get("status") != "passed"):
                 errors.append("passed official V11 requires passed qualification observations")
-            if official.get("status") == "passed" and not no_active_revisit_triggers(capsule):
-                errors.append("passed official V11 requires a completed Decision assessment with no active revisit triggers")
-            if (capsule.get("decision_revisit_trigger_assessment") == REVISIT_ASSESSMENT
-                    and not decision_source_matches(capsule, qualification_input(capsule, DECISION_REGISTER_PATH))):
-                errors.append("Decision assessment disagrees with the candidate Decision register")
         elif qualification is not None:
             errors.append("unavailable official V11 result cannot carry qualification observations")
     if isinstance(preflight, dict) and preflight.get("status") in ("failed", "passed"):
@@ -1024,6 +1206,7 @@ def final_evidence_errors(stage, summary, expected_commands):
                 or raw.get("spawn_error") is not (portable["spawn"]["status"] == "failed")
                 or any(encoded(raw.get(key)) != encoded(portable.get(key))
                        for key in ("argv", "exit_code", "wrapper_exit_code", "outcome", "termination",
-                                   "stop_cause", "cleanup", "duration_ms", "streams", *EXECUTION_TIMES))):
+                                   "stop_cause", "cleanup", "duration_ms", "streams", "test_receipt_scope",
+                                   "mapped_test_targets", *EXECUTION_TIMES))):
             errors.append("Final capsule command disagrees with retained execution or order")
     return errors
