@@ -295,7 +295,7 @@ def read_technical(candidate, capsule_path, archive_path):
         {"path": archive_path, "candidate_head": candidate, "sha256": verification["archive_sha256"],
          "size_bytes": verification["archive_size_bytes"], "member_count": verification["member_count"]}, verification)
     if expected["phase_8_ready"] is True:
-        expected["candidate_continuity_checks"].append({"boundary": "archive_publication",
+        expected["candidate_continuity_checks"].append({"boundary": gate_evidence.TERMINAL_CONTINUITY_BOUNDARY,
             **gate["candidate_continuity_check"](candidate, candidate, 0, [])})
     # Compare the entire structure, including the unchanged continuity prefix.
     # JSON encoding also distinguishes booleans from numerically equal values.

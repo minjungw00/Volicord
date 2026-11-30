@@ -865,9 +865,15 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     'import os, signal, sys, time; os.kill(os.getppid(), int(sys.argv[1])); time.sleep(30)',
                     str(verification_signal)), env=env)
             if argv[:2] == (str(gate.HARNESS), 'run'):
-                _, execution = owners.v11(cls.candidate, owners.final_path,
+                value, execution = owners.v11(cls.candidate, owners.final_path,
                     Path(argv[argv.index('--output-dir') + 1]))
-                if damage_v11:
+                if damage_v11 == 'publication_only':
+                    value.update(status='failed', phase_8_ready=False)
+                    value['qualification']['status'] = 'failed'
+                    value['qualification']['publication'].update(status='failed', build_source_valid=False)
+                    runner['write_json'](owners.v11_root / 'result.json', value)
+                    execution.update(exit_code=1, wrapper_exit_code=1, outcome='failed')
+                elif damage_v11:
                     (owners.v11_root / 'result.json').write_bytes(b'{"partial":')
                 if damage_v11 == 'result_and_final_stdout':
                     final = json.loads(owners.final_path.read_bytes())
@@ -903,6 +909,13 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             damaged_final_path = Path(next(line.removeprefix('evidence capsule: ')
                 for line in damaged_final_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
             cls.final_drift_after_v11 = damaged_final_code, damaged_final_path
+            publication_stderr = io.StringIO()
+            damage_v11 = 'publication_only'
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(publication_stderr):
+                publication_code = runner['run_gate'](arguments)
+            publication_path = Path(next(line.removeprefix('evidence capsule: ')
+                for line in publication_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
+            cls.v11_publication_failure = publication_code, publication_path
             damage_v11 = None
             cls.final_controls = {}
             for final_control in ('interrupted', 'missing_result', 'invalid_result', 'build_boundary_refused',
@@ -1226,7 +1239,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
         stages = ('dogfood_rehearsal', 'live_provider_qualification', 'preflight', 'official_v11',
                   'credential_retention_audit')
-        for stage, (directory, (exit_code, root)) in zip(stages, self.stage_stops.items(), strict=True):
+        reached = (1, 2, 3, 4, 4)
+        for stage, observations, (directory, (exit_code, root)) in zip(stages, reached, self.stage_stops.items(), strict=True):
             with self.subTest(stage=stage):
                 capsule = json.loads((root / 'capsule.json').read_bytes())
                 result = json.loads((root / 'gate-result.json').read_bytes())
@@ -1241,6 +1255,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.assertEqual(result['evidence_archive_status'], 'not_run')
                 self.assertFalse(capsule['phase_8_ready'])
                 self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+                self.assertEqual([value['boundary'] for value in capsule['candidate_continuity_checks']],
+                                 list(self.gate.gate_evidence.ARCHIVE_CONTINUITY_BOUNDARIES[:observations]))
                 flow = capsule['gate_configuration']['same_session_artifact_flow']
                 if stage == 'preflight':
                     self.assertEqual(result['invocation_counts']['preflight'], 1)
@@ -1249,6 +1265,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     self.assertEqual(result['invocation_counts']['official_v11'], 1)
                     self.assertTrue(flow['v11_preflight_consumed_same_gate_final_artifact'])
                     self.assertFalse(flow['official_v11_consumed_same_gate_final_artifact'])
+                    self.assertIsNone(capsule['official_v11']['qualification'])
                     self.assertEqual(capsule['credential_retention_audit']['status'], 'not_run')
                     self.assertEqual(result['invocation_counts']['credential_audit'], 0)
 
@@ -1369,6 +1386,21 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         self.assertEqual(capsule['blocking_classification'], 'candidate_changed_during_qualification')
         self.assertIn(('final_artifact_publication', 'final_artifact_continuity', 'environment_blocked'),
             [(entry['boundary'], entry['name'], entry['status']) for entry in capsule['candidate_continuity_checks']])
+        self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+        self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
+
+    def test_v11_publication_failure_keeps_end_in_capsule_report_and_reuse(self):
+        import runpy
+        exit_code, path = self.v11_publication_failure
+        capsule = json.loads(path.read_bytes())
+        archive, = path.parent.glob('validation-evidence-*.tar.gz')
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        qualification = capsule['official_v11']['qualification']
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(qualification['status'], 'failed')
+        self.assertEqual({key: value['status'] for key, value in qualification['observations'].items()},
+                         {'start': 'passed', 'end': 'passed', 'publication': 'failed'})
+        self.assertEqual(self.archive_payloads(archive)['capsule.json']['official_v11']['qualification'], qualification)
         self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
         self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
 
@@ -1541,6 +1573,73 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 target = self.path.parent / f'final-use-{condition}.tar.gz'
                 self.write_archive(target, values)
                 with self.assertRaisesRegex(ValueError, expected):
+                    policy.verify_technical(self.candidate, self.path, target)
+
+    def test_reuse_rejects_missing_continuity_and_inconsistent_qualification(self):
+        import runpy
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+
+        def observations(capsule):
+            return capsule['candidate_continuity_checks']
+
+        def boundaries(capsule):
+            return capsule['official_v11']['qualification']['observations']
+
+        mutations = (
+            ('missing', 'candidate continuity', lambda capsule: observations(capsule).clear()),
+            ('missing-before-archive', 'candidate continuity', lambda capsule: observations(capsule).pop(4)),
+            ('repeated', 'candidate continuity', lambda capsule: observations(capsule).insert(0, observations(capsule)[0])),
+            ('reordered', 'candidate continuity', lambda capsule: observations(capsule).__setitem__(
+                slice(0, 2), list(reversed(observations(capsule)[:2])))),
+            ('other-candidate', 'clean exact-candidate', lambda capsule: observations(capsule)[0]['details'].update(
+                observed_candidate_head='f' * 40)),
+            ('dirty', 'clean exact-candidate', lambda capsule: observations(capsule)[3]['details'].update(
+                dirty_entry_count=1, dirty_entries=['?? fixture'])),
+            ('missing-publication', 'start, end and publication', lambda capsule: boundaries(capsule).pop('publication')),
+            ('changed-publication', 'invalid V11 publication', lambda capsule: boundaries(capsule)['publication'].update(
+                build_source_valid=False)),
+        )
+        for label, diagnostic, mutate in mutations:
+            with self.subTest(label=label):
+                terminal = copy.deepcopy(self.capsule)
+                mutate(terminal)
+                self.assertTrue(any(diagnostic in error for error in reporter['capsule_contract_errors'](terminal)))
+                values = self.archive_payloads(self.archive)
+                mutate(values['capsule.json'])
+                target = self.path.parent / f'observation-{label}.tar.gz'
+                self.write_archive(target, values)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    policy.verify_technical(self.candidate, self.path, target)
+
+    def test_reuse_rejects_stage_order_and_credential_audit_target(self):
+        for label, diagnostic in (
+            ('provider-preflight', 'preflight started before live_provider_qualification completed'),
+            ('audit-order', 'credential_retention_audit started before official_v11 completed'),
+            ('audit-target', 'credential audit must inspect the official V11 output directory'),
+            ('both-targets', 'official V11 must identify its gate-owned output directory'),
+            ('missing-time', 'preflight has an invalid execution interval'),
+        ):
+            with self.subTest(label=label):
+                values = self.archive_payloads(self.archive)
+                receipts = {entry['artifact']: entry for entry in values['processes.json']['processes']}
+                provider = receipts['live-provider-qualification/result.json']
+                preflight = receipts['v11-preflight/result.json']
+                official = receipts['official-v11-invocation/result.json']
+                audit = receipts['credential-retention-audit/result.json']
+                if label == 'provider-preflight':
+                    provider['ended_at'] = preflight['ended_at']
+                elif label == 'audit-order':
+                    audit.update(started_at=preflight['started_at'], ended_at=preflight['ended_at'])
+                elif label == 'missing-time':
+                    del preflight['ended_at']
+                else:
+                    alternate = '<gate-artifact>/different-v11-output'
+                    audit['argv'][-1] = alternate
+                    if label == 'both-targets':
+                        official['argv'][official['argv'].index('--output-dir') + 1] = alternate
+                target = self.path.parent / f'qualification-{label}.tar.gz'
+                self.write_archive(target, values)
+                with self.assertRaisesRegex(ValueError, diagnostic):
                     policy.verify_technical(self.candidate, self.path, target)
 
     def test_reuse_uses_the_verified_archive_snapshot(self):

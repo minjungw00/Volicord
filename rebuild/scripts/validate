@@ -1269,7 +1269,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         archive_current = retained_archive == {
             "bytes": archive_identity["size_bytes"], "sha256": archive_identity["sha256"],
         }
-        observations = observe_publication("archive_publication", recheck_inputs=True)
+        observations = observe_publication(gate_evidence.TERMINAL_CONTINUITY_BOUNDARY, recheck_inputs=True)
         if archive_current and all(check["status"] == "passed" for check in observations):
             return None
         blocked = copy.deepcopy(capsule) if archive_current else gate.fail_evidence_archive(capsule, "verification")
@@ -1367,7 +1367,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         capsule = gate.fail_evidence_archive(capsule, "creation")
     lifecycle.capsule = capsule
     lifecycle.enter("archive_publication")
-    publication_check("archive_publication")
+    publication_check(gate_evidence.TERMINAL_CONTINUITY_BOUNDARY)
     if capsule["evidence_archive"]["status"] == "verified":
         write_json(run_directory / "evidence-archive.json", archive_identity)
     return finish_gate()

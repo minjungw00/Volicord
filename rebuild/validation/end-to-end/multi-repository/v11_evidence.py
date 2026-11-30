@@ -6,7 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 import gate_evidence
 import process_capture
@@ -394,26 +394,31 @@ def v11_readiness(
     )
 
 
-def qualification_passed(qualification: Any, candidate_head: str, final_artifact: str) -> bool:
-    if not isinstance(qualification, dict):
+def validate_qualification(qualification: Any, candidate_head: str, final_artifact: str) -> bool:
+    if qualification is None:
         return False
-    return bool(
-        qualification.get("status") == "passed"
-        and qualification.get("final_artifact") == final_artifact
-        and all(isinstance(qualification.get(boundary), dict)
-                and qualification[boundary].get("status") == "passed"
-                and qualification[boundary].get("head") == candidate_head
-                and qualification[boundary].get("worktree_clean") is True
-                and qualification[boundary].get("build_source_valid") is True
-                and gate_evidence.qualification_final_use(
-                    qualification[boundary], candidate_head, final_artifact,
-                    qualification.get("gate_invocation"), qualification.get("final_sha256")) is not None
-                for boundary in ("start", "end"))
-    )
+    if not isinstance(qualification, dict) or qualification.get("final_artifact") != final_artifact:
+        raise AssertionError("V11 qualification does not identify the recorded Final artifact")
+    view = gate_evidence.v11_qualification_view(qualification, candidate_head, final_artifact)
+    errors = gate_evidence.v11_qualification_errors(
+        view, candidate_head, qualification.get("gate_invocation"), qualification.get("final_sha256"))
+    if errors:
+        raise AssertionError("; ".join(errors))
+    return view["status"] == "passed"
 
 
 def validate_result(result: dict[str, Any], *, run_root: Path | None = None,
                     expected_model: str | None = None) -> None:
+    workload_ready = validate_workload(result, run_root, expected_model)
+    qualified = validate_qualification(result.get("qualification"), result.get("validated_production_head"),
+                                        result.get("final_gate_artifact"))
+    expected_ready = workload_ready and qualified
+    if (result.get("phase_8_ready") is not expected_ready
+        or result.get("status") != ("passed" if expected_ready else "failed")):
+        raise AssertionError("V11 aggregate verdict disagrees with required leaf evidence")
+
+
+def validate_workload(result: dict[str, Any], run_root: Path | None, expected_model: str | None) -> bool:
     if (result.get("schema_version") != result_contract.SCHEMA_VERSION
         or result.get("technical_contract") != result_contract.TECHNICAL_CONTRACT
         or result.get("workload_identity") != result_contract.WORKLOAD_IDENTITY
@@ -507,28 +512,12 @@ def validate_result(result: dict[str, Any], *, run_root: Path | None = None,
         or any(value not in assessed_ids for value in triggers)
     ):
         raise AssertionError("official V11 revisit evidence is not grounded in its Decision source")
-    if result.get("phase_8_ready") is True and (
-        result.get("status") != "passed"
-        or assessment != OFFICIAL_REVISIT_ASSESSMENT
-        or triggers != []
-    ):
-        raise AssertionError("V11 phase readiness requires a completed no-trigger assessment")
-    if triggers and result.get("phase_8_ready") is not False:
-        raise AssertionError("an active Decision revisit trigger cannot be Phase 8 ready")
-    if (result.get("status") == "passed") != (result.get("phase_8_ready") is True):
-        raise AssertionError("V11 result status and Phase 8 readiness disagree")
-    if result.get("status") not in {"passed", "failed"}:
-        raise AssertionError("V11 result has an invalid aggregate status")
     performance = result.get("performance")
     if performance is not None:
         qualified = performance_module.qualify(performance.get("observed", {}), performance_module.maintained_limits())
-        if qualified != performance or (result.get("phase_8_ready") is True and qualified["status"] != "passed"):
-            raise AssertionError("V11 performance evidence or readiness is inconsistent")
-    expected_ready = v11_readiness(repositories, result, performance, run_root, expected_model) and qualification_passed(
-        result.get("qualification"), result.get("validated_production_head"), result.get("final_gate_artifact"))
-    if (result.get("phase_8_ready") is not expected_ready
-        or result.get("status") != ("passed" if expected_ready else "failed")):
-        raise AssertionError("V11 aggregate verdict disagrees with required leaf evidence")
+        if qualified != performance:
+            raise AssertionError("V11 performance evidence is inconsistent")
+    return v11_readiness(repositories, result, performance, run_root, expected_model)
 
 
 def make_v11_result(
@@ -540,6 +529,7 @@ def make_v11_result(
     revisit_assessment: dict[str, Any],
     performance: dict[str, Any] | None = None,
     qualification: dict[str, Any] | None = None,
+    observe_publication: Callable[[], dict[str, Any]] | None = None,
     run_root: Path | None = None,
     expected_model: str | None = None,
 ) -> dict[str, Any]:
@@ -548,8 +538,6 @@ def make_v11_result(
         for repository in repositories
         for value in repository.get("steps", {}).values()
     ]
-    phase_8_ready = v11_readiness(repositories, revisit_assessment, performance, run_root, expected_model) and qualification_passed(
-        qualification, validated_production_head, final_gate_artifact)
     result = {
         "schema_version": result_contract.SCHEMA_VERSION,
         "technical_contract": result_contract.TECHNICAL_CONTRACT,
@@ -561,13 +549,20 @@ def make_v11_result(
         "duration_ms": duration_ms,
         "repositories": repositories,
         "counts": {status: statuses.count(status) for status in sorted(ALLOWED_STATUS)},
-        "status": "passed" if phase_8_ready else "failed",
         **revisit_assessment,
-        "phase_8_ready": phase_8_ready,
     }
-    if qualification is not None:
-        result["qualification"] = qualification
     if performance is not None:
         result["performance"] = performance
-    validate_result(result, run_root=run_root, expected_model=expected_model)
+    workload_ready = validate_workload(result, run_root, expected_model)
+    if observe_publication is not None:
+        # Observe after all workload evidence and recorded probe streams have been checked.
+        assert qualification is not None
+        qualification = {**qualification, "publication": observe_publication()}
+        qualification["status"] = ("passed" if all(qualification[boundary]["status"] == "passed"
+            for boundary in gate_evidence.V11_QUALIFICATION_BOUNDARIES) else "failed")
+    if qualification is not None:
+        result["qualification"] = qualification
+    qualified = validate_qualification(qualification, validated_production_head, final_gate_artifact)
+    result["phase_8_ready"] = workload_ready and qualified
+    result["status"] = "passed" if result["phase_8_ready"] else "failed"
     return result

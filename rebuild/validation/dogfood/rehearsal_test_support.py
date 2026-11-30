@@ -8,6 +8,26 @@ from types import SimpleNamespace
 contract = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("rehearsal_contract.py"))))
 ROOT = Path(__file__).resolve().parents[3]
 
+
+def fake_candidate_observations(candidate, *, terminal=False):
+    boundaries = ('after_final', 'after_rehearsal', 'before_v11', 'after_v11_and_audit', 'before_archive')
+    if terminal:
+        boundaries += ('archive_publication',)
+    return [{'boundary': boundary, 'name': 'pre_final_candidate_identity_and_clean_worktree',
+             'status': 'passed', 'details': {'expected_candidate_head': candidate,
+                'observed_candidate_head': candidate, 'head_unchanged': True,
+                'dirty_entry_count': 0, 'dirty_entries': []}} for boundary in boundaries]
+
+
+def fake_v11_qualification(candidate, invocation, digest):
+    return {'status': 'passed', 'observations': {
+        boundary: {'status': 'passed', 'head': candidate, 'validated_head': candidate,
+                   'worktree_clean': True, 'same_gate_final_valid': True, 'build_source_valid': True,
+                   'binding_matches_start': True,
+                   'final_use': {'gate_invocation': invocation, 'final_sha256': digest}}
+        for boundary in ('start', 'end', 'publication')}}
+
+
 def temporal_fixture():
     """Synthetic portable facts for contract tests; never Product receipts."""
     artifact = {'bytes': 100, 'sha256': '1' * 64}

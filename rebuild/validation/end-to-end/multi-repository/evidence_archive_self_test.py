@@ -189,6 +189,8 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
         final_use = gate_evidence.final_use_view(gate.name, capsule['final_summary_sha256'])
         capsule['preflight'] = {'status': 'passed', 'final_use': final_use}
         capsule['official_v11']['final_use'] = final_use
+        capsule['official_v11']['qualification'] = REHEARSAL_TEST['fake_v11_qualification'](
+            candidate, gate.name, capsule['final_summary_sha256'])
     for stage in gate_evidence.STAGE_INVOCATIONS:
         if capsule.get(stage, {}).get("status") == "passed":
             artifact, receipt = stage_fixture(capsule, stage, gate, candidate)

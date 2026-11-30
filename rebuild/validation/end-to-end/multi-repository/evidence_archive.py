@@ -164,7 +164,7 @@ def path_within(path: Path, parent: Path) -> Path | None:
 
 
 def official_v11_path(path: Path, gate_directory: Path) -> dict[str, str] | None:
-    relative = path_within(path, gate_directory / "official-v11" / "work")
+    relative = path_within(path, gate_directory / gate_evidence.OFFICIAL_V11_OUTPUT / "work")
     if relative is None or len(relative.parts) < 2:
         return None
     target, execution_root, *remainder = relative.parts

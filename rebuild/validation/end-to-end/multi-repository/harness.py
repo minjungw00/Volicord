@@ -3843,22 +3843,31 @@ def assert_qualification_publication() -> None:
             "mcp_sample_count": 1, "sampling_error_count": 0,
             "analysis_snapshot_count": 1, "analysis_graph_item_count": 1,
         }, performance_module.maintained_limits())
-        for mutation in (None, "head", "worktree", "final", "build_source", "publication_build_source"):
+        for mutation in (None, "head", "worktree", "final", "build_source", "end_only",
+                         "publication_build_source", "publication_binding", "publication_interrupt"):
             candidate = "1" * 40
             state = {"status": "passed", "head": candidate, "validated_head": candidate, "worktree_clean": True}
             binding = {"gate_invocation": "synthetic-current-gate", "final_sha256": "2" * 64,
                        "final_artifact": str(root / "final.json")}
             mutated = False
             input_checks = 0
+            final_reads = 0
             def check_inputs(*_args):
                 nonlocal input_checks
                 input_checks += 1
+                if mutation == "publication_interrupt" and input_checks == 3:
+                    raise KeyboardInterrupt
                 if (mutation == "build_source" and mutated
+                        or mutation == "end_only" and input_checks == 2
                         or mutation == "publication_build_source" and input_checks == 3):
                     raise ValueError("bound build source changed during qualification")
             def read_final(*_args):
+                nonlocal final_reads
+                final_reads += 1
                 if mutation == "final" and mutated:
                     raise ValueError("Final bytes changed during qualification")
+                if mutation == "publication_binding" and final_reads == 3:
+                    return {**binding, "final_sha256": "3" * 64}
                 return binding
             def target(name, run_root, *_args):
                 nonlocal mutated
@@ -3906,13 +3915,34 @@ def assert_qualification_publication() -> None:
                 from contextlib import redirect_stdout
                 import io
                 with redirect_stdout(io.StringIO()):
-                    exit_code = run(args)
+                    try:
+                        exit_code = run(args)
+                    except KeyboardInterrupt:
+                        assert mutation == "publication_interrupt"
+                        assert not (Path(args.output_dir) / "result.json").exists()
+                        continue
+            assert mutation != "publication_interrupt"
             result = json.loads((Path(args.output_dir) / "result.json").read_text())
             assert result["counts"]["passed"] == result_contract.required_total()
             assert (exit_code == 0) is (mutation is None)
             assert result["phase_8_ready"] is (mutation is None)
-            assert result["qualification"]["status"] == ("passed" if mutation is None else "failed")
+            recorded = result["qualification"]
+            assert recorded["status"] == ("passed" if mutation is None else "failed")
+            assert recorded["start"]["status"] == "passed"
+            assert recorded["end"]["status"] == ("passed" if mutation is None or mutation.startswith("publication_") else "failed")
+            assert recorded["publication"]["status"] == ("passed" if mutation in (None, "end_only") else "failed")
+            if mutation == "publication_binding":
+                assert recorded["publication"]["binding_matches_start"] is False
             v11_evidence.validate_result(result, run_root=Path(args.output_dir), expected_model=args.model)
+            if mutation is None:
+                incomplete = copy.deepcopy(result)
+                del incomplete["qualification"]["publication"]
+                try:
+                    v11_evidence.validate_result(incomplete, run_root=Path(args.output_dir), expected_model=args.model)
+                except AssertionError as error:
+                    assert "start, end and publication" in str(error), error
+                else:
+                    raise AssertionError("V11 result without a publication observation was accepted")
 
 
 def self_check() -> int:
@@ -4243,12 +4273,16 @@ def run(args: argparse.Namespace) -> int:
     duration_ms = round((time.monotonic_ns() - started) / 1_000_000, 3)
     performance = PERFORMANCE.report(duration_ms)
     write_json(output / "performance-calls.json", PERFORMANCE.diagnostics())
-    end_state, end_binding = qualification_preflight(args)
+
+    def observe_boundary():
+        state, observed_binding = qualification_preflight(args)
+        matches = observed_binding == binding
+        return {**state, "binding_matches_start": matches, "status": state["status"] if matches else "failed"}
+
     qualification = {
-        "status": "passed" if end_state["status"] == "passed" and end_binding == binding else "failed",
         "gate_invocation": binding["gate_invocation"],
         "final_artifact": binding["final_artifact"], "final_sha256": binding["final_sha256"],
-        "start": start_state, "end": end_state,
+        "start": {**start_state, "binding_matches_start": True}, "end": observe_boundary(),
     }
     result = v11_evidence.make_v11_result(
         validated_production_head=args.validated_head,
@@ -4258,16 +4292,10 @@ def run(args: argparse.Namespace) -> int:
         revisit_assessment=revisit_assessment,
         performance=performance,
         qualification=qualification,
+        observe_publication=observe_boundary,
         run_root=output,
         expected_model=args.model,
     )
-    # Recheck immediately at publication, after result validation and probe replay.
-    publication_state, publication_binding = qualification_preflight(args)
-    if publication_state["status"] != "passed" or publication_binding != binding:
-        result["qualification"]["status"] = "failed"
-        result["qualification"]["end"] = publication_state
-        result["status"] = "failed"
-        result["phase_8_ready"] = False
     write_json(output / "result.json", result)
     print(json.dumps({
         "status": result["status"], "phase_8_ready": result["phase_8_ready"],

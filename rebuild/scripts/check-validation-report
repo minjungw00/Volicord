@@ -1320,6 +1320,10 @@ def self_test_capsule() -> dict[str, Any]:
             "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
         }))
     fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
+    capsule["candidate_continuity_checks"] = fake["fake_candidate_observations"](head, terminal=True)
+    capsule["pre_final_candidate_check"]["details"] = dict(capsule["candidate_continuity_checks"][0]["details"])
+    capsule["official_v11"]["qualification"] = fake["fake_v11_qualification"](
+        head, capsule["gate_invocation"], capsule["final_summary_sha256"])
     capsule["dependency_snapshot"]["dogfood_rehearsal"] = REHEARSAL["dependencies"](Path(__file__).resolve().parents[2])
     capsule["contract_coverage_execution"] = {"status": "passed"}
     with tempfile.TemporaryDirectory(prefix="explicit-fake-rehearsal-") as directory:
@@ -1729,6 +1733,7 @@ def self_test() -> int:
     archive_failed["evidence_archive"]["status"] = "verification_failed"
     archive_failed["evidence_archive"]["verification_status"] = "failed"
     archive_failed["phase_8_ready"] = False
+    archive_failed["candidate_continuity_checks"].pop()
     assert check_capsule_semantics(
         self_test_report(archive_failed), archive_failed
     ) == []

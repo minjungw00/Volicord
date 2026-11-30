@@ -1257,14 +1257,17 @@ Missing, fabricated, changed, or prior-gate evidence is rejected before V11 disp
 
 Preflight and official V11 also check the independently read, same-gate build
 source and configuration snapshot, including tracked bytes hidden from Git status.
-V11 repeats candidate, bound build input and Final validation at run completion
-and publication. Its result records both boundaries and the current gate identity. Gate consumption
-requires exact result candidate, Final path/digest and invocation agreement. The
-gate also checks candidate continuity after Final, before V11, after V11/audit and
-before archive/publication. The archive ties both V11 invocations to the projected
-Final path and checks that preflight completed before the official run began.
-A changed HEAD or dirty worktree blocks readiness and
-archive promotion; artifact hash verification alone cannot establish qualification.
+V11 records candidate, bound build input and Final observations at start,
+completion and publication. Each observation retains its own verdict. The
+published result and gate capsule require all three observations for readiness.
+Gate consumption requires exact result candidate, Final path/digest and invocation
+agreement. The gate records its candidate observations before Final, after Final,
+after rehearsal, before V11, after V11/audit, before the archive and at terminal
+publication. The archive, report and Dogfood reuse check the required sequence
+and the candidate and worktree evidence at each reached readiness boundary.
+The archive checks serialized execution from Final through the credential audit,
+the shared projected Final reference, and the audit's exact official V11 output
+directory. A changed HEAD or dirty worktree blocks readiness and archive promotion.
 
 ### 대상
 
@@ -1357,7 +1360,7 @@ action/target/effect/scope/revision/expiration match, user-response Source, sing
 rejection, no-dispatch-before-valid-confirmation, ordinary-action non-blocking 및
 indeterminate no-silent-retry behavior를 같은 integrated run에서 검증한다.
 
-The current internal V11 result uses schema 2, technical contract
+The current internal V11 result uses schema 3, technical contract
 `v11-work-continuity-1`, and workload identity
 `three-target-installed-journey-volicord-three-work-1`. Historical schema 1
 results remain historical; they do not acquire lifecycle evidence through

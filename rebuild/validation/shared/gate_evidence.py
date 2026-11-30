@@ -22,7 +22,15 @@ COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
 GATE_DIAGNOSTIC_KIND = "validation_gate_diagnostic_capsule"
 ARCHIVE_VERDICT_DETAILS = ("creation_interruption", "verification_interruption", "publication_status")
 PREFLIGHT_DIRECTORY = "v11-preflight"
+OFFICIAL_V11_OUTPUT = "official-v11"
 STREAM_NAMES = ("stdout", "stderr")
+CANDIDATE_CHECK = "pre_final_candidate_identity_and_clean_worktree"
+ARCHIVE_CONTINUITY_BOUNDARIES = ("after_final", "after_rehearsal", "before_v11",
+                                 "after_v11_and_audit", "before_archive")
+TERMINAL_CONTINUITY_BOUNDARY = "archive_publication"
+V11_QUALIFICATION_BOUNDARIES = ("start", "end", "publication")
+V11_OBSERVATION_FIELDS = ("status", "head", "validated_head", "worktree_clean",
+                          "same_gate_final_valid", "build_source_valid", "binding_matches_start")
 ARCHIVE_TOOL_PATHS = (
     "rebuild/scripts/validate",
     "rebuild/scripts/verify-validation-archive",
@@ -341,6 +349,50 @@ def qualification_final_use(state, candidate, path, invocation, digest):
     return use if final_use_matches(use, invocation, digest) else None
 
 
+def v11_qualification_view(qualification, candidate, final_path):
+    if not isinstance(qualification, dict):
+        return None
+    invocation, digest = qualification.get("gate_invocation"), qualification.get("final_sha256")
+    observations = {}
+    for boundary in V11_QUALIFICATION_BOUNDARIES:
+        observation = qualification.get(boundary)
+        if isinstance(observation, dict):
+            observations[boundary] = {
+                **{key: observation.get(key) for key in V11_OBSERVATION_FIELDS},
+                "final_use": qualification_final_use(observation, candidate, final_path, invocation, digest),
+            }
+    return {"status": qualification.get("status"), "observations": observations}
+
+
+def v11_observation_passed(observation, candidate, invocation, digest):
+    return (observation.get("head") == candidate and observation.get("validated_head") == candidate
+            and all(observation.get(name) is True for name in V11_OBSERVATION_FIELDS[3:])
+            and final_use_matches(observation.get("final_use"), invocation, digest))
+
+
+def v11_qualification_errors(view, candidate, invocation, digest):
+    observations = view.get("observations") if isinstance(view, dict) else None
+    if (not isinstance(observations, dict) or set(observations) != set(V11_QUALIFICATION_BOUNDARIES)
+            or not isinstance(invocation, str) or not invocation or not valid_digest(digest)):
+        return ["V11 qualification requires observed start, end and publication for the exact gate"]
+    for boundary, value in observations.items():
+        if (not isinstance(value, dict) or set(value) != {*V11_OBSERVATION_FIELDS, "final_use"}
+                or value["status"] not in ("passed", "failed") or value["validated_head"] != candidate
+                or (value["head"] is not None and (not isinstance(value["head"], str)
+                    or not re.fullmatch(r"[0-9a-f]{40}", value["head"])))
+                or any(type(value[name]) is not bool for name in V11_OBSERVATION_FIELDS[3:])
+                or (value["final_use"] is not None and (not value["same_gate_final_valid"] or not final_use_matches(
+                    value["final_use"], invocation, digest)))
+                or (value["status"] == "passed") != v11_observation_passed(value, candidate, invocation, digest)):
+            return [f"invalid V11 {boundary} qualification observation"]
+    if observations["start"]["status"] != "passed":
+        return ["completed V11 requires a passed start observation"]
+    expected = "passed" if all(value["status"] == "passed" for value in observations.values()) else "failed"
+    if view.get("status") != expected:
+        return ["V11 qualification verdict disagrees with its observations"]
+    return []
+
+
 def same_session_artifact_flow(capsule):
     invocation, digest = capsule.get("gate_invocation"), capsule.get("final_summary_sha256")
 
@@ -444,9 +496,39 @@ def execution_stop_errors(capsule):
     return []
 
 
+def candidate_continuity_errors(capsule):
+    """Require the producer's exact successful observation sequence for a promotable verdict."""
+    archive = capsule.get("evidence_archive")
+    terminal_ready = (capsule.get("phase_8_ready") is True and isinstance(archive, dict)
+                      and archive.get("status") == "verified")
+    if not terminal_ready and not (isinstance(archive, dict) and archive.get("prerequisites_passed") is True):
+        return []
+    boundaries = ARCHIVE_CONTINUITY_BOUNDARIES
+    if terminal_ready or archive.get("publication_status") == "archive_changed_or_unavailable":
+        boundaries += (TERMINAL_CONTINUITY_BOUNDARY,)
+    observations = capsule.get("candidate_continuity_checks")
+    if (not isinstance(observations, list) or len(observations) != len(boundaries)
+            or any(not isinstance(check, dict) or check.get("boundary") != boundary
+                   for check, boundary in zip(observations, boundaries))):
+        return ["candidate continuity requires the complete ordered gate observations"]
+    candidate = capsule.get("validated_candidate_head")
+    expected = {"expected_candidate_head": candidate, "observed_candidate_head": candidate,
+                "head_unchanged": True, "dirty_entry_count": 0, "dirty_entries": []}
+
+    def passed(check):
+        return (isinstance(check, dict) and check.get("name") == CANDIDATE_CHECK
+                and check.get("status") == "passed" and encoded(check.get("details")) == encoded(expected))
+
+    errors = [f"candidate continuity at {check['boundary']} lacks a clean exact-candidate observation"
+              for check in observations if not passed(check)]
+    if not passed(capsule.get("pre_final_candidate_check")):
+        errors.append("pre-Final continuity lacks a clean exact-candidate observation")
+    return errors
+
+
 def capsule_stage_errors(capsule):
     errors = (final_artifact_errors(capsule.get("final_aggregate"), capsule.get("final_summary_sha256"))
-              + execution_stop_errors(capsule))
+              + execution_stop_errors(capsule) + candidate_continuity_errors(capsule))
     archive = capsule.get("evidence_archive")
     ready = capsule.get("phase_8_ready") is True or (
         isinstance(archive, dict) and archive.get("prerequisites_passed") is True)
@@ -469,6 +551,17 @@ def capsule_stage_errors(capsule):
     if isinstance(official, dict) and official.get("status") in ("failed", "passed") and (
             not isinstance(preflight, dict) or preflight.get("status") != "passed"):
         errors.append("official V11 requires a passed preflight")
+    if isinstance(official, dict):
+        qualification = official.get("qualification")
+        has_result = official.get("status") in ("passed", "failed") and official.get("result_error") is None
+        if has_result:
+            errors += v11_qualification_errors(qualification, capsule.get("validated_candidate_head"),
+                capsule.get("gate_invocation"), capsule.get("final_summary_sha256"))
+            if isinstance(qualification, dict) and (official.get("status") == "passed"
+                    and qualification.get("status") != "passed"):
+                errors.append("passed official V11 requires passed qualification observations")
+        elif qualification is not None:
+            errors.append("unavailable official V11 result cannot carry qualification observations")
     if isinstance(preflight, dict) and preflight.get("status") in ("failed", "passed"):
         reported = preflight.get("reported_status")
         stdout = preflight.get("stdout_identity")

@@ -675,32 +675,58 @@ def verify_process_payloads(payloads: dict[str, dict]) -> tuple[list, dict | Non
 
 
 def verify_qualification_wrappers(final, processes):
-    preflight_path = f"{gate_evidence.PREFLIGHT_DIRECTORY}/result.json"
-    official_path = "official-v11-invocation/result.json"
-    rehearsal_path = "dogfood-rehearsal-invocation/result.json"
-    wrappers = {process["artifact"]: process for process in processes
-                if process.get("artifact") in {preflight_path, official_path, rehearsal_path}}
+    locations = {"dogfood_rehearsal": "dogfood-rehearsal-invocation",
+                 **{stage: directory for stage, (directory, _) in gate_evidence.STAGE_INVOCATIONS.items()}}
+    wrappers = {}
+    for stage in gate_evidence.GATE_STAGE_ORDER:
+        if stage not in locations:
+            continue
+        directory = locations[stage]
+        matches = [process for process in processes if process.get("artifact") == f"{directory}/result.json"]
+        if len(matches) > 1:
+            fail(f"{stage} has duplicate wrapper receipts")
+        if matches:
+            wrappers[stage] = matches[0]
     if not wrappers:
         return
+
+    def argument(stage, name):
+        argv = wrappers[stage]["argv"]
+        return next((value for flag, value in zip(argv, argv[1:]) if flag == name), None)
+
     artifact = final.get("artifact") if final else None
     prefixes = ("<gate-artifact>/", "<local-validation-artifact>/")
-    def final_argument(process):
-        argv = process["argv"]
-        return next((value for flag, value in zip(argv, argv[1:]) if flag == "--final-artifact"), None)
+    final_users = (stage for stage in ("dogfood_rehearsal", "preflight", "official_v11") if stage in wrappers)
     if (not isinstance(artifact, str) or not artifact.startswith(prefixes)
             or not artifact.endswith("/summary.json")
             or ".." in PurePosixPath(artifact).parts
-            or any(final_argument(process) != artifact for process in wrappers.values())):
+            or any(argument(stage, "--final-artifact") != artifact for stage in final_users)):
         fail("qualification wrappers must identify the retained Final artifact")
-    if official_path in wrappers:
+    official_output = f"<gate-artifact>/{gate_evidence.OFFICIAL_V11_OUTPUT}"
+    if "official_v11" in wrappers and argument("official_v11", "--output-dir") != official_output:
+        fail("official V11 must identify its gate-owned output directory")
+    if "credential_retention_audit" in wrappers and ("official_v11" not in wrappers
+            or argument("credential_retention_audit", "--artifact-dir") != argument("official_v11", "--output-dir")):
+        fail("credential audit must inspect the official V11 output directory")
+
+    def window(receipt, stage):
         try:
-            times = [datetime.fromisoformat(wrappers[wrapper][key])
-                     for wrapper in (preflight_path, official_path) for key in ("started_at", "ended_at")]
-            ordered = all(value.tzinfo is not None for value in times) and times == sorted(times)
+            start, end = (datetime.fromisoformat(receipt[key]) for key in ("started_at", "ended_at"))
+            if start.tzinfo is not None and end.tzinfo is not None and start <= end:
+                return start, end
         except (KeyError, TypeError, ValueError):
-            ordered = False
-        if not ordered:
-            fail("successful preflight must complete before the official V11 run starts")
+            pass
+        fail(f"{stage} has an invalid execution interval")
+
+    _, previous_end = window(final, "Final")
+    previous = "Final"
+    for stage, process in wrappers.items():
+        start, end = window(process, stage)
+        if start < previous_end:
+            if (previous, stage) == ("preflight", "official_v11"):
+                fail("successful preflight must complete before the official V11 run starts")
+            fail(f"{stage} started before {previous} completed")
+        previous, previous_end = stage, end
 
 
 def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -868,7 +894,6 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     rehearsal = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_contract.py"))
     if by_path.keys() != set(gate_evidence.required_archive_paths(rehearsal["dependency_paths"]().values())):
         fail("tracked-file paths disagree with the required evidence inventory")
-    preflight_path = f"{gate_evidence.PREFLIGHT_DIRECTORY}/result.json"
     try:
         rehearsal["validate_stage"](capsule)
         stage = capsule['dogfood_rehearsal']
@@ -892,9 +917,6 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
                 or any(process[k] != execution[k] for k in rehearsal['EXECUTION_TIMES'])
                 or process['streams'] != {k: execution[k] for k in rehearsal['EXECUTION_STREAMS']}):
                 fail('rehearsal execution is inconsistent with retained wrapper')
-            start, end = (datetime.fromisoformat(process[k]) for k in ('started_at', 'ended_at'))
-            if final is None or start < datetime.fromisoformat(final['ended_at']):
-                fail('rehearsal started before ordered Final completed')
             commands = final['commands']
             if (final.get('outcome') != 'succeeded' or final.get('failure_count') != 0
                 or final.get('command_count') != 4 or len(commands) != 4
@@ -902,9 +924,6 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
                 or any(p['exit_code'] != 0 or p['wrapper_exit_code'] != 0 or p['outcome'] != 'succeeded'
                     or p['termination'] is not None or p['spawn']['status'] != 'started' for p in commands)):
                 fail('rehearsal lacks successful ordered Final execution')
-            for p in processes:
-                if p['artifact'] in {'live-provider-qualification/result.json', preflight_path, 'official-v11-invocation/result.json'} and datetime.fromisoformat(p['started_at']) < end:
-                    fail('external qualification started before rehearsal teardown')
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         fail('rehearsal current contract: ' + str(error))
 

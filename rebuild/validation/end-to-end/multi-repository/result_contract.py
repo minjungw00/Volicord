@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TECHNICAL_CONTRACT = "v11-work-continuity-1"
 WORKLOAD_IDENTITY = "three-target-installed-journey-volicord-three-work-1"
 TARGETS = ("volicord", "small-python", "polyglot-medium")

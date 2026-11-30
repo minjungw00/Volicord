@@ -928,10 +928,15 @@ preserves the committed verdict. Later consumers require the matching terminal
 result and reject duplicate JSON members and non-finite numbers. CLI output
 delivery errors preserve the committed exit code and the other output stream.
 Both verdicts mirror their capsule's execution stop and invocation counts. The
-archive verifier requires a preflight receipt when preflight was attempted. It
-checks that preflight completed before official V11 started and that both
-receipts point to the same retained Final summary. It also requires one entry
-for each required tool or rehearsal dependency path.
+archive verifier checks the ordered Final, rehearsal, provider, preflight,
+official V11 and credential-audit execution intervals for the stages reached.
+It checks the Final reference of each consumer and verifies that the audit
+inspected the gate-owned official V11 output directory. Passing readiness
+requires ordered exact-candidate and clean-worktree observations from the
+pre-Final check through archive preparation. The terminal passing capsule also
+requires the publication observation. The report checker and Dogfood reuse
+apply the same observation contract. The archive also requires one entry for
+each required tool or rehearsal dependency path.
 
 Independent archive verification proves membership, hashes, modes, bounds,
 candidate agreement and prohibited-content integrity. It does not replay Final,
@@ -995,7 +1000,8 @@ Its bounded cross-session evidence is:
 - same-gate final artifact production, provider live-qualification identity/result,
   and the distinct invocation receipts and verified Final use for V11 preflight
   and official V11;
-- official V11 status/result hash and status counts, authenticated target
+- official V11 status/result hash, observed start, completion and publication
+  conditions, and status counts, authenticated target
   classifications, credential-audit result/counts, `phase_8_ready`, and active
   Decision revisit-trigger state;
 - production provider live-qualification status/evidence hash, bounded provider/model/source

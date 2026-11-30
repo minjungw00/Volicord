@@ -260,8 +260,9 @@ def check_cli_output_attribution(h, root, env):
     final_path = str(root / "fixture-final")
     args = argparse.Namespace(validated_head=candidate, final_artifact=final_path,
                               output_dir=str(output), model="unused")
-    preflight = ({"status": "passed", "head": candidate, "worktree_clean": True, "same_gate_final_valid": True},
-                 {"gate_invocation": "fixture", "final_artifact": final_path, "final_sha256": "0" * 64})
+    binding = {"gate_invocation": "fixture", "final_artifact": final_path, "final_sha256": "0" * 64}
+    preflight = ({**binding, "status": "passed", "head": candidate, "validated_head": candidate,
+                  "worktree_clean": True, "same_gate_final_valid": True, "build_source_valid": True}, binding)
     with (patch.object(h, "INSTALLER", installer),
           patch.object(h, "prepare_repository", prepare_fixture),
           patch.object(h, "qualification_preflight", return_value=preflight),

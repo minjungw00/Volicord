@@ -251,6 +251,7 @@ class Owners:
     def qualification_state(candidate_head, final_path, invocation):
         return {"status": "passed", "head": candidate_head, "validated_head": candidate_head,
                 "worktree_clean": True, "same_gate_final_valid": True, "build_source_valid": True,
+                "binding_matches_start": True,
                 "final_artifact": str(final_path.resolve()), "gate_invocation": invocation,
                 "final_sha256": gate.sha256(final_path)}
 
@@ -362,8 +363,8 @@ class Owners:
             qualification={
                 "status": "passed", "gate_invocation": output_directory.parent.name,
                 "final_artifact": str(final_path.resolve()), "final_sha256": gate.sha256(final_path),
-                "start": self.qualification_state(candidate_head, final_path, output_directory.parent.name),
-                "end": self.qualification_state(candidate_head, final_path, output_directory.parent.name),
+                **{boundary: self.qualification_state(candidate_head, final_path, output_directory.parent.name)
+                   for boundary in ("start", "end", "publication")},
             },
             performance=harness.performance_module.qualify({
                 **{key: 1 for key in harness.performance_module.METRICS},

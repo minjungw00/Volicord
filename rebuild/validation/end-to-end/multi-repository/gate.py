@@ -302,11 +302,11 @@ def candidate_continuity_check(
     worktree_clean = dirty_entry_count == 0
     passed = head_matches is True and worktree_clean
     return check(
-        "pre_final_candidate_identity_and_clean_worktree",
+        gate_evidence.CANDIDATE_CHECK,
         "passed" if passed else "environment_blocked",
-        "candidate HEAD is unchanged and the worktree is clean immediately before final"
+        "candidate HEAD matches and the worktree is clean"
         if passed
-        else "candidate HEAD changed or the worktree became dirty before final",
+        else "exact candidate HEAD and a clean worktree could not be confirmed",
         expected_candidate_head=candidate_head,
         observed_candidate_head=observed_head,
         head_unchanged=head_matches,
@@ -741,7 +741,8 @@ def read_v11_result(run_root: Path, expected_model: str | None) -> tuple[dict | 
     """Read, hash and validate the same saved bytes before projecting a capsule."""
     # Official full results retain raw lifecycle and graph observations.
     artifact = gate_evidence.read_artifact(run_root / "result.json", 512 * 1024 * 1024)
-    if artifact.error is None and not valid_v11_result(artifact.value, run_root, expected_model):
+    if artifact.error is None and (artifact.value.get("qualification") is None
+            or not valid_v11_result(artifact.value, run_root, expected_model)):
         return gate_evidence.ArtifactResult(None, artifact.sha256, "invalid_result")
     return artifact
 
@@ -921,6 +922,8 @@ def make_capsule(
             **v11_stage,
             **({"result_error": v11_result_error} if v11_result_error else {}),
             "result_sha256": v11_result_hash,
+            "qualification": gate_evidence.v11_qualification_view(v11_result.get("qualification"),
+                candidate_head, v11_result.get("final_gate_artifact")) if v11_result else None,
             "schema_version": v11_result.get("schema_version") if v11_result else None,
             "technical_contract": v11_result.get("technical_contract") if v11_result else None,
             "workload_identity": v11_result.get("workload_identity") if v11_result else None,
@@ -1086,10 +1089,14 @@ def orchestrate(
 ) -> tuple[dict[str, Any], dict[str, int]]:
     rehearsal = REHEARSAL["not_run_stage"]()
     provider_stage = None
-    def capsule_with_rehearsal(**evidence):
-        return make_capsule(gate_invocation=gate_directory.name, dogfood_rehearsal=rehearsal,
-                            provider_stage=provider_stage, **evidence)
     continuity_checks = []
+
+    def capsule_with_rehearsal(**evidence):
+        capsule = make_capsule(gate_invocation=gate_directory.name, dogfood_rehearsal=rehearsal,
+                               provider_stage=provider_stage, **evidence)
+        capsule["candidate_continuity_checks"] = list(continuity_checks)
+        return capsule
+
     def continuity(boundary):
         observed = candidate_check_owner(admission["candidate_head"])
         continuity_checks.append({"boundary": boundary, **observed})
@@ -1099,7 +1106,6 @@ def orchestrate(
         capsule = capsule_with_rehearsal(
             admission=admission, candidate_head=admission["candidate_head"],
             blocking_classification="candidate_changed_during_qualification", **evidence)
-        capsule["candidate_continuity_checks"] = continuity_checks
         return capsule, counts
 
     def observed_final_use(state):
@@ -1284,7 +1290,7 @@ def orchestrate(
             pre_final_check=pre_final,
         ), counts
 
-    output_directory = gate_directory / "official-v11"
+    output_directory = gate_directory / gate_evidence.OFFICIAL_V11_OUTPUT
     counts["official_v11"] += 1
     v11_execution = v11_owner(candidate_head, final_path, output_directory)
     v11_stopped = gate_evidence.command_stopped(v11_execution)
@@ -1296,16 +1302,18 @@ def orchestrate(
         audit_stage = gate_evidence.audit_view(audit, audit_execution)
     enter("v11_assessment")
     v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
-    qualification = v11_result.get("qualification") if v11_result is not None else None
-    qualification = qualification if isinstance(qualification, dict) else {}
+    if v11_result is not None:
+        qualification = v11_result["qualification"]
+        if (v11_result["validated_production_head"] != candidate_head
+                or v11_result["final_gate_artifact"] != str(final_path.resolve())
+                or qualification["final_sha256"] != final_hash
+                or qualification["gate_invocation"] != gate_directory.name):
+            v11_result, v11_result_error = None, "invalid_result"
+    qualification = v11_result["qualification"] if v11_result is not None else {}
     v11_use = observed_final_use(qualification.get("start")) or observed_final_use(read_execution_json(v11_execution))
     v11_accepted = (
         gate_evidence.command_passed(v11_execution)
         and v11_result is not None and v11_result["phase_8_ready"] is True
-        and v11_result.get("validated_production_head") == candidate_head
-        and v11_result.get("final_gate_artifact") == str(final_path.resolve())
-        and qualification.get("final_sha256") == final_hash
-        and qualification.get("gate_invocation") == gate_directory.name
         and v11_use is not None
     )
     v11_stage = gate_evidence.stage_view(
@@ -1340,5 +1348,4 @@ def orchestrate(
         v11_stage=v11_stage,
         pre_final_check=pre_final,
     )
-    capsule["candidate_continuity_checks"] = continuity_checks
     return capsule, counts
