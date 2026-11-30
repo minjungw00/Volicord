@@ -149,6 +149,12 @@ def record_fixture_authenticated(h, run_root, target, output):
     return record_fixture_operation(h, run_root, "authenticated-codex", argv, h.ROOT, output)
 
 
+def fixture_direct_mcp_evidence():
+    return {"tool_names": ["project_health"], "health": {"connection": "connected"}, "health_ok": True,
+            "cleanup": {"exit_code": 0, "termination": None, "stop_cause": None,
+                        "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []}}}
+
+
 def check_portable_binding(h, root):
     target = "small-python"
     clone = root / "work" / target / "clone"
@@ -313,6 +319,11 @@ def check_cli_output_attribution(h, root, env):
         assert steps["source_grounded_understanding"]["status"] == "failed"
         assert steps["source_grounded_understanding"]["evidence"]["validation_error"]["kind"] == "ValueError"
         assert steps["candidate_boundary"]["status"] == "skipped"
+    check_target_cleanup(h, root, installer, args, preflight, prepare_fixture)
+    print("V11 CLI output: decoding controls and step failure attribution across three repositories passed")
+
+
+def check_target_cleanup(h, root, installer, args, preflight, prepare_fixture):
     mcp_binary = root / "invalid-plan-mcp"
     mcp_binary.write_text(f"#!{sys.executable}\n" + """import json, sys
 for line in sys.stdin:
@@ -330,33 +341,56 @@ for line in sys.stdin:
 """)
     mcp_binary.chmod(0o700)
     installer.write_text(installer.read_text() + f"shutil.copy2({str(mcp_binary)!r}, bin_dir / 'volicord-mcp')\n")
-    output = root / "target-cleanup-report"
-    args.output_dir = str(output)
-    prior_hosts = []
+    cleanup_process_group = h.cleanup_process_group
+    for unconfirmed in (None, 1, 3):
+        output = root / f"target-cleanup-report-{unconfirmed}"
+        args.output_dir = str(output)
+        prior_hosts = []
+        cleanup_count = 0
 
-    def prepare_with_lifetime_observation(*args):
-        prior_hosts.append(len(h.Mcp.active))
-        return prepare_fixture(*args)
+        def prepare_with_lifetime_observation(*args):
+            nonlocal cleanup_count
+            cleanup_count = 0
+            prior_hosts.append(len(h.Mcp.active))
+            return prepare_fixture(*args)
 
-    try:
-        with (patch.dict(os.environ, {"VOLICORD_V11_PHASE_FIXTURE": "1"}),
-              patch.object(h, "INSTALLER", installer),
-              patch.object(h, "prepare_repository", prepare_with_lifetime_observation),
-              patch.object(h, "qualification_preflight", return_value=preflight),
-              patch.object(h, "PERFORMANCE", h.performance_module.Collector()),
-              patch.object(h, "authenticated_codex", return_value=h.step("environment_blocked", "local fixture")),
-              redirect_stdout(io.StringIO())):
-            assert h.run(args) == 1
-        assert prior_hosts == [0, 0, 0] and not h.Mcp.active
-        report = json.loads((output / "result.json").read_text())
-        for item in report["repositories"]:
-            assert item["steps"]["source_grounded_understanding"]["status"] == "failed"
-            cleanup, = item["mcp_target_cleanup"]
-            assert cleanup["cleanup"]["complete"] and cleanup["exit_code"] == 0
-    finally:
-        for host in list(h.Mcp.active):
-            host.close()
-    print("V11 CLI output: decoding controls and step failure attribution across three repositories passed")
+        def observe_cleanup(*args):
+            nonlocal cleanup_count
+            cleanup_count += 1
+            actual = cleanup_process_group(*args)
+            return (actual | {"complete": False, "error_kinds": ["AuthoredObservationFailure"]}
+                    if cleanup_count == unconfirmed else actual)
+
+        try:
+            with (patch.dict(os.environ, {"VOLICORD_V11_PHASE_FIXTURE": "1"}),
+                  patch.object(h, "INSTALLER", installer),
+                  patch.object(h, "prepare_repository", prepare_with_lifetime_observation),
+                  patch.object(h, "qualification_preflight", return_value=preflight),
+                  patch.object(h, "PERFORMANCE", h.performance_module.Collector()),
+                  patch.object(h, "cleanup_process_group", side_effect=observe_cleanup),
+                  patch.object(h, "authenticated_codex", return_value=h.step("passed", "local fixture")),
+                  redirect_stdout(io.StringIO())):
+                assert h.run(args) == 1
+            assert prior_hosts == [0, 0, 0] and not h.Mcp.active
+            report = json.loads((output / "result.json").read_text())
+            for item in report["repositories"]:
+                direct = item["steps"]["codex_mcp_connection"]
+                expected_status = "failed" if unconfirmed == 1 else "passed"
+                assert direct["status"] == expected_status, direct
+                assert item["steps"]["source_grounded_understanding"]["status"] == "failed"
+                scope = {receipt["step"]: receipt for receipt in item["mcp_target_cleanup"]}
+                fallback = scope.pop("source_grounded_understanding")
+                assert fallback["cleanup"]["complete"] is (unconfirmed != 3)
+                assert fallback["exit_code"] == 0
+                if unconfirmed == 1:
+                    explicit = scope.pop("codex_mcp_connection")
+                    assert explicit["cleanup"] == direct["evidence"]["direct"]["cleanup"]["cleanup"]
+                    assert not explicit["cleanup"]["complete"] and explicit["exit_code"] == 0
+                assert not scope
+        finally:
+            for host in list(h.Mcp.active):
+                host.close()
+    print("V11 MCP cleanup: confirmed, explicit unconfirmed and target-boundary unconfirmed controls passed")
 
 
 def check_mcp_interruption(h, root):

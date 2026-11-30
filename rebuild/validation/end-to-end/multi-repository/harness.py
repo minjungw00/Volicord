@@ -706,6 +706,28 @@ def qualify_candidate_dependency_failures(
 MCP_TARGET_SESSIONS = ContextVar("v11_mcp_target_sessions", default=None)
 
 
+def mcp_cleanup_confirmed(receipt: Any) -> bool:
+    cleanup = receipt.get("cleanup") if isinstance(receipt, dict) else None
+    return isinstance(cleanup, dict) and cleanup.get("complete") is True
+
+
+def direct_mcp_connection_succeeded(evidence: Any) -> bool:
+    health = evidence.get("health") if isinstance(evidence, dict) else None
+    return (isinstance(health, dict) and health.get("connection") == "connected"
+            and evidence.get("health_ok") is True and mcp_cleanup_confirmed(evidence.get("cleanup")))
+
+
+class TargetMcpSessions:
+    def __init__(self, current_step: Callable[[], str]):
+        self.current_step = current_step
+        self.pending: set[Mcp] = set()
+        self.receipts: dict[Mcp, dict[str, Any]] = {}
+
+    def retain(self, host: Mcp, closed: dict[str, Any]) -> None:
+        evidence = {key: closed[key] for key in ("exit_code", "termination", "stop_cause", "cleanup")}
+        self.receipts[host] = {"step": host.owner_step, **evidence}
+
+
 class Mcp:
     active = set()
 
@@ -717,6 +739,7 @@ class Mcp:
             raise ValueError("MCP deadline must be finite and positive")
         self.cleanup_grace_seconds = cleanup_grace_seconds
         self.target_sessions = MCP_TARGET_SESSIONS.get()
+        self.owner_step = self.target_sessions.current_step() if self.target_sessions is not None else None
         self.stderr_sink = tempfile.TemporaryFile()
         try:
             self.stdout_sink = tempfile.TemporaryFile()
@@ -740,7 +763,7 @@ class Mcp:
                 self.stop_cause = None
                 self.active.add(self)
                 if self.target_sessions is not None:
-                    self.target_sessions.add(self)
+                    self.target_sessions.pending.add(self)
         except BaseException:
             self.release()
             self.stderr_sink.close()
@@ -750,7 +773,7 @@ class Mcp:
     def release(self) -> None:
         self.active.discard(self)
         if self.target_sessions is not None:
-            self.target_sessions.discard(self)
+            self.target_sessions.pending.discard(self)
 
     def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if self.closed is not None:
@@ -829,6 +852,8 @@ class Mcp:
             "stderr": self.stderr_sink.read(os.fstat(self.stderr_sink.fileno()).st_size).decode("utf-8", errors="replace")}
         self.stdout_sink.close()
         self.stderr_sink.close()
+        if self.target_sessions is not None and not mcp_cleanup_confirmed(self.closed):
+            self.target_sessions.retain(self, self.closed)
         self.release()
         return self.closed
 
@@ -1631,7 +1656,7 @@ def rehearse_target(
     model: str,
 ) -> dict[str, Any]:
     progress = TargetProgress(target_kind)
-    sessions = set()
+    sessions = TargetMcpSessions(lambda: progress.current)
     token = MCP_TARGET_SESSIONS.set(sessions)
     try:
         report = run_target(progress, run_root, recorder, base_env, codex, model)
@@ -1643,32 +1668,35 @@ def rehearse_target(
         finally:
             MCP_TARGET_SESSIONS.reset(token)
     if cleanup:
-        if (progress.steps.get(progress.current, {}).get("status") != "failed"
-                and any(not receipt.get("cleanup", {}).get("complete") for receipt in cleanup)):
-            report.update(progress.failed(RuntimeError("MCP target cleanup could not be confirmed")))
+        for receipt in cleanup:
+            if not mcp_cleanup_confirmed(receipt):
+                name = receipt["step"]
+                existing = progress.steps.get(name, {})
+                if existing.get("status") != "failed":
+                    progress.steps[name] = step("failed", "MCP process group cleanup could not be confirmed",
+                                                **existing.get("evidence", {}))
         report["mcp_target_cleanup"] = cleanup
     return report
 
 
-def close_target_sessions(sessions: set[Mcp]) -> list[dict[str, Any]]:
-    receipts: list[dict[str, Any]] = []
+def close_target_sessions(sessions: TargetMcpSessions) -> list[dict[str, Any]]:
     interrupted = None
     with process_capture.defer_interruptions() as interruption:
-        for host in sorted(sessions, key=lambda session: session.process.pid):
+        for host in sorted(sessions.pending, key=lambda session: session.process.pid):
             try:
                 closed = host.close()
             except (KeyboardInterrupt, SystemExit) as error:
                 interrupted = interrupted or error
                 closed = host.closed
             except Exception as error:
-                receipts.append({"error_kind": type(error).__name__})
+                sessions.receipts[host] = {"step": host.owner_step, "error_kind": type(error).__name__}
                 continue
             if closed is not None:
-                receipts.append({key: closed[key] for key in ("exit_code", "termination", "stop_cause", "cleanup")})
+                sessions.retain(host, closed)
         if interrupted is not None:
             raise interrupted
         interruption.check()
-    return receipts
+    return list(sessions.receipts.values())
 
 
 def run_target(
@@ -1756,12 +1784,12 @@ def run_target(
         mcp_evidence = {
             "tool_names": sorted(tool["name"] for tool in catalog),
             "health": health,
+            "health_ok": health_ok,
             "cleanup": host.close(),
         }
-        direct_ok = health_ok and health and health.get("connection") == "connected"
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-        direct_ok = False
         mcp_evidence = {"error": str(error)}
+    direct_ok = direct_mcp_connection_succeeded(mcp_evidence)
     codex_result = authenticated_codex(
         recorder, codex, env, repository, project_id, target_root, model=model
     )
@@ -3376,8 +3404,8 @@ def command_evidence_usable(operation: Any) -> bool:
     return process_succeeded(operation) and "output_error" not in operation
 
 
-def authenticated_target_passed(repository: dict[str, Any], run_root: Path) -> bool:
-    """Replay the bounded probe evidence for this repository's exact Project."""
+def mcp_connection_passed(repository: dict[str, Any], run_root: Path) -> bool:
+    """Check direct cleanup and replay the authenticated probe for this Project."""
     try:
         project_id = repository["project_id"]
         if not isinstance(project_id, str) or not project_id:
@@ -3385,7 +3413,12 @@ def authenticated_target_passed(repository: dict[str, Any], run_root: Path) -> b
         binding = repository["steps"]["project_binding"]["evidence"]
         if binding["project_id"] != project_id or binding.get("binding_error") is not None:
             return False
-        authenticated = repository["steps"]["codex_mcp_connection"]["evidence"]["authenticated"]
+        connection = repository["steps"]["codex_mcp_connection"]["evidence"]
+        cleanup = repository.get("mcp_target_cleanup", [])
+        if (not direct_mcp_connection_succeeded(connection.get("direct")) or not isinstance(cleanup, list)
+                or not all(mcp_cleanup_confirmed(receipt) for receipt in cleanup)):
+            return False
+        authenticated = connection["authenticated"]
         operation = authenticated["evidence"]["operation"]
         if (authenticated["status"] != "passed"
                 or not retained_command_matches(operation, "authenticated-codex", run_root)):
@@ -3490,7 +3523,7 @@ def v11_readiness(
             result_contract.required_steps_for_target(repository["class"]))
                 and all(value.get("status") == "passed" for value in repository["steps"].values())
                 and required_cli_processes_succeeded(repository, run_root)
-                and authenticated_target_passed(repository, run_root) for repository in repositories)
+                and mcp_connection_passed(repository, run_root) for repository in repositories)
         and assessment.get("decision_revisit_trigger_assessment") == OFFICIAL_REVISIT_ASSESSMENT
         and assessment.get("active_decision_revisit_triggers") == []
         and performance_module.accepted(performance)
@@ -4298,7 +4331,8 @@ def assert_current_materiality_review_contract(source: str) -> None:
 def assert_qualification_publication() -> None:
     from unittest.mock import patch
     from execution_controls_self_test import (
-        FIXTURE_PROJECT_ID, record_fixture_authenticated, record_successful_prerequisites,
+        FIXTURE_PROJECT_ID, fixture_direct_mcp_evidence, record_fixture_authenticated,
+        record_successful_prerequisites,
     )
 
     with tempfile.TemporaryDirectory(prefix="volicord-v11-publication-self-check-") as directory:
@@ -4341,9 +4375,12 @@ def assert_qualification_publication() -> None:
                     )
                     steps["restart_recall"]["evidence"] = restart
                 steps["project_binding"]["evidence"] = {"project_id": FIXTURE_PROJECT_ID}
-                steps["codex_mcp_connection"]["evidence"] = {"authenticated": step("passed", "fixture",
-                    operation=record_fixture_authenticated(sys.modules[__name__], run_root, name, probe),
-                    probe=validate_codex_probe(probe, FIXTURE_PROJECT_ID))}
+                steps["codex_mcp_connection"]["evidence"] = {
+                    "direct": fixture_direct_mcp_evidence(),
+                    "authenticated": step("passed", "fixture",
+                        operation=record_fixture_authenticated(sys.modules[__name__], run_root, name, probe),
+                        probe=validate_codex_probe(probe, FIXTURE_PROJECT_ID)),
+                }
                 record_successful_prerequisites(sys.modules[__name__], steps, run_root, name, FIXTURE_PROJECT_ID)
                 return {
                     "class": name, "project_id": FIXTURE_PROJECT_ID, "steps": steps,

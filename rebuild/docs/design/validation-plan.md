@@ -1408,7 +1408,9 @@ step. An unexpected step exception retains preceding evidence, attributes the
 error to the active step and marks unstarted dependent steps as skipped. Other
 repository targets still contribute to the aggregate report. Each target closes
 its outstanding MCP sessions before the next one starts and retains cleanup
-outcomes for sessions closed at that boundary.
+outcomes for sessions closed at that boundary. Explicit closes and remaining
+sessions use the same cleanup-confirmation rule. Unconfirmed cleanup fails the
+owning step and disqualifies the V11 result.
 The shared Candidate, Inquiry, ordinary Work and Checkpoint session records
 each completed step before proceeding to the next one. A failure during
 ordinary Work or Checkpoint preserves already recorded evidence.
@@ -1428,7 +1430,9 @@ The derived recovery control verifies the exact Project and Snapshot in the
 isolated Runtime's managed Analysis directory before replacing its manifest
 with the corruption fixture. Scope or identity failure leaves the entry intact.
 The authenticated probe also verifies that its retained command targeted the
-same checkout and that its result names the bound Project. Parent SIGINT/SIGTERM
+same checkout and that its result names the bound Project. The direct MCP
+connection requires both a successful health response and confirmed
+process-group cleanup. Parent SIGINT/SIGTERM
 unwinds this local boundary. Short fake-server/process regressions run within the maintained
 harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`
 to check that a large stderr record retains the final failure cause.

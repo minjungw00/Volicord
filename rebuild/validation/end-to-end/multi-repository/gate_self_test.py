@@ -16,7 +16,8 @@ from unittest.mock import patch
 from typing import Any, Sequence
 
 from execution_controls_self_test import (
-    FIXTURE_PROJECT_ID, record_fixture_authenticated, record_fixture_operation, record_successful_prerequisites,
+    FIXTURE_PROJECT_ID, fixture_direct_mcp_evidence, record_fixture_authenticated,
+    record_fixture_operation, record_successful_prerequisites,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -318,7 +319,9 @@ class Owners:
             authenticated = harness.step(status, "synthetic-secret-must-not-be-copied",
                 operation=operation,
                 probe=harness.validate_codex_probe(probe_stdout, FIXTURE_PROJECT_ID))
-            steps["codex_mcp_connection"]["evidence"] = {"authenticated": authenticated}
+            steps["codex_mcp_connection"]["evidence"] = {
+                "authenticated": authenticated, "direct": fixture_direct_mcp_evidence(),
+            }
             steps["project_binding"]["evidence"] = {"project_id": FIXTURE_PROJECT_ID}
             record_successful_prerequisites(harness, steps, output_directory, target, FIXTURE_PROJECT_ID)
             repositories.append({
@@ -493,6 +496,26 @@ def assert_command_receipt_bindings(result: dict[str, Any], run_root: Path, scra
         assert harness.retained_command_matches(recorded, "clone-bind", run_root)
         portable["bind_operation"] = recorded
         assert not gate.v11_passed(portable_result, run_root), changed
+
+
+def assert_mcp_cleanup_evidence(result: dict[str, Any], run_root: Path) -> None:
+    result = copy.deepcopy(result)
+    repository = result["repositories"][0]
+    evidence = repository["steps"]["codex_mcp_connection"]["evidence"]
+    direct = evidence["direct"]
+    recorded = copy.deepcopy(direct["cleanup"])
+    repository["mcp_target_cleanup"] = [{"step": "source_grounded_understanding", **recorded}]
+    assert gate.v11_passed(result, run_root)
+    for correction in (
+        {"cleanup": None},
+        {"cleanup": {**recorded, "cleanup": {"complete": False}}},
+        {"health_ok": False},
+    ):
+        evidence["direct"] = direct | correction
+        assert not gate.v11_passed(result, run_root), correction
+    evidence["direct"] = direct
+    repository["mcp_target_cleanup"][0]["cleanup"]["complete"] = False
+    assert not gate.v11_passed(result, run_root), "unconfirmed target-boundary cleanup"
 
 
 def assert_maintained_contract_admission(root: Path) -> None:
@@ -1026,6 +1049,7 @@ def main() -> int:
             gate_consumed_result_contract(real_builder_result)
         )
         assert_command_receipt_bindings(real_builder_result, owners.v11_root, root / "foreign-receipts")
+        assert_mcp_cleanup_evidence(real_builder_result, owners.v11_root)
         timed_out = copy.deepcopy(real_builder_result)
         timed_out["repositories"][0]["steps"]["project_binding"]["evidence"]["operation"].update(
             exit_code=0, outcome="terminated", stop_cause={"kind": "timeout"})
