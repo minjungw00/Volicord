@@ -631,14 +631,7 @@ def sanitized_admission(value: dict[str, Any]) -> dict[str, Any]:
         "eligible": value.get("eligible"),
         "blocking_classification": value.get("blocking_classification"),
         "candidate_head": value.get("candidate_head"),
-        "checks": [
-            {"name": check.get("name"), "status": check.get("status"),
-             **({"not_run_reason": check.get("details", {}).get("reason"),
-                 "blocking_checks": check.get("details", {}).get("blocking_checks", [])}
-                if check.get("status") == "not_run" else {})}
-            for check in value.get("checks", [])
-            if isinstance(check, dict)
-        ],
+        "checks": gate_evidence.admission_checks_view(value["checks"]),
         "required_fixture_identities": value.get("required_fixture_identities", []),
         "execution_environment": value.get("execution_environment", {}),
         "dependency_snapshot": value.get("dependency_snapshot", {}),

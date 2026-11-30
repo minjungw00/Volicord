@@ -632,13 +632,7 @@ def evaluate_admission(
     eligible = run_support and statuses == {"passed"}
     classification = None
     if not preflight_eligible or (run_support and not eligible):
-        classification = (
-            "authorization_blocked"
-            if "authorization_blocked" in statuses
-            else "environment_blocked"
-            if "environment_blocked" in statuses
-            else "validation_failed"
-        )
+        classification = gate_evidence.admission_blocker(statuses)
     return {
         "kind": "validation_admission_result",
         "status": "eligible" if eligible else "preflight_passed" if preflight_eligible and not run_support else "blocked",
@@ -700,6 +694,7 @@ def final_summary_view(summary: dict[str, Any], result_error: str | None = None)
         **({"result_error": result_error} if result_error else {}),
         "command_count": summary.get("command_count", 0),
         "failure_count": summary.get("failure_count"),
+        **{key: summary.get(key) for key in gate_evidence.EXECUTION_TIMES},
         **{key: summary[key] for key in ("stop_cause", "unstarted_commands") if key in summary},
         "commands": [
             {
@@ -713,6 +708,7 @@ def final_summary_view(summary: dict[str, Any], result_error: str | None = None)
                 **({"cleanup": value["cleanup"]} if value.get("cleanup") is not None else {}),
                 "spawn_error": value.get("spawn_error") is not None,
                 "duration_ms": value.get("duration_ms"),
+                **{key: value.get(key) for key in gate_evidence.EXECUTION_TIMES},
                 "streams": value.get("streams"),
             }
             for index, value in enumerate(commands)
@@ -896,17 +892,7 @@ def make_capsule(
         "validated_candidate_head": candidate_head,
         "admission_status": admission.get("status"),
         "blocking_classification": blocking_classification,
-        "admission_checks": [
-            {
-                "name": value.get("name"),
-                "status": value.get("status"),
-                **({"not_run_reason": value.get("details", {}).get("reason"),
-                    "blocking_checks": value.get("details", {}).get("blocking_checks", [])}
-                   if value.get("status") == "not_run" else {}),
-            }
-            for value in admission.get("checks", [])
-            if isinstance(value, dict)
-        ],
+        "admission_checks": gate_evidence.admission_checks_view(admission["checks"]),
         "pre_final_candidate_check": pre_final_check,
         "execution_environment": admission.get("execution_environment", {}),
         "dependency_snapshot": admission.get("dependency_snapshot", {}),
@@ -996,7 +982,7 @@ def stage_evidence_archive(capsule: dict[str, Any]) -> dict[str, Any]:
         "verification_status": "not_run",
     }
     if prerequisites_passed:
-        staged["blocking_classification"] = "evidence_archive_pending"
+        staged["blocking_classification"] = gate_evidence.ARCHIVE_PENDING_BLOCKER
     staged["phase_8_ready"] = False
     return staged
 
@@ -1006,15 +992,19 @@ def complete_evidence_archive(
     archive_identity: dict[str, Any],
     verification: dict[str, Any],
 ) -> dict[str, Any]:
+    errors = gate_evidence.pending_archive_errors(capsule) + gate_evidence.capsule_admission_errors(capsule)
+    if errors:
+        raise ValueError("; ".join(errors))
     completed = copy.deepcopy(capsule)
     evidence = completed.get("evidence_archive", {})
     candidate_head = completed.get("validated_candidate_head")
     if (
-        evidence.get("status") != "pending"
-        or archive_identity.get("candidate_head") != candidate_head
+        archive_identity.get("candidate_head") != candidate_head
         or verification.get("candidate_head") != candidate_head
         or verification.get("status") != "passed"
         or archive_identity.get("sha256") != verification.get("archive_sha256")
+        or archive_identity.get("size_bytes") != verification.get("archive_size_bytes")
+        or archive_identity.get("member_count") != verification.get("member_count")
     ):
         raise ValueError("evidence archive completion identities are inconsistent")
     prerequisites_passed = evidence.get("prerequisites_passed") is True

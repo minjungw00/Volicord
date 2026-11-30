@@ -298,11 +298,14 @@ def assert_maintained_preflight(parent: Path) -> None:
         stderr.write_text("")
         leaf = {"argv": list(argv), "outcome": "succeeded", "exit_code": 0,
                 "wrapper_exit_code": 0, "spawn_error": None, "termination": None,
+                "started_at": f"2026-08-21T00:00:0{index}.000000+00:00",
+                "ended_at": f"2026-08-21T00:00:0{index}.001000+00:00",
                 "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
                 "stdout": str(stdout), "stderr": str(stderr)}
         (directory / "result.json").write_text(json.dumps(leaf))
         commands.append({**leaf, "artifact_directory": str(directory)})
     summary = {"schema_version": 1, "working_directory": str(candidate),
+               "started_at": commands[0]["started_at"], "ended_at": commands[-1]["ended_at"],
                "outcome": "succeeded", "failure_count": 0, "command_count": 4, "commands": commands}
     final_artifact.write_text(json.dumps(summary))
     build_environment = build_boundary.prepare(candidate, gate_dir, os.environ)
@@ -341,6 +344,22 @@ def assert_maintained_preflight(parent: Path) -> None:
     rejected("changed-final-bytes")
     changed_env = build_environment | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
     rejected("failed-final-leaf-with-reissued-binding", env=changed_env)
+    final_artifact.write_bytes(original)
+    environment.update(final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact))
+    last_leaf_path = Path(commands[-1]["artifact_directory"]) / "result.json"
+    last_leaf_body = last_leaf_path.read_bytes()
+    for changed_times in ({"started_at": None}, {"ended_at": "2026-08-21T00:00:59+00:00"},
+                          {"started_at": commands[-2]["started_at"]}):
+        changed = json.loads(original)
+        last = changed["commands"][-1]
+        last.update(changed_times)
+        last_leaf_path.write_text(json.dumps({key: value for key, value in last.items() if key != "artifact_directory"}))
+        final_artifact.write_text(json.dumps(changed))
+        changed_env = build_environment | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
+        refused = structured_stdout(rejected("contradictory-final-interval", env=changed_env))
+        assert refused["same_gate_final_valid"] is False
+        assert "invalid command evidence" in refused["error"]
+    last_leaf_path.write_bytes(last_leaf_body)
     final_artifact.write_bytes(original)
     environment.update(final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact))
     leaf_path = Path(commands[0]["artifact_directory"]) / "result.json"

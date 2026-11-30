@@ -95,18 +95,31 @@ def write_fixture_archive(path, *, candidate_head, payloads, source_final_summar
             if source_final_summary_sha256 is not None else payloads['capsule.json']['final_summary_sha256'])
 
 
+def fixture_admission(candidate):
+    return {"candidate_head": candidate, "status": "eligible", "eligible": True,
+            "blocking_classification": None, "checks": [
+                {"name": name, "status": "passed"} for name in (
+                    "candidate_identity_and_clean_worktree", "operator_external_transmission_authorization",
+                    "operator_provider_source_transmission_authorization")]}
+
+
+def fixture_pending(capsule, admission, blocker):
+    capsule.update(admission_status=admission["status"],
+        admission_checks=gate_evidence.admission_checks_view(admission["checks"]),
+        blocking_classification=blocker,
+        evidence_archive={"status": "pending", "candidate_head": admission["candidate_head"],
+            "prerequisites_passed": False, "verification_status": "not_run",
+            **dict.fromkeys(("filename", "sha256", "size_bytes", "member_count"))})
+
+
 def payloads() -> dict[str, object]:
+    admission = fixture_admission(HEAD)
     value = {
-        "admission.json": {
-            "kind": "sanitized_validation_admission",
-            "candidate_head": HEAD,
-            "status": "blocked",
-        },
+        "admission.json": builder.sanitized_admission(admission),
         "capsule.json": {
             "kind": "validation_handoff_capsule",
             "validated_candidate_head": HEAD,
             "final_summary_sha256": None,
-            "evidence_archive": {"status": "pending"},
             "phase_8_ready": False,
             "authenticated_codex_outcomes": [
                 {"target": target, "project_id": "p" * 32,
@@ -146,6 +159,7 @@ def payloads() -> dict[str, object]:
         },
         "tracked-files.json": synthetic_tracked_files(ROOT, HEAD),
     }
+    fixture_pending(value['capsule.json'], admission, 'credential_retention_audit_failed')
     with tempfile.TemporaryDirectory(prefix='explicit-fake-archive-') as directory:
         gate = Path(directory)
         final = prepare_rehearsal_fixture(value['capsule.json'], gate, HEAD, None)
@@ -175,8 +189,9 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
             'ended_at': '2026-08-21T00:00:01.000000+00:00', 'duration_ms': 1000.0,
             'command_count': len(commands), 'failure_count': 0, 'outcome': 'succeeded',
             'commands': [execution(list(argv), ROOT) for argv in commands]}
-    final.setdefault('ended_at', '2026-08-21T00:00:01.000000+00:00')
-    for command in final['commands']:
+    final.update(REHEARSAL_TEST['fake_final_interval']())
+    for index, command in enumerate(final['commands']):
+        command.update(REHEARSAL_TEST['fake_final_interval'](index))
         command['streams'] = {name: gate_evidence.bytes_identity(b'') for name in gate_evidence.STREAM_NAMES}
     capsule['final_summary_sha256'] = builder.sha256_bytes(builder.json_bytes(final))
     REHEARSAL_TEST['attach_stage'](capsule, gate, candidate, capsule['final_summary_sha256'])
@@ -821,6 +836,7 @@ def grammar_completeness_archives(root: Path) -> dict[str, object]:
         assert isinstance(tracked, dict)
         admission["candidate_head"] = head
         capsule["validated_candidate_head"] = head
+        capsule["evidence_archive"]["candidate_head"] = head
         tracked["candidate_head"] = head
         final_fixture = prepare_rehearsal_fixture(capsule, gate, head, None)
         identity = builder.create_review_archive(
@@ -986,19 +1002,12 @@ def integration_archive(root: Path) -> tuple[Path, str]:
         ],
     }
     final_hash = "1" * 64
-    admission = {
-        "candidate_head": head,
-        "status": "eligible",
-        "eligible": True,
-        "checks": [],
-    }
+    admission = fixture_admission(head)
     capsule = {
         "kind": "validation_handoff_capsule",
         "validated_candidate_head": head,
         "final_summary_sha256": final_hash,
         "phase_8_ready": False,
-        "blocking_classification": "evidence_archive_pending",
-        "evidence_archive": {"status": "pending"},
         "official_v11": {"status": "not_run", "required_by_target": {}},
         "live_provider_qualification": {
             "status": "passed",
@@ -1006,6 +1015,7 @@ def integration_archive(root: Path) -> tuple[Path, str]:
             "evidence": successful_provider_evidence(head),
         },
     }
+    fixture_pending(capsule, admission, 'candidate_changed_during_qualification')
     final['commands'] = [execution(list(argv), ROOT) for argv in
         runpy.run_path(str(ROOT / 'rebuild/scripts/check-validation-report'))['FINAL_COMMANDS']]
     final['command_count'] = 4
@@ -1154,21 +1164,15 @@ def production_scale_archive(root: Path) -> dict[str, int]:
         result.parent.mkdir(parents=True)
         result.write_text(json.dumps(execution(command, target)), encoding="utf-8")
 
-    admission = {
-        "candidate_head": head,
-        "status": "eligible",
-        "eligible": True,
-        "checks": [],
-    }
+    admission = fixture_admission(head)
     capsule = {
         "kind": "validation_handoff_capsule",
         "validated_candidate_head": head,
         "final_summary_sha256": None,
         "phase_8_ready": False,
-        "blocking_classification": "evidence_archive_pending",
-        "evidence_archive": {"status": "pending"},
         "official_v11": {"status": "not_run", "required_by_target": {}},
     }
+    fixture_pending(capsule, admission, 'candidate_state_unavailable')
     prepare_rehearsal_fixture(capsule, gate, head, None)
     identity = builder.create_review_archive(
         repository_root=ROOT,

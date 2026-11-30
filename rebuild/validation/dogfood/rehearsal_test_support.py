@@ -9,6 +9,14 @@ contract = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("rehear
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def fake_final_interval(index=None):
+    if index is None:
+        return {'started_at': '2026-08-21T00:00:00.000000+00:00',
+                'ended_at': '2026-08-21T00:00:01.000000+00:00'}
+    return {'started_at': f'2026-08-21T00:00:00.{index:03d}000+00:00',
+            'ended_at': f'2026-08-21T00:00:00.{index:03d}001+00:00'}
+
+
 def fake_candidate_observations(candidate, *, terminal=False):
     boundaries = ('after_final', 'after_rehearsal', 'before_v11', 'after_v11_and_audit', 'before_archive')
     if terminal:

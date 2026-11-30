@@ -207,11 +207,13 @@ class Owners:
         failed = not self.final_passes
         summary = {
             "schema_version": 1,
+            **REHEARSAL_TEST.fake_final_interval(),
             "outcome": "failed" if failed else "succeeded",
             "command_count": len(FINAL_COMMANDS),
             "failure_count": len(FINAL_COMMANDS) if failed else 0,
             "commands": [
                 {
+                    **REHEARSAL_TEST.fake_final_interval(index),
                     "argv": list(command),
                     "outcome": "failed" if failed else "succeeded",
                     "exit_code": 9 if failed else 0,
@@ -222,7 +224,7 @@ class Owners:
                     "stdout": SECRET_SENTINELS[4],
                     "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
                 }
-                for command in FINAL_COMMANDS
+                for index, command in enumerate(FINAL_COMMANDS)
             ],
         }
         self.final_path = directory / "summary.json"
@@ -1069,7 +1071,7 @@ def main() -> int:
             assert not gate.exact_final_passed(mutated, FINAL_COMMANDS), label
         ordered = copy.deepcopy(original_final)
         ordered["commands"].append(copy.deepcopy(ordered["commands"][0]))
-        ordered["commands"][1]["argv"] = ["second"]
+        ordered["commands"][1].update(argv=["second"], **REHEARSAL_TEST.fake_final_interval(1))
         ordered["command_count"] = 2
         assert gate.exact_final_passed(ordered, (*FINAL_COMMANDS, ("second",)))
         ordered["commands"].reverse()
@@ -1214,6 +1216,8 @@ def main() -> int:
                 "status": "passed",
                 "candidate_head": HEAD,
                 "archive_sha256": "9" * 64,
+                "archive_size_bytes": 512,
+                "member_count": 8,
             },
         )
         assert archive_verified["phase_8_ready"] is True

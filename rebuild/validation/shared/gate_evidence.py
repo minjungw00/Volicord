@@ -1,6 +1,7 @@
 """Retained stage evidence shared by the gate and its portable consumers."""
 
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -28,6 +29,12 @@ CANDIDATE_CHECK = "pre_final_candidate_identity_and_clean_worktree"
 ARCHIVE_CONTINUITY_BOUNDARIES = ("after_final", "after_rehearsal", "before_v11",
                                  "after_v11_and_audit", "before_archive")
 TERMINAL_CONTINUITY_BOUNDARY = "archive_publication"
+ARCHIVE_PENDING_BLOCKER = "evidence_archive_pending"
+EXECUTION_TIMES = ("started_at", "ended_at")
+ADMISSION_BLOCKERS = ("authorization_blocked", "environment_blocked")
+ADMISSION_CHECK_STATUSES = ("passed", "failed", "not_run", *ADMISSION_BLOCKERS)
+REQUIRED_ADMISSION_CHECKS = frozenset(("candidate_identity_and_clean_worktree",
+    "operator_external_transmission_authorization", "operator_provider_source_transmission_authorization"))
 V11_QUALIFICATION_BOUNDARIES = ("start", "end", "publication")
 V11_OBSERVATION_FIELDS = ("status", "head", "validated_head", "worktree_clean",
                           "same_gate_final_valid", "build_source_valid", "binding_matches_start")
@@ -225,6 +232,69 @@ def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult
 
 def required_archive_paths(rehearsal_paths):
     return tuple(dict.fromkeys((*ARCHIVE_TOOL_PATHS, *rehearsal_paths)))
+
+
+def admission_blocker(statuses):
+    if statuses == {"passed"}:
+        return None
+    return next((status for status in ADMISSION_BLOCKERS if status in statuses), "validation_failed")
+
+
+def admission_checks_view(checks):
+    return [{"name": check["name"], "status": check["status"], **({
+        "not_run_reason": check["details"]["reason"], "blocking_checks": check["details"]["blocking_checks"],
+    } if check["status"] == "not_run" else {})} for check in checks]
+
+
+def capsule_admission_errors(capsule):
+    status = capsule.get("admission_status")
+    checks = capsule.get("admission_checks")
+    if (status not in ("eligible", "blocked") or not isinstance(checks, list) or not checks
+            or any(not isinstance(check, dict) or not isinstance(check.get("name"), str) or not check["name"]
+                   or check.get("status") not in ADMISSION_CHECK_STATUSES for check in checks)):
+        return ["capsule admission evidence is missing or invalid"]
+    names = {check["name"] for check in checks}
+    if len(names) != len(checks) or not REQUIRED_ADMISSION_CHECKS <= names:
+        return ["capsule admission checks are incomplete or duplicated"]
+    statuses = {check["status"] for check in checks}
+    blocker = admission_blocker(statuses)
+    if status == "eligible":
+        if blocker is not None:
+            return ["capsule eligible admission requires every admission check to pass"]
+    elif (not statuses.intersection(("failed", *ADMISSION_BLOCKERS))
+            or blocker != capsule.get("blocking_classification")):
+        return ["capsule admission blocker is not supported by admission checks"]
+    elif any(gate_invocation_counts(capsule).values()):
+        return ["blocked admission cannot contain later-stage invocations"]
+    return []
+
+
+def admission_receipt_errors(capsule, receipt):
+    eligible = capsule.get("admission_status") == "eligible"
+    expected = {"kind": "sanitized_validation_admission", "status": capsule.get("admission_status"),
+        "eligible": eligible, "candidate_head": capsule.get("validated_candidate_head"),
+        "blocking_classification": None if eligible else capsule.get("blocking_classification"),
+        "checks": capsule.get("admission_checks")}
+    if any(key not in receipt or encoded(receipt[key]) != encoded(value) for key, value in expected.items()):
+        return ["admission receipt disagrees with the capsule verdict or checks"]
+    return []
+
+
+def pending_archive_errors(capsule):
+    archive = capsule.get("evidence_archive")
+    prerequisites = archive.get("prerequisites_passed") if isinstance(archive, dict) else None
+    if (type(prerequisites) is not bool or archive.get("status") != "pending"
+            or capsule.get("phase_8_ready") is not False
+            or archive.get("candidate_head") != capsule.get("validated_candidate_head")
+            or any(key in archive for key in ARCHIVE_VERDICT_DETAILS)
+            or "execution_stop" in capsule or "lifecycle_failure" in capsule):
+        return ["archive does not contain a truthful pre-verification gate snapshot"]
+    blocker = capsule.get("blocking_classification")
+    if (not isinstance(blocker, str) or not blocker
+            or prerequisites != (blocker == ARCHIVE_PENDING_BLOCKER)
+            or (prerequisites and capsule.get("admission_status") != "eligible")):
+        return ["pre-verification gate snapshot has a contradictory archive blocker or admission verdict"]
+    return []
 
 
 def gate_invocation_counts(capsule):
@@ -528,7 +598,8 @@ def candidate_continuity_errors(capsule):
 
 def capsule_stage_errors(capsule):
     errors = (final_artifact_errors(capsule.get("final_aggregate"), capsule.get("final_summary_sha256"))
-              + execution_stop_errors(capsule) + candidate_continuity_errors(capsule))
+              + execution_stop_errors(capsule) + candidate_continuity_errors(capsule)
+              + capsule_admission_errors(capsule))
     archive = capsule.get("evidence_archive")
     ready = capsule.get("phase_8_ready") is True or (
         isinstance(archive, dict) and archive.get("prerequisites_passed") is True)
@@ -655,6 +726,30 @@ def final_progress_errors(summary, expected_commands):
     elif (suffix or "stop_cause" in summary or "unstarted_commands" in summary or
           outcome != ("failed" if failures else "succeeded")):
         return ["completed Final has inconsistent outcome or coverage"]
+    return final_timeline_errors(summary)
+
+
+def execution_interval(receipt, label):
+    try:
+        start, end = (datetime.fromisoformat(receipt[key]) for key in EXECUTION_TIMES)
+        if start.tzinfo is not None and end.tzinfo is not None and start <= end:
+            return start, end
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise ValueError(f"{label} has an invalid execution interval")
+
+
+def final_timeline_errors(summary):
+    """Check that recorded leaves are serialized within the runner's Final window."""
+    try:
+        previous_end, aggregate_end = execution_interval(summary, "Final aggregate")
+        for index, command in enumerate(summary["commands"], start=1):
+            start, end = execution_interval(command, f"Final command {index}")
+            if start < previous_end or end > aggregate_end:
+                raise ValueError(f"Final command {index} is out of order or outside the aggregate interval")
+            previous_end = end
+    except ValueError as error:
+        return [str(error)]
     return []
 
 
@@ -667,8 +762,8 @@ def final_evidence_errors(stage, summary, expected_commands):
     ]
     errors = final_progress_errors({**summary, "commands": commands}, expected_commands)
     if any(summary.get(key) != stage.get(key) for key in
-           ("command_count", "failure_count", "stop_cause", "unstarted_commands")):
-        errors.append("Final counts or interruption disagree with the capsule")
+           ("command_count", "failure_count", "stop_cause", "unstarted_commands", *EXECUTION_TIMES)):
+        errors.append("Final counts, timing or interruption disagree with the capsule")
     outcome = summary.get("outcome")
     interrupted = outcome == "interrupted"
     expected_status = ("failed" if stage.get("result_error") == SUMMARY_WRITE_FAILED and not interrupted
@@ -682,6 +777,6 @@ def final_evidence_errors(stage, summary, expected_commands):
                 or raw.get("spawn_error") is not (portable["spawn"]["status"] == "failed")
                 or any(encoded(raw.get(key)) != encoded(portable.get(key))
                        for key in ("argv", "exit_code", "wrapper_exit_code", "outcome", "termination",
-                                   "stop_cause", "cleanup", "duration_ms", "streams"))):
+                                   "stop_cause", "cleanup", "duration_ms", "streams", *EXECUTION_TIMES))):
             errors.append("Final capsule command disagrees with retained execution or order")
     return errors

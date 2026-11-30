@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import io
 import json
@@ -709,19 +708,10 @@ def verify_qualification_wrappers(final, processes):
             or argument("credential_retention_audit", "--artifact-dir") != argument("official_v11", "--output-dir")):
         fail("credential audit must inspect the official V11 output directory")
 
-    def window(receipt, stage):
-        try:
-            start, end = (datetime.fromisoformat(receipt[key]) for key in ("started_at", "ended_at"))
-            if start.tzinfo is not None and end.tzinfo is not None and start <= end:
-                return start, end
-        except (KeyError, TypeError, ValueError):
-            pass
-        fail(f"{stage} has an invalid execution interval")
-
-    _, previous_end = window(final, "Final")
+    _, previous_end = gate_evidence.execution_interval(final, "Final")
     previous = "Final"
     for stage, process in wrappers.items():
-        start, end = window(process, stage)
+        start, end = gate_evidence.execution_interval(process, stage)
         if start < previous_end:
             if (previous, stage) == ("preflight", "official_v11"):
                 fail("successful preflight must complete before the official V11 run starts")
@@ -823,7 +813,6 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
                     + gate_evidence.retained_stage_errors(capsule, processes))
     if stage_errors:
         fail("gate stage evidence: " + ", ".join(stage_errors))
-    verify_qualification_wrappers(final, processes)
     contract_errors = V11_CONTRACT["capsule_technical_errors"](
         capsule.get("official_v11"), capsule.get("authenticated_codex_outcomes"))
     if contract_errors:
@@ -840,16 +829,16 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     )
     if any(observed != candidate for observed in candidates):
         fail("candidate identities disagree inside the archive")
-    evidence = capsule.get("evidence_archive")
-    if (
-        capsule.get("phase_8_ready") is not False
-        or not isinstance(evidence, dict)
-        or evidence.get("status") != "pending"
-        or any(key in evidence for key in gate_evidence.ARCHIVE_VERDICT_DETAILS)
-        or "execution_stop" in capsule
-        or "lifecycle_failure" in capsule
-        or gate_evidence.encoded(gate_result) != gate_evidence.encoded(gate_evidence.gate_result_projection(capsule))
-    ):
+    admission_errors = gate_evidence.admission_receipt_errors(capsule, admission)
+    if admission_errors:
+        fail("; ".join(admission_errors))
+    pending_errors = gate_evidence.pending_archive_errors(capsule)
+    if pending_errors:
+        fail("; ".join(pending_errors))
+    evidence = capsule["evidence_archive"]
+    if (evidence.get("verification_status") != "not_run"
+            or any(key not in evidence or evidence[key] is not None for key in ("filename", "sha256", "size_bytes", "member_count"))
+            or gate_evidence.encoded(gate_result) != gate_evidence.encoded(gate_evidence.gate_result_projection(capsule))):
         fail("archive does not contain a truthful pre-verification gate snapshot")
     capsule_bytes = contents[f"{ROOT}/capsule.json"]
     if manifest.get("capsule_sha256") != hashlib.sha256(capsule_bytes).hexdigest():
@@ -869,6 +858,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         final_errors = gate_evidence.final_evidence_errors(final_stage, final, commands)
         if final_errors:
             fail("; ".join(final_errors))
+    verify_qualification_wrappers(final, processes)
 
     tracked_files = tracked.get("files")
     if tracked.get("kind") != "candidate_tracked_file_modes" or not isinstance(tracked_files, list):

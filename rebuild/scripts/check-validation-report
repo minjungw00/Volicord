@@ -217,47 +217,11 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         capsule.get("validated_candidate_head"), "validated_candidate_head", errors, HEAD
     )
     admission_status = capsule.get("admission_status")
-    if admission_status not in {"eligible", "blocked"}:
-        errors.append("capsule admission_status must be eligible or blocked")
     blocking = capsule.get("blocking_classification")
     if blocking is not None and (not isinstance(blocking, str) or not blocking):
         errors.append("capsule blocking_classification must be null or a nonempty string")
 
     admission_checks = sequence(capsule.get("admission_checks"), "admission_checks", errors)
-    if not admission_checks:
-        errors.append("capsule admission checks are empty")
-    admission_check_statuses: list[str] = []
-    admission_check_names: list[str] = []
-    for index, value in enumerate(admission_checks):
-        admission_check = mapping(value, f"admission_checks[{index}]", errors)
-        name = nonempty_string(
-            admission_check.get("name"), f"admission_checks[{index}].name", errors
-        )
-        status = nonempty_string(
-            admission_check.get("status"), f"admission_checks[{index}].status", errors
-        )
-        if status not in {"passed", "failed", "environment_blocked", "authorization_blocked", "not_run"}:
-            errors.append(f"capsule admission check status is invalid: index {index}")
-        admission_check_names.append(name)
-        admission_check_statuses.append(status)
-    if len(set(admission_check_names)) != len(admission_check_names):
-        errors.append("capsule admission check names must be unique")
-    if admission_status == "eligible" and any(
-        status != "passed" for status in admission_check_statuses
-    ):
-        errors.append("capsule eligible admission requires every admission check to pass")
-    if admission_status == "blocked" and all(
-        status == "passed" for status in admission_check_statuses
-    ):
-        errors.append("capsule blocked admission requires a non-passing admission check")
-    if admission_status == "blocked":
-        expected_status = {
-            "authorization_blocked": "authorization_blocked",
-            "environment_blocked": "environment_blocked",
-            "validation_failed": "failed",
-        }.get(blocking)
-        if expected_status is None or expected_status not in admission_check_statuses:
-            errors.append("capsule admission blocker is not supported by admission checks")
     candidate_check_status = next(
         (
             value.get("status")
@@ -396,6 +360,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         if admission_status != "eligible":
             errors.append("capsule final commands cannot run after blocked admission")
     if final_started and (final_result_error is None or summary_write_failed or command_receipt_failed):
+        errors.extend(gate_evidence.final_timeline_errors({**final, "commands": commands}))
         if final_status not in {"succeeded", "failed", "interrupted"}:
             errors.append("capsule started final aggregate status is invalid")
         if final_status == "interrupted" or command_receipt_failed:
@@ -651,6 +616,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     if archive_candidate != candidate_head:
         errors.append("capsule evidence archive candidate does not match validated_candidate_head")
     archive_verified = archive_status == "verified"
+    if archive_status == "pending":
+        errors.extend(gate_evidence.pending_archive_errors(capsule))
     if archive_verified:
         filename = nonempty_string(
             evidence_archive.get("filename"), "evidence_archive.filename", errors
@@ -1141,6 +1108,7 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
 
 def self_test_capsule() -> dict[str, Any]:
     head = "a" * 40
+    fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
     tools = {
         name: {
             "argv": [name if name != "python" else "python3", "--version"],
@@ -1153,6 +1121,7 @@ def self_test_capsule() -> dict[str, Any]:
     final_commands = [
         {
             "name": name,
+            **fake["fake_final_interval"](index),
             "argv": list(argv),
             "outcome": "succeeded",
             "exit_code": 0,
@@ -1224,6 +1193,7 @@ def self_test_capsule() -> dict[str, Any]:
             },
         },
         "final_aggregate": {
+            **fake["fake_final_interval"](),
             "status": "succeeded", "command_count": len(final_commands), "failure_count": 0,
             "commands": final_commands,
         },
@@ -1319,7 +1289,6 @@ def self_test_capsule() -> dict[str, Any]:
             "exit_code": 0, "wrapper_exit_code": 0, "outcome": "succeeded",
             "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
         }))
-    fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
     capsule["candidate_continuity_checks"] = fake["fake_candidate_observations"](head, terminal=True)
     capsule["pre_final_candidate_check"]["details"] = dict(capsule["candidate_continuity_checks"][0]["details"])
     capsule["official_v11"]["qualification"] = fake["fake_v11_qualification"](

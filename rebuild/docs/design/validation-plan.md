@@ -1265,9 +1265,12 @@ agreement. The gate records its candidate observations before Final, after Final
 after rehearsal, before V11, after V11/audit, before the archive and at terminal
 publication. The archive, report and Dogfood reuse check the required sequence
 and the candidate and worktree evidence at each reached readiness boundary.
-The archive checks serialized execution from Final through the credential audit,
-the shared projected Final reference, and the audit's exact official V11 output
-directory. A changed HEAD or dirty worktree blocks readiness and archive promotion.
+The Final reader, report and archive check that every observed Final command is
+ordered and contained within the aggregate's recorded time interval. Interrupted
+Final retains the intervals of the attempted prefix. The archive then checks
+serialized execution through the credential audit, the shared projected Final
+reference, and the audit's exact official V11 output directory. A changed HEAD or
+dirty worktree blocks readiness and archive promotion.
 
 ### 대상
 

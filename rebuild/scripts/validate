@@ -608,6 +608,8 @@ runner['run_aggregate'](sys.argv[2], json.loads(sys.argv[3]))
                              and summary["commands"][1] == {**result, "artifact_directory": str(leaf)}
                              and summary["unstarted_commands"] == commands[2:] and not (artifacts / "03").exists(),
                              "interrupted aggregate retains attempted and unstarted commands")
+            assert_self_test(not gate_evidence.final_progress_errors(summary, commands),
+                             "interrupted aggregate retains the observed execution intervals")
     finally:
         if wrapper.poll() is None:
             wrapper.terminate()
@@ -723,6 +725,8 @@ def self_test() -> int:
         aggregate["failure_count"] == 1 and aggregate["outcome"] == "failed",
         "aggregate failure summary",
     )
+    assert_self_test(not gate_evidence.final_progress_errors(aggregate, fake_commands),
+                     "aggregate brackets its ordered child execution intervals")
 
     summary = {
         "schema_version": 1,
@@ -1093,7 +1097,9 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
     admission['gate_configuration']['toolchain'] = toolchain
     if toolchain['selection']:
         admission['gate_configuration']['argv'].extend(('--toolchain', toolchain['canonical']))
-    write_json(run_directory / "admission.json", admission)
+    admission_path = run_directory / "admission.json"
+    write_json(admission_path, admission)
+    admission_hash = gate_evidence.evidence_sha256(admission)
 
     final_summary: dict[str, object] | None = None
     binding_env: dict[str, str] | None = None
@@ -1313,11 +1319,14 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         creation = None
         try:
             with process_capture.defer_interruptions() as creation:
+                retained_admission = gate_evidence.read_artifact(admission_path)
+                if retained_admission.error is not None or retained_admission.sha256 != admission_hash:
+                    raise ValueError("retained gate admission changed or is unavailable")
                 archive_identity = evidence_archive.create_review_archive(
                     repository_root=REPOSITORY_ROOT,
                     gate_directory=run_directory,
                     candidate_head=candidate_head,
-                    admission=admission,
+                    admission=retained_admission.value,
                     capsule=capsule,
                     final_summary=final_summary if capsule["final_aggregate"].get("result_error") in (
                         None, gate_evidence.SUMMARY_WRITE_FAILED) else None,

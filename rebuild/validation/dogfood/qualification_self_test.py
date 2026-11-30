@@ -740,8 +740,17 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         assert not blocked_admission['eligible']
         original_orchestrate = gate.orchestrate
         stopped_directory = None
+        admission_control = None
 
         def orchestrate(**kwargs):
+            if admission_control:
+                receipt = kwargs['gate_directory'] / 'admission.json'
+                if admission_control == 'missing':
+                    receipt.unlink()
+                else:
+                    value = json.loads(receipt.read_bytes())
+                    value.update(status='blocked', eligible=False, blocking_classification='authorization_blocked')
+                    runner['write_json'](receipt, value)
             real_rehearsal = kwargs["rehearsal_owner"]
 
             def rehearsal(head, final):
@@ -782,8 +791,6 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             assert label == 'final' and commands == namespace['FINAL_COMMANDS']
             summary, path = owners.final()
             summary['working_directory'] = str(candidate)
-            summary['started_at'] = '2026-08-21T00:00:00.000000+00:00'
-            summary['ended_at'] = '2026-08-21T00:00:01.000000+00:00'
             summary['failure_count'] = sum(command['exit_code'] != 0
                 for command in summary['commands'])
             for index, command in enumerate(summary['commands'], start=1):
@@ -811,6 +818,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             if final_control == 'build_boundary_refused':
                 summary.update(outcome='failed', failure_count=1)
                 summary['commands'][0].update(outcome='build_boundary_refused', wrapper_exit_code=2)
+            elif final_control == 'late_leaf':
+                summary['commands'][-1]['ended_at'] = '2026-08-21T00:03:01.500000+00:00'
             for command in summary['commands']:
                 directory = Path(command['artifact_directory'])
                 runner['write_json'](directory / 'result.json', {
@@ -917,9 +926,18 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 for line in publication_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
             cls.v11_publication_failure = publication_code, publication_path
             damage_v11 = None
+            cls.admission_controls = {}
+            for admission_control in ('modified', 'missing'):
+                trace = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(trace):
+                    refused = runner['run_gate'](arguments)
+                path = Path(next(line.removeprefix('evidence capsule: ')
+                    for line in trace.getvalue().splitlines() if line.startswith('evidence capsule: ')))
+                cls.admission_controls[admission_control] = refused, path
+            admission_control = None
             cls.final_controls = {}
             for final_control in ('interrupted', 'missing_result', 'invalid_result', 'build_boundary_refused',
-                                  'summary_write_failed', 'interrupted_summary_write_failed'):
+                                  'summary_write_failed', 'interrupted_summary_write_failed', 'late_leaf'):
                 result_stdout, result_stderr = io.StringIO(), io.StringIO()
                 prior = owners.counts.copy()
                 with contextlib.redirect_stdout(result_stdout), contextlib.redirect_stderr(result_stderr):
@@ -1499,11 +1517,25 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     self.assertEqual(final['failure_count'], 0)
                     self.assertEqual(len(final['commands']), 4)
                 else:
-                    self.assertEqual(final['result_error'], reason)
+                    self.assertEqual(final['result_error'], 'invalid_result' if reason == 'late_leaf' else reason)
                     self.assertEqual(final['commands'], [])
                 if reason.endswith('summary_write_failed'):
                     self.assertEqual(final['result_error'], 'summary_write_failed')
                     self.assertIsNone(capsule['final_summary_sha256'])
+
+    def test_gate_refuses_to_archive_changed_or_missing_admission_receipt(self):
+        import runpy
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        for condition, (code, path) in self.admission_controls.items():
+            with self.subTest(condition=condition):
+                capsule = json.loads(path.read_bytes())
+                terminal = json.loads(path.with_name('gate-result.json').read_bytes())
+                self.assertEqual(code, 1)
+                self.assertFalse(capsule['phase_8_ready'])
+                self.assertEqual(capsule['blocking_classification'], 'evidence_archive_creation_failed')
+                self.assertEqual(terminal['status'], 'blocked')
+                self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+                self.assertFalse(list(path.parent.glob('validation-evidence-*.tar.gz')))
 
     def archive_payloads(self, path):
         with tarfile.open(path) as archive:
@@ -1541,19 +1573,77 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
 
     def test_reuse_rejects_conflicting_interrupted_final_leaves(self):
         path, archive, _ = self.final_controls['interrupted']
-        for mutation, expected in (('outcome', 'Final counts'), ('order', 'retained execution or order')):
+        for mutation, expected in (('outcome', 'Final counts'), ('order', 'retained execution or order'),
+                                   ('missing-time', 'Final command 2 has an invalid execution interval')):
             with self.subTest(mutation=mutation):
                 payloads = self.archive_payloads(archive)
                 commands = payloads['final-summary.json']['commands']
                 if mutation == 'outcome':
                     commands[1].update(outcome='succeeded', wrapper_exit_code=0)
                     del commands[1]['stop_cause']
-                else:
+                elif mutation == 'order':
                     commands.reverse()
+                else:
+                    del commands[1]['ended_at']
                 target = self.path.parent / f'final-{mutation}.tar.gz'
                 self.write_archive(target, payloads)
                 with self.assertRaisesRegex(ValueError, expected):
                     policy.verify_technical(self.candidate, path, target)
+
+    def test_reuse_rejects_conflicting_admission_and_pending_archive_verdicts(self):
+        evidence = self.gate.gate_evidence
+        for mutation, diagnostic in (
+            ('receipt-blocked', 'admission receipt disagrees'),
+            ('receipt-missing-check', 'admission receipt disagrees'),
+            ('both-missing-authority', 'admission checks are incomplete'),
+            ('pending-blocked', 'contradictory archive blocker'),
+            ('missing-prerequisites', 'truthful pre-verification gate snapshot'),
+        ):
+            with self.subTest(mutation=mutation):
+                values = self.archive_payloads(self.archive)
+                admission, capsule = values['admission.json'], values['capsule.json']
+                if mutation == 'receipt-blocked':
+                    admission.update(status='blocked', eligible=False, blocking_classification='authorization_blocked')
+                elif mutation == 'receipt-missing-check':
+                    admission['checks'].pop()
+                elif mutation == 'both-missing-authority':
+                    for checks in (admission['checks'], capsule['admission_checks']):
+                        checks[:] = [row for row in checks if row['name'] != 'operator_external_transmission_authorization']
+                elif mutation == 'pending-blocked':
+                    capsule['blocking_classification'] = 'authorization_blocked'
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        self.gate.complete_evidence_archive(capsule, {}, {})
+                else:
+                    del capsule['evidence_archive']['prerequisites_passed']
+                values['gate-result.json'] = evidence.gate_result_projection(capsule)
+                target = self.path.parent / f'admission-{mutation}.tar.gz'
+                self.write_archive(target, values)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    policy.verify_technical(self.candidate, self.path, target)
+
+    def test_reuse_rejects_final_leaf_timeline_conflicts(self):
+        import runpy
+        report = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        for mutation, changes, diagnostic in (
+            ('missing-time', {'ended_at': None}, 'invalid execution interval'),
+            ('naive-time', {'ended_at': '2026-08-21T00:00:00.500000'}, 'invalid execution interval'),
+            ('reversed', {'ended_at': '2026-08-21T00:00:00.000000+00:00'}, 'invalid execution interval'),
+            ('overlap', {'started_at': '2026-08-21T00:00:00.001000+00:00'}, 'outside the aggregate interval'),
+            ('after-official', {'ended_at': '2026-08-21T00:03:01.500000+00:00'}, 'outside the aggregate interval'),
+            ('snapshot-disagreement', {'ended_at': '2026-08-21T00:00:00.500000+00:00'}, 'disagrees with retained execution'),
+        ):
+            with self.subTest(mutation=mutation):
+                values = self.archive_payloads(self.archive)
+                values['final-summary.json']['commands'][-1].update(changes)
+                if mutation != 'snapshot-disagreement':
+                    values['capsule.json']['final_aggregate']['commands'][-1].update(changes)
+                    terminal = copy.deepcopy(self.capsule)
+                    terminal['final_aggregate']['commands'][-1].update(changes)
+                    self.assertTrue(any(diagnostic in error for error in report['capsule_contract_errors'](terminal)))
+                target = self.path.parent / f'final-timeline-{mutation}.tar.gz'
+                self.write_archive(target, values)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    policy.verify_technical(self.candidate, self.path, target)
 
     def test_reuse_rejects_changed_final_use_path_order_and_stream(self):
         for condition, expected in (("path", "retained Final artifact"),

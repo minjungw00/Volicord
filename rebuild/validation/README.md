@@ -919,6 +919,11 @@ a passed top-level gate by themselves. Archive creation or verification failure
 publishes a corresponding blocked capsule with `phase_8_ready = false`; no final
 or V11 retry is performed.
 
+The archive uses the preserved admission receipt. Its verdict, eligibility,
+candidate, blocker and ordered checks must agree with the capsule. Only a
+pending snapshot with eligible admission, passed prerequisites and the explicit
+archive-pending blocker can be promoted to a passing terminal verdict.
+
 The terminal `gate-result.json` binds the exact capsule bytes. After syncing a
 passing result, the gate rechecks the verified archive, the bound Final summary and its output streams,
 the candidate, and the bound build inputs before replacing the pending result.
@@ -930,6 +935,9 @@ delivery errors preserve the committed exit code and the other output stream.
 Both verdicts mirror their capsule's execution stop and invocation counts. The
 archive verifier checks the ordered Final, rehearsal, provider, preflight,
 official V11 and credential-audit execution intervals for the stages reached.
+Each observed Final command has its own time interval within the aggregate.
+The Final reader, capsule report and archive verifier enforce the same order
+and interval bounds for completed, failed and interrupted aggregates.
 It checks the Final reference of each consumer and verifies that the audit
 inspected the gate-owned official V11 output directory. Passing readiness
 requires ordered exact-candidate and clean-worktree observations from the
