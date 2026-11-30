@@ -56,7 +56,7 @@ def copy_v11_harness(candidate: Path) -> None:
         *(HERE / name for name in (
             "harness.py", "performance.py", "performance-budgets.json", "final_evidence.py",
             "restart_recall.py", "multi_work.py", "result_contract.py", "multi_work_self_test.py",
-            "analysis_metadata.py", "materiality_scenarios.py",
+            "analysis_metadata.py", "materiality_scenarios.py", "v11_evidence.py",
         )),
         *(ROOT / "rebuild/validation/shared" / name for name in (
             "recorded_action_evidence.py", "mcp_frames.py", "process_capture.py",
@@ -105,12 +105,13 @@ def make_candidate(parent: Path) -> tuple[Path, dict[str, str], Path, Path]:
     shared_boundary = candidate / "rebuild/validation/shared/build_boundary.py"
     shared_boundary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "rebuild/validation/shared/build_boundary.py", shared_boundary)
+    copy_candidate_inputs(candidate, (ROOT / "rebuild/validation/shared/process_capture.py",))
     shutil.copy2(RUNNER, runner)
     shutil.copy2(EVIDENCE_ARCHIVE, evidence_archive)
     shutil.copy2(EVIDENCE_ARCHIVE_VERIFIER, evidence_archive_verifier)
     shutil.copy2(GATE, gate)
     for name in ("performance.py", "performance-budgets.json", "final_evidence.py",
-                 "build_boundary_self_test.py"):
+                 "build_boundary_self_test.py", "v11_evidence.py"):
         shutil.copy2(GATE.with_name(name), gate.with_name(name))
     # This fixture builds a few small binaries at most. Exercise the admission
     # calculation at the fixture's scale rather than a cold Product build's.

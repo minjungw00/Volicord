@@ -90,7 +90,7 @@ def self_check(h):
         fake.chmod(0o700)
         result = h.authenticated_codex(h.Recorder(retained), str(fake),
             dict(os.environ) | {"CODEX_HOME": str(registered)}, repository,
-            "synthetic-project", retained, model="synthetic-model",
+            "synthetic-project", retained, model="synthetic-model", expected_runtime=root / "runtime",
             staging_parent=staging, authentication_source=auth)
         assert result["status"] == "failed"
         assert result["evidence"]["credential_audit"]["credential_value_match_count"] == 1

@@ -23,10 +23,11 @@ ROOT = Path(__file__).resolve().parents[4]
 REBUILD_ROOT = ROOT / "rebuild"
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "harness.py"
-_performance_spec = importlib.util.spec_from_file_location("gate_performance", HERE / "performance.py")
-assert _performance_spec is not None and _performance_spec.loader is not None
-performance_module = importlib.util.module_from_spec(_performance_spec)
-_performance_spec.loader.exec_module(performance_module)
+sys.path.insert(0, str(REBUILD_ROOT / "validation/shared"))
+_evidence_spec = importlib.util.spec_from_file_location("gate_v11_evidence", HERE / "v11_evidence.py")
+assert _evidence_spec is not None and _evidence_spec.loader is not None
+v11_evidence = importlib.util.module_from_spec(_evidence_spec)
+_evidence_spec.loader.exec_module(v11_evidence)
 _final_spec = importlib.util.spec_from_file_location("gate_final_evidence", HERE / "final_evidence.py")
 assert _final_spec is not None and _final_spec.loader is not None
 final_evidence = importlib.util.module_from_spec(_final_spec)
@@ -707,15 +708,11 @@ def final_summary_view(summary: dict[str, Any]) -> dict[str, Any]:
 exact_final_passed = final_evidence.exact_final_passed
 
 
-def v11_passed(result: dict[str, Any] | None, run_root: Path) -> bool:
+def v11_passed(result: dict[str, Any] | None, run_root: Path, expected_model: str | None) -> bool:
     if not isinstance(result, dict):
         return False
-    spec = importlib.util.spec_from_file_location("gate_v11_validator", HARNESS)
-    assert spec is not None and spec.loader is not None
-    harness = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(harness)
     try:
-        harness.validate_result(result, run_root=run_root)
+        v11_evidence.validate_result(result, run_root=run_root, expected_model=expected_model)
     except (AssertionError, KeyError, TypeError, ValueError, AttributeError):
         return False
     return result["status"] == "passed" and result["phase_8_ready"] is True
@@ -1228,7 +1225,7 @@ def orchestrate(
     v11_hash = sha256(v11_path) if v11_path.is_file() else None
     v11_accepted = (
         v11_execution.get("exit_code", v11_execution.get("wrapper_exit_code")) == 0
-        and v11_passed(v11_result, output_directory)
+        and v11_passed(v11_result, output_directory, expected_provider_model)
         and v11_result.get("validated_production_head") == candidate_head
         and v11_result.get("final_gate_artifact") == str(final_path.resolve())
         and v11_result.get("qualification", {}).get("final_sha256") == final_hash

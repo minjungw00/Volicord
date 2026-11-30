@@ -1429,9 +1429,11 @@ check and compares the verified response with the reported binding.
 The derived recovery control verifies the exact Project and Snapshot in the
 isolated Runtime's managed Analysis directory before replacing its manifest
 with the corruption fixture. Scope or identity failure leaves the entry intact.
-The authenticated probe also verifies that its retained command targeted the
-same checkout and that its result names the bound Project. The direct MCP
-connection requires both a successful health response and confirmed
+The runner and gate share the independent V11 evidence validator. It replays the
+authenticated probe against the configured model, exact Project, checkout, prompt
+and Runtime. Direct and authenticated connections require healthy capabilities,
+available canonical and repository state, and the target's isolated Runtime.
+The direct process must exit zero without a stop or forced cleanup and confirm
 process-group cleanup. Parent SIGINT/SIGTERM
 unwinds this local boundary. Short fake-server/process regressions run within the maintained
 harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`

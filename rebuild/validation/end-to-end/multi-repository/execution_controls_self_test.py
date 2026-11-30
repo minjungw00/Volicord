@@ -127,8 +127,8 @@ def record_fixture_operation(h, run_root, label, argv, cwd, output="{}\n"):
 
 
 def record_successful_prerequisites(h, steps, run_root, target, project_id):
-    commands = h.required_cli_commands(target, run_root, project_id)
-    for step_name, fields in h.REQUIRED_CLI_EVIDENCE.items():
+    commands = h.v11_evidence.required_cli_commands(target, run_root, project_id)
+    for step_name, fields in h.v11_evidence.REQUIRED_CLI_EVIDENCE.items():
         for field, label in fields.items():
             command = commands[label]
             evidence = steps[step_name]["evidence"]
@@ -145,12 +145,15 @@ def record_successful_prerequisites(h, steps, run_root, target, project_id):
 
 def record_fixture_authenticated(h, run_root, target, output):
     repository = run_root / "work" / target / "repository"
-    argv = h.authenticated_probe_argv("codex", "synthetic-model", repository, "authored fixture prompt")
+    argv = h.v11_evidence.authenticated_probe_argv("codex", "synthetic-model", repository, FIXTURE_PROJECT_ID)
     return record_fixture_operation(h, run_root, "authenticated-codex", argv, h.ROOT, output)
 
 
-def fixture_direct_mcp_evidence():
-    return {"tool_names": ["project_health"], "health": {"connection": "connected"}, "health_ok": True,
+def fixture_direct_mcp_evidence(runtime):
+    health = {"connection": "connected", "capability_state": "healthy",
+              "canonical_available": True, "repository_available": True,
+              "issues": [], "runtime_root": str(runtime)}
+    return {"tool_names": ["project_health"], "health": health, "health_ok": True,
             "cleanup": {"exit_code": 0, "termination": None, "stop_cause": None,
                         "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []}}}
 
@@ -158,7 +161,7 @@ def fixture_direct_mcp_evidence():
 def check_portable_binding(h, root):
     target = "small-python"
     clone = root / "work" / target / "clone"
-    commands = h.required_cli_commands(target, root, FIXTURE_PROJECT_ID)
+    commands = h.v11_evidence.required_cli_commands(target, root, FIXTURE_PROJECT_ID)
     receipts = {
         label: record_fixture_operation(h, root, label, commands[label].argv, commands[label].cwd,
                                         json.dumps({"operation": label}))
@@ -219,7 +222,7 @@ def check_cli_output_attribution(h, root, env):
         value, operation = h.cli_json(recorder, command, cli, env, command)
         assert value == ({"title": "설치"} if command == "valid" else None), command
         assert operation.get("output_error") == expected_error, operation
-        assert h.process_succeeded(operation) == (command != "nonzero"), operation
+        assert h.v11_evidence.process_succeeded(operation) == (command != "nonzero"), operation
         stdout = Path(operation["stdout"])
         assert stdout.read_bytes() == responses[command][0]
         assert json.loads(stdout.with_name("result.json").read_text()) == {
@@ -228,11 +231,11 @@ def check_cli_output_attribution(h, root, env):
     with patch.object(h, "decoded", side_effect=FileNotFoundError):
         value, operation = h.cli_json(recorder, "stdout-unavailable", cli, env, "valid")
     assert value is None and operation["output_error"] == "stdout_unavailable"
-    assert h.process_succeeded(operation)
+    assert h.v11_evidence.process_succeeded(operation)
     with patch.object(h.json, "loads", side_effect=RecursionError):
         value, operation = h.cli_json(recorder, "parser-nesting-limit", cli, env, "valid")
     assert value is None and operation["output_error"] == "json_nesting_limit"
-    assert h.process_succeeded(operation)
+    assert h.v11_evidence.process_succeeded(operation)
 
     invalid_stderr = recorder.run("invalid-stderr", [str(cli), "malformed-stderr"], env)
     supported_classification = recorder.run("unsupported-stderr", [str(cli), "unsupported"], env)
@@ -283,12 +286,12 @@ def check_cli_output_attribution(h, root, env):
         assert steps["project_binding"]["status"] == "failed", steps
         evidence = steps["project_binding"]["evidence"]
         operation = evidence["operation"]
-        assert h.process_succeeded(operation), operation
+        assert h.v11_evidence.process_succeeded(operation), operation
         assert (evidence["binding_error"], operation.get("output_error")) == expected[item["class"]], evidence
         assert all(step["status"] == "skipped" for name, step in steps.items()
                    if name not in ("clean_install", "project_binding")), steps
-    assert h.project_binding({"project_id": project_id, "binding": {"path": str(root)}}, root) == (project_id, None)
-    assert h.project_binding({"project_id": ["invalid"], "binding": {"path": str(root)}}, root) == (None, "invalid_project_id")
+    assert h.v11_evidence.project_binding({"project_id": project_id, "binding": {"path": str(root)}}, root) == (project_id, None)
+    assert h.v11_evidence.project_binding({"project_id": ["invalid"], "binding": {"path": str(root)}}, root) == (None, "invalid_project_id")
     output = root / "phase-report"
     args.output_dir = str(output)
     with (patch.dict(os.environ, {"VOLICORD_V11_PHASE_FIXTURE": "1"}),
@@ -325,7 +328,7 @@ def check_cli_output_attribution(h, root, env):
 
 def check_target_cleanup(h, root, installer, args, preflight, prepare_fixture):
     mcp_binary = root / "invalid-plan-mcp"
-    mcp_binary.write_text(f"#!{sys.executable}\n" + """import json, sys
+    mcp_binary.write_text(f"#!{sys.executable}\n" + """import json, os, sys
 for line in sys.stdin:
     request = json.loads(line)
     method = request["method"]
@@ -333,17 +336,28 @@ for line in sys.stdin:
         result = {"tools": [{"name": "project_health"}]}
     elif method == "tools/call":
         tool = request["params"]["name"]
-        response = {"connection": "connected"} if tool == "project_health" else {"plan": []}
+        response = {"plan": []}
+        if tool == "project_health":
+            response = {"connection": "connected", "capability_state": "healthy",
+                        "canonical_available": True, "repository_available": True,
+                        "issues": [], "runtime_root": os.environ["VOLICORD_RUNTIME_DIR"]}
+            if os.environ.get("V11_DIRECT_FAULT") == "failed-capability":
+                response.update(capability_state="failed", canonical_available=False)
+            elif os.environ.get("V11_DIRECT_FAULT") == "foreign-runtime":
+                response.update(runtime_root="/different/runtime")
         result = {"structuredContent": response, "isError": False}
     else:
         result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+    if method == "tools/call" and tool == "project_health" and os.environ.get("V11_DIRECT_FAULT") == "nonzero-exit":
+        sys.exit(7)
 """)
     mcp_binary.chmod(0o700)
     installer.write_text(installer.read_text() + f"shutil.copy2({str(mcp_binary)!r}, bin_dir / 'volicord-mcp')\n")
     cleanup_process_group = h.cleanup_process_group
-    for unconfirmed in (None, 1, 3):
-        output = root / f"target-cleanup-report-{unconfirmed}"
+    for unconfirmed, fault in ((None, ""), (1, ""), (3, ""), (None, "failed-capability"),
+                               (None, "foreign-runtime"), (None, "nonzero-exit")):
+        output = root / f"target-cleanup-report-{unconfirmed}-{fault}"
         args.output_dir = str(output)
         prior_hosts = []
         cleanup_count = 0
@@ -362,7 +376,7 @@ for line in sys.stdin:
                     if cleanup_count == unconfirmed else actual)
 
         try:
-            with (patch.dict(os.environ, {"VOLICORD_V11_PHASE_FIXTURE": "1"}),
+            with (patch.dict(os.environ, {"VOLICORD_V11_PHASE_FIXTURE": "1", "V11_DIRECT_FAULT": fault}),
                   patch.object(h, "INSTALLER", installer),
                   patch.object(h, "prepare_repository", prepare_with_lifetime_observation),
                   patch.object(h, "qualification_preflight", return_value=preflight),
@@ -375,7 +389,7 @@ for line in sys.stdin:
             report = json.loads((output / "result.json").read_text())
             for item in report["repositories"]:
                 direct = item["steps"]["codex_mcp_connection"]
-                expected_status = "failed" if unconfirmed == 1 else "passed"
+                expected_status = "failed" if unconfirmed == 1 or fault else "passed"
                 assert direct["status"] == expected_status, direct
                 assert item["steps"]["source_grounded_understanding"]["status"] == "failed"
                 scope = {receipt["step"]: receipt for receipt in item["mcp_target_cleanup"]}
@@ -390,7 +404,7 @@ for line in sys.stdin:
         finally:
             for host in list(h.Mcp.active):
                 host.close()
-    print("V11 MCP cleanup: confirmed, explicit unconfirmed and target-boundary unconfirmed controls passed")
+    print("V11 MCP: bound health, cooperative exit and cleanup controls passed")
 
 
 def check_mcp_interruption(h, root):
@@ -655,13 +669,13 @@ def self_check(h):
         assert success["stream_bindings"] == {
             name: h.process_capture.stream_binding(Path(success[name])) for name in ("stdout", "stderr")
         }
-        assert h.process_succeeded(success)
-        assert not h.process_succeeded(success | {"cleanup": {"complete": False}})
+        assert h.v11_evidence.process_succeeded(success)
+        assert not h.v11_evidence.process_succeeded(success | {"cleanup": {"complete": False}})
         with patch.object(h.process_capture, "stream_binding", side_effect=OSError("authored binding failure")):
             unsealed = recorder.run("unsealed-output", [sys.executable, "-B", "-c", "print('retained')"], env)
         assert unsealed["exit_code"] == 0 and unsealed["cleanup"]["complete"]
         assert unsealed["stream_bindings"] is None and unsealed["stream_binding_error"]["kind"] == "OSError"
-        assert not h.process_succeeded(unsealed)
+        assert not h.v11_evidence.process_succeeded(unsealed)
         assert Path(unsealed["stdout"]).read_text() == "retained\n"
 
         # This control measures the whole spawned command's bounded timeout.
