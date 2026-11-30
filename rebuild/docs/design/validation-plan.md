@@ -1392,8 +1392,10 @@ are required; explicit RPC errors cannot be tool success. The measured call dura
 remains independent budget evidence. Stderr is captured to a file to avoid pipe
 backpressure. The Linux harness keeps the final diagnostics within a bounded
 preview and reports the number of earlier bytes omitted. Linux command/MCP
-sessions use bounded process-group TERM/KILL cleanup, including descendants after
-leader exit. Recorder evidence separates timeout or interruption cause, final
+sessions share bounded process-group ownership, including interrupted host startup
+and descendants after leader exit. Incomplete process observations fall back to
+checking group existence and cannot prevent a termination attempt. Recorder
+evidence separates timeout or interruption cause, final
 numeric exit/signal and cleanup completion. Failed cleanup prevents successful
 execution. V11 admits CLI output only after a successful Recorder outcome.
 Unreadable stdout or malformed JSON is recorded on the consuming V11 step as

@@ -63,16 +63,31 @@ def defer_interruptions():
 
 def process_group_active(pid):
     # Reparented zombies cannot execute or keep streams open.
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdecimal():
-            continue
-        try:
-            fields = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        if int(fields[2]) == pid and fields[0] not in {"Z", "X"}:
-            return True
-    return False
+    uncertain = False
+    try:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdecimal():
+                continue
+            try:
+                fields = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+                if int(fields[2]) == pid and fields[0] not in {"Z", "X"}:
+                    return True
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except (OSError, ValueError, IndexError):
+                uncertain = True
+    except OSError:
+        uncertain = True
+    if not uncertain:
+        return False
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # The group exists even when this check cannot signal it.
+        pass
+    return True
 
 
 def cleanup_process_group(process, grace_seconds=1.0, kill_seconds=1.0):
@@ -80,8 +95,13 @@ def cleanup_process_group(process, grace_seconds=1.0, kill_seconds=1.0):
     sent, errors = [], []
     for number, seconds in ((signal.SIGTERM, grace_seconds), (signal.SIGKILL, kill_seconds)):
         try:
-            if not process_group_active(process.pid):
-                break
+            active = process_group_active(process.pid)
+        except OSError as error:
+            errors.append(type(error).__name__)
+            active = True
+        if not active:
+            break
+        try:
             os.killpg(process.pid, number)
             sent.append(int(number))
         except ProcessLookupError:
@@ -105,6 +125,31 @@ def cleanup_process_group(process, grace_seconds=1.0, kill_seconds=1.0):
         errors.append(type(error).__name__)
         complete = False
     return {"complete": complete and not errors, "signals_sent": sent, "error_kinds": errors[:8]}
+
+
+def start_process_group(argv, **kwargs):
+    """Start a child whose dedicated group can be cleaned independently."""
+    return subprocess.Popen(argv, start_new_session=True, **kwargs)
+
+
+@contextmanager
+def starting_process_group(argv, *, cleanup_grace_seconds, **kwargs):
+    """Own a group until its caller finishes setting up the live session."""
+    with defer_interruptions() as interruption:
+        interruption.check()
+        process = start_process_group(argv, **kwargs)
+        try:
+            interruption.check()
+            yield process
+            interruption.check()
+        except BaseException:
+            try:
+                cleanup_process_group(process, cleanup_grace_seconds, cleanup_grace_seconds)
+            finally:
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+            raise
 
 
 def wait_for_command(process, timeout, interruption):
@@ -131,8 +176,8 @@ class CommandCompletion:
 def capture_command(argv, *, cwd, env, stdout, stderr, timeout, cleanup_grace_seconds, interruption):
     """Run with caller-owned sinks and return only after group cleanup."""
     interruption.check()
-    process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                               stdout=stdout, stderr=stderr, start_new_session=True)
+    process = start_process_group(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=stdout, stderr=stderr)
     timed_out, interrupted = False, None
     try:
         wait_for_command(process, timeout, interruption)

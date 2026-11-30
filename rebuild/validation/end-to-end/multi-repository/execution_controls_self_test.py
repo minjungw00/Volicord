@@ -222,11 +222,83 @@ def check_cli_output_attribution(h, root, env):
     print("V11 CLI output: decoding controls, stderr classification and three-repository failure report passed")
 
 
+def check_mcp_interruption(h, root):
+    driver = """import importlib.util, os, signal, sys, time
+from pathlib import Path
+from unittest.mock import patch
+
+module, binary, phase = sys.argv[1:]
+spec = importlib.util.spec_from_file_location('h', module)
+h = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(h)
+h.process_capture.install_cli_termination_handler()
+marker = Path(binary).with_suffix('.spawn')
+read = os.read
+
+def delay_spawn(fd, length):
+    if phase == 'startup' and sys._getframe(1).f_code.co_name == '_execute_child':
+        marker.touch()
+        while not marker.with_suffix('.release').exists():
+            time.sleep(.005)
+    return read(fd, length)
+
+with patch.object(os, 'read', delay_spawn):
+    try:
+        host = h.Mcp(Path(binary), dict(os.environ), cleanup_grace_seconds=1)
+        if phase == 'close':
+            host.close()
+    finally:
+        for host in list(h.Mcp.active):
+            host.close()
+"""
+    for phase in ("startup", "close"):
+        binary = root / f"mcp-{phase}"
+        ready = binary.with_suffix(".ready")
+        binary.write_text(f"#!{sys.executable}\n"
+            "import os, signal\nfrom pathlib import Path\n"
+            "ready = Path(__file__).with_suffix('.ready')\n"
+            + ("signal.signal(signal.SIGTERM, lambda *_: ready.with_suffix('.closing').touch())\n"
+               if phase == "close" else "")
+            + "staged = ready.with_suffix('.tmp')\n"
+            "staged.write_text(str(os.getpid()))\nstaged.replace(ready)\n"
+            "while True: signal.pause()\n")
+        binary.chmod(0o700)
+        with subprocess.Popen([sys.executable, "-B", "-c", driver, h.__file__, str(binary), phase],
+                              start_new_session=True) as parent:
+            try:
+                await_file(ready, process=parent, timeout=COMPOUND_ARMING_TIMEOUT_SECONDS)
+                await_file(ready.with_suffix(".spawn" if phase == "startup" else ".closing"),
+                           process=parent, timeout=COMPOUND_ARMING_TIMEOUT_SECONDS)
+                parent.terminate()
+                if phase == "startup":
+                    ready.with_suffix(".release").touch()
+                else:
+                    parent.terminate()
+                assert parent.wait(timeout=OUTER_WAIT_SECONDS) == 128 + signal.SIGTERM
+                stat = Path(f"/proc/{int(ready.read_text())}/stat")
+                try:
+                    state = stat.read_text().rsplit(")", 1)[1].split()[0]
+                except FileNotFoundError:
+                    pass
+                else:
+                    assert state in {"Z", "X"}
+            except BaseException:
+                if parent.poll() is None:
+                    parent.kill()
+                if ready.exists():
+                    try:
+                        os.kill(int(ready.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                raise
+
+
 def self_check(h):
     with tempfile.TemporaryDirectory(prefix="volicord-v11-execution-") as temporary:
         root = Path(temporary)
         env = dict(os.environ)
         check_cli_output_attribution(h, root, env)
+        check_mcp_interruption(h, root)
         sequence = 0
 
         def server(body, *, startup="", readiness_timeout=READINESS_TIMEOUT_SECONDS,
@@ -422,6 +494,25 @@ def self_check(h):
         assert result["exit_code"] is None and result["termination"]["kind"] == "signal"
         assert Path(result["stdout"]).read_text() == Path(result["stderr"]).read_text() == ""
         assert json.loads(Path(result["stdout"]).with_name("result.json").read_text()) == result
+
+        denied = Path("/proc/999999999")
+        iterdir, read_text = Path.iterdir, Path.read_text
+
+        def include_denied_entry(path):
+            return iter((denied, *iterdir(path))) if path == Path("/proc") else iterdir(path)
+
+        def read_proc_entry(path, *args, **kwargs):
+            if path == denied / "stat":
+                raise PermissionError("fixture unrelated process is not readable")
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "iterdir", include_denied_entry), patch.object(Path, "read_text", read_proc_entry):
+            result = recorder.run("partial-proc-visibility", ["sleep", "5"], env,
+                                  timeout=RECORDER_TIMEOUT_SECONDS,
+                                  cleanup_grace_seconds=COOPERATIVE_EXIT_GRACE_SECONDS)
+        assert result["stop_cause"]["kind"] == "timeout"
+        assert result["cleanup"] == {"complete": True, "signals_sent": [signal.SIGTERM], "error_kinds": []}
+        assert result["termination"]["number"] == signal.SIGTERM
 
         for mode in ("term", "kill", "term-exit-zero", "descendant"):
             armed = root / (mode + ".armed")

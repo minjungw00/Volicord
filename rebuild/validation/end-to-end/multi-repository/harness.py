@@ -654,26 +654,32 @@ class Mcp:
             raise ValueError("MCP deadline must be finite and positive")
         self.cleanup_grace_seconds = cleanup_grace_seconds
         self.stderr_sink = tempfile.TemporaryFile()
-        self.stdout_sink = tempfile.TemporaryFile()
         try:
-            self.process = subprocess.Popen(
+            self.stdout_sink = tempfile.TemporaryFile()
+        except BaseException:
+            self.stderr_sink.close()
+            raise
+        try:
+            with process_capture.starting_process_group(
                 [str(binary)], cwd=ROOT, env=env, bufsize=0,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr_sink,
-                start_new_session=True,
-            )
+                cleanup_grace_seconds=self.cleanup_grace_seconds,
+            ) as process:
+                self.process = process
+                os.set_blocking(process.stdin.fileno(), False)
+                os.set_blocking(process.stdout.fileno(), False)
+                self.performance_process = PERFORMANCE.register_process(process.pid)
+                self.request_id = 0
+                self.env = env
+                self.buffer = bytearray()
+                self.closed = None
+                self.stop_cause = None
+                self.active.add(self)
         except BaseException:
+            self.active.discard(self)
             self.stderr_sink.close()
             self.stdout_sink.close()
             raise
-        os.set_blocking(self.process.stdin.fileno(), False)
-        os.set_blocking(self.process.stdout.fileno(), False)
-        self.performance_process = PERFORMANCE.register_process(self.process.pid)
-        self.request_id = 0
-        self.env = env
-        self.buffer = bytearray()
-        self.closed = None
-        self.stop_cause = None
-        self.active.add(self)
 
     def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if self.closed is not None:
@@ -717,6 +723,12 @@ class Mcp:
     def close(self) -> dict[str, Any]:
         if self.closed is not None:
             return self.closed
+        with process_capture.defer_interruptions() as interruption:
+            evidence = self._close(interruption)
+            interruption.check()
+            return evidence
+
+    def _close(self, interruption) -> dict[str, Any]:
         self.process.stdin.close()
         try:
             self.process.wait(timeout=self.cleanup_grace_seconds)
@@ -737,6 +749,8 @@ class Mcp:
         self.stdout_sink.seek(0)
         self.stderr_sink.seek(0)
         code = self.process.returncode
+        if self.stop_cause is None and interruption.error is not None:
+            self.stop_cause = {"kind": "interruption", "exception_kind": type(interruption.error).__name__}
         self.closed = {"exit_code": code, "termination": (
             {"kind": "signal", "number": -code} if code is not None and code < 0 else None),
             "stop_cause": self.stop_cause, "cleanup": cleanup,
