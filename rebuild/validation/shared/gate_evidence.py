@@ -42,10 +42,11 @@ class ArtifactResult(NamedTuple):
 
 
 class CommandSetupError(OSError):
-    def __init__(self, directory: Path, artifact: str):
+    def __init__(self, directory: Path, artifact: str, signal_number: int | None):
         super().__init__("could not prepare command capture")
         self.directory = directory
         self.artifact = artifact
+        self.signal_number = signal_number
         self.completed_commands = []
 
 

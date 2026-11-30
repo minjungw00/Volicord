@@ -1331,6 +1331,21 @@ def main() -> int:
         assert positive.returncode == 0, positive.stderr
         assert json.loads(positive.stdout)["candidate_head"] == HEAD
 
+        for record, field, value in (
+            ("gate-result.json", "kind", "unrecognized"),
+            ("gate-result.json", "capsule_sha256", "a" * 64),
+            ("gate-result.json", "lifecycle_failure", {"reason": "local_io_failed"}),
+            ("capsule.json", "lifecycle_failure", {"reason": "local_io_failed"}),
+        ):
+            invalid_payloads = payloads()
+            invalid_payloads[record][field] = value
+            invalid_archive = root / f"pending-{record}-{field}.tar.gz"
+            write_fixture_archive(invalid_archive, candidate_head=HEAD, payloads=invalid_payloads,
+                source_final_summary_sha256=None)
+            invalid = run_verifier(invalid_archive)
+            assert invalid.returncode == 1, (record, field, invalid.stdout)
+            assert "truthful pre-verification gate snapshot" in invalid.stderr, invalid.stderr
+
         successful_provider_archive = root / "successful-provider-attestation.tar.gz"
         write_fixture_archive(
             successful_provider_archive,
@@ -1786,6 +1801,7 @@ def main() -> int:
         "production_scale": scale,
         "scenarios": [
             "positive",
+            "pending_archive_cannot_claim_terminal_publication",
             "integration_shaped_gate_and_official_v11",
             "logical_official_v11_working_directory",
             "unknown_external_working_directory",

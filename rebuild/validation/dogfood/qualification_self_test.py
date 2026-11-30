@@ -1,5 +1,6 @@
 """Qualification authority negative controls; no naturalistic passage claims."""
 import copy
+from functools import partial
 from qualitative_review_self_test import dimensions
 from review_operations_self_test import mapping_quotes
 import json
@@ -969,8 +970,10 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     os.kill(os.getpid(), signal.SIGTERM)
                 return check_repository(*args)
 
-            def refuse_setup(path, value, **kwargs):
+            def refuse_setup(path, value, *, interrupt=False, **kwargs):
                 if path.parent.name == 'evidence-archive-verification' and path.name == 'command.json':
+                    if interrupt:
+                        os.kill(os.getpid(), signal.SIGTERM)
                     raise OSError('local verification command setup failure')
                 return real_write(path, value, **kwargs)
 
@@ -987,13 +990,15 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 if path.name == 'capsule.json' and value.get('phase_8_ready') is True:
                     os.kill(os.getpid(), signal.SIGTERM)
 
-            def signal_before_terminal_replace(path, value, **kwargs):
+            def signal_before_terminal_replace(path, value, *, fail_flush=False, **kwargs):
                 if path.name != 'gate-result.json' or value.get('status') != 'passed':
                     return real_write(path, value, **kwargs)
 
                 def sync_then_signal(descriptor):
                     sync(descriptor)
                     os.kill(os.getpid(), signal.SIGTERM)
+                    if fail_flush:
+                        raise OSError('local terminal sync failure')
 
                 with patch.object(os, 'fsync', side_effect=sync_then_signal):
                     return real_write(path, value, **kwargs)
@@ -1018,9 +1023,12 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     ('assessment', patch.object(gate, 'read_v11_result', side_effect=signal_assessment)),
                     ('publication', patch.object(gate, 'pre_final_repository_check', side_effect=signal_publication)),
                     ('setup', patch.dict(namespace, write_json=refuse_setup)),
+                    ('setup_signal', patch.dict(namespace, write_json=partial(refuse_setup, interrupt=True))),
                     ('terminal', patch.dict(namespace, write_json=refuse_terminal)),
                     ('draft_signal', patch.dict(namespace, write_json=signal_after_final_capsule)),
                     ('terminal_flush_signal', patch.dict(namespace, write_json=signal_before_terminal_replace)),
+                    ('terminal_flush_failure_signal', patch.dict(namespace,
+                        write_json=partial(signal_before_terminal_replace, fail_flush=True))),
                 ):
                     prior = set(run_root.glob('*v11-gate-*'))
                     with injection, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -1213,9 +1221,11 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             'assessment': (143, 'v11_assessment', 'interrupted', 'not_run'),
             'publication': (143, 'archive_publication', 'interrupted', 'publication_failed'),
             'setup': (2, 'archive_verification', 'command_setup_failed', 'verification_failed'),
+            'setup_signal': (143, 'archive_verification', 'interrupted', 'verification_failed'),
             'terminal': (2, 'terminal_publication', 'local_io_failed', 'publication_failed'),
             'draft_signal': (143, 'terminal_publication', 'interrupted', 'publication_failed'),
             'terminal_flush_signal': (143, 'terminal_publication', 'interrupted', 'publication_failed'),
+            'terminal_flush_failure_signal': (143, 'terminal_publication', 'interrupted', 'publication_failed'),
         }
         for label, (exit_code, root) in self.lifecycle_failures.items():
             with self.subTest(fault=label):
@@ -1229,7 +1239,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'blocked')
                 self.assertEqual(result['invocation_counts']['credential_audit'], 1)
                 self.assertEqual(capsule['command_receipts']['credential_retention_audit']['outcome'], 'succeeded')
-                if label == 'setup':
+                if label in ('setup', 'setup_signal'):
                     self.assertEqual(failure['setup_artifact'], 'command.json')
                     self.assertNotIn('archive_verification', capsule['command_receipts'])
                 if label == 'publication':

@@ -144,7 +144,7 @@ def observe_command(
     try:
         run_directory.mkdir(parents=True, exist_ok=True)
     except OSError as error:
-        raise gate_evidence.CommandSetupError(run_directory, "directory") from error
+        raise gate_evidence.CommandSetupError(run_directory, "directory", interruption.signal_number) from error
     stdout_path = run_directory / "stdout.log"
     stderr_path = run_directory / "stderr.log"
     started_at = utc_now()
@@ -178,7 +178,7 @@ def observe_command(
             artifact = "stderr.log"
             stderr_file = outputs.enter_context(stderr_path.open("wb"))
         except OSError as error:
-            raise gate_evidence.CommandSetupError(run_directory, artifact) from error
+            raise gate_evidence.CommandSetupError(run_directory, artifact, interruption.signal_number) from error
         try:
             if boundary_error:
                 raise ValueError(boundary_error)
@@ -774,11 +774,13 @@ class GateLifecycle:
     def retain_failure(self, error):
         if self.committed_exit is not None:
             return self.committed_exit
+        setup = isinstance(error, gate_evidence.CommandSetupError)
         number = process_capture.requested_signal(error)
+        if setup:
+            number = error.signal_number
         if number is None:
             number = gate_evidence.interruption_signal(getattr(error, "evidence", {}).get("stop_cause"))
         exit_code = 128 + number if number is not None else 2
-        setup = isinstance(error, gate_evidence.CommandSetupError)
         failure = {
             "phase": self.phase,
             "reason": ("interrupted" if number is not None else "command_setup_failed" if setup
@@ -1113,13 +1115,17 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         try:
             with process_capture.defer_interruptions() as publication:
                 publication.check()
-                write_json(run_directory / "capsule.json", capsule)
-                digest = hashlib.sha256(gate_evidence.encoded(capsule)).hexdigest()
-                publication.check()
-                write_json(
-                    run_directory / "gate-result.json", {**current_gate_result(), "capsule_sha256": digest},
-                    before_replace=publication.check,
-                )
+                try:
+                    write_json(run_directory / "capsule.json", capsule)
+                    digest = hashlib.sha256(gate_evidence.encoded(capsule)).hexdigest()
+                    publication.check()
+                    write_json(
+                        run_directory / "gate-result.json", {**current_gate_result(), "capsule_sha256": digest},
+                        before_replace=publication.check,
+                    )
+                except OSError:
+                    publication.check()
+                    raise
                 lifecycle.committed_exit = exit_code
         except (KeyboardInterrupt, process_capture.TerminationSignal):
             if lifecycle.committed_exit is None:
