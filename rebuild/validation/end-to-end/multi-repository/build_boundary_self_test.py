@@ -5,8 +5,10 @@ Synthetic support stops before Final; this never runs the real aggregate/provide
 """
 from __future__ import annotations
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 from unittest.mock import patch
 
