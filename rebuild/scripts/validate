@@ -931,8 +931,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
             "invocation_counts": invocation_counts,
             "evidence_archive_status": archive["status"],
             **({"execution_stop": execution_stop} if execution_stop is not None else {}),
-            **({"verification_interruption": archive["verification_interruption"]}
-               if "verification_interruption" in archive else {}),
+            **{key: archive[key] for key in ("creation_interruption", "verification_interruption") if key in archive},
         }
 
     def retain_gate_result():
@@ -964,19 +963,31 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
     retain_gate_result()
     candidate_head = capsule.get("validated_candidate_head")
     if isinstance(candidate_head, str) and candidate_head:
+        creation_signal = None
         try:
-            archive_identity = evidence_archive.create_review_archive(
-                repository_root=REPOSITORY_ROOT,
-                gate_directory=run_directory,
-                candidate_head=candidate_head,
-                admission=admission,
-                capsule=capsule,
-                gate_result=current_gate_result(),
-                final_summary=final_summary if capsule["final_aggregate"].get("result_error") in (
-                    None, gate_evidence.SUMMARY_WRITE_FAILED) else None,
-            )
+            with process_capture.defer_interruptions() as creation:
+                archive_identity = evidence_archive.create_review_archive(
+                    repository_root=REPOSITORY_ROOT,
+                    gate_directory=run_directory,
+                    candidate_head=candidate_head,
+                    admission=admission,
+                    capsule=capsule,
+                    gate_result=current_gate_result(),
+                    final_summary=final_summary if capsule["final_aggregate"].get("result_error") in (
+                        None, gate_evidence.SUMMARY_WRITE_FAILED) else None,
+                )
+        except (KeyboardInterrupt, process_capture.TerminationSignal) as error:
+            creation_signal = creation.signal_number or process_capture.requested_signal(error)
         except (OSError, RuntimeError, ValueError):
+            creation_signal = creation.signal_number
+        if creation_signal is not None:
+            exit_code = 128 + creation_signal
+            interruption_exit_code = interruption_exit_code or exit_code
+            archive_identity = None
+        if archive_identity is None:
             capsule = gate.fail_evidence_archive(capsule, "creation")
+            if creation_signal is not None:
+                capsule["evidence_archive"]["creation_interruption"] = {"signal": creation_signal, "exit_code": exit_code}
         else:
             capsule["evidence_archive"].update({
                 "filename": Path(str(archive_identity["path"])).name,

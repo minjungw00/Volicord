@@ -3,6 +3,7 @@ import copy
 from qualitative_review_self_test import dimensions
 from review_operations_self_test import mapping_quotes
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
@@ -698,9 +699,12 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         gate = runner['load_gate_module']()
         archive_builder = runner['load_evidence_archive_module']()
         collect = archive_builder.create_review_archive
+        creation_signal = None
 
         def archive(**kwargs):
             try:
+                if creation_signal is not None:
+                    os.kill(os.getpid(), creation_signal)
                 return collect(**kwargs)
             except (OSError, RuntimeError, ValueError) as error:
                 raise AssertionError('synthetic archive fixture invalid') from error
@@ -901,6 +905,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 verification_signal = None
             cls.stage_stops = {}
             cls.receipt_failures = {}
+            cls.creation_stops = {}
             run_root = candidate / 'rebuild/.local/validation'
             runner['process_capture'].install_cli_termination_handler()
             try:
@@ -912,9 +917,16 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                         exit_code = runner['run_gate'](arguments)
                     completed_run, = set(run_root.glob('*v11-gate-*')) - before
                     cls.stage_stops[stopped_directory] = (exit_code, completed_run)
+                verification_signal = stopped_directory = None
+                for creation_signal in (signal.SIGINT, signal.SIGTERM):
+                    before = set(run_root.glob('*v11-gate-*'))
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        exit_code = runner['run_gate'](arguments)
+                    completed_run, = set(run_root.glob('*v11-gate-*')) - before
+                    cls.creation_stops[creation_signal] = (exit_code, completed_run)
             finally:
                 signal.signal(signal.SIGTERM, previous_term)
-                verification_signal = stopped_directory = None
+                verification_signal = stopped_directory = creation_signal = None
 
             real_write = runner['write_json']
             capture = runner['process_capture'].capture_command
@@ -1092,6 +1104,24 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 else:
                     self.assertEqual(stop['stage'], 'archive_verification')
                     self.assertEqual(result['evidence_archive_status'], 'verification_failed')
+                self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+
+    def test_archive_creation_interruption_keeps_terminal_gate_result(self):
+        import runpy
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        for number, (exit_code, root) in self.creation_stops.items():
+            with self.subTest(signal=number):
+                capsule = json.loads((root / 'capsule.json').read_bytes())
+                result = json.loads((root / 'gate-result.json').read_bytes())
+                archive = capsule['evidence_archive']
+                self.assertEqual(exit_code, 128 + number)
+                self.assertEqual(result['creation_interruption'], {'signal': number, 'exit_code': exit_code})
+                self.assertEqual(archive['creation_interruption'], result['creation_interruption'])
+                self.assertEqual(result['evidence_archive_status'], 'creation_failed')
+                self.assertEqual(result['blocking_classification'], 'evidence_archive_creation_failed')
+                self.assertFalse(capsule['phase_8_ready'])
+                self.assertFalse((root / 'evidence-archive.json').exists())
+                self.assertFalse((root / 'evidence-archive-verification').exists())
                 self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
 
     def test_failed_and_interrupted_final_keep_verifiable_gate_reports(self):

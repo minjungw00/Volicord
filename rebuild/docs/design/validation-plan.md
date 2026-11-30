@@ -1395,6 +1395,8 @@ If SIGINT or SIGTERM interrupts archive verification, the gate retains the
 invocation receipt in its run directory, publishes a terminal verification
 failure with the interruption and cleanup observation, and returns the signal
 exit status. An interrupted archive is ineligible for technical reuse.
+Signals during archive creation finalize a creation failure with the signal
+exit status, even if archive bytes were written before the stop was observed.
 An interrupted admission command, rehearsal, Provider, V11 preflight, V11 or
 credential audit also stops the gate. The local capsule and gate result keep
 the completed stages, the interruption with its process and cleanup evidence,

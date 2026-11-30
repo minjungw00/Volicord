@@ -661,6 +661,13 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     elif archive_status == "verification_failed":
         if evidence_archive.get("verification_status") != "failed":
             errors.append("capsule archive verification failure lacks failed verification state")
+    if "creation_interruption" in evidence_archive:
+        interruption = evidence_archive["creation_interruption"]
+        if (archive_status != "creation_failed" or not isinstance(interruption, dict)
+                or set(interruption) != {"signal", "exit_code"} or type(interruption["signal"]) is not int
+                or interruption["signal"] not in (2, 15) or type(interruption["exit_code"]) is not int
+                or interruption["exit_code"] != 128 + interruption["signal"]):
+            errors.append("capsule archive creation interruption is inconsistent")
     if "verification_interruption" in evidence_archive:
         interruption = evidence_archive["verification_interruption"]
         if (archive_status != "verification_failed" or not gate_evidence.valid_process_view(interruption)
