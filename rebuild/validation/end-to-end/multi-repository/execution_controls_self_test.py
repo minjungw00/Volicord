@@ -132,7 +132,14 @@ def check_cli_output_attribution(h, root, env):
                                            "binding": {"path": "/different-clone"}}).encode(), 0),
     }
     cli = root / "fixture-cli"
-    cli.write_text(f"#!{sys.executable}\nimport sys\n"
+    cli.write_text(f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
+                   "if os.environ.get('VOLICORD_V11_PHASE_FIXTURE') == '1':\n"
+                   "    if sys.argv[1:3] == ['--json', 'init']:\n"
+                   f"        print(json.dumps(dict(project_id={project_id!r}, binding=dict(path=os.getcwd()))))\n"
+                   "        raise SystemExit(0)\n"
+                   "    if sys.argv[1:3] == ['--json', 'analyze']:\n"
+                   "        state = [] if Path.cwd().parent.name == 'volicord' else 'succeeded'\n"
+                   "        print(json.dumps(dict(state=state)))\n        raise SystemExit(0)\n"
                    "if sys.argv[1:] == ['malformed-stderr']:\n"
                    "    sys.stderr.buffer.write(bytes([255]))\n    raise SystemExit(1)\n"
                    "if sys.argv[1:] == ['unsupported']:\n"
@@ -219,7 +226,37 @@ def check_cli_output_attribution(h, root, env):
                    if name not in ("clean_install", "project_binding")), steps
     assert h.project_binding({"project_id": project_id, "binding": {"path": str(root)}}, root) == (project_id, None)
     assert h.project_binding({"project_id": ["invalid"], "binding": {"path": str(root)}}, root) == (None, "invalid_project_id")
-    print("V11 CLI output: decoding controls, stderr classification and three-repository failure report passed")
+    output = root / "phase-report"
+    args.output_dir = str(output)
+    with (patch.dict(os.environ, {"VOLICORD_V11_PHASE_FIXTURE": "1"}),
+          patch.object(h, "INSTALLER", installer),
+          patch.object(h, "prepare_repository", prepare_fixture),
+          patch.object(h, "qualification_preflight", return_value=preflight),
+          patch.object(h, "PERFORMANCE", h.performance_module.Collector()),
+          patch.object(h, "Mcp", side_effect=RuntimeError("local fixture has no MCP responder")),
+          patch.object(h, "authenticated_codex", return_value=h.step("environment_blocked", "local fixture")),
+          patch.object(h, "viewer_project_understanding_evidence",
+                       side_effect=ValueError("authored later step failure")),
+          redirect_stdout(io.StringIO())):
+        assert h.run(args) == 1
+    report = json.loads((output / "result.json").read_text())
+    assert report["status"] == "failed" and report["phase_8_ready"] is False
+    assert [item["class"] for item in report["repositories"]] == list(h.result_contract.TARGETS)
+    for item in report["repositories"]:
+        steps = item["steps"]
+        assert item["project_id"] == project_id and item["identity"] == {"source": "authored fixture"}
+        assert steps["clean_install"]["status"] == steps["project_binding"]["status"] == "passed"
+        analysis = steps["repository_analysis"]
+        if item["class"] == "volicord":
+            assert analysis["status"] == "failed"
+            assert analysis["evidence"]["operation"]["output_error"] == "invalid_analysis_state"
+            assert json.loads(Path(analysis["evidence"]["operation"]["stdout"]).read_bytes()) == {"state": []}
+        else:
+            assert analysis["status"] == "passed"
+        assert steps["source_grounded_understanding"]["status"] == "failed"
+        assert steps["source_grounded_understanding"]["evidence"]["validation_error"]["kind"] == "ValueError"
+        assert steps["candidate_boundary"]["status"] == "skipped"
+    print("V11 CLI output: decoding controls and step failure attribution across three repositories passed")
 
 
 def check_mcp_interruption(h, root):

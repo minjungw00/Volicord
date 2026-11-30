@@ -1403,6 +1403,10 @@ an output error. The original process result and its captured streams remain
 separate evidence. Project binding validates the returned Project identity and
 exact clone path before dependent steps. An unreadable diagnostic stream cannot
 substantiate an unsupported classification by text.
+Each target records progress by step. Invalid Analysis status fields fail their
+step. An unexpected step exception retains preceding evidence, attributes the
+error to the active step and marks unstarted dependent steps as skipped. Other
+repository targets still contribute to the aggregate report.
 V11 readiness rechecks the prerequisite process receipts for installation,
 Project binding, restart reads and portable clone operations. Required receipts
 must explicitly confirm cleanup and be free from stop and output errors.

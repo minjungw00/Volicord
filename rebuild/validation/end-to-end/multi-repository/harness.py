@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from types import SimpleNamespace
 
 
@@ -523,6 +523,7 @@ def cli_json(
     *args: str,
     runtime: Path | None = None,
     cwd: Path = ROOT,
+    validate: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     argv = [str(cli), "--json"]
     if runtime is not None:
@@ -541,10 +542,17 @@ def cli_json(
     except ValueError:
         output_error = "invalid_json"
     else:
-        if isinstance(value, dict):
-            return value, result
-        output_error = "expected_json_object"
+        if not isinstance(value, dict):
+            output_error = "expected_json_object"
+        else:
+            output_error = validate(value) if validate is not None else None
+            if output_error is None:
+                return value, result
     return None, {**result, "output_error": output_error}
+
+
+def analysis_response_error(value: dict[str, Any]) -> str | None:
+    return None if isinstance(value.get("state"), str) else "invalid_analysis_state"
 
 
 def qualify_candidate_dependency_failures(
@@ -1433,6 +1441,34 @@ def project_binding(value: dict[str, Any] | None, repository: Path) -> tuple[str
     return project_id, None
 
 
+class TargetProgress:
+    def __init__(self, target: str):
+        self.target = target
+        self.identity: dict[str, Any] = {}
+        self.project_id: str | None = None
+        self.steps: dict[str, dict[str, Any]] = {}
+        self.current = "clean_install"
+
+    def begin(self, name: str) -> None:
+        self.current = name
+
+    def report(self, *, blocked_by: str | None = None, **evidence: Any) -> dict[str, Any]:
+        if blocked_by is not None:
+            for name in result_contract.required_steps_for_target(self.target):
+                if name not in self.steps:
+                    self.steps[name] = step("skipped", f"prerequisite {blocked_by} failed")
+        return {"class": self.target, "identity": self.identity, "steps": self.steps,
+                **({"project_id": self.project_id} if self.project_id is not None else {}),
+                **evidence}
+
+    def failed(self, error: Exception) -> dict[str, Any]:
+        existing = self.steps.get(self.current, {}).get("evidence", {})
+        evidence = {**existing, "validation_error": {"kind": type(error).__name__, "detail": str(error)}}
+        self.steps[self.current] = step("failed", "validation error while evaluating this step",
+                                       **evidence)
+        return self.report(blocked_by=self.current)
+
+
 def rehearse_target(
     target_kind: str,
     run_root: Path,
@@ -1441,6 +1477,22 @@ def rehearse_target(
     codex: str | None,
     model: str,
 ) -> dict[str, Any]:
+    progress = TargetProgress(target_kind)
+    try:
+        return run_target(progress, run_root, recorder, base_env, codex, model)
+    except Exception as error:
+        return progress.failed(error)
+
+
+def run_target(
+    progress: TargetProgress,
+    run_root: Path,
+    recorder: Recorder,
+    base_env: dict[str, str],
+    codex: str | None,
+    model: str,
+) -> dict[str, Any]:
+    target_kind = progress.target
     target_root = run_root / "work" / target_kind
     home = target_root / "home"
     prefix = target_root / "prefix"
@@ -1463,8 +1515,8 @@ def rehearse_target(
         "VOLICORD_HOME": str(legacy),
         "PATH": f"{prefix / 'bin'}:{base_env.get('PATH', '')}",
     }
-    identity = prepare_repository(target_kind, repository, recorder, env)
-    steps: dict[str, dict[str, Any]] = {}
+    progress.identity = prepare_repository(target_kind, repository, recorder, env)
+    steps = progress.steps
 
     install = recorder.run(
         "install", [str(INSTALLER), "--prefix", str(prefix), "--runtime-dir", str(runtime)], env
@@ -1494,10 +1546,9 @@ def rehearse_target(
         installation_created_global_registration=not installation_only,
     )
     if not installed:
-        for name in result_contract.required_steps_for_target(target_kind)[1:]:
-            steps[name] = step("skipped", "prerequisite clean installation failed")
-        return {"class": target_kind, "identity": identity, "steps": steps}
+        return progress.report(blocked_by="clean_install")
 
+    progress.begin("project_binding")
     initialized, init_op = cli_json(
         recorder, "project-init", cli, env, "init", f"V11 {target_kind}", cwd=repository
     )
@@ -1509,11 +1560,10 @@ def rehearse_target(
         operation=init_op, project_id=project_id, binding_error=binding_error,
     )
     if binding_error is not None:
-        for name in result_contract.required_steps_for_target(target_kind):
-            if name not in steps:
-                steps[name] = step("skipped", "prerequisite Project binding failed")
-        return {"class": target_kind, "identity": identity, "steps": steps}
+        return progress.report(blocked_by="project_binding")
+    progress.project_id = project_id
 
+    progress.begin("codex_mcp_connection")
     mcp_evidence: dict[str, Any] = {}
     try:
         host = Mcp(mcp_binary, env)
@@ -1539,17 +1589,22 @@ def rehearse_target(
         direct=mcp_evidence, authenticated=codex_result,
     )
 
+    progress.begin("source_grounded_understanding")
     status_before, status_before_op = cli_json(
         recorder, "project-understanding-before-analysis", cli, env, "status", cwd=repository
     )
+    progress.begin("repository_analysis")
     analysis, analysis_op = cli_json(
-        recorder, "analyze", cli, env, "analyze", cwd=repository
+        recorder, "analyze", cli, env, "analyze", cwd=repository, validate=analysis_response_error
     )
     analysis_ok = analysis is not None and analysis.get("state") in {"succeeded", "partial"}
     steps["repository_analysis"] = step(
-        "passed" if analysis_ok else "failed", "inventory/capability analysis returned structured coverage",
+        "passed" if analysis_ok else "failed",
+        "inventory/capability analysis returned structured coverage" if analysis_ok
+        else "inventory/capability analysis did not return usable coverage",
         operation=analysis_op, result=analysis,
     )
+    progress.begin("source_grounded_understanding")
     try:
         host = Mcp(mcp_binary, env)
         host.initialize()
@@ -1684,6 +1739,7 @@ def rehearse_target(
     except (OSError, RuntimeError, ValueError) as error:
         materiality_semantics = {"status": "failed", "error": str(error)}
 
+    progress.begin("candidate_boundary")
     candidate_tools = {
         "candidate_inspect", "candidate_manage", "inquiry_frontier", "decision_record",
         "canonical_inspect", "context_record", "repository_analyze",
@@ -2454,6 +2510,7 @@ def rehearse_target(
         **ordinary_evidence,
     )
 
+    progress.begin("guarded_boundary")
     provider_source_path = PROVIDER_SOURCE_PATHS[target_kind]
     provider_opt_in_source, provider_source_op = cli_json(
         recorder, "provider-opt-in-source", cli, env, "--project", project_id,
@@ -2634,6 +2691,7 @@ def rehearse_target(
         "the exact Goal, pre-work Analysis Snapshot, resolved Materiality Review, and explicit Decision grounded a Handoff Checkpoint",
         **checkpoint_evidence,
     )
+    progress.begin("restart_recall")
     pre_restart_resolution = pre_restart_canonical = None
     expected = None
     restart_errors: list[str] = []
@@ -2737,6 +2795,7 @@ def rehearse_target(
 
     multi_work_evidence = None
     if target_kind == "volicord":
+        progress.begin("multi_work_continuity")
         multi_work_evidence = multi_work.rehearse(
             sys.modules[__name__], project_id=project_id, repository=repository,
             cli=cli, mcp_binary=mcp_binary, env=env, recorder=recorder,
@@ -2744,6 +2803,7 @@ def rehearse_target(
             purpose_id=(candidate_evidence.get("project_purpose") or {}).get("context_item_id"),
         )
 
+    progress.begin("portable_clone")
     base_bundle = target_root / "base.volicord.json"
     exported, export_op = cli_json(
         recorder, "bundle-export", cli, env, "context", "export", "--output", str(base_bundle), cwd=repository
@@ -2769,6 +2829,7 @@ def rehearse_target(
     )
 
     if target_kind == "volicord" and multi_work_evidence is not None:
+        progress.begin("multi_work_continuity")
         portable_status, portable_status_op = cli_json(
             recorder, "multi-work-portable-status", cli, env, "status",
             runtime=clone_runtime, cwd=clone,
@@ -2797,6 +2858,7 @@ def rehearse_target(
             errors=multi_work_evidence["errors"],
         )
 
+    progress.begin("divergent_conflict")
     local_decision = incoming_decision = comparison = resolution = None
     source_a = source_b = None
     conflict_operations: list[dict[str, Any]] = []
@@ -2881,6 +2943,7 @@ def rehearse_target(
         "advanced", "records", "source", "--host", "codex", "--session", "v11-correction",
         "--text", "Correct the integrated Decision rationale",
     )
+    progress.begin("correction_supersession_deletion")
     corrected = None
     correction_op = {"exit_code": None}
     if correction_authorization and local_decision:
@@ -3013,6 +3076,7 @@ def rehearse_target(
         cleanup_restart_inspection=cleanup_control, cleanup_inspection_operation=cleanup_inspect_op,
     )
 
+    progress.begin("document_outputs")
     canonical_before_docs = target_root / "before-documents.json"
     cli_json(
         recorder, "docs-before-bundle", cli, env, "context", "export", "--output", str(canonical_before_docs), cwd=repository
@@ -3052,6 +3116,7 @@ def rehearse_target(
         canonical_unchanged=canonical_before_docs.read_bytes() == canonical_after_docs.read_bytes(),
     )
 
+    progress.begin("provider_failure")
     privacy, privacy_op = cli_json(
         recorder, "privacy-status", cli, env, "privacy", "status", cwd=repository
     )
@@ -3062,11 +3127,12 @@ def rehearse_target(
         **provider_evidence,
     )
 
+    progress.begin("parser_failure")
     malformed = repository / ("src/v11_broken.rs" if target_kind == "volicord" else "v11_broken.py")
     malformed.parent.mkdir(parents=True, exist_ok=True)
     malformed.write_text("fn broken( {\n" if malformed.suffix == ".rs" else "def broken(:\n", encoding="utf-8")
     parser_result, parser_op = cli_json(
-        recorder, "parser-degradation", cli, env, "analyze", cwd=repository
+        recorder, "parser-degradation", cli, env, "analyze", cwd=repository, validate=analysis_response_error
     )
     parser_status = parser_degradation_status(parser_result)
     steps["parser_failure"] = step(
@@ -3074,6 +3140,7 @@ def rehearse_target(
         result=parser_result, operation=parser_op,
     )
 
+    progress.begin("derived_index_recovery")
     stored_at = Path(parser_result["stored_at"]) if parser_result and parser_result.get("stored_at") else None
     recall_pre_recovery, _ = cli_json(
         recorder, "recovery-recall-before", cli, env, "recall", cwd=repository
@@ -3092,7 +3159,7 @@ def rehearse_target(
             recorder, "corrupt-health", cli, env, "doctor", "check", cwd=repository
         )
         repaired, repair_op = cli_json(
-            recorder, "derived-repair", cli, env, "doctor", "repair", cwd=repository
+            recorder, "derived-repair", cli, env, "doctor", "repair", cwd=repository, validate=analysis_response_error
         )
         recall_post_recovery, _ = cli_json(
             recorder, "recovery-recall-after", cli, env, "recall", cwd=repository
@@ -3128,6 +3195,7 @@ def rehearse_target(
         repository_source_refreshed=recovery_checks["repository_source_refreshed"],
     )
 
+    progress.begin("candidate_boundary")
     try:
         candidate_failure_ok, candidate_failure_evidence = qualify_candidate_dependency_failures(
             recorder, cli, mcp_binary, env, runtime, project_id
@@ -3145,14 +3213,10 @@ def rehearse_target(
         )
 
     legacy_after = (legacy_sentinel.stat().st_mtime_ns, sha256(legacy_sentinel))
-    return {
-        "class": target_kind,
-        "identity": identity,
-        "project_id": project_id,
-        "legacy_runtime_untouched": legacy_before == legacy_after,
+    return progress.report(
+        legacy_runtime_untouched=legacy_before == legacy_after,
         **({"multi_work_rehearsal": multi_work_evidence} if target_kind == "volicord" else {}),
-        "steps": steps,
-    }
+    )
 
 
 def command_evidence_usable(operation: Any) -> bool:
@@ -4330,16 +4394,11 @@ def run(args: argparse.Namespace) -> int:
     base_env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
     started = time.monotonic_ns()
     PERFORMANCE.enabled = True
-    repositories = []
-    for target in ("volicord", "small-python", "polyglot-medium"):
-        try:
-            repositories.append(rehearse_target(target, output, recorder, base_env, shutil.which("codex"), args.model))
-        except (AssertionError, OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-            repositories.append({
-                "class": target,
-                "identity": {},
-                "steps": {name: step("failed" if name == "clean_install" else "skipped", str(error)) for name in result_contract.required_steps_for_target(target)},
-            })
+    codex = shutil.which("codex")
+    repositories = [
+        rehearse_target(target, output, recorder, base_env, codex, args.model)
+        for target in result_contract.TARGETS
+    ]
     try:
         revisit_assessment = read_decision_revisit_assessment()
     except (OSError, ValueError):
