@@ -7,6 +7,7 @@ import argparse
 import ast
 import copy
 from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -700,6 +701,9 @@ def qualify_candidate_dependency_failures(
     return all(item["status"] == "passed" for item in observations), observations
 
 
+MCP_TARGET_SESSIONS = ContextVar("v11_mcp_target_sessions", default=None)
+
+
 class Mcp:
     active = set()
 
@@ -710,6 +714,7 @@ class Mcp:
         if not 0 < self.rpc_timeout_seconds < float("inf"):
             raise ValueError("MCP deadline must be finite and positive")
         self.cleanup_grace_seconds = cleanup_grace_seconds
+        self.target_sessions = MCP_TARGET_SESSIONS.get()
         self.stderr_sink = tempfile.TemporaryFile()
         try:
             self.stdout_sink = tempfile.TemporaryFile()
@@ -732,11 +737,18 @@ class Mcp:
                 self.closed = None
                 self.stop_cause = None
                 self.active.add(self)
+                if self.target_sessions is not None:
+                    self.target_sessions.add(self)
         except BaseException:
-            self.active.discard(self)
+            self.release()
             self.stderr_sink.close()
             self.stdout_sink.close()
             raise
+
+    def release(self) -> None:
+        self.active.discard(self)
+        if self.target_sessions is not None:
+            self.target_sessions.discard(self)
 
     def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if self.closed is not None:
@@ -815,7 +827,7 @@ class Mcp:
             "stderr": self.stderr_sink.read(os.fstat(self.stderr_sink.fileno()).st_size).decode("utf-8", errors="replace")}
         self.stdout_sink.close()
         self.stderr_sink.close()
-        self.active.discard(self)
+        self.release()
         return self.closed
 
 
@@ -1531,10 +1543,44 @@ def rehearse_target(
     model: str,
 ) -> dict[str, Any]:
     progress = TargetProgress(target_kind)
+    sessions = set()
+    token = MCP_TARGET_SESSIONS.set(sessions)
     try:
-        return run_target(progress, run_root, recorder, base_env, codex, model)
+        report = run_target(progress, run_root, recorder, base_env, codex, model)
     except Exception as error:
-        return progress.failed(error)
+        report = progress.failed(error)
+    finally:
+        try:
+            cleanup = close_target_sessions(sessions)
+        finally:
+            MCP_TARGET_SESSIONS.reset(token)
+    if cleanup:
+        if (progress.steps.get(progress.current, {}).get("status") != "failed"
+                and any(not receipt.get("cleanup", {}).get("complete") for receipt in cleanup)):
+            report.update(progress.failed(RuntimeError("MCP target cleanup could not be confirmed")))
+        report["mcp_target_cleanup"] = cleanup
+    return report
+
+
+def close_target_sessions(sessions: set[Mcp]) -> list[dict[str, Any]]:
+    receipts: list[dict[str, Any]] = []
+    interrupted = None
+    with process_capture.defer_interruptions() as interruption:
+        for host in sorted(sessions, key=lambda session: session.process.pid):
+            try:
+                closed = host.close()
+            except (KeyboardInterrupt, SystemExit) as error:
+                interrupted = interrupted or error
+                closed = host.closed
+            except Exception as error:
+                receipts.append({"error_kind": type(error).__name__})
+                continue
+            if closed is not None:
+                receipts.append({key: closed[key] for key in ("exit_code", "termination", "stop_cause", "cleanup")})
+        if interrupted is not None:
+            raise interrupted
+        interruption.check()
+    return receipts
 
 
 def run_target(

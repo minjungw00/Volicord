@@ -275,6 +275,49 @@ def check_cli_output_attribution(h, root, env):
         assert steps["source_grounded_understanding"]["status"] == "failed"
         assert steps["source_grounded_understanding"]["evidence"]["validation_error"]["kind"] == "ValueError"
         assert steps["candidate_boundary"]["status"] == "skipped"
+    mcp_binary = root / "invalid-plan-mcp"
+    mcp_binary.write_text(f"#!{sys.executable}\n" + """import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "tools/list":
+        result = {"tools": [{"name": "project_health"}]}
+    elif method == "tools/call":
+        tool = request["params"]["name"]
+        response = {"connection": "connected"} if tool == "project_health" else {"plan": []}
+        result = {"structuredContent": response, "isError": False}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+""")
+    mcp_binary.chmod(0o700)
+    installer.write_text(installer.read_text() + f"shutil.copy2({str(mcp_binary)!r}, bin_dir / 'volicord-mcp')\n")
+    output = root / "target-cleanup-report"
+    args.output_dir = str(output)
+    prior_hosts = []
+
+    def prepare_with_lifetime_observation(*args):
+        prior_hosts.append(len(h.Mcp.active))
+        return prepare_fixture(*args)
+
+    try:
+        with (patch.dict(os.environ, {"VOLICORD_V11_PHASE_FIXTURE": "1"}),
+              patch.object(h, "INSTALLER", installer),
+              patch.object(h, "prepare_repository", prepare_with_lifetime_observation),
+              patch.object(h, "qualification_preflight", return_value=preflight),
+              patch.object(h, "PERFORMANCE", h.performance_module.Collector()),
+              patch.object(h, "authenticated_codex", return_value=h.step("environment_blocked", "local fixture")),
+              redirect_stdout(io.StringIO())):
+            assert h.run(args) == 1
+        assert prior_hosts == [0, 0, 0] and not h.Mcp.active
+        report = json.loads((output / "result.json").read_text())
+        for item in report["repositories"]:
+            assert item["steps"]["source_grounded_understanding"]["status"] == "failed"
+            cleanup, = item["mcp_target_cleanup"]
+            assert cleanup["cleanup"]["complete"] and cleanup["exit_code"] == 0
+    finally:
+        for host in list(h.Mcp.active):
+            host.close()
     print("V11 CLI output: decoding controls and step failure attribution across three repositories passed")
 
 
