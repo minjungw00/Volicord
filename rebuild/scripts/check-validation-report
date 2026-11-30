@@ -205,7 +205,7 @@ def optional_digest(
 
 
 def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
-    errors = gate_evidence.capsule_stage_errors(capsule)
+    errors = gate_evidence.capsule_stage_errors(capsule) + gate_evidence.stage_lifecycle_errors(capsule)
     try:
         REHEARSAL["validate_stage"](capsule)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
@@ -668,8 +668,6 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         nonempty_string(pre_final.get("name"), "pre_final_candidate_check.name", errors)
         nonempty_string(pre_final.get("status"), "pre_final_candidate_check.status", errors)
 
-    final_passed = final_started and final_status == "succeeded" and failure_count == 0
-
     if final_started and (not isinstance(pre_final, dict) or pre_final.get("status") != "passed"):
         errors.append("capsule final start requires a passed pre-final candidate check")
     if not final_started and admission_status == "eligible":
@@ -690,59 +688,13 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         ):
             errors.append("capsule dirty-worktree blocker lacks supporting pre-final evidence")
 
-    candidate_mutated = blocking == "candidate_changed_during_qualification"
-    continuity_checks = capsule.get("candidate_continuity_checks", [])
-    if not isinstance(continuity_checks, list):
-        errors.append("capsule candidate continuity checks must be a list")
-        continuity_checks = []
-    continuity_failed = any(isinstance(value, dict) and value.get("status") != "passed"
-                            for value in continuity_checks)
-    if candidate_mutated and (not final_started or not continuity_failed):
-        errors.append("capsule candidate mutation blocker lacks a failed continuity check")
-    if continuity_failed and (phase_8_ready is not False or not candidate_mutated):
-        errors.append("capsule failed candidate continuity cannot qualify")
-
-    if not final_started:
-        if provider_status != "not_run" or official_started or outcomes or audit_status != "not_run":
-            errors.append("capsule final-not-run state contains later-stage evidence")
-    elif not final_passed:
-        if blocking != "final_failed" or provider_status != "not_run" or official_started or outcomes or audit_status != "not_run":
-            errors.append("capsule final failure contains inconsistent V11 evidence")
-    elif blocking == "contract_coverage_execution_failed":
-        coverage = capsule.get("contract_coverage_execution", {})
-        if (coverage.get("status") != "failed" or provider_status != "not_run"
-            or official_started or outcomes or audit_status != "not_run" or phase_8_ready is not False):
-            errors.append("capsule contract execution failure contains inconsistent later-stage evidence")
-    elif blocking in {"dogfood_rehearsal_failed", "dogfood_rehearsal_environment_blocked"}:
-        if provider_status != "not_run" or official_started or outcomes or audit_status != "not_run":
-            errors.append("capsule rehearsal failure contains later-stage evidence")
-    elif provider_status == "failed":
-        if blocking != "provider_live_qualification_failed" or official_started or outcomes or audit_status != "not_run":
-            errors.append("capsule provider failure contains inconsistent later-stage evidence")
-    elif provider_status != "passed" and not candidate_mutated:
-        errors.append("capsule passed final must run the live provider qualification exactly once")
-    elif not official_started:
-        if blocking not in {"v11_preflight_failed", "candidate_changed_during_qualification"} or outcomes or audit_status != "not_run":
-            errors.append("capsule V11 preflight failure contains inconsistent official V11 evidence")
-    else:
-        if audit_status == "not_run" and not (stopped_stage == "official_v11" and official_status == "failed"):
-            errors.append("capsule official V11 start requires credential-audit evidence")
-        if blocking not in {
-            None,
-            "v11_failed",
-            "candidate_changed_during_qualification",
-            "credential_retention_audit_failed",
-            "evidence_archive_pending",
-            "evidence_archive_creation_failed",
-            "evidence_archive_verification_failed",
-        }:
-            errors.append("capsule official V11 blocker classification is invalid")
-        if official_status == "passed":
-            if set(outcome_targets) != set(scopes) or any(
-                value.get("status") != "passed" or value.get("classification") != "passed"
-                for value in outcomes if isinstance(value, dict)
-            ):
-                errors.append("capsule passed official V11 requires every authenticated target to pass")
+    if official_status == "passed" and (
+        set(outcome_targets) != set(scopes) or any(
+            value.get("status") != "passed" or value.get("classification") != "passed"
+            for value in outcomes if isinstance(value, dict)
+        )
+    ):
+        errors.append("capsule passed official V11 requires every authenticated target to pass")
 
     if not official_started or official_result_error is not None:
         if assessment != "not_run" or trigger_value is not None or source_value is not None:
@@ -788,42 +740,70 @@ def scalar_text(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def require(section: str, section_name: str, label: str, value: Any, errors: list[str]) -> None:
-    rendered = scalar_text(value)
-    if label not in section or rendered not in section:
+REPORT_ASSIGNMENT = re.compile(r"^(?P<quote>`?)(?P<label>[a-zA-Z][a-zA-Z0-9_./-]*)(?P=quote)\s*=\s*(?P<value>.+)$")
+
+
+def report_fields(section: str) -> dict[str, list[str]]:
+    fields: dict[str, list[str]] = {}
+    for line in section.splitlines():
+        standalone = re.sub(r"^(?:[-*+] |[0-9]+\. )", "", line.strip())
+        direct = REPORT_ASSIGNMENT.fullmatch(standalone)
+        assignments = ([direct] if direct else
+                       [match for span in re.findall(r"`([^`]+)`", standalone)
+                        if (match := REPORT_ASSIGNMENT.fullmatch(span))])
+        for match in assignments:
+            label, value = match.group("label", "value")
+            value = value.strip()
+            if value.startswith("`") and value.endswith("`"):
+                value = value[1:-1]
+            fields.setdefault(label, []).append(value)
+    return fields
+
+
+def require_values(section: dict[str, list[str]], section_name: str, label: str,
+                   values: list[Any], errors: list[str]) -> None:
+    rendered = [scalar_text(value) for value in values]
+    if sorted(section.get(label, [])) != sorted(rendered):
         errors.append(
-            f"capsule-backed report section '{section_name}' must record {label} = {rendered}"
+            f"capsule-backed report section '{section_name}' must record {label} = {', '.join(rendered)}"
         )
+
+
+def require(section: dict[str, list[str]], section_name: str, label: str, value: Any, errors: list[str]) -> None:
+    require_values(section, section_name, label, [value], errors)
 
 
 def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
     errors = capsule_contract_errors(capsule)
     if errors:
         return errors
-    sections = report_sections(text)
-    inputs = sections.get("Input repositories and revisions", "")
-    environment_section = sections.get("Environment and tool versions", "")
-    commands_section = sections.get("Commands and configuration", "")
-    observed = sections.get("Observed results", "")
-    coverage = sections.get("Coverage and failures", "")
-    privacy = sections.get("Privacy and external transmission", "")
-    acceptance = sections.get("Acceptance results", "")
-    revisit = sections.get("Decision revisit trigger status", "")
+    sections = {name: report_fields(section) for name, section in report_sections(text).items()}
+    inputs = sections.get("Input repositories and revisions", {})
+    environment_section = sections.get("Environment and tool versions", {})
+    commands_section = sections.get("Commands and configuration", {})
+    observed = sections.get("Observed results", {})
+    coverage = sections.get("Coverage and failures", {})
+    privacy = sections.get("Privacy and external transmission", {})
+    acceptance = sections.get("Acceptance results", {})
+    revisit = sections.get("Decision revisit trigger status", {})
 
     head = capsule["validated_candidate_head"]
     if head is not None:
         require(inputs, "Input repositories and revisions", "validated_candidate_head", head, errors)
     dependencies = capsule["dependency_snapshot"]
+    for path in gate_evidence.QUALIFICATION_INPUTS:
+        for key, value in gate_evidence.qualification_input(capsule, path).items():
+            require(inputs, "Input repositories and revisions", f"qualification_inputs.{path}.{key}", value, errors)
     for name in DEPENDENCY_IDENTITIES:
         identity = dependencies[name]
-        require(inputs, "Input repositories and revisions", name, identity["path"], errors)
+        require(inputs, "Input repositories and revisions", f"{name}.path", identity["path"], errors)
         require(inputs, "Input repositories and revisions", f"{name}.status", identity["status"], errors)
         if identity["sha256"] is not None:
             require(inputs, "Input repositories and revisions", f"{name}.sha256", identity["sha256"], errors)
     fixtures = capsule.get("required_identities", {}).get("fixtures", [])
     for fixture in fixtures:
-        require(inputs, "Input repositories and revisions", "fixture.id", fixture.get("id"), errors)
-        require(inputs, "Input repositories and revisions", "fixture.content_sha256", fixture.get("content_sha256"), errors)
+        require(inputs, "Input repositories and revisions",
+                f"fixture.{fixture['id']}.content_sha256", fixture["content_sha256"], errors)
 
     environment = capsule["execution_environment"]
     for key, value in environment["platform"].items():
@@ -867,7 +847,7 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
                 errors,
             )
     for key, value in configuration["same_session_artifact_flow"].items():
-        require(commands_section, "Commands and configuration", key, value, errors)
+        require(commands_section, "Commands and configuration", f"same_session_artifact_flow.{key}", value, errors)
     final = capsule["final_aggregate"]
     if final["status"] != "not_run":
         for key in ("status", "command_count", "failure_count"):
@@ -882,8 +862,8 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
     transmission = configuration["external_transmission"]
     for key in ("destination", "purpose", "source_scope"):
         require(privacy, "Privacy and external transmission", f"external_transmission.{key}", transmission[key], errors)
-    for target in transmission["scope"]:
-        require(privacy, "Privacy and external transmission", "external_transmission.scope", target, errors)
+    require_values(privacy, "Privacy and external transmission", "external_transmission.scope",
+                   transmission["scope"], errors)
     require(
         privacy,
         "Privacy and external transmission",
@@ -900,14 +880,8 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
             provider_transmission[key],
             errors,
         )
-    for source in provider_transmission["scope"]:
-        require(
-            privacy,
-            "Privacy and external transmission",
-            "provider_external_transmission.scope",
-            source,
-            errors,
-        )
+    require_values(privacy, "Privacy and external transmission", "provider_external_transmission.scope",
+                   provider_transmission["scope"], errors)
     audit = capsule["credential_retention_audit"]
     if audit["status"] != "not_run":
         for key, value in audit.items():
@@ -979,8 +953,10 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
             pre_final["status"],
             errors,
         )
-    for outcome in capsule.get("authenticated_codex_outcomes", []):
-        require(acceptance, "Acceptance results", "authenticated_codex_outcomes.target", outcome.get("target"), errors)
+    outcomes = capsule.get("authenticated_codex_outcomes", [])
+    require_values(acceptance, "Acceptance results", "authenticated_codex_outcomes.target",
+                   [outcome["target"] for outcome in outcomes], errors)
+    for outcome in outcomes:
         require(acceptance, "Acceptance results", f"authenticated_codex_outcomes.{outcome.get('target')}.status", outcome.get("status"), errors)
         require(acceptance, "Acceptance results", f"authenticated_codex_outcomes.{outcome.get('target')}.classification", outcome.get("classification"), errors)
     if official["status"] != "not_run":
@@ -1014,6 +990,11 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
 def self_test_capsule() -> dict[str, Any]:
     head = "a" * 40
     provider_authorization = gate_evidence.PROVIDER_AUTHORIZATION_ASSERTION
+    qualification_inputs = {
+        path: gate_evidence.qualification_input_identity(path, (REPOSITORY_ROOT / path).read_bytes())
+        for path in gate_evidence.QUALIFICATION_INPUTS
+    }
+    provider_source = qualification_inputs[gate_evidence.PROVIDER_SOURCE_PATH]
     fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
     tools = {
         name: {
@@ -1065,6 +1046,7 @@ def self_test_capsule() -> dict[str, Any]:
         },
         "dependency_snapshot": {
             "candidate_head": head,
+            "qualification_inputs": qualification_inputs,
             "cargo_lock": {"path": "rebuild/Cargo.lock", "status": "available", "sha256": "b" * 64},
             "workspace_manifest": {"path": "rebuild/Cargo.toml", "status": "available", "sha256": "c" * 64},
             "fixture_manifest": {"path": "rebuild/validation/shared/fixture-manifest.json", "status": "available", "sha256": "d" * 64},
@@ -1118,7 +1100,9 @@ def self_test_capsule() -> dict[str, Any]:
                 },
                 "provider": {"identity": "openai-codex", "model": "test-model"},
                 "fixture": {"id": "background-provider-bounded-rust-v1", "source_locator": "src/lib.rs",
-                            "source_count": 1, "transmitted_bytes": 1024},
+                            "source_count": 1, "transmitted_bytes": provider_source["bytes"],
+                            "original_bytes": provider_source["bytes"], "maintained_bytes": provider_source["bytes"],
+                            "content_sha256": provider_source["content_sha256"]},
                 "success": {
                     "guarded_outcome": "dispatched_and_completed",
                     "provider_request_outcome": "completed",
@@ -1167,7 +1151,7 @@ def self_test_capsule() -> dict[str, Any]:
         "decision_revisit_trigger_source": {
             "kind": "accepted_decision_register",
             "path": "rebuild/docs/design/open-decisions.md",
-            "content_sha256": "2" * 64,
+            "content_sha256": qualification_inputs[gate_evidence.DECISION_REGISTER_PATH]["sha256"],
             "assessed_decision_ids": ["Q1", "Q2", "Q3"],
             "assessed_decision_count": 3,
         },
@@ -1229,14 +1213,8 @@ def self_test_report(capsule: dict[str, Any]) -> str:
             else ()
         ),
         *flat_lines(capsule["dependency_snapshot"]),
-        *(
-            line
-            for fixture in capsule["required_identities"]["fixtures"]
-            for line in (
-                f"fixture.id = {fixture['id']}",
-                f"fixture.content_sha256 = {fixture['content_sha256']}",
-            )
-        ),
+        *(f"fixture.{fixture['id']}.content_sha256 = {fixture['content_sha256']}"
+          for fixture in capsule["required_identities"]["fixtures"]),
     ))
     content["Environment and tool versions"] = "\n".join(flat_lines(capsule["execution_environment"]))
     final = capsule["final_aggregate"]
@@ -1348,6 +1326,15 @@ def self_test() -> int:
     fully_passed_report = self_test_report(fully_passed)
     assert check_shape_text(fully_passed_report) == []
     assert check_capsule_semantics(fully_passed_report, fully_passed) == []
+    readiness = "\nphase_8_ready = true\n"
+    assert readiness in fully_passed_report
+    for changed in ("\nphase_8_ready = false\n", "\nother.phase_8_ready = true\n",
+                    "\nphase_8_ready = true\nphase_8_ready = false\n",
+                    "\nphase_8_ready = trueish\n", "\n"):
+        report = fully_passed_report.replace(readiness, changed, 1)
+        assert any("phase_8_ready" in error for error in check_capsule_semantics(report, fully_passed))
+    assert not check_capsule_semantics(fully_passed_report.replace(
+        readiness, "\n| Readiness | `phase_8_ready = true` |\n", 1), fully_passed)
 
     for mutation in ('missing', 'execution', 'inner', 'summary', 'dependency', 'duplicate', 'binding', 'private'):
         invalid = copy.deepcopy(fully_passed)
@@ -1493,7 +1480,7 @@ def self_test() -> int:
     )
     impossible_final["gate_configuration"]["same_session_artifact_flow"][FLOW_KEYS[2]] = True
     assert any(
-        "final failure" in error or "artifact flow" in error
+        "final failure" in error.lower() or "artifact flow" in error
         for error in capsule_contract_errors(impossible_final)
     )
 
@@ -1672,6 +1659,11 @@ def self_test() -> int:
         external_value = copied_capsule(external_capsule)
         assert external_value == fully_passed
         assert check_capsule_semantics(fully_passed_report, external_value) == []
+        command = [sys.executable, __file__, str(path), "--capsule", str(external_capsule)]
+        assert subprocess.run(command, capture_output=True).returncode == 0
+        path.write_text(fully_passed_report.replace(readiness, "\nphase_8_ready = false\n", 1), encoding="utf-8")
+        rejected = subprocess.run(command, capture_output=True, text=True)
+        assert rejected.returncode == 1 and "phase_8_ready = true" in rejected.stderr, rejected.stderr
         ignored_parent = REPOSITORY_ROOT / "rebuild/.local/validation"
         ignored_parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(

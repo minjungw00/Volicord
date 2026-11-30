@@ -82,9 +82,7 @@ PROVIDER_EXTERNAL_TRANSMISSION = {
     "required": True,
     "destination": "OpenAI Codex service used by the installed Codex CLI",
     "purpose": "qualify the production background semantic provider against one bounded maintained Rust source",
-    "scope": [
-        "rebuild/validation/privacy/background-provider-qualification/fixtures/bounded-rust/src/lib.rs"
-    ],
+    "scope": [gate_evidence.PROVIDER_SOURCE_PATH],
     "source_scope": "the maintained bounded-rust fixture's src/lib.rs source body, at most 4096 bytes",
     "authorization_assertion": PROVIDER_AUTHORIZATION_ASSERTION,
 }
@@ -168,8 +166,16 @@ def hashed_identity(path: Path) -> dict[str, Any]:
 
 
 def dependency_snapshot(candidate_head: str | None) -> dict[str, Any]:
+    qualification_inputs = {}
+    for path, maximum in gate_evidence.QUALIFICATION_INPUTS.items():
+        try:
+            body = candidate_repository.read_blob(ROOT, candidate_head, path, maximum)
+        except (OSError, ValueError):
+            continue
+        qualification_inputs[path] = gate_evidence.qualification_input_identity(path, body)
     return {
         "candidate_head": candidate_head,
+        "qualification_inputs": qualification_inputs,
         "dogfood_rehearsal": REHEARSAL["dependencies"](ROOT),
         **{
             name: hashed_identity(path)
@@ -907,6 +913,9 @@ def stage_evidence_archive(capsule: dict[str, Any]) -> dict[str, Any]:
     if prerequisites_passed:
         staged["blocking_classification"] = gate_evidence.ARCHIVE_PENDING_BLOCKER
     staged["phase_8_ready"] = False
+    errors = gate_evidence.stage_lifecycle_errors(staged)
+    if errors:
+        raise ValueError("; ".join(errors))
     return staged
 
 
@@ -915,7 +924,8 @@ def complete_evidence_archive(
     archive_identity: dict[str, Any],
     verification: dict[str, Any],
 ) -> dict[str, Any]:
-    errors = gate_evidence.pending_archive_errors(capsule) + gate_evidence.capsule_admission_errors(capsule)
+    errors = (gate_evidence.pending_archive_errors(capsule) + gate_evidence.capsule_admission_errors(capsule)
+              + gate_evidence.stage_lifecycle_errors(capsule))
     if errors:
         raise ValueError("; ".join(errors))
     completed = copy.deepcopy(capsule)
@@ -1141,7 +1151,9 @@ def orchestrate(
     enter("provider_assessment")
     retained = gate_evidence.read_artifact(provider_path)
     expected_provider_model = admission.get("gate_configuration", {}).get("provider_model")
-    reported_passed = gate_evidence.provider_qualification_passed(provider_report, candidate_head, expected_provider_model)
+    provider_source = gate_evidence.qualification_input(admission, gate_evidence.PROVIDER_SOURCE_PATH)
+    reported_passed = gate_evidence.provider_qualification_passed(
+        provider_report, candidate_head, expected_provider_model, provider_source)
     evidence_error = retained.error
     if evidence_error is None:
         try:
@@ -1149,11 +1161,12 @@ def orchestrate(
                 evidence_error = "invalid_result"
             elif gate_evidence.encoded(provider_report) != gate_evidence.encoded(retained.value):
                 evidence_error = "result_mismatch"
+            elif not gate_evidence.provider_qualification_passed(
+                    retained.value, candidate_head, expected_provider_model, provider_source):
+                evidence_error = "invalid_result"
         except (ValueError, TypeError, RecursionError):
             evidence_error = "invalid_result"
-    provider_accepted = (gate_evidence.command_passed(provider_execution) and evidence_error is None
-                         and gate_evidence.provider_qualification_passed(
-                             retained.value, candidate_head, expected_provider_model))
+    provider_accepted = gate_evidence.command_passed(provider_execution) and evidence_error is None
     provider_stage = {
         **gate_evidence.stage_view(provider_accepted, "passed" if reported_passed else None, provider_execution),
         "evidence_sha256": retained.sha256,
@@ -1218,10 +1231,13 @@ def orchestrate(
     v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
     if v11_result is not None:
         qualification = v11_result["qualification"]
+        decision_source = gate_evidence.qualification_input(admission, gate_evidence.DECISION_REGISTER_PATH)
         if (v11_result["validated_production_head"] != candidate_head
                 or v11_result["final_gate_artifact"] != str(final_path.resolve())
                 or qualification["final_sha256"] != final_hash
-                or qualification["gate_invocation"] != gate_directory.name):
+                or qualification["gate_invocation"] != gate_directory.name
+                or (v11_result.get("decision_revisit_trigger_assessment") == gate_evidence.REVISIT_ASSESSMENT
+                    and not gate_evidence.decision_source_matches(v11_result, decision_source))):
             v11_result, v11_result_error = None, "invalid_result"
     qualification = v11_result["qualification"] if v11_result is not None else {}
     v11_use = observed_final_use(qualification.get("start")) or observed_final_use(read_execution_json(v11_execution))

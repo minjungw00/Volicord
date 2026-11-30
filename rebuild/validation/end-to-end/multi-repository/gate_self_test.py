@@ -123,6 +123,7 @@ def synthetic_environment_evidence() -> dict[str, Any]:
 def synthetic_dependency_evidence() -> dict[str, Any]:
     return {
         "candidate_head": HEAD,
+        "qualification_inputs": gate.dependency_snapshot(HEAD)["qualification_inputs"],
         "dogfood_rehearsal": gate.REHEARSAL["dependencies"](ROOT),
         "cargo_lock": {
             "path": "rebuild/Cargo.lock", "status": "available", "sha256": "c" * 64,
@@ -260,6 +261,8 @@ class Owners:
     def provider(self, candidate_head: str) -> tuple[dict[str, Any] | None, dict[str, Any], Path]:
         self.counts["provider"] += 1
         path = self.root / "provider-evidence.json"
+        source_path = gate_evidence.PROVIDER_SOURCE_PATH
+        source = gate_evidence.qualification_input_identity(source_path, (ROOT / source_path).read_bytes())
         evidence = {
             "schema_version": 1,
             "qualification_id": "background-provider-openai-codex-v1",
@@ -279,10 +282,10 @@ class Owners:
                 "id": "background-provider-bounded-rust-v1",
                 "source_count": 1,
                 "source_locator": "src/lib.rs",
-                "original_bytes": 632,
-                "transmitted_bytes": 632,
-                "content_sha256": "3" * 64,
-                "maintained_bytes": 632,
+                "original_bytes": source["bytes"],
+                "transmitted_bytes": source["bytes"],
+                "content_sha256": source["content_sha256"],
+                "maintained_bytes": source["bytes"],
             },
             "success": {
                 "guarded_outcome": "dispatched_and_completed",
@@ -361,7 +364,7 @@ class Owners:
             final_gate_artifact=str(final_path),
             duration_ms=1.0,
             repositories=repositories,
-            revisit_assessment=self.revisit_assessment or harness.read_decision_revisit_assessment(),
+            revisit_assessment=self.revisit_assessment or harness.read_decision_revisit_assessment(candidate_head),
             qualification={
                 "status": "passed", "gate_invocation": output_directory.parent.name,
                 "final_artifact": str(final_path.resolve()), "final_sha256": gate.sha256(final_path),
@@ -621,6 +624,28 @@ def assert_persisted_stage_evidence(root: Path, admitted: dict[str, Any]) -> Non
         assert stage["status"] == "failed" and stage["reported_status"] == "passed"
         assert stage["execution"]["wrapper_exit_code"] == (1 if variant.endswith("wrapper") else 0)
         assert not gate.gate_evidence.capsule_stage_errors(capsule)
+
+    wrong_source = harness.read_decision_revisit_assessment(HEAD)
+    wrong_source["decision_revisit_trigger_source"]["content_sha256"] = "b" * 64
+    owner = Owners(root / "other-register", revisit_assessment=wrong_source)
+    capsule, counts = run_orchestration(root / "other-register-gate", admitted, owner)
+    assert counts["official_v11"] == counts["credential_audit"] == 1
+    assert capsule["official_v11"]["result_error"] == "invalid_result"
+    assert capsule["decision_revisit_trigger_assessment"] == "not_run"
+    assert capsule["blocking_classification"] == "v11_failed" and capsule["phase_8_ready"] is False
+
+    class InvalidProviderSource(Owners):
+        def provider(self, candidate):
+            reported, execution, path = super().provider(candidate)
+            reported["fixture"]["transmitted_bytes"] = reported["fixture"]["original_bytes"] + 1
+            path.write_bytes(gate_evidence.encoded(reported))
+            return reported, execution, path
+
+    capsule, counts = run_orchestration(root / "invalid-provider-gate", admitted,
+                                        InvalidProviderSource(root / "invalid-provider-owner"))
+    assert counts["preflight"] == counts["official_v11"] == 0
+    assert capsule["live_provider_qualification"]["result_error"] == "invalid_result"
+    assert capsule["blocking_classification"] == "provider_live_qualification_failed"
 
 
 def assert_unusable_v11_results(root: Path, admitted: dict[str, Any]) -> None:
@@ -1111,7 +1136,7 @@ def main() -> int:
         no_performance = harness.v11_evidence.make_v11_result(
             validated_production_head=HEAD, final_gate_artifact=str(owners.final_path),
             duration_ms=1, repositories=copy.deepcopy(owners.v11_result["repositories"]),
-            revisit_assessment=harness.read_decision_revisit_assessment())
+            revisit_assessment=harness.read_decision_revisit_assessment(HEAD))
         assert no_performance["status"] == "failed" and no_performance["phase_8_ready"] is False
         class FailedLeafOwners(Owners):
             def v11(self, *args):
@@ -1238,7 +1263,7 @@ def main() -> int:
             repositories=copy.deepcopy(owners.v11_result["repositories"]),
             performance=copy.deepcopy(owners.v11_result["performance"]),
             qualification=copy.deepcopy(owners.v11_result["qualification"]),
-            revisit_assessment=harness.read_decision_revisit_assessment(),
+            revisit_assessment=harness.read_decision_revisit_assessment(HEAD),
         )
         assert gate_consumed_result_contract(owners.v11_result) == (
             gate_consumed_result_contract(real_builder_result)
@@ -1348,7 +1373,7 @@ def main() -> int:
         assert capsule["official_v11"]["status"] == "not_run"
         assert capsule["phase_8_ready"] is False
 
-        active_assessment = copy.deepcopy(harness.read_decision_revisit_assessment())
+        active_assessment = copy.deepcopy(harness.read_decision_revisit_assessment(HEAD))
         active_assessment["active_decision_revisit_triggers"] = ["Q3"]
         owners = Owners(root / "active-trigger-owners", revisit_assessment=active_assessment)
         capsule, counts = run_orchestration(root / "active-trigger-gate", admitted, owners)
@@ -1360,7 +1385,7 @@ def main() -> int:
 
         owners = Owners(
             root / "unassessable-trigger-owners",
-            revisit_assessment=harness.failed_decision_revisit_assessment(),
+            revisit_assessment=harness.read_decision_revisit_assessment("0" * 40),
         )
         capsule, counts = run_orchestration(
             root / "unassessable-trigger-gate", admitted, owners

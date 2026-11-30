@@ -1390,10 +1390,13 @@ The gate checks the audit kind and requires every required count to be explicitl
 zero. A missing count stays unknown. Provider qualification validates the retained
 evidence bytes and compares the command's report with that result. The provider
 harness, gate, independent archive verifier, report checker and Dogfood reuse
-use the same provider proof predicate, including exact candidate and model,
-one transmitted source, and a positive payload size of at most 4096 bytes.
-The portable capsule verifier recomputes the digest of the canonical Provider
-evidence and then checks the proof.
+use the same provider proof predicate. The provider harness verifies that the
+maintained one-file fixture matches the exact candidate, decodes Cargo's output
+with the strict evidence decoder, and records the candidate's source identity
+and size. Successful evidence matches the candidate source, configured model,
+positive transmitted bytes, and original size within the 4096-byte limit.
+The portable verifier checks the evidence digest and source identity against
+the retained candidate input inventory.
 Provider, V11 and audit stage records show the reported verdict, bounded process
 observations and the gate's effective verdict. An attempted stage requires one
 portable receipt from its own wrapper. Independent archive verification compares
@@ -1419,8 +1422,15 @@ preflight, and requires each path in the shared tool and rehearsal inventory exa
 Archive preparation, independent verification, report checking and completion
 recompute the same technical prerequisites. A passing verdict requires a
 completed Decision-register assessment with no active revisit triggers, along
-with the required stage outcomes and same-session Final evidence. Dogfood
-reapplies those checks when reading a retained verdict.
+with the required stage outcomes and same-session Final evidence. V11 reads
+the register from the exact candidate commit. Its source digest must match
+the candidate input observed by the gate and the archive's candidate file
+inventory. A missing or unreadable register retains an unassessed result.
+The archive and report also use the same stage and failure blocker validation.
+Dogfood reapplies these checks when reading a retained verdict.
+Capsule-backed reports compare exact field assignments in the required sections.
+A value recorded for an unrelated field or a conflicting duplicate cannot
+satisfy the reported claim.
 Technical reuse
 requires that result alongside the capsule and the independently verified
 archive. These evidence readers reject duplicate object members and non-finite

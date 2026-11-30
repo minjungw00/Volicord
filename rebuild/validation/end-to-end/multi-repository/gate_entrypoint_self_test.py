@@ -77,7 +77,6 @@ def copy_gate_result_fixtures(candidate: Path) -> Path:
         owners, HERE / "execution_controls_self_test.py",
         HERE / "fixtures/authenticated-project-health.jsonl",
         ROOT / "rebuild/validation/dogfood/rehearsal_test_support.py",
-        ROOT / "rebuild/docs/design/open-decisions.md",
     ))
     return candidate / owners.relative_to(ROOT)
 
@@ -108,7 +107,11 @@ def make_candidate(parent: Path) -> tuple[Path, dict[str, str], Path, Path]:
     resource_estimate = candidate / "rebuild/validation/end-to-end/multi-repository/resource-estimate.json"
     runner.parent.mkdir(parents=True)
     gate.parent.mkdir(parents=True)
-    copy_candidate_inputs(candidate, (ROOT / "rebuild/validation/shared/process_capture.py",))
+    copy_candidate_inputs(candidate, (
+        ROOT / "rebuild/validation/shared/process_capture.py",
+        ROOT / "rebuild/docs/design/open-decisions.md",
+        ROOT / "rebuild/validation/privacy/background-provider-qualification/fixtures/bounded-rust/src/lib.rs",
+    ))
     shutil.copy2(RUNNER, runner)
     shutil.copy2(EVIDENCE_ARCHIVE, evidence_archive)
     shutil.copy2(EVIDENCE_ARCHIVE_VERIFIER, evidence_archive_verifier)

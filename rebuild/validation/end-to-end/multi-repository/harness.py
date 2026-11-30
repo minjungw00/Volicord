@@ -35,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
 import build_boundary
 import candidate_repository
+import gate_evidence
 import mcp_frames
 import process_capture
 from process_capture import cleanup_process_group, interrupted_by_signal
@@ -65,7 +66,7 @@ PERFORMANCE = performance_module.Collector()
 INSTALLER = ROOT / "rebuild/install.sh"
 SMALL_FIXTURE = ROOT / "rebuild/validation/repository-intelligence/polyglot-structural/fixtures/python"
 POLYGLOT_FIXTURE = HERE / "fixtures/polyglot-medium"
-DECISION_REGISTER = ROOT / "rebuild/docs/design/open-decisions.md"
+DECISION_REGISTER = ROOT / gate_evidence.DECISION_REGISTER_PATH
 DOCUMENT_KINDS = (
     "project-architecture-guide",
     "decision-report",
@@ -281,31 +282,58 @@ def decision_revisit_assessment(
     }
 
 
-def read_decision_revisit_assessment(path: Path = DECISION_REGISTER) -> dict[str, Any]:
-    source = path.read_text(encoding="utf-8")
-    return decision_revisit_assessment(
-        source,
-        source_sha256=hashlib.sha256(source.encode("utf-8")).hexdigest(),
-        source_path=path.relative_to(ROOT).as_posix(),
-    )
-
-
-def failed_decision_revisit_assessment(path: Path = DECISION_REGISTER) -> dict[str, Any]:
+def read_decision_revisit_assessment(candidate_head: str, *, repository_root: Path = ROOT) -> dict[str, Any]:
+    path = gate_evidence.DECISION_REGISTER_PATH
+    source_hash = None
     try:
-        source_hash = sha256(path)
-    except OSError:
-        source_hash = None
+        body = candidate_repository.read_blob(repository_root, candidate_head, path, gate_evidence.QUALIFICATION_INPUTS[path])
+        source_hash = gate_evidence.bytes_identity(body)["sha256"]
+        return decision_revisit_assessment(body.decode("utf-8"), source_sha256=source_hash)
+    except (OSError, ValueError):
+        pass
     return {
         "decision_revisit_trigger_assessment": v11_evidence.FAILED_REVISIT_ASSESSMENT,
         "active_decision_revisit_triggers": None,
         "decision_revisit_trigger_source": {
             "kind": "accepted_decision_register",
-            "path": v11_evidence.DECISION_REGISTER_PATH,
+            "path": path,
             "content_sha256": source_hash,
             "assessed_decision_ids": [],
             "assessed_decision_count": 0,
         },
     }
+
+
+def assert_candidate_decision_source() -> None:
+    with tempfile.TemporaryDirectory(prefix="v11-candidate-decision-") as directory:
+        repository = Path(directory)
+        source = repository / gate_evidence.DECISION_REGISTER_PATH
+        source.parent.mkdir(parents=True)
+        baseline = DECISION_REGISTER.read_bytes()
+        source.write_bytes(baseline)
+        subprocess.run(["git", "init", "--quiet"], cwd=repository, check=True)
+
+        def commit() -> str:
+            subprocess.run(["git", "add", "--all"], cwd=repository, check=True)
+            subprocess.run(["git", "-c", "user.name=V11", "-c", "user.email=v11@example.invalid",
+                            "commit", "--quiet", "-m", "Decision source fixture"], cwd=repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+
+        historical_head = commit()
+        source.write_bytes(baseline.replace("미해결 필수 제품 질문: 없음".encode("utf-8"),
+                                            "미해결 필수 제품 질문: Q3".encode("utf-8"), 1))
+        observation = read_decision_revisit_assessment(historical_head, repository_root=repository)
+        assert gate_evidence.no_active_revisit_triggers(observation)
+        assert observation["decision_revisit_trigger_source"]["content_sha256"] == hashlib.sha256(baseline).hexdigest()
+        active_head = commit()
+        assert read_decision_revisit_assessment(active_head, repository_root=repository)[
+            "active_decision_revisit_triggers"] == ["Q3"]
+        source.unlink()
+        missing_head = commit()
+        unavailable = read_decision_revisit_assessment(missing_head, repository_root=repository)
+        assert unavailable["decision_revisit_trigger_assessment"] == v11_evidence.FAILED_REVISIT_ASSESSMENT
+        assert unavailable["active_decision_revisit_triggers"] is None
+        assert unavailable["decision_revisit_trigger_source"]["content_sha256"] is None
 
 
 class Recorder(process_capture.Recorder):
@@ -3845,7 +3873,7 @@ def assert_qualification_publication() -> None:
         }, performance_module.maintained_limits())
         for mutation in (None, "head", "worktree", "final", "build_source", "end_only",
                          "publication_build_source", "publication_binding", "publication_interrupt"):
-            candidate = "1" * 40
+            candidate = candidate_repository.observe(ROOT).head
             state = {"status": "passed", "head": candidate, "validated_head": candidate, "worktree_clean": True}
             binding = {"gate_invocation": "synthetic-current-gate", "final_sha256": "2" * 64,
                        "final_artifact": str(root / "final.json")}
@@ -4103,9 +4131,11 @@ def self_check() -> int:
     assert_codex_probe_completion()
     assert_authenticated_codex_lifecycle()
     assert_credential_retention_audit()
+    assert_candidate_decision_source()
     import execution_controls_self_test
     execution_controls_self_test.self_check(sys.modules[__name__])
-    assessment = read_decision_revisit_assessment()
+    assessment = read_decision_revisit_assessment(candidate_repository.observe(ROOT).head)
+    assert gate_evidence.revisit_assessment_complete(assessment)
     if assessment["active_decision_revisit_triggers"]:
         raise AssertionError("the maintained Decision register has an active revisit trigger")
     active_source = DECISION_REGISTER.read_text(encoding="utf-8").replace(
@@ -4266,10 +4296,7 @@ def run(args: argparse.Namespace) -> int:
         rehearse_target(target, output, recorder, base_env, codex, args.model)
         for target in result_contract.TARGETS
     ]
-    try:
-        revisit_assessment = read_decision_revisit_assessment()
-    except (OSError, ValueError):
-        revisit_assessment = failed_decision_revisit_assessment()
+    revisit_assessment = read_decision_revisit_assessment(args.validated_head)
     duration_ms = round((time.monotonic_ns() - started) / 1_000_000, 3)
     performance = PERFORMANCE.report(duration_ms)
     write_json(output / "performance-calls.json", PERFORMANCE.diagnostics())

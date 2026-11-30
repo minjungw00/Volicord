@@ -15,6 +15,27 @@ class CandidateObservation(NamedTuple):
         return self.dirty_entries == []
 
 
+def read_blob(root: Path, head: str, path: str, maximum: int) -> bytes:
+    """Read a bounded file from an exact commit, independently of the worktree."""
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("candidate blob requires an exact commit")
+    reference = f"{head}:{path}"
+    try:
+        size = int(subprocess.run(
+            ("git", "--no-replace-objects", "cat-file", "-s", reference), cwd=root, check=True, capture_output=True,
+        ).stdout)
+        if not 0 <= size <= maximum:
+            raise ValueError("candidate blob exceeds its byte bound")
+        body = subprocess.run(
+            ("git", "--no-replace-objects", "cat-file", "blob", reference), cwd=root, check=True, capture_output=True,
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        raise ValueError("candidate blob is unavailable") from error
+    if len(body) != size:
+        raise ValueError("candidate blob size changed")
+    return body
+
+
 def dirty_entry_summary(line: str) -> str:
     """Keep the short status and path in admission diagnostics."""
     kind, _, path = line.partition(" ")

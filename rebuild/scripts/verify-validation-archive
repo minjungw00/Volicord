@@ -832,7 +832,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     admission_errors = gate_evidence.admission_receipt_errors(capsule, admission)
     if admission_errors:
         fail("; ".join(admission_errors))
-    pending_errors = gate_evidence.pending_archive_errors(capsule)
+    pending_errors = gate_evidence.pending_archive_errors(capsule) + gate_evidence.stage_lifecycle_errors(capsule)
     if pending_errors:
         fail("; ".join(pending_errors))
     evidence = capsule["evidence_archive"]
@@ -882,8 +882,22 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         by_path[relative] = entry
 
     rehearsal = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_contract.py"))
-    if by_path.keys() != set(gate_evidence.required_archive_paths(rehearsal["dependency_paths"]().values())):
+    required_paths = set(gate_evidence.required_archive_paths(rehearsal["dependency_paths"]().values()))
+    if not required_paths <= by_path.keys() <= required_paths | gate_evidence.QUALIFICATION_INPUTS.keys():
         fail("tracked-file paths disagree with the required evidence inventory")
+    for path, maximum in gate_evidence.QUALIFICATION_INPUTS.items():
+        if path not in by_path:
+            continue
+        entry = by_path[path]
+        identity = entry.get("qualification_input")
+        if (not isinstance(identity, dict) or identity.get("sha256") != entry["sha256"]
+                or type(identity.get("bytes")) is not int or not 0 < identity["bytes"] <= maximum
+                or (path == gate_evidence.PROVIDER_SOURCE_PATH
+                    and not gate_evidence.valid_digest(identity.get("content_sha256")))):
+            fail("invalid candidate qualification input identity")
+    qualification_errors = gate_evidence.qualification_input_errors(capsule, by_path)
+    if qualification_errors:
+        fail("; ".join(qualification_errors))
     try:
         rehearsal["validate_stage"](capsule)
         stage = capsule['dogfood_rehearsal']

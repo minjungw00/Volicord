@@ -925,9 +925,16 @@ pending snapshot with eligible admission, passed prerequisites and the explicit
 archive-pending blocker can be promoted to a passing terminal verdict.
 The gate, archive verifier, report checker and Dogfood reuse recompute the same
 prerequisites from the retained stage evidence. They require a completed,
-source-backed Decision assessment with an empty active-trigger list. The
-provider producer and evidence readers enforce the same one-source, 4096-byte
-limit and match the receipt to the candidate and configured provider model.
+source-backed Decision assessment with an empty active-trigger list. V11 reads
+the register from the exact candidate commit. The gate retains the candidate
+input identities and independent verification compares them with the archive's
+candidate file inventory. The provider harness checks that its fixture bytes
+match the candidate before invoking Cargo, rejects ambiguous output, and binds
+the receipt's original and transmitted sizes to that one source. A valid
+receipt requires the configured model, the candidate's original size, and a
+positive transmitted size no larger than the original or 4096 bytes.
+Archive preparation and verification, report checking, and reuse check the
+same failure blocker against the retained stages and interruption evidence.
 
 The terminal `gate-result.json` binds the exact capsule bytes. After syncing a
 passing result, the gate rechecks the verified archive, the bound Final summary and its output streams,
@@ -1060,9 +1067,11 @@ rebuild/scripts/check-validation-report \
   rebuild/validation/end-to-end/multi-repository/report.md
 ```
 
-The report records the capsule field labels and values; it may render them as
-tables or prose. Statements that versions or commands were not projected do
-not satisfy this mode when the capsule contains those values.
+Record each required fact as a `field = value` assignment on its own line or
+in one Markdown code span within a table or prose. Use one value for each
+scalar field and one assignment per member of a repeated scope. Use
+`fixture.<id>.content_sha256` to bind each fixture digest to its ID. The checker
+compares exact label and value pairs within their named report sections.
 
 Examples:
 

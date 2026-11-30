@@ -17,6 +17,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))
 import gate_evidence
+import candidate_repository
 
 
 ARCHIVE_ROOT = "validation-evidence"
@@ -671,28 +672,40 @@ def collected_processes(gate_directory: Path, repository_root: Path) -> dict[str
 
 def tracked_file_evidence(repository_root: Path, candidate_head: str) -> dict[str, Any]:
     files = []
-    for relative in TRACKED_EVIDENCE_PATHS:
+    for relative in (*TRACKED_EVIDENCE_PATHS, *gate_evidence.QUALIFICATION_INPUTS):
         completed = subprocess.run(
-            ["git", "ls-tree", candidate_head, "--", relative],
+            ["git", "--no-replace-objects", "ls-tree", candidate_head, "--", relative],
             cwd=repository_root,
             text=True,
             capture_output=True,
             check=False,
         )
         fields = completed.stdout.rstrip("\n").split(None, 3)
+        if completed.returncode == 0 and not fields and relative in gate_evidence.QUALIFICATION_INPUTS:
+            continue
         if completed.returncode != 0 or len(fields) != 4:
             raise ValueError(f"candidate does not track required archive evidence file: {relative}")
         mode, object_type, object_id, listed_path = fields
         if object_type != "blob" or listed_path != relative or mode not in {"100644", "100755"}:
             raise ValueError(f"candidate has invalid tracked file mode or identity: {relative}")
-        blob = subprocess.run(
-            ["git", "cat-file", "blob", object_id],
-            cwd=repository_root,
-            capture_output=True,
-            check=False,
-        )
-        if blob.returncode != 0:
-            raise ValueError(f"candidate blob is unavailable: {relative}")
+        qualification_input = {}
+        if relative in gate_evidence.QUALIFICATION_INPUTS:
+            try:
+                body = candidate_repository.read_blob(
+                    repository_root, candidate_head, relative, gate_evidence.QUALIFICATION_INPUTS[relative])
+            except (OSError, ValueError):
+                continue
+            if not body:
+                continue
+            qualification_input["qualification_input"] = gate_evidence.qualification_input_identity(relative, body)
+        else:
+            blob = subprocess.run(
+                ["git", "--no-replace-objects", "cat-file", "blob", object_id],
+                cwd=repository_root, capture_output=True, check=False,
+            )
+            if blob.returncode != 0:
+                raise ValueError(f"candidate blob is unavailable: {relative}")
+            body = blob.stdout
         files.append(
             {
                 "path": relative,
@@ -700,7 +713,8 @@ def tracked_file_evidence(repository_root: Path, candidate_head: str) -> dict[st
                 "git_mode": mode,
                 "executable": mode == "100755",
                 "git_object_id": object_id,
-                "sha256": hashlib.sha256(blob.stdout).hexdigest(),
+                "sha256": hashlib.sha256(body).hexdigest(),
+                **qualification_input,
             }
         )
     return {

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,9 +14,11 @@ from typing import Callable, Sequence
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
-from gate_evidence import encoded as encode_evidence
+import candidate_repository
 from gate_evidence import (PROVIDER_AUTHORIZATION_ASSERTION as AUTHORIZATION_ASSERTION,
-                           PROVIDER_MAX_SOURCE_BYTES as MAX_SOURCE_BYTES, provider_qualification_passed)
+                           PROVIDER_MAX_SOURCE_BYTES as MAX_SOURCE_BYTES, PROVIDER_SOURCE_LOCATOR,
+                           PROVIDER_SOURCE_PATH, bounded_artifact_bytes, decode_json_object,
+                           encoded as encode_evidence, provider_qualification_passed, qualification_input_identity)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "bounded-rust"
 V11_AUTHORIZATION_ASSERTION = "v11-openai-codex-project-health-three-targets"
@@ -39,23 +40,11 @@ def admit(authorization: str | None) -> None:
         )
 
 
-def fixture_fingerprint() -> tuple[str, int, int]:
+def fixture_source() -> bytes:
     files = sorted(path for path in FIXTURE.rglob("*") if path.is_file())
-    if [path.relative_to(FIXTURE).as_posix() for path in files] != ["src/lib.rs"]:
+    if [path.relative_to(FIXTURE).as_posix() for path in files] != [PROVIDER_SOURCE_LOCATOR]:
         raise RuntimeError("fixture must contain exactly the maintained src/lib.rs Source")
-    digest = hashlib.sha256()
-    total = 0
-    for path in files:
-        relative = path.relative_to(FIXTURE).as_posix().encode("utf-8")
-        content = path.read_bytes()
-        total += len(content)
-        digest.update(len(relative).to_bytes(8, "big"))
-        digest.update(relative)
-        digest.update(len(content).to_bytes(8, "big"))
-        digest.update(content)
-    if total > MAX_SOURCE_BYTES:
-        raise RuntimeError(f"fixture exceeds the {MAX_SOURCE_BYTES}-byte qualification bound")
-    return digest.hexdigest(), len(files), total
+    return bounded_artifact_bytes(files[0], MAX_SOURCE_BYTES)
 
 
 def cargo_command() -> list[str]:
@@ -85,7 +74,10 @@ def extract_evidence(output: str) -> dict[str, object]:
     ]
     if len(evidence_lines) != 1:
         raise RuntimeError("live qualification produced no unique sanitized evidence projection")
-    return json.loads(evidence_lines[0])
+    try:
+        return decode_json_object(evidence_lines[0].encode("utf-8"))
+    except ValueError as error:
+        raise RuntimeError("live qualification produced invalid sanitized evidence") from error
 
 
 def audit_evidence(evidence: dict[str, object]) -> None:
@@ -159,7 +151,6 @@ def execute_live(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, object]:
     admit(authorization)
-    fixture_hash, source_count, source_bytes = fixture_fingerprint()
     if not model.strip():
         raise RuntimeError("--model must name the exact provider model")
     production_head = subprocess.run(
@@ -169,6 +160,10 @@ def execute_live(
         capture_output=True,
         text=True,
     ).stdout.strip()
+    fixture_bytes = candidate_repository.read_blob(ROOT, production_head, PROVIDER_SOURCE_PATH, MAX_SOURCE_BYTES)
+    if not fixture_bytes or fixture_bytes != fixture_source():
+        raise RuntimeError("local qualification fixture differs from the bounded candidate Source")
+    source_identity = qualification_input_identity(PROVIDER_SOURCE_PATH, fixture_bytes)
     environment = os.environ.copy()
     environment[AUTHORIZATION_ENV] = AUTHORIZATION_ASSERTION
     environment[MODEL_ENV] = model
@@ -196,16 +191,20 @@ def execute_live(
             f"(cargo exit {completed.returncode}; {diagnostic})"
         )
     evidence = extract_evidence(combined)
-    evidence["fixture"]["content_sha256"] = fixture_hash
-    evidence["fixture"]["maintained_bytes"] = source_bytes
+    fixture = evidence.get("fixture")
+    if not isinstance(fixture, dict):
+        raise RuntimeError("live qualification produced no fixture evidence")
+    if fixture.keys() & {"content_sha256", "maintained_bytes"}:
+        raise RuntimeError("live qualification reported candidate fixture fields reserved for the harness")
+    fixture.update(content_sha256=source_identity["content_sha256"], maintained_bytes=source_identity["bytes"])
     audit_evidence(evidence)
-    if not provider_qualification_passed(evidence, production_head, model) or evidence["fixture"]["source_count"] != source_count:
+    if not provider_qualification_passed(evidence, production_head, model, source_identity):
         raise RuntimeError("live provider result does not satisfy bounded qualification evidence")
     return evidence
 
 
 def self_test() -> None:
-    fixture_fingerprint()
+    source_size = len(fixture_source())
     projected = extract_evidence(
         f"test live_provider_qualification ... {EVIDENCE_PREFIX}"
         '{"schema_version":1,"fixture":{}}\nok'
@@ -235,12 +234,14 @@ def self_test() -> None:
         evidence = json.loads(maintained_evaluation.read_text(encoding="utf-8"))
         evidence["production_head"] = env[HEAD_ENV]
         evidence["provider"]["model"] = env[MODEL_ENV]
+        del evidence["fixture"]["content_sha256"], evidence["fixture"]["maintained_bytes"]
         evidence["fixture"].update(fixture_changes)
         return subprocess.CompletedProcess(command, 0, EVIDENCE_PREFIX + json.dumps(evidence), "")
 
     fixture_changes = {}
     execute_live(AUTHORIZATION_ASSERTION, "self-test-model", cargo_receipt)
     for fixture_changes in ({"transmitted_bytes": MAX_SOURCE_BYTES + 1}, {"transmitted_bytes": 0},
+                            {"transmitted_bytes": source_size + 1}, {"original_bytes": None},
                             {"transmitted_bytes": True}, {"source_count": 2}, {"source_count": None}):
         try:
             execute_live(AUTHORIZATION_ASSERTION, "self-test-model", cargo_receipt)
@@ -249,6 +250,24 @@ def self_test() -> None:
                 raise
         else:
             raise AssertionError(f"invalid Cargo receipt was accepted: {fixture_changes!r}")
+    for body in ('{"fixture":{"transmitted_bytes":4097,"transmitted_bytes":632}}', "[]"):
+        try:
+            extract_evidence(EVIDENCE_PREFIX + body)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("ambiguous Cargo receipt was accepted")
+    from unittest.mock import patch
+    with patch.dict(globals(), {"fixture_source": lambda: b"changed local source"}):
+        try:
+            execute_live(AUTHORIZATION_ASSERTION, "self-test-model", forbidden_runner)
+        except RuntimeError as error:
+            if "differs from the bounded candidate Source" not in str(error):
+                raise
+        else:
+            raise AssertionError("different worktree Source was admitted")
+    if calls:
+        raise AssertionError("candidate Source mismatch invoked the live runner")
     print("background-provider qualification self-test passed (authorization and bounded Cargo receipts)")
 
 
@@ -285,6 +304,6 @@ if __name__ == "__main__":
     except AuthorizationBlocked as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(3)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"qualification_failed: {error}", file=sys.stderr)
         raise SystemExit(1)

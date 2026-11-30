@@ -18,9 +18,13 @@ AUDIT_KIND = "v11_credential_retention_audit"
 AUDIT_COUNTS = ("auth_named_file_count", "credential_content_match_count", "scan_error_count")
 PROVIDER_AUTHORIZATION_ASSERTION = "openai-codex-background-semantic-bounded-rust-v1"
 PROVIDER_MAX_SOURCE_BYTES = 4096
+PROVIDER_SOURCE_LOCATOR = "src/lib.rs"
+PROVIDER_SOURCE_PATH = ("rebuild/validation/privacy/background-provider-qualification/"
+                        "fixtures/bounded-rust/" + PROVIDER_SOURCE_LOCATOR)
 V11_TARGETS = ("volicord", "small-python", "polyglot-medium")
 REVISIT_ASSESSMENT = "reported_by_official_v11"
 DECISION_REGISTER_PATH = "rebuild/docs/design/open-decisions.md"
+QUALIFICATION_INPUTS = {DECISION_REGISTER_PATH: 256 * 1024, PROVIDER_SOURCE_PATH: PROVIDER_MAX_SOURCE_BYTES}
 PROCESS_OUTCOMES = ("succeeded", "failed", "terminated", "spawn_failed", "build_boundary_refused")
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 SUMMARY_WRITE_FAILED = "summary_write_failed"
@@ -242,6 +246,39 @@ def required_archive_paths(rehearsal_paths):
     return tuple(dict.fromkeys((*ARCHIVE_TOOL_PATHS, *rehearsal_paths)))
 
 
+def qualification_input_identity(path, body):
+    identity = bytes_identity(body)
+    if path == PROVIDER_SOURCE_PATH:
+        locator = PROVIDER_SOURCE_LOCATOR.encode("utf-8")
+        framed = len(locator).to_bytes(8, "big") + locator + len(body).to_bytes(8, "big") + body
+        identity["content_sha256"] = hashlib.sha256(framed).hexdigest()
+    return identity
+
+
+def qualification_input(capsule, path):
+    dependencies = capsule.get("dependency_snapshot")
+    inputs = dependencies.get("qualification_inputs") if isinstance(dependencies, dict) else None
+    value = inputs.get(path) if isinstance(inputs, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def decision_source_matches(result, identity):
+    source = result.get("decision_revisit_trigger_source")
+    return (revisit_assessment_complete(result) and valid_digest(identity.get("sha256"))
+            and source["content_sha256"] == identity["sha256"])
+
+
+def qualification_input_errors(capsule, tracked):
+    required = []
+    if capsule.get("decision_revisit_trigger_assessment") == REVISIT_ASSESSMENT:
+        required.append(DECISION_REGISTER_PATH)
+    provider = capsule.get("live_provider_qualification")
+    if isinstance(provider, dict) and provider.get("status") == "passed":
+        required.append(PROVIDER_SOURCE_PATH)
+    return [f"qualification input differs from candidate tracked file: {path}" for path in required
+            if tracked.get(path, {}).get("qualification_input") != qualification_input(capsule, path)]
+
+
 def admission_blocker(statuses):
     if statuses == {"passed"}:
         return None
@@ -330,7 +367,9 @@ def technical_prerequisites_passed(capsule):
             and all(stage(name).get("status") == "passed" for name in STAGE_INVOCATIONS)
             and capsule_provider_evidence_passed(capsule)
             and stage("official_v11").get("phase_8_ready") is True
-            and no_active_revisit_triggers(capsule) and all(same_session_artifact_flow(capsule).values())
+            and no_active_revisit_triggers(capsule)
+            and decision_source_matches(capsule, qualification_input(capsule, DECISION_REGISTER_PATH))
+            and all(same_session_artifact_flow(capsule).values())
             and isinstance(outcomes, list) and len(outcomes) == len(V11_TARGETS)
             and all(isinstance(value, dict) and value.get("target") == target
                     and value.get("status") == "passed" and value.get("classification") == "passed"
@@ -467,7 +506,7 @@ def stage_view(accepted, reported_status, execution):
             "execution": process_view(execution)}
 
 
-def provider_qualification_passed(evidence, candidate_head, expected_model):
+def provider_qualification_passed(evidence, candidate_head, expected_model, source_identity):
     if not isinstance(evidence, dict):
         return False
     authorization = evidence.get("authorization")
@@ -490,10 +529,15 @@ def provider_qualification_passed(evidence, candidate_head, expected_model):
         and provider.get("model") == expected_model
         and isinstance(fixture, dict)
         and fixture.get("id") == "background-provider-bounded-rust-v1"
-        and fixture.get("source_locator") == "src/lib.rs"
+        and fixture.get("source_locator") == PROVIDER_SOURCE_LOCATOR
         and type(fixture.get("source_count")) is int and fixture["source_count"] == 1
+        and type(source_identity.get("bytes")) is int and valid_digest(source_identity.get("sha256"))
+        and type(fixture.get("original_bytes")) is int and type(fixture.get("maintained_bytes")) is int
+        and fixture["original_bytes"] == fixture["maintained_bytes"] == source_identity["bytes"]
+        and valid_digest(source_identity.get("content_sha256"))
+        and fixture.get("content_sha256") == source_identity["content_sha256"]
         and type(fixture.get("transmitted_bytes")) is int
-        and 0 < fixture["transmitted_bytes"] <= PROVIDER_MAX_SOURCE_BYTES
+        and 0 < fixture["transmitted_bytes"] <= fixture["original_bytes"] <= PROVIDER_MAX_SOURCE_BYTES
         and isinstance(success, dict)
         and success.get("guarded_outcome") == "dispatched_and_completed"
         and success.get("provider_request_outcome") == "completed"
@@ -522,7 +566,7 @@ def capsule_provider_evidence_passed(capsule):
             and transmission.get("authorization_assertion") == PROVIDER_AUTHORIZATION_ASSERTION
             and configuration.get("provider_authorization_assertion_id") == PROVIDER_AUTHORIZATION_ASSERTION
             and provider_qualification_passed(stage.get("evidence"), capsule.get("validated_candidate_head"),
-                                              configuration.get("provider_model")))
+                configuration.get("provider_model"), qualification_input(capsule, PROVIDER_SOURCE_PATH)))
 
 
 def final_use_view(invocation, digest):
@@ -719,6 +763,66 @@ def candidate_continuity_errors(capsule):
     return errors
 
 
+def stage_lifecycle_errors(capsule):
+    def status(name):
+        stage = capsule.get(name)
+        return stage.get("status") if isinstance(stage, dict) else None
+
+    blocker = capsule.get("blocking_classification")
+    final = status("final_aggregate")
+    coverage = status("contract_coverage_execution")
+    rehearsal = status("dogfood_rehearsal")
+    provider = status("live_provider_qualification")
+    preflight = status("preflight")
+    official = status("official_v11")
+    audit = status("credential_retention_audit")
+    external_started = any(value not in (None, "not_run") for value in (provider, preflight, official, audit))
+    after_provider = any(value not in (None, "not_run") for value in (preflight, official, audit))
+    outcomes = capsule.get("authenticated_codex_outcomes")
+    stopped = capsule.get("execution_stop")
+    checks = capsule.get("candidate_continuity_checks", [])
+    if not isinstance(checks, list):
+        return ["candidate continuity checks must be a list"]
+    continuity_failed = any(isinstance(check, dict) and check.get("status") != "passed" for check in checks)
+    if continuity_failed and (blocker != "candidate_changed_during_qualification" or capsule.get("phase_8_ready") is not False):
+        return ["failed candidate continuity disagrees with the gate blocker"]
+    if final in (None, "not_run"):
+        return ["final-not-run state contains later-stage evidence"] if external_started or outcomes else []
+    if final != "succeeded" or capsule["final_aggregate"].get("failure_count") != 0:
+        return ["Final failure disagrees with gate blocker or later stages"] if (
+            blocker != "final_failed" or external_started or outcomes) else []
+    if blocker == "candidate_changed_during_qualification":
+        if not continuity_failed:
+            return ["candidate mutation blocker lacks a failed continuity check"]
+        return []
+    if coverage == "failed" or blocker == "contract_coverage_execution_failed":
+        if coverage != "failed" or blocker != "contract_coverage_execution_failed" or external_started or outcomes:
+            return ["contract execution failure disagrees with gate blocker or later stages"]
+        return []
+    if rehearsal in ("failed", "environment_blocked"):
+        return ["rehearsal failure disagrees with gate blocker or later stages"] if (
+            blocker != f"dogfood_rehearsal_{rehearsal}" or external_started or outcomes) else []
+    if provider != "passed":
+        return ["provider failure disagrees with gate blocker or later stages"] if (
+            provider != "failed" or blocker != "provider_live_qualification_failed" or after_provider or outcomes) else []
+    if official in (None, "not_run"):
+        return ["preflight failure disagrees with gate blocker or later stages"] if (
+            preflight != "failed" or blocker != "v11_preflight_failed" or outcomes
+            or audit not in (None, "not_run")) else []
+    if audit == "failed":
+        expected = "credential_retention_audit_failed"
+    elif official == "failed" and (audit == "passed" or (audit == "not_run"
+            and isinstance(stopped, dict) and stopped.get("stage") == "official_v11")):
+        expected = "v11_failed"
+    elif official == audit == "passed":
+        archive_status = status("evidence_archive")
+        expected = {"pending": ARCHIVE_PENDING_BLOCKER, "creation_failed": "evidence_archive_creation_failed",
+                    "verification_failed": "evidence_archive_verification_failed"}.get(archive_status)
+    else:
+        return ["official V11 start requires credential-audit evidence"]
+    return ["official V11 blocker classification is invalid for observed stages"] if blocker != expected else []
+
+
 def capsule_stage_errors(capsule):
     errors = (final_artifact_errors(capsule.get("final_aggregate"), capsule.get("final_summary_sha256"))
               + execution_stop_errors(capsule) + candidate_continuity_errors(capsule)
@@ -756,6 +860,9 @@ def capsule_stage_errors(capsule):
                 errors.append("passed official V11 requires passed qualification observations")
             if official.get("status") == "passed" and not no_active_revisit_triggers(capsule):
                 errors.append("passed official V11 requires a completed Decision assessment with no active revisit triggers")
+            if (capsule.get("decision_revisit_trigger_assessment") == REVISIT_ASSESSMENT
+                    and not decision_source_matches(capsule, qualification_input(capsule, DECISION_REGISTER_PATH))):
+                errors.append("Decision assessment disagrees with the candidate Decision register")
         elif qualification is not None:
             errors.append("unavailable official V11 result cannot carry qualification observations")
     if isinstance(preflight, dict) and preflight.get("status") in ("failed", "passed"):

@@ -78,12 +78,15 @@ fixture_spec.loader.exec_module(multi_work_fixture)
 # They cannot establish a clean production candidate; the actual gate owns that proof.
 def synthetic_tracked_files(repository_root, candidate):
     files = []
-    for relative in builder.TRACKED_EVIDENCE_PATHS:
+    for relative in (*builder.TRACKED_EVIDENCE_PATHS, *gate_evidence.QUALIFICATION_INPUTS):
         path = repository_root / relative
         mode = '100755' if path.stat().st_mode & 0o111 else '100644'
+        body = path.read_bytes()
+        extra = {'qualification_input': gate_evidence.qualification_input_identity(relative, body)} \
+            if relative in gate_evidence.QUALIFICATION_INPUTS else {}
         files.append({'path': relative, 'tracked': True, 'git_mode': mode,
             'executable': mode == '100755', 'git_object_id': 'b' * 40,
-            'sha256': builder.sha256_bytes(path.read_bytes())})
+            'sha256': builder.sha256_bytes(body), **extra})
     return {'kind': 'candidate_tracked_file_modes', 'candidate_head': candidate, 'files': files}
 
 builder.tracked_file_evidence = synthetic_tracked_files
@@ -151,6 +154,7 @@ def payloads() -> dict[str, object]:
                         "mcp_sample_count": 1, "mcp_call_count": 1, "sampling_error_count": 0},
                 },
             },
+            "credential_retention_audit": {"status": "failed", "scan_error_count": 1},
         },
         "processes.json": {
             "kind": "sanitized_gate_processes",
@@ -175,6 +179,9 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
     capsule['gate_invocation'] = gate.name
     dependency = REHEARSAL['dependencies'](ROOT)
     capsule.setdefault('dependency_snapshot', {})['dogfood_rehearsal'] = dependency
+    inputs = {path: gate_evidence.qualification_input_identity(path, (ROOT / path).read_bytes())
+              for path in gate_evidence.QUALIFICATION_INPUTS}
+    capsule['dependency_snapshot']['qualification_inputs'] = inputs
     capsule['preflight'] = {'status': 'not_run'}
     configuration = capsule.setdefault('gate_configuration', {})
     configuration['same_session_artifact_flow'] = gate_evidence.same_session_artifact_flow(capsule)
@@ -209,14 +216,15 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
         capsule.update(decision_revisit_trigger_assessment=gate_evidence.REVISIT_ASSESSMENT,
             active_decision_revisit_triggers=[], decision_revisit_trigger_source={
                 'kind': 'accepted_decision_register', 'path': gate_evidence.DECISION_REGISTER_PATH,
-                'content_sha256': 'd' * 64, 'assessed_decision_ids': ['Q1'], 'assessed_decision_count': 1,
+                'content_sha256': inputs[gate_evidence.DECISION_REGISTER_PATH]['sha256'],
+                'assessed_decision_ids': ['Q1'], 'assessed_decision_count': 1,
             })
     if capsule.get('live_provider_qualification', {}).get('status') == 'passed':
         configuration['provider_model'] = capsule['live_provider_qualification']['evidence']['provider']['model']
         configuration['provider_authorization_assertion_id'] = gate_evidence.PROVIDER_AUTHORIZATION_ASSERTION
         configuration['provider_external_transmission'] = GATE['PROVIDER_EXTERNAL_TRANSMISSION']
     for stage in gate_evidence.STAGE_INVOCATIONS:
-        if capsule.get(stage, {}).get("status") == "passed":
+        if capsule.get(stage, {}).get("status") in ("passed", "failed"):
             artifact, receipt = stage_fixture(capsule, stage, gate, candidate)
             artifact.parent.mkdir(parents=True, exist_ok=True)
             artifact.write_text(json.dumps(receipt))
@@ -243,7 +251,10 @@ def stage_fixture(capsule, name, gate, candidate):
     receipt.update(started_at=f"2026-08-21T00:0{minute}:00.000000+00:00", ended_at=f"2026-08-21T00:0{minute}:00.001000+00:00",
                    started_monotonic_ns=minute * 60_000_000_000, ended_monotonic_ns=minute * 60_000_000_000 + 1_000_000,
                    cleanup={"complete": True, "signals_sent": [], "error_kinds": []})
-    capsule[name].update(gate_evidence.stage_view(True, "passed", receipt))
+    passed = capsule[name]["status"] == "passed"
+    if not passed:
+        receipt.update(outcome="failed", exit_code=1, wrapper_exit_code=1)
+    capsule[name].update(gate_evidence.stage_view(passed, "passed" if passed else "failed", receipt))
     if name == "preflight":
         receipt["streams"] = {"stdout": gate_evidence.bytes_identity(b"fixture preflight response"),
                               "stderr": gate_evidence.bytes_identity(b"")}
@@ -1026,6 +1037,7 @@ def integration_archive(root: Path) -> tuple[Path, str]:
         },
     }
     fixture_pending(capsule, admission, 'candidate_changed_during_qualification')
+    capsule['candidate_continuity_checks'] = [{'boundary': 'before_v11', 'status': 'environment_blocked'}]
     final['commands'] = [execution(list(argv), ROOT) for argv in
         runpy.run_path(str(ROOT / 'rebuild/scripts/check-validation-report'))['FINAL_COMMANDS']]
     final['command_count'] = 4
@@ -1261,7 +1273,8 @@ def rehearsal_archive_controls(root):
         capsule = value['capsule.json']
         stage = capsule['dogfood_rehearsal']
         result = stage['result']
-        process = value['processes.json']['processes'][0]
+        process = next(receipt for receipt in value['processes.json']['processes']
+                   if receipt['artifact'] == 'dogfood-rehearsal-invocation/result.json')
         if name == 'missing': del capsule['dogfood_rehearsal']
         elif name == 'execution': stage['execution'] = None
         elif name == 'order':
@@ -1296,15 +1309,19 @@ def rehearsal_archive_controls(root):
     capsule = value['capsule.json']
     capsule.update(blocking_classification='dogfood_rehearsal_failed', authenticated_codex_outcomes=[],
         preflight={'status': 'not_run'}, live_provider_qualification={'status': 'not_run'},
-        official_v11={'status': 'not_run', 'required_by_target': {}})
+        official_v11={'status': 'not_run', 'required_by_target': {}}, credential_retention_audit={'status': 'not_run'},
+        decision_revisit_trigger_assessment='not_run', active_decision_revisit_triggers=None,
+        decision_revisit_trigger_source=None)
     capsule['gate_configuration']['same_session_artifact_flow'] = gate_evidence.same_session_artifact_flow(capsule)
     value['gate-result.json'] = gate_evidence.gate_result_projection(capsule)
     value["processes.json"]["processes"] = [p for p in value["processes.json"]["processes"]
-        if p["artifact"] not in {"official-v11-invocation/result.json", "v11-preflight/result.json", "live-provider-qualification/result.json"}]
+        if p["artifact"] not in {"official-v11-invocation/result.json", "v11-preflight/result.json",
+                                 "live-provider-qualification/result.json", "credential-retention-audit/result.json"}]
     stage = capsule['dogfood_rehearsal']
     stage.update(status='failed', result=None, result_sha256=None)
     del value['dogfood-rehearsal.json']
-    process = value['processes.json']['processes'][0]
+    process = next(receipt for receipt in value['processes.json']['processes']
+                   if receipt['artifact'] == 'dogfood-rehearsal-invocation/result.json')
     process['exit_code'] = stage['execution']['process']['exit_code'] = 1
     process['wrapper_exit_code'] = stage['execution']['process']['wrapper_exit_code'] = 1
     process['outcome'] = stage['execution']['process']['outcome'] = 'failed'
