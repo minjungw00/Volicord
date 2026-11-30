@@ -1421,6 +1421,9 @@ against the retained operation receipt under its own V11 output directory.
 Receipts bind each captured stream's byte count and SHA-256 after process
 cleanup. The gate verifies the retained streams and replays Project
 initialization to confirm the reported Project ID and exact checkout path.
+The derived recovery control verifies the exact Project and Snapshot in the
+isolated Runtime's managed Analysis directory before replacing its manifest
+with the corruption fixture. Scope or identity failure leaves the entry intact.
 The authenticated probe also verifies that its retained command targeted the
 same checkout and that its result names the bound Project. Parent SIGINT/SIGTERM
 unwinds this local boundary. Short fake-server/process regressions run within the maintained

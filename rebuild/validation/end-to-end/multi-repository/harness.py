@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import copy
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import hashlib
 import html
@@ -1114,6 +1114,59 @@ def read_analysis_capabilities(path: Path, analysis_id: str, project_id: str) ->
         "repository_snapshot": fields["repository_snapshot"],
         "capabilities": fields["capabilities"],
     }
+
+
+def recovery_analysis_capabilities(
+    runtime: Path, result: dict[str, Any] | None, project_id: str, *, corrupt: bool = False
+) -> dict[str, Any]:
+    """Validate the exact managed Analysis entry before a recovery test changes it."""
+    snapshot_id = result.get("analysis_snapshot") if result else None
+    stored_at = result.get("stored_at") if result else None
+    if (not isinstance(snapshot_id, str) or re.fullmatch(r"[0-9a-f]{64}", snapshot_id) is None
+            or re.fullmatch(r"[0-9a-f]{32}", project_id) is None or not isinstance(stored_at, str)):
+        raise ValueError("missing or invalid Project Analysis Snapshot evidence")
+    runtime = runtime.absolute()
+    components = ("derived", "analysis", project_id)
+    filename = f"{snapshot_id}.json"
+    if runtime.resolve() != runtime or Path(stored_at) != runtime.joinpath(*components, filename):
+        raise ValueError("Analysis Snapshot path is outside the isolated managed Runtime entry")
+
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with ExitStack() as descriptors:
+        directory = os.open(runtime, directory_flags)
+        descriptors.callback(os.close, directory)
+        for component in components:
+            directory = os.open(component, directory_flags, dir_fd=directory)
+            descriptors.callback(os.close, directory)
+        source = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         dir_fd=directory)
+        descriptors.callback(os.close, source)
+        before = os.fstat(source)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError("Analysis Snapshot is not a private regular file")
+
+        def require_unchanged():
+            current = os.stat(filename, dir_fd=directory, follow_symlinks=False)
+            if (not os.path.samestat(before, current) or current.st_nlink != 1
+                    or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (current.st_size, current.st_mtime_ns, current.st_ctime_ns)):
+                raise ValueError("Analysis Snapshot changed during verification")
+
+        parent = Path(f"/proc/self/fd/{directory}")
+        prior = read_analysis_capabilities(parent / filename, snapshot_id, project_id)
+        require_unchanged()
+        if corrupt:
+            staged = None
+            try:
+                with tempfile.NamedTemporaryFile(prefix=".v11-recovery-", dir=parent, delete=False) as stream:
+                    staged = Path(stream.name)
+                    stream.write(b"{ controlled V11 derived corruption")
+                require_unchanged()
+                os.replace(staged.name, filename, src_dir_fd=directory, dst_dir_fd=directory)
+            finally:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
+        return prior
 
 
 def completed_learning_recalled(items: Any) -> bool:
@@ -3222,20 +3275,15 @@ def run_target(
     )
 
     progress.begin("derived_index_recovery")
-    stored_at = Path(parser_result["stored_at"]) if parser_result and parser_result.get("stored_at") else None
     recall_pre_recovery, _ = cli_json(
         recorder, "recovery-recall-before", cli, env, "recall", cwd=repository
     )
-    prior_capabilities: dict[str, Any] = {}
     repaired_capabilities: dict[str, Any] = {}
-    if stored_at and stored_at.is_file():
-        try:
-            prior_capabilities = read_analysis_capabilities(
-                stored_at, parser_result["analysis_snapshot"], project_id
-            )
-        except (OSError, ValueError) as error:
-            prior_capabilities = {"error": str(error)}
-        stored_at.write_bytes(b"{ controlled V11 derived corruption")
+    try:
+        prior_capabilities = recovery_analysis_capabilities(runtime, parser_result, project_id, corrupt=True)
+    except (OSError, ValueError) as error:
+        prior_capabilities = {"error": str(error)}
+    if "error" not in prior_capabilities:
         degraded_health, health_op = cli_json(
             recorder, "corrupt-health", cli, env, "doctor", "check", cwd=repository
         )
@@ -3246,9 +3294,7 @@ def run_target(
             recorder, "recovery-recall-after", cli, env, "recall", cwd=repository
         )
         try:
-            repaired_capabilities = read_analysis_capabilities(
-                Path(repaired["stored_at"]), repaired["analysis_snapshot"], project_id
-            ) if repaired and repaired.get("stored_at") else {}
+            repaired_capabilities = recovery_analysis_capabilities(runtime, repaired, project_id)
         except (OSError, ValueError) as error:
             repaired_capabilities = {"error": str(error)}
         recovery_checks = recovery_recall_checks(
@@ -3715,6 +3761,71 @@ def assert_authenticated_codex_lifecycle() -> None:
                 raise AssertionError("retained V11 evidence contains synthetic authentication content")
         if source_auth.read_bytes() != synthetic_material:
             raise AssertionError("source Codex authentication was modified")
+
+
+def assert_recovery_fault_target() -> None:
+    with tempfile.TemporaryDirectory(prefix="volicord-v11-recovery-ownership-") as temporary:
+        root = Path(temporary)
+        runtime = root / "runtime"
+        project, snapshot = "1" * 32, "2" * 64
+        directory = runtime / "derived" / "analysis" / project
+        blobs = directory / "blobs"
+        blobs.mkdir(parents=True)
+        stored_at = directory / f"{snapshot}.json"
+        metadata = {"identity": snapshot, "project": {"identity": project},
+                    "repository_snapshot": "3" * 64, "capabilities": []}
+        blob = analysis_metadata.RAW_MAGIC + json.dumps(metadata).encode()
+        digest = hashlib.sha256(blob).hexdigest()
+        (blobs / f"{digest}.metadata").write_bytes(blob)
+        manifest = {"storage_format": "volicord.normalized_analysis.v2", "identity": snapshot,
+                    "project": {"identity": project}, "metadata_blob": digest}
+        original = json.dumps(manifest).encode()
+        stored_at.write_bytes(original)
+        outside = root / "outside.json"
+        outside.write_bytes(original)
+        response = {"analysis_snapshot": snapshot, "stored_at": str(stored_at)}
+
+        def reject(value):
+            try:
+                recovery_analysis_capabilities(runtime, value, project, corrupt=True)
+            except (OSError, ValueError):
+                assert outside.read_bytes() == original
+            else:
+                raise AssertionError("unverified Analysis entry was modified")
+
+        reject(response | {"stored_at": str(outside)})
+        assert stored_at.read_bytes() == original
+        wrong_project = json.dumps(manifest | {"project": {"identity": "4" * 32}}).encode()
+        stored_at.write_bytes(wrong_project)
+        reject(response)
+        assert stored_at.read_bytes() == wrong_project
+        wrong_snapshot = json.dumps(manifest | {"identity": "5" * 64}).encode()
+        stored_at.write_bytes(wrong_snapshot)
+        reject(response)
+        assert stored_at.read_bytes() == wrong_snapshot
+        stored_at.unlink()
+        stored_at.symlink_to(outside)
+        reject(response)
+        assert stored_at.is_symlink()
+        stored_at.unlink()
+        os.link(outside, stored_at)
+        reject(response)
+        assert stored_at.read_bytes() == original
+        stored_at.unlink()
+        stored_at.write_bytes(original)
+        moved = root / "moved-project"
+        directory.rename(moved)
+        directory.symlink_to(moved, target_is_directory=True)
+        reject(response)
+        assert (moved / stored_at.name).read_bytes() == original
+        directory.unlink()
+        moved.rename(directory)
+
+        prior = recovery_analysis_capabilities(runtime, response, project)
+        assert prior["analysis_snapshot"] == snapshot and stored_at.read_bytes() == original
+        assert recovery_analysis_capabilities(runtime, response, project, corrupt=True) == prior
+        assert stored_at.read_bytes() == b"{ controlled V11 derived corruption"
+        assert outside.read_bytes() == original and list(directory.glob(".v11-recovery-*")) == []
 
 
 def assert_recovery_recall_contract() -> None:
@@ -4375,6 +4486,7 @@ def self_check() -> int:
         raise AssertionError("V11 retained a delegation narrower than the reviewed work scope")
     assert_viewer_reader_contract()
     assert_recovery_recall_contract()
+    assert_recovery_fault_target()
     assert_candidate_repository_source_contract()
     assert_qualification_publication()
     assert_codex_probe_completion()
