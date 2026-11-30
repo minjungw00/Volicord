@@ -565,13 +565,13 @@ def not_run_stage():
 
 
 EXECUTION_TIMES = ('duration_ms', 'started_at', 'ended_at')
-EXECUTION_STREAMS = ('stdout', 'stderr')
+EXECUTION_STREAMS = gate_evidence.STREAM_NAMES
 
 
 def bounded_execution(value):
     return {'process': gate_evidence.process_view(value),
         **{key: value.get(key) for key in EXECUTION_TIMES},
-        **{key: gate_evidence.stream_identity(value.get(key)) for key in EXECUTION_STREAMS}}
+        **gate_evidence.execution_streams(value)}
 
 
 def stage_evidence(execution, path, candidate, final_hash, invocation, dependency):

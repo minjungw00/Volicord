@@ -369,8 +369,9 @@ artifact-flow fact로 판정하고 다음 evidence를 조건부로 요구한다.
   요구하고 final/V11/audit evidence는 `not_run`과 truthful false flow로 둔다.
 - final이 실패하면 exact final command/process/failure/hash evidence를 요구하고 V11
   preflight와 official V11 evidence를 허용하지 않는다.
-- successful final 뒤 V11 preflight가 실패하면 같은 gate final artifact의 production과
-  preflight consumption을 요구하고 official V11 evidence는 `not_run`으로 둔다.
+- successful Final 뒤 V11 preflight가 실패하면 호출 영수증을 남기고 official V11은
+  `not_run`으로 둔다. 보존된 응답이 후보, gate invocation, Final 경로와 해시를
+  확인한 경우에만 Final 사용을 기록한다. 호출 횟수는 호출 영수증에서 계산한다.
 - official V11이 시작된 뒤 실패하면 successful final과 same-session ownership, 실제 V11
   result/status/count, attempted target outcome과 credential-audit evidence만 요구한다.
 - fully passed이면 exact final, 세 target, official V11, credential audit과 모든 artifact-flow
@@ -1248,14 +1249,21 @@ ancestor equivalence or validation-only dirty override qualifies. The current ga
 parent issues a private Final binding (invocation, parent process, exact candidate,
 artifact path and digest), inherited only by its preflight/run children. Both
 commands validate the actual Final artifact against the runner-owned ordered
-command vector and preserved command results. Missing, fabricated, changed, or
-prior-gate evidence is rejected before V11 dispatch.
+command vector and preserved command results. The runner seals the byte count and
+SHA-256 of both stdout and stderr after process cleanup. Contract coverage,
+rehearsal and V11 check those identities when they read the evidence. The archive
+projects the same identities and verifies their agreement with the capsule.
+Missing, fabricated, changed, or prior-gate evidence is rejected before V11 dispatch.
 
-V11 repeats candidate and bound-Final validation at run completion and publication;
-its result records both boundaries and the current gate identity. Gate consumption
+Preflight and official V11 also check the independently read, same-gate build
+source and configuration snapshot, including tracked bytes hidden from Git status.
+V11 repeats candidate, bound build input and Final validation at run completion
+and publication. Its result records both boundaries and the current gate identity. Gate consumption
 requires exact result candidate, Final path/digest and invocation agreement. The
 gate also checks candidate continuity after Final, before V11, after V11/audit and
-before archive/publication. A changed HEAD or dirty worktree blocks readiness and
+before archive/publication. The archive ties both V11 invocations to the projected
+Final path and checks that preflight completed before the official run began.
+A changed HEAD or dirty worktree blocks readiness and
 archive promotion; artifact hash verification alone cannot establish qualification.
 
 ### 대상

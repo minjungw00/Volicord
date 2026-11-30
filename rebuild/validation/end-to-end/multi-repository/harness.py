@@ -33,6 +33,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
+import build_boundary
 import candidate_repository
 import mcp_frames
 import process_capture
@@ -3842,12 +3843,19 @@ def assert_qualification_publication() -> None:
             "mcp_sample_count": 1, "sampling_error_count": 0,
             "analysis_snapshot_count": 1, "analysis_graph_item_count": 1,
         }, performance_module.maintained_limits())
-        for mutation in (None, "head", "worktree", "final"):
+        for mutation in (None, "head", "worktree", "final", "build_source", "publication_build_source"):
             candidate = "1" * 40
-            state = {"status": "passed", "head": candidate, "worktree_clean": True}
+            state = {"status": "passed", "head": candidate, "validated_head": candidate, "worktree_clean": True}
             binding = {"gate_invocation": "synthetic-current-gate", "final_sha256": "2" * 64,
                        "final_artifact": str(root / "final.json")}
             mutated = False
+            input_checks = 0
+            def check_inputs(*_args):
+                nonlocal input_checks
+                input_checks += 1
+                if (mutation == "build_source" and mutated
+                        or mutation == "publication_build_source" and input_checks == 3):
+                    raise ValueError("bound build source changed during qualification")
             def read_final(*_args):
                 if mutation == "final" and mutated:
                     raise ValueError("Final bytes changed during qualification")
@@ -3893,6 +3901,7 @@ def assert_qualification_publication() -> None:
             with patch.dict(run.__globals__, {"PERFORMANCE": collector}), \
                  patch.dict(qualification_preflight.__globals__, {"candidate_state": lambda _head: dict(state)}), \
                  patch.object(final_evidence, "read_gate_final", side_effect=read_final), \
+                 patch.object(build_boundary, "check_bound_source_inputs", side_effect=check_inputs), \
                  patch.dict(run.__globals__, {"rehearse_target": target}):
                 from contextlib import redirect_stdout
                 import io
@@ -4187,12 +4196,15 @@ def qualification_preflight(args: argparse.Namespace) -> tuple[dict[str, Any], d
     error = None
     try:
         binding = final_evidence.read_gate_final(ROOT, args.validated_head, Path(args.final_artifact))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as failure:
+        build_boundary.check_bound_source_inputs(ROOT, args.validated_head, binding["gate_invocation"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as failure:
         error = str(failure)
-    passed = platform.system() == "Linux" and state["status"] == "passed" and binding is not None
+    passed = platform.system() == "Linux" and state["status"] == "passed" and error is None and binding is not None
     return {**state, "status": "passed" if passed else "failed",
             "final_artifact": str(Path(args.final_artifact).resolve()),
-            "same_gate_final_valid": binding is not None, "error": error}, binding
+            **({key: binding[key] for key in ("gate_invocation", "final_sha256")} if binding else {}),
+            "same_gate_final_valid": binding is not None, "build_source_valid": error is None,
+            "error": error}, binding
 
 
 def preflight(args: argparse.Namespace) -> int:

@@ -675,9 +675,9 @@ def contract_execution_check(summary: dict[str, Any]) -> Check:
         coverage = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(coverage)
         mapping = json.loads(coverage.DEFAULT_MAPPING.read_text(encoding="utf-8"))
-        metadata = json.loads(Path(summary['commands'][0]['stdout']).read_text(encoding="utf-8"))
+        metadata = gate_evidence.decode_json_object(gate_evidence.read_bound_stream(summary['commands'][0], "stdout"))
         coverage.validate_workspace_targets(mapping, metadata)
-        output = Path(summary['commands'][3]['stdout']).read_text(encoding="utf-8")
+        output = gate_evidence.read_bound_stream(summary['commands'][3], "stdout").decode("utf-8")
         evidence = coverage.validate_execution(mapping, output)
     except (AssertionError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
         return check(name, "failed", "mapped tests lack exact-candidate Final execution evidence",
@@ -713,6 +713,7 @@ def final_summary_view(summary: dict[str, Any], result_error: str | None = None)
                 **({"cleanup": value["cleanup"]} if value.get("cleanup") is not None else {}),
                 "spawn_error": value.get("spawn_error") is not None,
                 "duration_ms": value.get("duration_ms"),
+                "streams": value.get("streams"),
             }
             for index, value in enumerate(commands)
         ],
@@ -872,6 +873,7 @@ def make_capsule(
     gate_invocation: str | None = None,
     dogfood_rehearsal: dict[str, Any] | None = None,
     provider_stage: dict[str, Any] | None = None,
+    preflight_stage: dict[str, Any] | None = None,
     v11_result: dict[str, Any] | None = None,
     v11_result_hash: str | None = None,
     v11_result_error: str | None = None,
@@ -879,9 +881,6 @@ def make_capsule(
     credential_audit: dict[str, Any] | None = None,
     pre_final_check: Check | None = None,
     contract_execution: Check | None = None,
-    final_artifact_produced: bool = False,
-    preflight_consumed_final_artifact: bool = False,
-    official_v11_consumed_final_artifact: bool = False,
 ) -> dict[str, Any]:
     final_view = final_summary_view(final_summary or {}, final_result_error)
     v11_stage = v11_stage or {"status": "not_run"}
@@ -910,20 +909,14 @@ def make_capsule(
         "pre_final_candidate_check": pre_final_check,
         "execution_environment": admission.get("execution_environment", {}),
         "dependency_snapshot": admission.get("dependency_snapshot", {}),
-        "gate_configuration": {
-            **admission.get("gate_configuration", {}),
-            "same_session_artifact_flow": {
-                "final_artifact_produced_by_gate": final_artifact_produced,
-                "v11_preflight_consumed_same_gate_final_artifact": preflight_consumed_final_artifact,
-                "official_v11_consumed_same_gate_final_artifact": official_v11_consumed_final_artifact,
-            },
-        },
+        "gate_configuration": dict(admission.get("gate_configuration", {})),
         "final_aggregate": final_view,
         "contract_coverage_execution": contract_execution or check(
             "contract_coverage_execution", "not_run", "Final workspace test execution has not qualified"),
         "final_summary_sha256": final_summary_hash,
         "dogfood_rehearsal": dogfood_rehearsal or REHEARSAL["not_run_stage"](),
         "live_provider_qualification": provider_stage,
+        "preflight": preflight_stage or {"status": "not_run"},
         "official_v11": {
             **v11_stage,
             **({"result_error": v11_result_error} if v11_result_error else {}),
@@ -976,6 +969,7 @@ def make_capsule(
             and blocking_classification is None
         ),
     }
+    capsule["gate_configuration"]["same_session_artifact_flow"] = gate_evidence.same_session_artifact_flow(capsule)
     if capsule['phase_8_ready']:
         try:
             REHEARSAL['validate_stage'](capsule)
@@ -1062,9 +1056,14 @@ def run_json_command(
     argv: Sequence[str],
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     execution = command_runner(directory, argv)
-    stdout_path = execution.get("stdout")
-    value = gate_evidence.read_artifact(Path(str(stdout_path))).value if stdout_path else None
-    return value, execution
+    return read_execution_json(execution), execution
+
+
+def read_execution_json(execution: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        return gate_evidence.decode_json_object(gate_evidence.read_bound_stream(execution, "stdout"))
+    except (OSError, ValueError):
+        return None
 
 
 def orchestrate(
@@ -1101,6 +1100,10 @@ def orchestrate(
             blocking_classification="candidate_changed_during_qualification", **evidence)
         capsule["candidate_continuity_checks"] = continuity_checks
         return capsule, counts
+
+    def observed_final_use(state):
+        return gate_evidence.qualification_final_use(
+            state, candidate_head, str(final_path.resolve()), gate_directory.name, final_hash)
 
     counts = {"final": 0, "dogfood_rehearsal": 0, "provider_live_qualification": 0, "preflight": 0, "official_v11": 0, "credential_audit": 0}
     def enter(phase):
@@ -1160,7 +1163,7 @@ def orchestrate(
         return capsule_with_rehearsal(
             admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
             final_summary_hash=final_hash, final_result_error=final_error,
-            pre_final_check=pre_final, final_artifact_produced=final_hash is not None,
+            pre_final_check=pre_final,
         ), counts
     if not exact_final_passed(final_summary, final_commands):
         return capsule_with_rehearsal(
@@ -1170,12 +1173,11 @@ def orchestrate(
             final_summary=final_summary,
             final_summary_hash=final_hash,
             pre_final_check=pre_final,
-            final_artifact_produced=True,
         ), counts
 
     if not continuity("after_final"):
         return candidate_failure(final_summary=final_summary, final_summary_hash=final_hash,
-                                 pre_final_check=pre_final, final_artifact_produced=True)
+                                 pre_final_check=pre_final)
 
     contract_execution = contract_execution_owner(final_summary)
     if contract_execution.get("status") != "passed":
@@ -1183,7 +1185,7 @@ def orchestrate(
             admission=admission, candidate_head=candidate_head,
             blocking_classification="contract_coverage_execution_failed",
             final_summary=final_summary, final_summary_hash=final_hash,
-            pre_final_check=pre_final, final_artifact_produced=True,
+            pre_final_check=pre_final,
             contract_execution=contract_execution,
         ), counts
 
@@ -1194,7 +1196,7 @@ def orchestrate(
             return capsule_with_rehearsal(
                 admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
                 final_summary_hash=final_hash, final_result_error="binding_failed",
-                pre_final_check=pre_final, final_artifact_produced=True,
+                pre_final_check=pre_final,
             ), counts
 
     counts["dogfood_rehearsal"] += 1
@@ -1206,12 +1208,12 @@ def orchestrate(
         return capsule_with_rehearsal(admission=admission, candidate_head=candidate_head,
             blocking_classification="dogfood_rehearsal_" + rehearsal["status"],
             final_summary=final_summary, final_summary_hash=final_hash,
-            pre_final_check=pre_final, final_artifact_produced=True,
+            pre_final_check=pre_final,
             contract_execution=contract_execution), counts
 
     if not continuity("after_rehearsal"):
         return candidate_failure(final_summary=final_summary, final_summary_hash=final_hash,
-            pre_final_check=pre_final, final_artifact_produced=True, contract_execution=contract_execution)
+            pre_final_check=pre_final, contract_execution=contract_execution)
 
     counts["provider_live_qualification"] += 1
     provider_report, provider_execution, provider_path = provider_owner(candidate_head)
@@ -1245,17 +1247,30 @@ def orchestrate(
             final_summary_hash=final_hash,
             contract_execution=contract_execution,
             pre_final_check=pre_final,
-            final_artifact_produced=True,
         ), counts
 
     if not continuity("before_v11"):
         return candidate_failure(final_summary=final_summary, final_summary_hash=final_hash,
-            pre_final_check=pre_final, final_artifact_produced=True, contract_execution=contract_execution)
+            pre_final_check=pre_final, contract_execution=contract_execution)
 
     counts["preflight"] += 1
     preflight, preflight_execution = preflight_owner(candidate_head, final_path)
     enter("preflight_assessment")
-    if not command_completed(preflight_execution) or not preflight or preflight.get("status") != "passed":
+    preflight_status = preflight.get("status") if preflight else None
+    preflight_status = preflight_status if preflight_status in ("passed", "failed") else None
+    streams = preflight_execution.get("streams")
+    stdout_identity = streams.get("stdout") if isinstance(streams, dict) else None
+    response_retained = preflight_status is not None and gate_evidence.valid_stream_identity(stdout_identity)
+    preflight_use = observed_final_use(preflight) if response_retained else None
+    preflight_accepted = (gate_evidence.command_passed(preflight_execution) and preflight_use is not None
+                          and preflight_status == "passed" and preflight.get("build_source_valid") is True
+                          and preflight.get("head") == candidate_head and preflight.get("worktree_clean") is True)
+    preflight_stage = {
+        **gate_evidence.stage_view(preflight_accepted, preflight_status if response_retained else None, preflight_execution),
+        "final_use": preflight_use,
+        "stdout_identity": stdout_identity if response_retained else None,
+    }
+    if not preflight_accepted:
         return capsule_with_rehearsal(
             admission=admission,
             candidate_head=candidate_head,
@@ -1263,9 +1278,8 @@ def orchestrate(
             final_summary=final_summary,
             final_summary_hash=final_hash,
             contract_execution=contract_execution,
+            preflight_stage=preflight_stage,
             pre_final_check=pre_final,
-            final_artifact_produced=True,
-            preflight_consumed_final_artifact=True,
         ), counts
 
     output_directory = gate_directory / "official-v11"
@@ -1280,16 +1294,21 @@ def orchestrate(
         audit_stage = gate_evidence.audit_view(audit, audit_execution)
     enter("v11_assessment")
     v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
+    qualification = v11_result.get("qualification") if v11_result is not None else None
+    qualification = qualification if isinstance(qualification, dict) else {}
+    v11_use = observed_final_use(qualification.get("start")) or observed_final_use(read_execution_json(v11_execution))
     v11_accepted = (
         gate_evidence.command_passed(v11_execution)
         and v11_result is not None and v11_result["phase_8_ready"] is True
         and v11_result.get("validated_production_head") == candidate_head
         and v11_result.get("final_gate_artifact") == str(final_path.resolve())
-        and v11_result.get("qualification", {}).get("final_sha256") == final_hash
-        and v11_result.get("qualification", {}).get("gate_invocation") == gate_directory.name
+        and qualification.get("final_sha256") == final_hash
+        and qualification.get("gate_invocation") == gate_directory.name
+        and v11_use is not None
     )
     v11_stage = gate_evidence.stage_view(
         v11_accepted, v11_result["status"] if v11_result is not None else None, v11_execution)
+    v11_stage["final_use"] = v11_use
     audit_passed = audit_stage["status"] == "passed"
     blocking = None if v11_accepted and audit_passed else (
         "credential_retention_audit_failed" if not audit_passed and not v11_stopped else "v11_failed"
@@ -1312,11 +1331,9 @@ def orchestrate(
         v11_result_hash=v11_hash,
         v11_result_error=v11_result_error,
         credential_audit=audit_stage,
+        preflight_stage=preflight_stage,
         v11_stage=v11_stage,
         pre_final_check=pre_final,
-        final_artifact_produced=True,
-        preflight_consumed_final_artifact=True,
-        official_v11_consumed_final_artifact=True,
     )
     capsule["candidate_continuity_checks"] = continuity_checks
     return capsule, counts

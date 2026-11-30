@@ -766,6 +766,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
                 execution['working_directory'] = str(candidate)
                 execution['argv'][0] = str(candidate / 'rebuild/validation/dogfood/rehearsal.py')
+                execution['argv'][execution['argv'].index('--final-artifact') + 1] = str(final)
                 (kwargs['gate_directory'] / 'dogfood-rehearsal-invocation/result.json').write_text(json.dumps(execution))
                 return execution, path
 
@@ -785,8 +786,15 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             summary['ended_at'] = '2026-08-21T00:00:01.000000+00:00'
             summary['failure_count'] = sum(command['exit_code'] != 0
                 for command in summary['commands'])
-            for command in summary['commands']:
+            for index, command in enumerate(summary['commands'], start=1):
                 command['working_directory'] = str(candidate)
+                directory = path.parent / f'{index:02d}'
+                directory.mkdir()
+                command['artifact_directory'] = str(directory)
+                for stream in gate.gate_evidence.STREAM_NAMES:
+                    stream_path = directory / f'{stream}.log'
+                    stream_path.write_bytes(b'')
+                    command[stream] = str(stream_path)
             if final_control in ('interrupted', 'interrupted_summary_write_failed'):
                 summary.update(outcome='interrupted', command_count=2, failure_count=1,
                     stop_cause={'kind': 'interruption', 'signal': 15},
@@ -803,6 +811,10 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             if final_control == 'build_boundary_refused':
                 summary.update(outcome='failed', failure_count=1)
                 summary['commands'][0].update(outcome='build_boundary_refused', wrapper_exit_code=2)
+            for command in summary['commands']:
+                directory = Path(command['artifact_directory'])
+                runner['write_json'](directory / 'result.json', {
+                    key: value for key, value in command.items() if key != 'artifact_directory'})
             runner['write_json'](path, summary)
             if final_control == 'missing_result':
                 path.unlink()
@@ -822,7 +834,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 shutil.copy2(path, target)
                 return value, retain_wrapper(directory, argv, execution)
             if argv[1] == 'preflight':
-                value, execution = owners.preflight(cls.candidate, Path(argv[-1]))
+                value, execution = owners.preflight(cls.candidate, Path(argv[-1]), directory.parent.name)
                 execution = {**execution, 'wrapper_exit_code': execution['exit_code'],
                     'outcome': 'succeeded' if execution['exit_code'] == 0 else 'failed',
                     'cleanup': {'complete': True, 'signals_sent': [], 'error_kinds': []}}
@@ -833,9 +845,11 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
 
         def retain_wrapper(directory, argv, execution):
             directory.mkdir(parents=True, exist_ok=True)
+            stage_directories = [value[0] for value in gate.gate_evidence.STAGE_INVOCATIONS.values()]
+            minute = stage_directories.index(directory.name) + 1
             receipt = {**execution, 'argv': list(argv), 'working_directory': str(candidate),
-                'started_at': '2026-08-21T00:01:00.000000+00:00',
-                'ended_at': '2026-08-21T00:01:00.001000+00:00', 'duration_ms': 1.0}
+                'started_at': f'2026-08-21T00:0{minute}:00.000000+00:00',
+                'ended_at': f'2026-08-21T00:0{minute}:00.001000+00:00', 'duration_ms': 1.0}
             runner['write_json'](directory / 'result.json', receipt)
             return receipt
 
@@ -1012,9 +1026,11 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     return real_write(path, value, **kwargs)
                 if change in ('worktree', 'hidden_worktree'):
                     source = candidate / 'rebuild/scripts/check-validation-report'
-                elif change == 'final':
+                elif change in ('final', 'final_stdout'):
                     binding = json.loads(path.with_name('final-binding.json').read_bytes())
                     source = Path(binding['final_artifact'])
+                    if change == 'final_stdout':
+                        source = Path(json.loads(source.read_bytes())['commands'][-1]['stdout'])
                 else:
                     identity = json.loads(path.with_name('evidence-archive.json').read_bytes())
                     source = Path(identity['path'])
@@ -1074,7 +1090,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     completed_run, = set(run_root.glob('*v11-gate-*')) - prior
                     cls.lifecycle_failures[label] = (exit_code, completed_run)
                 cls.publication_drift = {}
-                for change in ('worktree', 'hidden_worktree', 'final', 'archive', 'archive_missing'):
+                for change in ('worktree', 'hidden_worktree', 'final', 'final_stdout', 'archive', 'archive_missing'):
                     prior = set(run_root.glob('*v11-gate-*'))
                     injection = partial(drift_before_terminal_replace, change=change)
                     with patch.dict(namespace, write_json=injection), \
@@ -1215,7 +1231,14 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.assertEqual(result['evidence_archive_status'], 'not_run')
                 self.assertFalse(capsule['phase_8_ready'])
                 self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+                flow = capsule['gate_configuration']['same_session_artifact_flow']
+                if stage == 'preflight':
+                    self.assertEqual(result['invocation_counts']['preflight'], 1)
+                    self.assertFalse(flow['v11_preflight_consumed_same_gate_final_artifact'])
                 if stage == 'official_v11':
+                    self.assertEqual(result['invocation_counts']['official_v11'], 1)
+                    self.assertTrue(flow['v11_preflight_consumed_same_gate_final_artifact'])
+                    self.assertFalse(flow['official_v11_consumed_same_gate_final_artifact'])
                     self.assertEqual(capsule['credential_retention_audit']['status'], 'not_run')
                     self.assertEqual(result['invocation_counts']['credential_audit'], 0)
 
@@ -1305,7 +1328,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         report_checker = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
         failures = {'worktree': 'pre_final_candidate_identity_and_clean_worktree',
                     'hidden_worktree': 'build_source_continuity',
-                    'final': 'final_artifact_continuity'}
+                    'final': 'final_artifact_continuity', 'final_stdout': 'final_artifact_continuity'}
         for change, reason in failures.items():
             exit_code, root = self.publication_drift[change]
             with self.subTest(change=change):
@@ -1475,6 +1498,26 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.write_archive(target, payloads)
                 with self.assertRaisesRegex(ValueError, expected):
                     policy.verify_technical(self.candidate, path, target)
+
+    def test_reuse_rejects_changed_final_use_path_order_and_stream(self):
+        for condition, expected in (("path", "retained Final artifact"),
+                                    ("order", "preflight must complete before"),
+                                    ("stream", "Final capsule command disagrees")):
+            with self.subTest(condition=condition):
+                values = self.archive_payloads(self.archive)
+                receipts = {entry['artifact']: entry for entry in values['processes.json']['processes']}
+                preflight = receipts['v11-preflight/result.json']
+                official = receipts['official-v11-invocation/result.json']
+                if condition == 'path':
+                    official['argv'][5] = '<gate-artifact>/alternate/summary.json'
+                elif condition == 'order':
+                    preflight['ended_at'] = official['ended_at']
+                else:
+                    values['final-summary.json']['commands'][-1]['streams']['stdout']['sha256'] = '0' * 64
+                target = self.path.parent / f'final-use-{condition}.tar.gz'
+                self.write_archive(target, values)
+                with self.assertRaisesRegex(ValueError, expected):
+                    policy.verify_technical(self.candidate, self.path, target)
 
     def test_reuse_uses_the_verified_archive_snapshot(self):
         target = self.path.parent / self.archive.name

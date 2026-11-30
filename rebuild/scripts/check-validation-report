@@ -390,6 +390,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
             errors.append(f"capsule spawn-failed final command has inconsistent process state: index {index}")
         if not isinstance(command.get("duration_ms"), (int, float)) or command.get("duration_ms", -1) < 0:
             errors.append(f"capsule final command duration_ms must be numeric: index {index}")
+        if not gate_evidence.valid_streams(command.get("streams"), complete=final_status == "succeeded"):
+            errors.append(f"capsule Final command lacks valid capture-time stream evidence: index {index}")
     if final_started:
         if admission_status != "eligible":
             errors.append("capsule final commands cannot run after blocked admission")
@@ -479,6 +481,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     ):
         errors.append("capsule provider transmission source scope must identify one bounded fixture")
     flow = mapping(configuration.get("same_session_artifact_flow"), "gate_configuration.same_session_artifact_flow", errors)
+    actual_flow = tuple(flow.get(key) for key in FLOW_KEYS)
     for key in FLOW_KEYS:
         if not isinstance(flow.get(key), bool):
             errors.append(f"capsule artifact-flow fact must be a boolean: {key}")
@@ -754,24 +757,6 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         nonempty_string(pre_final.get("status"), "pre_final_candidate_check.status", errors)
 
     final_passed = final_started and final_status == "succeeded" and failure_count == 0
-    expected_flow = (
-        (False, False, False)
-        if not final_started
-        else (capsule.get("final_summary_sha256") is not None, False, False)
-        if final_result_error is not None
-        else (True, False, False)
-        if not final_passed
-        else (True, False, False)
-        if provider_status == "failed"
-        else (True, True, True)
-        if official_started
-        else (True, True, False)
-    )
-    if blocking in {"candidate_changed_during_qualification", "contract_coverage_execution_failed", "dogfood_rehearsal_failed", "dogfood_rehearsal_environment_blocked"} and not official_started:
-        expected_flow = (True, False, False)
-    actual_flow = tuple(flow.get(key) for key in FLOW_KEYS)
-    if actual_flow != expected_flow:
-        errors.append("capsule same-session artifact flow is inconsistent with observed stages")
 
     if final_started and (not isinstance(pre_final, dict) or pre_final.get("status") != "passed"):
         errors.append("capsule final start requires a passed pre-final candidate check")
@@ -1174,6 +1159,7 @@ def self_test_capsule() -> dict[str, Any]:
             "termination": None,
             "spawn_error": False,
             "duration_ms": float(index),
+            "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
         }
         for index, (name, argv) in enumerate(
             zip(FINAL_COMMAND_LABELS, FINAL_COMMANDS), start=1
@@ -1324,6 +1310,10 @@ def self_test_capsule() -> dict[str, Any]:
 
     provider_stage = capsule["live_provider_qualification"]
     provider_stage["evidence_sha256"] = gate_evidence.evidence_sha256(provider_stage["evidence"])
+    capsule["preflight"] = {}
+    for name in ("preflight", "official_v11"):
+        capsule[name]["final_use"] = gate_evidence.final_use_view(capsule["gate_invocation"], capsule["final_summary_sha256"])
+    capsule["preflight"]["stdout_identity"] = gate_evidence.bytes_identity(b"fixture preflight response")
     for stage in gate_evidence.STAGE_INVOCATIONS:
         capsule[stage].update(gate_evidence.stage_view(True, "passed", {
             "exit_code": 0, "wrapper_exit_code": 0, "outcome": "succeeded",
@@ -1504,6 +1494,7 @@ def self_test() -> int:
         assert capsule_contract_errors(invalid)
 
     def without_official_v11(capsule: dict[str, Any]) -> None:
+        capsule["preflight"] = {"status": "not_run"}
         capsule["official_v11"] = {
             "status": "not_run",
             "result_sha256": None,
@@ -1629,9 +1620,12 @@ def self_test() -> int:
     preflight_failed = copy.deepcopy(fully_passed)
     without_official_v11(preflight_failed)
     preflight_failed["blocking_classification"] = "v11_preflight_failed"
+    preflight_failed["preflight"] = gate_evidence.stage_view(False, None, {
+        "exit_code": 1, "wrapper_exit_code": 1, "outcome": "failed",
+    })
     preflight_failed["gate_configuration"]["same_session_artifact_flow"] = {
         FLOW_KEYS[0]: True,
-        FLOW_KEYS[1]: True,
+        FLOW_KEYS[1]: False,
         FLOW_KEYS[2]: False,
     }
     assert check_capsule_semantics(

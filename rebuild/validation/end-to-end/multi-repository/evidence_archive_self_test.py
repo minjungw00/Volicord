@@ -149,7 +149,7 @@ def payloads() -> dict[str, object]:
     with tempfile.TemporaryDirectory(prefix='explicit-fake-archive-') as directory:
         gate = Path(directory)
         final = prepare_rehearsal_fixture(value['capsule.json'], gate, HEAD, None)
-        value['final-summary.json'] = builder.sanitized_final_summary(final, ROOT, gate)
+        value['final-summary.json'] = builder.sanitized_final_summary(final, ROOT, gate, gate / 'final/summary.json')
         value['dogfood-rehearsal.json'] = value['capsule.json']['dogfood_rehearsal']['result']
         value['processes.json'] = builder.collected_processes(gate, ROOT)
     value['gate-result.json'] = gate_evidence.gate_result_projection(value['capsule.json'])
@@ -161,6 +161,9 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
     capsule['gate_invocation'] = gate.name
     dependency = REHEARSAL['dependencies'](ROOT)
     capsule.setdefault('dependency_snapshot', {})['dogfood_rehearsal'] = dependency
+    capsule['preflight'] = {'status': 'not_run'}
+    configuration = capsule.setdefault('gate_configuration', {})
+    configuration['same_session_artifact_flow'] = gate_evidence.same_session_artifact_flow(capsule)
     later = (capsule.get('official_v11', {}).get('status', 'not_run') != 'not_run'
         or capsule.get('live_provider_qualification', {}).get('status', 'not_run') != 'not_run')
     if not later:
@@ -173,25 +176,25 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
             'command_count': len(commands), 'failure_count': 0, 'outcome': 'succeeded',
             'commands': [execution(list(argv), ROOT) for argv in commands]}
     final.setdefault('ended_at', '2026-08-21T00:00:01.000000+00:00')
+    for command in final['commands']:
+        command['streams'] = {name: gate_evidence.bytes_identity(b'') for name in gate_evidence.STREAM_NAMES}
     capsule['final_summary_sha256'] = builder.sha256_bytes(builder.json_bytes(final))
     REHEARSAL_TEST['attach_stage'](capsule, gate, candidate, capsule['final_summary_sha256'])
     capsule["final_aggregate"] = GATE["final_summary_view"](final)
     if capsule.get('official_v11', {}).get('status') in ('passed', 'failed'):
-        flow = capsule.setdefault('gate_configuration', {}).setdefault('same_session_artifact_flow', {})
-        flow['v11_preflight_consumed_same_gate_final_artifact'] = True
-        preflight = gate / 'v11-preflight/result.json'
-        preflight.parent.mkdir(parents=True, exist_ok=True)
-        receipt = execution([str(HERE / 'harness.py'), 'preflight', '--validated-head', candidate,
-                             '--final-artifact', str(gate / 'final/summary.json')], ROOT)
-        receipt.update(started_at='2026-08-21T00:01:00.000000+00:00',
-                       ended_at='2026-08-21T00:01:00.001000+00:00',
-                       cleanup={'complete': True, 'signals_sent': [], 'error_kinds': []})
-        preflight.write_text(json.dumps(receipt))
+        evidence = successful_provider_evidence(candidate)
+        capsule['live_provider_qualification'] = {
+            'status': 'passed', 'evidence': evidence, 'evidence_sha256': gate_evidence.evidence_sha256(evidence),
+        }
+        final_use = gate_evidence.final_use_view(gate.name, capsule['final_summary_sha256'])
+        capsule['preflight'] = {'status': 'passed', 'final_use': final_use}
+        capsule['official_v11']['final_use'] = final_use
     for stage in gate_evidence.STAGE_INVOCATIONS:
         if capsule.get(stage, {}).get("status") == "passed":
             artifact, receipt = stage_fixture(capsule, stage, gate, candidate)
             artifact.parent.mkdir(parents=True, exist_ok=True)
             artifact.write_text(json.dumps(receipt))
+    configuration['same_session_artifact_flow'] = gate_evidence.same_session_artifact_flow(capsule)
     return final
 
 
@@ -203,14 +206,21 @@ def stage_fixture(capsule, name, gate, candidate):
         "--live": [str(GATE["ROOT"] / "rebuild/validation/privacy/background-provider-qualification/harness.py"),
                    "--live", "--authorize-source-transmission", GATE["PROVIDER_AUTHORIZATION_ASSERTION"],
                    "--model", "fixture-model", "--evidence-output", str(gate / directory / "evidence.json")],
+        "preflight": [str(HERE / "harness.py"), "preflight", "--validated-head", candidate,
+                      "--final-artifact", final_path],
         "run": [str(HERE / "harness.py"), "run", "--validated-head", candidate, "--final-artifact", final_path,
                 "--output-dir", output, "--model", "fixture-model"],
         "credential-audit": [str(HERE / "harness.py"), "credential-audit", "--artifact-dir", output],
     }[subcommand]
     receipt = execution(argv, ROOT)
-    receipt.update(started_at="2026-08-21T00:01:00.000000+00:00", ended_at="2026-08-21T00:01:00.001000+00:00",
+    minute = list(gate_evidence.STAGE_INVOCATIONS).index(name) + 1
+    receipt.update(started_at=f"2026-08-21T00:0{minute}:00.000000+00:00", ended_at=f"2026-08-21T00:0{minute}:00.001000+00:00",
                    cleanup={"complete": True, "signals_sent": [], "error_kinds": []})
     capsule[name].update(gate_evidence.stage_view(True, "passed", receipt))
+    if name == "preflight":
+        receipt["streams"] = {"stdout": gate_evidence.bytes_identity(b"fixture preflight response"),
+                              "stderr": gate_evidence.bytes_identity(b"")}
+        capsule[name]["stdout_identity"] = receipt["streams"]["stdout"]
     return gate / directory / "result.json", receipt
 
 
@@ -242,7 +252,10 @@ def add_successful_provider_evidence(
     with tempfile.TemporaryDirectory(prefix="explicit-provider-archive-") as directory:
         gate = Path(directory)
         artifact, receipt = stage_fixture(capsule, "live_provider_qualification", gate, candidate_head)
-        archive_payloads["processes.json"]["processes"].append({
+        processes = archive_payloads["processes.json"]["processes"]
+        role = artifact.relative_to(gate).as_posix()
+        processes[:] = [process for process in processes if process.get("artifact") != role]
+        processes.append({
             "artifact": artifact.relative_to(gate).as_posix(),
             **builder.sanitized_execution(receipt, ROOT, gate),
         })
@@ -815,6 +828,7 @@ def grammar_completeness_archives(root: Path) -> dict[str, object]:
             admission=admission,
             capsule=capsule,
             final_summary=final_fixture,
+            final_path=gate / 'final/summary.json',
         )
         verified = run_verifier(Path(identity["path"]), head)
         if verified.returncode != 0:
@@ -1005,6 +1019,7 @@ def integration_archive(root: Path) -> tuple[Path, str]:
         admission=admission,
         capsule=capsule,
         final_summary=final,
+        final_path=gate / 'final/summary.json',
     )
     archive = Path(identity["path"])
     verified = run_verifier(archive, head)
@@ -1264,11 +1279,12 @@ def rehearsal_archive_controls(root):
     value = payloads()
     capsule = value['capsule.json']
     capsule.update(blocking_classification='dogfood_rehearsal_failed', authenticated_codex_outcomes=[],
+        preflight={'status': 'not_run'}, live_provider_qualification={'status': 'not_run'},
         official_v11={'status': 'not_run', 'required_by_target': {}})
-    capsule['gate_configuration']['same_session_artifact_flow']['v11_preflight_consumed_same_gate_final_artifact'] = False
+    capsule['gate_configuration']['same_session_artifact_flow'] = gate_evidence.same_session_artifact_flow(capsule)
     value['gate-result.json'] = gate_evidence.gate_result_projection(capsule)
     value["processes.json"]["processes"] = [p for p in value["processes.json"]["processes"]
-        if p["artifact"] not in {"official-v11-invocation/result.json", "v11-preflight/result.json"}]
+        if p["artifact"] not in {"official-v11-invocation/result.json", "v11-preflight/result.json", "live-provider-qualification/result.json"}]
     stage = capsule['dogfood_rehearsal']
     stage.update(status='failed', result=None, result_sha256=None)
     del value['dogfood-rehearsal.json']
@@ -1381,12 +1397,13 @@ def main() -> int:
         assert rejected.returncode == 1 and "preflight invocation count" in rejected.stderr, rejected.stderr
 
         capsule = missing_receipt["capsule.json"]
-        capsule["gate_configuration"]["same_session_artifact_flow"]["v11_preflight_consumed_same_gate_final_artifact"] = False
+        capsule["preflight"] = {"status": "not_run"}
+        capsule["gate_configuration"]["same_session_artifact_flow"] = gate_evidence.same_session_artifact_flow(capsule)
         missing_receipt["gate-result.json"] = gate_evidence.gate_result_projection(capsule)
         path = root / "v11-with-no-preflight.tar.gz"
         write_fixture_archive(path, candidate_head=HEAD, payloads=missing_receipt, source_final_summary_sha256=None)
         rejected = run_verifier(path)
-        assert rejected.returncode == 1 and "successfully completed preflight receipt" in rejected.stderr, rejected.stderr
+        assert rejected.returncode == 1 and "official V11 requires a passed preflight" in rejected.stderr, rejected.stderr
 
         failed_receipt = payloads()
         preflight = next(process for process in failed_receipt["processes.json"]["processes"]
@@ -1395,7 +1412,37 @@ def main() -> int:
         path = root / "v11-with-failed-preflight.tar.gz"
         write_fixture_archive(path, candidate_head=HEAD, payloads=failed_receipt, source_final_summary_sha256=None)
         rejected = run_verifier(path)
-        assert rejected.returncode == 1 and "successfully completed preflight receipt" in rejected.stderr, rejected.stderr
+        assert rejected.returncode == 1 and "preflight disagrees with its retained wrapper" in rejected.stderr, rejected.stderr
+
+        for mutation, diagnostic in (
+            ("reversed-preflight-order", "successful preflight must complete"),
+            ("different-final-path", "must identify the retained Final artifact"),
+            ("both-use-a-different-final", "must identify the retained Final artifact"),
+            ("different-preflight-stdout", "preflight response disagrees with its retained stdout"),
+            ("missing-final-stream", "Final stream evidence"),
+            ("different-final-stream", "Final capsule command disagrees"),
+        ):
+            values = payloads()
+            executions = {p["artifact"]: p for p in values["processes.json"]["processes"]}
+            preflight = executions["v11-preflight/result.json"]
+            official = executions["official-v11-invocation/result.json"]
+            streams = values["final-summary.json"]["commands"][0]["streams"]
+            if mutation == "reversed-preflight-order":
+                preflight["ended_at"] = official["ended_at"]
+            elif mutation == "different-final-path":
+                official["argv"][5] = "<gate-artifact>/alternate/summary.json"
+            elif mutation == "both-use-a-different-final":
+                preflight["argv"][5] = official["argv"][5] = "<gate-artifact>/alternate/summary.json"
+            elif mutation == "different-preflight-stdout":
+                preflight["streams"]["stdout"]["sha256"] = "0" * 64
+            elif mutation == "missing-final-stream":
+                del streams["stdout"]
+            else:
+                streams["stderr"]["sha256"] = "0" * 64
+            path = root / f"{mutation}.tar.gz"
+            write_fixture_archive(path, candidate_head=HEAD, payloads=values, source_final_summary_sha256=None)
+            rejected = run_verifier(path)
+            assert rejected.returncode == 1 and diagnostic in rejected.stderr, (mutation, rejected.stderr)
 
         invalid_payloads = payloads()
         invalid_payloads["capsule.json"]["evidence_archive"]["publication_status"] = "archive_changed_or_unavailable"

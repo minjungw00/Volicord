@@ -24,7 +24,10 @@ EVIDENCE_ARCHIVE_VERIFIER = ROOT / "rebuild/scripts/verify-validation-archive"
 GATE = HERE / "gate.py"
 RESOURCE_ESTIMATE = HERE / "resource-estimate.json"
 HARNESS = HERE / "harness.py"
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
+import build_boundary
+import gate_evidence
 AUTHORIZATION_ASSERTION = "v11-openai-codex-project-health-three-targets"
 PROVIDER_AUTHORIZATION_ASSERTION = "openai-codex-background-semantic-bounded-rust-v1"
 ENTRYPOINT_INVOCATIONS: list[str] = []
@@ -62,7 +65,7 @@ def copy_v11_harness(candidate: Path) -> None:
         )),
         *(ROOT / "rebuild/validation/shared" / name for name in (
             "recorded_action_evidence.py", "mcp_frames.py", "process_capture.py", "gate_evidence.py",
-            "candidate_repository.py",
+            "candidate_repository.py", "build_boundary.py",
         )),
     ))
 
@@ -105,9 +108,6 @@ def make_candidate(parent: Path) -> tuple[Path, dict[str, str], Path, Path]:
     resource_estimate = candidate / "rebuild/validation/end-to-end/multi-repository/resource-estimate.json"
     runner.parent.mkdir(parents=True)
     gate.parent.mkdir(parents=True)
-    shared_boundary = candidate / "rebuild/validation/shared/build_boundary.py"
-    shared_boundary.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / "rebuild/validation/shared/build_boundary.py", shared_boundary)
     copy_candidate_inputs(candidate, (ROOT / "rebuild/validation/shared/process_capture.py",))
     shutil.copy2(RUNNER, runner)
     shutil.copy2(EVIDENCE_ARCHIVE, evidence_archive)
@@ -297,21 +297,23 @@ def assert_maintained_preflight(parent: Path) -> None:
         stdout.write_text("")
         stderr.write_text("")
         leaf = {"argv": list(argv), "outcome": "succeeded", "exit_code": 0,
-                "spawn_error": None, "termination": None,
+                "wrapper_exit_code": 0, "spawn_error": None, "termination": None,
+                "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
                 "stdout": str(stdout), "stderr": str(stderr)}
         (directory / "result.json").write_text(json.dumps(leaf))
         commands.append({**leaf, "artifact_directory": str(directory)})
     summary = {"schema_version": 1, "working_directory": str(candidate),
                "outcome": "succeeded", "failure_count": 0, "command_count": 4, "commands": commands}
     final_artifact.write_text(json.dumps(summary))
-    environment = os.environ.copy() | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
+    build_environment = build_boundary.prepare(candidate, gate_dir, os.environ)
+    environment = build_environment | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
     argv = (str(harness), "preflight", "--validated-head", candidate_head,
             "--final-artifact", str(final_artifact))
     result = run(argv, cwd=candidate, env=environment)
     value = structured_stdout(result)
     assert result.returncode == 0, (result.stderr, value)
     assert value["status"] == "passed" and value["same_gate_final_valid"] is True
-    assert value["head_matches"] is True and value["worktree_clean"] is True
+    assert value["head_matches"] is True and value["worktree_clean"] is True and value["build_source_valid"] is True
 
     def rejected(label, arguments=argv, env=environment):
         result = run(arguments, cwd=candidate, env=env)
@@ -324,7 +326,7 @@ def assert_maintained_preflight(parent: Path) -> None:
     for body in (b'{"outcome":"succeeded","failure_count":0}', b'{', b'[]'):
         final_artifact.write_bytes(body)
         # Reissue even for fabricated artifacts: semantic validation must still reject.
-        changed_env = os.environ.copy() | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
+        changed_env = build_environment | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
         rejected("fabricated-final", env=changed_env)
     final_artifact.unlink()
     rejected("missing-final")
@@ -337,7 +339,7 @@ def assert_maintained_preflight(parent: Path) -> None:
     changed["commands"][0].update(exit_code=7, outcome="failed")
     final_artifact.write_text(json.dumps(changed))
     rejected("changed-final-bytes")
-    changed_env = os.environ.copy() | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
+    changed_env = build_environment | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
     rejected("failed-final-leaf-with-reissued-binding", env=changed_env)
     final_artifact.write_bytes(original)
     environment.update(final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact))
@@ -346,6 +348,36 @@ def assert_maintained_preflight(parent: Path) -> None:
     leaf_path.write_text('{}')
     rejected("mutated-preserved-final-leaf")
     leaf_path.write_bytes(leaf_body)
+    for stream in gate_evidence.STREAM_NAMES:
+        stream_path = Path(commands[-1][stream])
+        stream_path.write_text("replacement")
+        assert structured_stdout(rejected(f"changed-final-{stream}"))["same_gate_final_valid"] is False
+        stream_path.unlink()
+        rejected(f"missing-final-{stream}")
+        os.mkfifo(stream_path)
+        rejected(f"nonregular-final-{stream}")
+        stream_path.unlink()
+        stream_path.write_bytes(b"")
+
+    refused_run = (str(harness), "run", *argv[2:], "--output-dir", str(gate_dir / "v11"), "--model", "fixture")
+    source = runner.read_bytes()
+    assert git(candidate, "update-index", "--assume-unchanged", "rebuild/scripts/validate").returncode == 0
+    # A whitespace-only change is invisible to Git status but affects the bound source snapshot.
+    runner.write_bytes(source + b"\n")
+    try:
+        assert git(candidate, "status", "--porcelain").stdout == ""
+        for arguments in (argv, refused_run):
+            refused = structured_stdout(rejected("hidden-source-change", arguments=arguments))
+            assert refused["same_gate_final_valid"] is True and refused["worktree_clean"] is True
+            assert refused["build_source_valid"] is False
+        assert not (gate_dir / "v11").exists()
+    finally:
+        runner.write_bytes(source)
+        assert git(candidate, "update-index", "--no-assume-unchanged", "rebuild/scripts/validate").returncode == 0
+    assert structured_stdout(rejected("missing-build-context", env={
+        name: value for name, value in environment.items() if name != build_boundary.CONTEXT
+    }))["build_source_valid"] is False
+    assert run(argv, cwd=candidate, env=environment).returncode == 0
 
     binding_path = Path(environment[final_evidence.BINDING_PATH_ENV])
     binding_body = binding_path.read_bytes()

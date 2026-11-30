@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -673,6 +674,35 @@ def verify_process_payloads(payloads: dict[str, dict]) -> tuple[list, dict | Non
     return processes["processes"], final
 
 
+def verify_qualification_wrappers(final, processes):
+    preflight_path = f"{gate_evidence.PREFLIGHT_DIRECTORY}/result.json"
+    official_path = "official-v11-invocation/result.json"
+    rehearsal_path = "dogfood-rehearsal-invocation/result.json"
+    wrappers = {process["artifact"]: process for process in processes
+                if process.get("artifact") in {preflight_path, official_path, rehearsal_path}}
+    if not wrappers:
+        return
+    artifact = final.get("artifact") if final else None
+    prefixes = ("<gate-artifact>/", "<local-validation-artifact>/")
+    def final_argument(process):
+        argv = process["argv"]
+        return next((value for flag, value in zip(argv, argv[1:]) if flag == "--final-artifact"), None)
+    if (not isinstance(artifact, str) or not artifact.startswith(prefixes)
+            or not artifact.endswith("/summary.json")
+            or ".." in PurePosixPath(artifact).parts
+            or any(final_argument(process) != artifact for process in wrappers.values())):
+        fail("qualification wrappers must identify the retained Final artifact")
+    if official_path in wrappers:
+        try:
+            times = [datetime.fromisoformat(wrappers[wrapper][key])
+                     for wrapper in (preflight_path, official_path) for key in ("started_at", "ended_at")]
+            ordered = all(value.tzinfo is not None for value in times) and times == sorted(times)
+        except (KeyError, TypeError, ValueError):
+            ordered = False
+        if not ordered:
+            fail("successful preflight must complete before the official V11 run starts")
+
+
 def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
     archive_bytes = gate_evidence.bounded_artifact_bytes(path, MAX_ARCHIVE_BYTES)
     contents: dict[str, bytes] = {}
@@ -767,6 +797,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
                     + gate_evidence.retained_stage_errors(capsule, processes))
     if stage_errors:
         fail("gate stage evidence: " + ", ".join(stage_errors))
+    verify_qualification_wrappers(final, processes)
     contract_errors = V11_CONTRACT["capsule_technical_errors"](
         capsule.get("official_v11"), capsule.get("authenticated_codex_outcomes"))
     if contract_errors:
@@ -838,14 +869,6 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     if by_path.keys() != set(gate_evidence.required_archive_paths(rehearsal["dependency_paths"]().values())):
         fail("tracked-file paths disagree with the required evidence inventory")
     preflight_path = f"{gate_evidence.PREFLIGHT_DIRECTORY}/result.json"
-    preflights = [process for process in processes if process.get("artifact") == preflight_path]
-    counts = gate_evidence.gate_invocation_counts(capsule)
-    if (len(preflights) != counts["preflight"]
-            or any(process["argv"][:2] != ["harness.py", "preflight"] for process in preflights)):
-        fail("V11 preflight invocation count disagrees with retained process evidence")
-    if counts["official_v11"] and (not preflights or not gate_evidence.process_passed(
-            gate_evidence.portable_process_view(preflights[0]))):
-        fail("official V11 requires a successfully completed preflight receipt")
     try:
         rehearsal["validate_stage"](capsule)
         stage = capsule['dogfood_rehearsal']
@@ -869,7 +892,6 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
                 or any(process[k] != execution[k] for k in rehearsal['EXECUTION_TIMES'])
                 or process['streams'] != {k: execution[k] for k in rehearsal['EXECUTION_STREAMS']}):
                 fail('rehearsal execution is inconsistent with retained wrapper')
-            from datetime import datetime
             start, end = (datetime.fromisoformat(process[k]) for k in ('started_at', 'ended_at'))
             if final is None or start < datetime.fromisoformat(final['ended_at']):
                 fail('rehearsal started before ordered Final completed')

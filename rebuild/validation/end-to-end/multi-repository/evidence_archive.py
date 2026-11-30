@@ -583,7 +583,7 @@ def sanitized_execution(
         "termination": value.get("termination"),
         **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
         **({"cleanup": value["cleanup"]} if gate_evidence.valid_cleanup(value.get("cleanup")) else {}),
-        "streams": {name: gate_evidence.stream_identity(value.get(name)) for name in ("stdout", "stderr")},
+        "streams": gate_evidence.execution_streams(value),
         "spawn": {
             "status": "failed" if spawn_error is not None else "started",
             "error_type": (
@@ -596,13 +596,15 @@ def sanitized_execution(
 
 
 def sanitized_final_summary(
-    summary: dict[str, Any], repository_root: Path, gate_directory: Path
+    summary: dict[str, Any], repository_root: Path, gate_directory: Path, final_path: Path | None = None
 ) -> dict[str, Any]:
     commands = summary.get("commands")
     if not isinstance(commands, list):
         raise ValueError("final summary commands are unavailable")
     return {
         "kind": "sanitized_exact_final_summary",
+        "artifact": (projected_path_argument(str(final_path), repository_root, gate_directory, repository_root)[0]
+                     if final_path is not None else None),
         "argv_policy": argv_policy(),
         "working_directory": normalized_working_directory(
             summary.get("working_directory"), repository_root, gate_directory
@@ -824,6 +826,7 @@ def create_review_archive(
     admission: dict[str, Any],
     capsule: dict[str, Any],
     final_summary: dict[str, Any] | None,
+    final_path: Path | None = None,
 ) -> dict[str, Any]:
     payloads: dict[str, object] = {
         "admission.json": sanitized_admission(admission),
@@ -837,7 +840,7 @@ def create_review_archive(
         payloads["dogfood-rehearsal.json"] = stage["result"]
     if final_summary is not None:
         payloads["final-summary.json"] = sanitized_final_summary(
-            final_summary, repository_root, gate_directory
+            final_summary, repository_root, gate_directory, final_path
         )
     archive_path = gate_directory / f"validation-evidence-{candidate_head[:12]}.tar.gz"
     return write_archive(

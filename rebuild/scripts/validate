@@ -173,9 +173,9 @@ def observe_command(
             artifact = "command.json"
             write_json(run_directory / artifact, metadata)
             artifact = "stdout.log"
-            stdout_file = outputs.enter_context(stdout_path.open("wb"))
+            stdout_file = outputs.enter_context(stdout_path.open("w+b"))
             artifact = "stderr.log"
-            stderr_file = outputs.enter_context(stderr_path.open("wb"))
+            stderr_file = outputs.enter_context(stderr_path.open("w+b"))
         except OSError as error:
             raise gate_evidence.CommandSetupError(run_directory, artifact, interruption.signal_number) from error
         try:
@@ -192,6 +192,13 @@ def observe_command(
         except (OSError, ValueError) as error:
             spawn_error = f"{type(error).__name__}: {error}"
             stderr_file.write((spawn_error + "\n").encode("utf-8", errors="replace"))
+        streams = {}
+        for name, stream in zip(gate_evidence.STREAM_NAMES, (stdout_file, stderr_file)):
+            try:
+                stream.seek(0)
+                streams[name] = gate_evidence.bytes_identity(gate_evidence.bounded_output_bytes(stream))
+            except (OSError, ValueError):
+                streams[name] = None
 
     if build_boundary.CONTEXT in effective_env and boundary_error is None and interruption.error is None:
         try:
@@ -235,6 +242,7 @@ def observe_command(
         "spawn_error": spawn_error,
         "stdout": str(stdout_path),
         "stderr": str(stderr_path),
+        "streams": streams,
     }
     if completion is not None and completion.interruption is not None and interruption.signal_number is None:
         result.update(outcome="failed", wrapper_exit_code=1,
@@ -633,9 +641,15 @@ def self_test() -> int:
         root / "streams",
         (python, "-c", "import sys; print('only-out'); print('only-err', file=sys.stderr)"),
     )
-    out_text = Path(str(streams["stdout"])).read_text(encoding="utf-8")
-    err_text = Path(str(streams["stderr"])).read_text(encoding="utf-8")
-    assert_self_test(out_text == "only-out\n" and err_text == "only-err\n", "distinct streams")
+    assert_self_test(gate_evidence.read_bound_stream(streams, "stdout") == b"only-out\n"
+                     and gate_evidence.read_bound_stream(streams, "stderr") == b"only-err\n", "distinct bound streams")
+    Path(str(streams["stdout"])).write_bytes(b"only-new\n")
+    try:
+        gate_evidence.read_bound_stream(streams, "stdout")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("replaced equal-length output accepted")
 
     preserved_arguments = ("space value", "$(not-executed)", "single'quote", 'double"quote', "--flag")
     argv_result = run_in_directory(
@@ -906,7 +920,7 @@ class GateLifecycle:
         else:
             archive_status = "not_run"
         observations = dict(self.capsule or {})
-        projected = ("final_aggregate", "dogfood_rehearsal", "live_provider_qualification",
+        projected = ("final_aggregate", "dogfood_rehearsal", "live_provider_qualification", "preflight",
                      "official_v11", "credential_retention_audit", "candidate_continuity_checks")
         stages = {key: observations[key] for key in projected if key in observations}
         if "final_aggregate" not in stages and self.final_view is not None:
@@ -914,7 +928,6 @@ class GateLifecycle:
         wrapper_directories = {
             **{stage: owner[0] for stage, owner in gate_evidence.STAGE_INVOCATIONS.items()},
             "dogfood_rehearsal": "dogfood-rehearsal-invocation",
-            "preflight": gate_evidence.PREFLIGHT_DIRECTORY,
             "archive_verification": "evidence-archive-verification",
         }
         receipts = {}
@@ -1084,6 +1097,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
 
     final_summary: dict[str, object] | None = None
     binding_env: dict[str, str] | None = None
+    bound_final_path: Path | None = None
 
     def final_owner() -> tuple[dict[str, object], Path]:
         nonlocal final_summary, interruption_exit_code
@@ -1117,9 +1131,11 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         return summary, directory / "summary.json"
 
     def bind_final(candidate_head: str, final_path: Path, final_hash: str) -> None:
-        nonlocal binding_env
+        nonlocal binding_env, bound_final_path
+        gate.final_evidence.verify_bound_final(REPOSITORY_ROOT, final_path, final_hash)
         binding_env = os.environ.copy() | gate.final_evidence.issue_gate_binding(
             run_directory, candidate_head, final_path, expected_final_sha256=final_hash)
+        bound_final_path = final_path
 
     def bound_v11_runner(stage, directory: Path, argv: Sequence[str]) -> dict[str, object]:
         if binding_env is None:
@@ -1206,25 +1222,21 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
 
     def observe_publication(boundary: str, *, recheck_inputs=False) -> list[dict]:
         final_valid = False
-        if binding_env is not None:
+        if binding_env is not None and bound_final_path is not None:
             try:
-                binding_path = Path(binding_env[gate.final_evidence.BINDING_PATH_ENV])
-                binding_artifact = gate_evidence.read_artifact(binding_path)
-                binding = binding_artifact.value
-                final_path = Path(binding["final_artifact"])
-                final_valid = (
-                    binding_artifact.sha256 == binding_env[gate.final_evidence.BINDING_HASH_ENV]
-                    and binding["candidate_head"] == admission["candidate_head"]
-                    and binding["parent_pid"] == os.getpid()
-                    and binding["gate_invocation"] == run_directory.name
-                    and gate_evidence.read_artifact(final_path).sha256 == capsule["final_summary_sha256"]
-                )
+                binding = gate.final_evidence.read_gate_final(
+                    REPOSITORY_ROOT, admission["candidate_head"], bound_final_path,
+                    environment=binding_env, owner_pid=os.getpid())
+                final_valid = gate_evidence.final_use_matches(
+                    gate_evidence.final_use_view(binding["gate_invocation"], binding["final_sha256"]),
+                    run_directory.name, capsule["final_summary_sha256"])
             except (OSError, KeyError, TypeError, ValueError):
                 pass
         input_check = None
         if recheck_inputs:
             try:
-                build_boundary.check_source_inputs(build_boundary.read_context(), os.environ)
+                build_boundary.check_bound_source_inputs(
+                    REPOSITORY_ROOT, admission["candidate_head"], run_directory.name)
             except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError):
                 input_check = gate.check("build_source_continuity", "environment_blocked",
                                          "bound build source or configuration changed or is unavailable")
@@ -1309,6 +1321,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
                     capsule=capsule,
                     final_summary=final_summary if capsule["final_aggregate"].get("result_error") in (
                         None, gate_evidence.SUMMARY_WRITE_FAILED) else None,
+                    final_path=bound_final_path,
                 )
         except (KeyboardInterrupt, process_capture.TerminationSignal) as error:
             creation_signal = (creation.signal_number if creation else None) or process_capture.requested_signal(error)
@@ -1342,9 +1355,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
                     capsule["evidence_archive"]["verification_interruption"] = execution_stop["execution"]
             else:
                 lifecycle.enter("archive_assessment")
-                stdout_path = execution.get("stdout")
-                verification = (gate_evidence.read_artifact(Path(str(stdout_path))).value
-                                if gate_evidence.command_passed(execution) and stdout_path else None)
+                verification = gate.read_execution_json(execution) if gate_evidence.command_passed(execution) else None
                 if verification is None:
                     capsule = gate.fail_evidence_archive(capsule, "verification")
                 else:

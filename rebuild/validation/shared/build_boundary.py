@@ -322,6 +322,15 @@ def check_source_inputs(value, env):
         raise ValueError('gate build source/configuration changed')
 
 
+def check_bound_source_inputs(root, candidate_head, attempt, env=None):
+    env = os.environ if env is None else env
+    context = read_context(env)
+    if (context['kind'] != 'qualification_build_inputs' or context['root'] != str(root.resolve())
+            or context['candidate_head'] != candidate_head or context['attempt'] != attempt):
+        raise ValueError('build inputs do not belong to this gate and exact candidate')
+    check_source_inputs(context, env)
+
+
 def check(env=None):
     env = os.environ if env is None else env
     value = read_context(env)

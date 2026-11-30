@@ -40,6 +40,7 @@ def load_module(name: str, path: Path) -> Any:
 REHEARSAL_TEST = load_module("gate_rehearsal_test_owner", ROOT / "rebuild/validation/dogfood/rehearsal_test_support.py")
 
 gate = load_module("volicord_gate_self_test_target", GATE_PATH)
+gate_evidence = gate.gate_evidence
 harness = load_module("volicord_harness_self_test_target", HARNESS_PATH)
 multi_work_self_test = load_module("gate_multi_work_fixture", HERE / "multi_work_self_test.py")
 HEAD = gate.git_output("rev-parse", "HEAD").stdout.strip()
@@ -208,7 +209,7 @@ class Owners:
             "schema_version": 1,
             "outcome": "failed" if failed else "succeeded",
             "command_count": len(FINAL_COMMANDS),
-            "failure_count": 1 if failed else 0,
+            "failure_count": len(FINAL_COMMANDS) if failed else 0,
             "commands": [
                 {
                     "argv": list(command),
@@ -219,6 +220,7 @@ class Owners:
                     "spawn_error": None,
                     "duration_ms": 1.0,
                     "stdout": SECRET_SENTINELS[4],
+                    "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
                 }
                 for command in FINAL_COMMANDS
             ],
@@ -233,15 +235,24 @@ class Owners:
             gate.sha256(final_path), invocation)
         return execution, path
 
-    def preflight(self, candidate_head: str, final_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    def preflight(self, candidate_head: str, final_path: Path, invocation: str) -> tuple[dict[str, Any], dict[str, Any]]:
         self.counts["preflight"] += 1
         if candidate_head != HEAD:
             raise AssertionError("preflight received the wrong candidate HEAD")
         self.preflight_path = final_path
-        return (
-            {"status": "passed" if self.preflight_passes else "failed"},
-            {"exit_code": 0 if self.preflight_passes else 1},
-        )
+        state = (self.qualification_state(candidate_head, final_path, invocation) if self.preflight_passes
+                 else {"status": "failed"})
+        execution = stage_execution(self.preflight_passes)
+        execution["streams"] = {"stdout": gate_evidence.bytes_identity(gate_evidence.encoded(state)),
+                                "stderr": gate_evidence.bytes_identity(b"")}
+        return state, execution
+
+    @staticmethod
+    def qualification_state(candidate_head, final_path, invocation):
+        return {"status": "passed", "head": candidate_head, "validated_head": candidate_head,
+                "worktree_clean": True, "same_gate_final_valid": True, "build_source_valid": True,
+                "final_artifact": str(final_path.resolve()), "gate_invocation": invocation,
+                "final_sha256": gate.sha256(final_path)}
 
     def provider(self, candidate_head: str) -> tuple[dict[str, Any] | None, dict[str, Any], Path]:
         self.counts["provider"] += 1
@@ -351,8 +362,8 @@ class Owners:
             qualification={
                 "status": "passed", "gate_invocation": output_directory.parent.name,
                 "final_artifact": str(final_path.resolve()), "final_sha256": gate.sha256(final_path),
-                "start": {"status": "passed", "head": candidate_head, "worktree_clean": True, "same_gate_final_valid": True},
-                "end": {"status": "passed", "head": candidate_head, "worktree_clean": True, "same_gate_final_valid": True},
+                "start": self.qualification_state(candidate_head, final_path, output_directory.parent.name),
+                "end": self.qualification_state(candidate_head, final_path, output_directory.parent.name),
             },
             performance=harness.performance_module.qualify({
                 **{key: 1 for key in harness.performance_module.METRICS},
@@ -388,7 +399,7 @@ def run_orchestration(root: Path, admitted: dict[str, Any], owners: Owners, cand
         rehearsal_owner=lambda head, final: owners.rehearsal(head, final, root.name),
         contract_execution_owner=execution_checker or (lambda summary: passed("contract_coverage_execution", execution_owner="exact_candidate_final_workspace_tests", mapped_test_count=12)),
         provider_owner=owners.provider,
-        preflight_owner=owners.preflight,
+        preflight_owner=lambda head, final: owners.preflight(head, final, root.name),
         v11_owner=lambda *args: owners.v11(*args)[1],
         audit_owner=owners.audit,
         candidate_check_owner=candidate_checker or (lambda candidate_head: passed("candidate_continuity",
@@ -753,11 +764,15 @@ def assert_contract_execution(root: Path) -> None:
                                     for source in sources]}]}
     metadata_path.write_text(json.dumps(metadata))
     output_path.write_text(''.join(f'test {name} ... ok\n' for name in names))
-    summary = {'commands': [{'stdout': str(metadata_path)}, {}, {}, {'stdout': str(output_path)}]}
+    def captured(path):
+        return {'stdout': str(path), 'streams': {'stdout': gate_evidence.bytes_identity(path.read_bytes())}}
+    summary = {'commands': [captured(metadata_path), {}, {}, captured(output_path)]}
     assert gate.contract_execution_check(summary)['status'] == 'passed'
     for output in ('', ''.join(f'test {name} ... ignored\n' for name in names)):
         output_path.write_text(output)
         assert gate.contract_execution_check(summary)['status'] == 'failed'
+        changed_summary = {'commands': [captured(metadata_path), {}, {}, captured(output_path)]}
+        assert gate.contract_execution_check(changed_summary)['status'] == 'failed'
     output_path.write_text(''.join(f'test {name} ... ok\n' for name in names))
     metadata_path.write_text(json.dumps(metadata | {'workspace_members': []}))
     assert gate.contract_execution_check(summary)['status'] == 'failed'
@@ -1355,7 +1370,8 @@ def main() -> int:
         assert capsule["final_aggregate"]["status"] == "succeeded"
         flow = capsule["gate_configuration"]["same_session_artifact_flow"]
         assert flow["final_artifact_produced_by_gate"] is True
-        assert flow["v11_preflight_consumed_same_gate_final_artifact"] is True
+        assert flow["v11_preflight_consumed_same_gate_final_artifact"] is False
+        assert gate_evidence.gate_invocation_counts(capsule)["preflight"] == 1
         assert flow["official_v11_consumed_same_gate_final_artifact"] is False
         assert capsule["official_v11"]["status"] == "not_run"
         assert capsule["phase_8_ready"] is False

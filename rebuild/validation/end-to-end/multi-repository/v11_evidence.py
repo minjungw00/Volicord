@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any, NamedTuple
 
+import gate_evidence
 import process_capture
 
 HERE = Path(__file__).resolve().parent
@@ -398,14 +399,15 @@ def qualification_passed(qualification: Any, candidate_head: str, final_artifact
         return False
     return bool(
         qualification.get("status") == "passed"
-        and isinstance(qualification.get("gate_invocation"), str) and qualification["gate_invocation"]
-        and re.fullmatch(r"[0-9a-f]{64}", str(qualification.get("final_sha256")))
         and qualification.get("final_artifact") == final_artifact
         and all(isinstance(qualification.get(boundary), dict)
                 and qualification[boundary].get("status") == "passed"
                 and qualification[boundary].get("head") == candidate_head
                 and qualification[boundary].get("worktree_clean") is True
-                and qualification[boundary].get("same_gate_final_valid") is True
+                and qualification[boundary].get("build_source_valid") is True
+                and gate_evidence.qualification_final_use(
+                    qualification[boundary], candidate_head, final_artifact,
+                    qualification.get("gate_invocation"), qualification.get("final_sha256")) is not None
                 for boundary in ("start", "end"))
     )
 

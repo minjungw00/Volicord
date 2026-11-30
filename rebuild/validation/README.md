@@ -920,7 +920,7 @@ publishes a corresponding blocked capsule with `phase_8_ready = false`; no final
 or V11 retry is performed.
 
 The terminal `gate-result.json` binds the exact capsule bytes. After syncing a
-passing result, the gate rechecks the verified archive, the bound Final artifact,
+passing result, the gate rechecks the verified archive, the bound Final summary and its output streams,
 the candidate, and the bound build inputs before replacing the pending result.
 The gate and V11 obtain HEAD and worktree status in one Git observation. A late change publishes
 a blocked verdict with the failed observation. An interruption delivered after replacement
@@ -928,8 +928,10 @@ preserves the committed verdict. Later consumers require the matching terminal
 result and reject duplicate JSON members and non-finite numbers. CLI output
 delivery errors preserve the committed exit code and the other output stream.
 Both verdicts mirror their capsule's execution stop and invocation counts. The
-archive verifier requires a preflight receipt when preflight was attempted and
-one entry for each required tool or rehearsal dependency path.
+archive verifier requires a preflight receipt when preflight was attempted. It
+checks that preflight completed before official V11 started and that both
+receipts point to the same retained Final summary. It also requires one entry
+for each required tool or rehearsal dependency path.
 
 Independent archive verification proves membership, hashes, modes, bounds,
 candidate agreement and prohibited-content integrity. It does not replay Final,
@@ -988,9 +990,10 @@ Its bounded cross-session evidence is:
   authorization assertion ID, and maintained destination, purpose, target
   scope, and source scope;
 - exact-final aggregate status, failure count, summary hash, and each command's
-  actual `argv`, outcome, exit/termination/spawn state, and duration;
+  actual `argv`, outcome, exit/termination/spawn state, duration, and byte count
+  and SHA-256 for stdout and stderr as observed immediately after process cleanup;
 - same-gate final artifact production, provider live-qualification identity/result,
-  and consumption facts for V11 preflight
+  and the distinct invocation receipts and verified Final use for V11 preflight
   and official V11;
 - official V11 status/result hash and status counts, authenticated target
   classifications, credential-audit result/counts, `phase_8_ready`, and active
@@ -1014,10 +1017,12 @@ Capsule semantic checking follows the stages actually reached. A blocked
 admission or pre-final check requires its supporting check outcome and no later
 evidence. A final failure requires complete exact-final evidence and no V11
 evidence. A successful Final with failed mapped-test execution remains blocked,
-with `contract_coverage_execution_failed` and no provider or V11 invocation. A V11-preflight failure requires the successful same-gate final and
-preflight consumption but no official result. An official-V11 failure requires
-the successful final, same-session ownership, actual V11 result/status, and
-only the authenticated targets attempted. Full success additionally requires
+with `contract_coverage_execution_failed` and no provider or V11 invocation. A
+V11-preflight failure retains its invocation receipt and leaves official V11
+`not_run`. Its Final-use fact is true when the retained preflight response binds
+the candidate, invocation, path and digest. An official-V11 failure retains its
+wrapper receipt, any verified Final use, and any valid result and target evidence.
+Full success additionally requires
 all maintained targets, the credential audit, every artifact-flow fact, and a
 successfully created and independently verified sanitized evidence archive.
 Only that final state may set `phase_8_ready = true`.

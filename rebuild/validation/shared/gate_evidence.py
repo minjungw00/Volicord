@@ -1,5 +1,6 @@
 """Retained stage evidence shared by the gate and its portable consumers."""
 
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -21,6 +22,7 @@ COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
 GATE_DIAGNOSTIC_KIND = "validation_gate_diagnostic_capsule"
 ARCHIVE_VERDICT_DETAILS = ("creation_interruption", "verification_interruption", "publication_status")
 PREFLIGHT_DIRECTORY = "v11-preflight"
+STREAM_NAMES = ("stdout", "stderr")
 ARCHIVE_TOOL_PATHS = (
     "rebuild/scripts/validate",
     "rebuild/scripts/verify-validation-archive",
@@ -55,6 +57,7 @@ ARCHIVE_TOOL_PATHS = (
 )
 STAGE_INVOCATIONS = {
     "live_provider_qualification": ("live-provider-qualification", "--live"),
+    "preflight": (PREFLIGHT_DIRECTORY, "preflight"),
     "official_v11": ("official-v11-invocation", "run"),
     "credential_retention_audit": ("credential-retention-audit", "credential-audit"),
 }
@@ -129,22 +132,56 @@ class SummaryWriteError(OSError):
         self.result_error = COMMAND_RECEIPT_WRITE_FAILED if failed_receipt else SUMMARY_WRITE_FAILED
 
 
+def bounded_output_bytes(source, maximum: int = MAX_RESULT_BYTES) -> bytes:
+    metadata = os.fstat(source.fileno())
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("expected a regular evidence file")
+    if metadata.st_size > maximum:
+        raise ValueError("evidence file exceeds its byte bound")
+    data = source.read(metadata.st_size + 1)
+    if len(data) != metadata.st_size:
+        raise ValueError("evidence file changed size while being read")
+    return data
+
+
 def bounded_artifact_bytes(path: Path, maximum: int = MAX_RESULT_BYTES) -> bytes:
     def open_artifact(name, flags):
         return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
     with open(path, "rb", opener=open_artifact) as source:
-        metadata = os.fstat(source.fileno())
-        if not stat.S_ISREG(metadata.st_mode):
-            raise ValueError("expected a regular evidence file")
-        if metadata.st_size > maximum:
-            raise ValueError("evidence file exceeds its byte bound")
-        data = source.read(metadata.st_size + 1)
-        if len(data) > maximum:
-            raise ValueError("evidence file exceeds its byte bound")
-        if len(data) != metadata.st_size:
-            raise ValueError("evidence file changed size while being read")
-    return data
+        return bounded_output_bytes(source, maximum)
+
+
+def bytes_identity(body):
+    return {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+
+
+def valid_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def valid_stream_identity(value):
+    return (isinstance(value, dict) and set(value) == {"bytes", "sha256"}
+            and type(value["bytes"]) is int and 0 <= value["bytes"] <= MAX_RESULT_BYTES
+            and valid_digest(value["sha256"]))
+
+
+def valid_streams(value, *, complete):
+    return (isinstance(value, dict) and set(value) == set(STREAM_NAMES)
+            and all(valid_stream_identity(identity) or (identity is None and not complete)
+                    for identity in value.values()))
+
+
+def read_bound_stream(execution, name):
+    streams = execution.get("streams")
+    expected = streams.get(name) if isinstance(streams, dict) else None
+    path = execution.get(name)
+    if not valid_stream_identity(expected) or not isinstance(path, str) or not path:
+        raise ValueError(f"missing capture-time identity for {name}")
+    body = bounded_artifact_bytes(Path(path))
+    if bytes_identity(body) != expected:
+        raise ValueError(f"retained {name} differs from captured bytes")
+    return body
 
 
 def stream_identity(path, maximum: int = MAX_RESULT_BYTES):
@@ -154,7 +191,13 @@ def stream_identity(path, maximum: int = MAX_RESULT_BYTES):
         body = bounded_artifact_bytes(Path(path), maximum)
     except (OSError, ValueError):
         return None
-    return {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    return bytes_identity(body)
+
+
+def execution_streams(execution):
+    if "streams" in execution:
+        return deepcopy(execution["streams"])
+    return {name: stream_identity(execution.get(name)) for name in STREAM_NAMES}
 
 
 def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult:
@@ -181,13 +224,11 @@ def gate_invocation_counts(capsule):
         stage = capsule.get(name)
         return int(isinstance(stage, dict) and stage.get("status") is not None and stage["status"] != "not_run")
 
-    configuration = capsule.get("gate_configuration")
-    flow = configuration.get("same_session_artifact_flow") if isinstance(configuration, dict) else None
     return {
         "final": attempted("final_aggregate"),
         "dogfood_rehearsal": attempted("dogfood_rehearsal"),
         "provider_live_qualification": attempted("live_provider_qualification"),
-        "preflight": int(isinstance(flow, dict) and flow.get("v11_preflight_consumed_same_gate_final_artifact") is True),
+        "preflight": attempted("preflight"),
         "official_v11": attempted("official_v11"),
         "credential_audit": attempted("credential_retention_audit"),
     }
@@ -281,6 +322,37 @@ def command_passed(execution):
 def stage_view(accepted, reported_status, execution):
     return {"status": "passed" if accepted else "failed", "reported_status": reported_status,
             "execution": process_view(execution)}
+
+
+def final_use_view(invocation, digest):
+    return {"gate_invocation": invocation, "final_sha256": digest}
+
+
+def final_use_matches(value, invocation, digest):
+    return (isinstance(invocation, str) and bool(invocation) and valid_digest(digest)
+            and value == final_use_view(invocation, digest))
+
+
+def qualification_final_use(state, candidate, path, invocation, digest):
+    if (not isinstance(state, dict) or state.get("same_gate_final_valid") is not True
+            or state.get("validated_head") != candidate or state.get("final_artifact") != path):
+        return None
+    use = final_use_view(state.get("gate_invocation"), state.get("final_sha256"))
+    return use if final_use_matches(use, invocation, digest) else None
+
+
+def same_session_artifact_flow(capsule):
+    invocation, digest = capsule.get("gate_invocation"), capsule.get("final_summary_sha256")
+
+    def used(stage):
+        value = capsule.get(stage)
+        return isinstance(value, dict) and final_use_matches(value.get("final_use"), invocation, digest)
+
+    return {
+        "final_artifact_produced_by_gate": valid_digest(digest),
+        "v11_preflight_consumed_same_gate_final_artifact": used("preflight"),
+        "official_v11_consumed_same_gate_final_artifact": used("official_v11"),
+    }
 
 
 def audit_passed(value):
@@ -378,6 +450,40 @@ def capsule_stage_errors(capsule):
     archive = capsule.get("evidence_archive")
     ready = capsule.get("phase_8_ready") is True or (
         isinstance(archive, dict) and archive.get("prerequisites_passed") is True)
+    preflight = capsule.get("preflight")
+    official = capsule.get("official_v11")
+    configuration = capsule.get("gate_configuration")
+    flow = same_session_artifact_flow(capsule)
+    if not isinstance(configuration, dict) or configuration.get("same_session_artifact_flow") != flow:
+        errors.append("same-session artifact flow disagrees with retained Final use")
+    for name, stage in (("preflight", preflight), ("official_v11", official)):
+        if not isinstance(stage, dict) or stage.get("status") not in ("not_run", "failed", "passed"):
+            errors.append(f"invalid {name} stage")
+            continue
+        use = stage.get("final_use")
+        if (use is not None and (stage["status"] == "not_run" or not final_use_matches(
+                use, capsule.get("gate_invocation"), capsule.get("final_summary_sha256")))):
+            errors.append(f"{name} Final use disagrees with the exact gate artifact")
+        if stage["status"] == "passed" and use is None:
+            errors.append(f"passed {name} requires observed Final use")
+    if isinstance(official, dict) and official.get("status") in ("failed", "passed") and (
+            not isinstance(preflight, dict) or preflight.get("status") != "passed"):
+        errors.append("official V11 requires a passed preflight")
+    if isinstance(preflight, dict) and preflight.get("status") in ("failed", "passed"):
+        reported = preflight.get("reported_status")
+        stdout = preflight.get("stdout_identity")
+        if ((reported is None and (stdout is not None or preflight.get("final_use") is not None))
+                or (reported is not None and not valid_stream_identity(stdout))):
+            errors.append("preflight response or Final use lacks capture-time stdout evidence")
+        provider = capsule.get("live_provider_qualification")
+        final = capsule.get("final_aggregate")
+        if (not isinstance(provider, dict) or provider.get("status") != "passed"
+                or not isinstance(final, dict) or final.get("status") != "succeeded"):
+            errors.append("preflight requires successful Final and provider stages")
+        if (preflight["status"] == "failed") != (capsule.get("blocking_classification") == "v11_preflight_failed"):
+            errors.append("preflight verdict disagrees with the gate blocker")
+    elif capsule.get("blocking_classification") == "v11_preflight_failed":
+        errors.append("preflight blocker requires an attempted preflight")
     for name in STAGE_INVOCATIONS:
         stage = capsule.get(name)
         if ready and (not isinstance(stage, dict) or stage.get("status") != "passed"):
@@ -422,6 +528,10 @@ def retained_stage_errors(capsule, processes):
             observed = portable_process_view(process)
             if process["argv"][:2] != ["harness.py", subcommand] or observed != stage.get("execution"):
                 errors.append(f"{name} disagrees with its retained wrapper")
+            if name == "preflight" and stage.get("stdout_identity") is not None:
+                streams = process.get("streams")
+                if not isinstance(streams, dict) or streams.get("stdout") != stage["stdout_identity"]:
+                    errors.append("preflight response disagrees with its retained stdout")
     return errors
 
 
@@ -443,6 +553,8 @@ def final_progress_errors(summary, expected_commands):
            or (command["wrapper_exit_code"] == 0) != (command["outcome"] == "succeeded")
            for command in commands):
         return ["Final wrapper exits disagree with retained command outcomes"]
+    if any(not valid_streams(command.get("streams"), complete=outcome == "succeeded") for command in commands):
+        return ["Final stream evidence is missing or malformed"]
     suffix = [list(argv) for argv in expected_commands[len(commands):]]
     if outcome == "interrupted":
         if interruption_signal(summary.get("stop_cause")) is None or summary.get("unstarted_commands") != suffix:
@@ -477,6 +589,6 @@ def final_evidence_errors(stage, summary, expected_commands):
                 or raw.get("spawn_error") is not (portable["spawn"]["status"] == "failed")
                 or any(encoded(raw.get(key)) != encoded(portable.get(key))
                        for key in ("argv", "exit_code", "wrapper_exit_code", "outcome", "termination",
-                                   "stop_cause", "cleanup", "duration_ms"))):
+                                   "stop_cause", "cleanup", "duration_ms", "streams"))):
             errors.append("Final capsule command disagrees with retained execution or order")
     return errors
