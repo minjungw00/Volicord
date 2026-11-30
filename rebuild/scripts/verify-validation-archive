@@ -13,6 +13,8 @@ import sys
 import tarfile
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/shared"))
+import gate_evidence
 
 ROOT = "validation-evidence"
 V11_CONTRACT = runpy.run_path(str(
@@ -747,6 +749,9 @@ def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
     verify_process_payloads(contents)
 
     capsule = load_json(contents, f"{ROOT}/capsule.json")
+    stage_errors = gate_evidence.capsule_stage_errors(capsule)
+    if stage_errors:
+        fail("gate stage evidence: " + ", ".join(stage_errors))
     contract_errors = V11_CONTRACT["capsule_technical_errors"](
         capsule.get("official_v11"), capsule.get("authenticated_codex_outcomes"))
     if contract_errors:

@@ -1371,6 +1371,12 @@ capsule with a bounded diagnostic, any available raw-byte hash and the independe
 credential audit. Step and assessment claims are projected only from a valid
 result. Credential scanning counts traversal and read failures, rejects linked
 entries, and continues scanning the reachable parts of the retained directory.
+The gate checks the audit kind and requires every required count to be explicitly
+zero. A missing count stays unknown. Provider qualification validates the retained
+evidence bytes and compares the command's report with that result. The portable
+capsule verifier recomputes the digest of the canonical Provider evidence.
+Provider, V11 and audit stage records show the reported verdict, bounded process
+observations and the gate's effective verdict.
 Final success likewise requires each ordered
 exact argv once, numeric exit code 0, succeeded outcome, and no spawn error or
 termination; command/failure counts and aggregate outcome must agree with leaves.

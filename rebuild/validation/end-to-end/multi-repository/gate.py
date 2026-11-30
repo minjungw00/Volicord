@@ -24,6 +24,7 @@ REBUILD_ROOT = ROOT / "rebuild"
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "harness.py"
 sys.path.insert(0, str(REBUILD_ROOT / "validation/shared"))
+import gate_evidence
 _evidence_spec = importlib.util.spec_from_file_location("gate_v11_evidence", HERE / "v11_evidence.py")
 assert _evidence_spec is not None and _evidence_spec.loader is not None
 v11_evidence = importlib.util.module_from_spec(_evidence_spec)
@@ -731,20 +732,10 @@ def v11_passed(result: Any, run_root: Path, expected_model: str | None) -> bool:
 
 def read_v11_result(run_root: Path, expected_model: str | None) -> tuple[dict | None, str | None, str | None]:
     """Read, hash and validate the same saved bytes before projecting a capsule."""
-    try:
-        body = (run_root / "result.json").read_bytes()
-    except FileNotFoundError:
-        return None, None, "missing_result"
-    except OSError:
-        return None, None, "unreadable_result"
-    digest = hashlib.sha256(body).hexdigest()
-    try:
-        result = json.loads(body.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None, digest, "invalid_result"
-    if not valid_v11_result(result, run_root, expected_model):
-        return None, digest, "invalid_result"
-    return result, digest, None
+    artifact = gate_evidence.read_artifact(run_root / "result.json")
+    if artifact.error is None and not valid_v11_result(artifact.value, run_root, expected_model):
+        return gate_evidence.ArtifactResult(None, artifact.sha256, "invalid_result")
+    return artifact
 
 
 def provider_qualification_passed(
@@ -819,16 +810,6 @@ def authenticated_outcomes(result: dict[str, Any] | None) -> list[dict[str, Any]
     return outcomes
 
 
-def credential_audit_view(value: dict[str, Any] | None) -> dict[str, Any]:
-    value = value or {}
-    return {
-        "status": value.get("status", "not_run"),
-        "auth_named_file_count": value.get("auth_named_file_count", 0),
-        "credential_content_match_count": value.get("credential_content_match_count", 0),
-        "scan_error_count": value.get("scan_error_count", 0),
-    }
-
-
 def revisit_evidence_view(
     result: dict[str, Any] | None,
 ) -> tuple[str, list[str] | None, dict[str, Any] | None, bool]:
@@ -882,12 +863,11 @@ def make_capsule(
     final_summary_hash: str | None = None,
     gate_invocation: str | None = None,
     dogfood_rehearsal: dict[str, Any] | None = None,
-    provider_qualification: dict[str, Any] | None = None,
-    provider_qualification_hash: str | None = None,
-    provider_qualification_status: str = "not_run",
+    provider_stage: dict[str, Any] | None = None,
     v11_result: dict[str, Any] | None = None,
     v11_result_hash: str | None = None,
     v11_result_error: str | None = None,
+    v11_stage: dict[str, Any] | None = None,
     credential_audit: dict[str, Any] | None = None,
     pre_final_check: Check | None = None,
     contract_execution: Check | None = None,
@@ -896,6 +876,8 @@ def make_capsule(
     official_v11_consumed_final_artifact: bool = False,
 ) -> dict[str, Any]:
     final_view = final_summary_view(final_summary or {})
+    v11_stage = v11_stage or {"status": "not_run"}
+    provider_stage = provider_stage or {"status": "not_run", "evidence": None, "evidence_sha256": None}
     counts = v11_result.get("counts", {}) if v11_result else {}
     revisit_assessment, revisit_triggers, revisit_source, revisit_completed = (
         revisit_evidence_view(v11_result)
@@ -933,13 +915,9 @@ def make_capsule(
             "contract_coverage_execution", "not_run", "Final workspace test execution has not qualified"),
         "final_summary_sha256": final_summary_hash,
         "dogfood_rehearsal": dogfood_rehearsal or REHEARSAL["not_run_stage"](),
-        "live_provider_qualification": {
-            "status": provider_qualification_status,
-            "evidence_sha256": provider_qualification_hash,
-            "evidence": provider_qualification,
-        },
+        "live_provider_qualification": provider_stage,
         "official_v11": {
-            "status": v11_result["status"] if v11_result else ("failed" if v11_result_error else "not_run"),
+            **v11_stage,
             **({"result_error": v11_result_error} if v11_result_error else {}),
             "result_sha256": v11_result_hash,
             "schema_version": v11_result.get("schema_version") if v11_result else None,
@@ -956,14 +934,14 @@ def make_capsule(
                 and "multi_work_continuity" in v11_result["repositories"][0].get("steps", {})
                 else None
             ),
-            "phase_8_ready": bool(v11_result and v11_result.get("phase_8_ready")),
+            "phase_8_ready": v11_stage["status"] == "passed",
             "performance": v11_result.get("performance") if v11_result else None,
         },
         "required_identities": {
             "candidate_head": candidate_head,
             "fixtures": admission.get("required_fixture_identities", []),
         },
-        "credential_retention_audit": credential_audit_view(credential_audit),
+        "credential_retention_audit": credential_audit or gate_evidence.audit_view(None),
         "authenticated_codex_outcomes": authenticated_outcomes(v11_result),
         "active_decision_revisit_triggers": revisit_triggers,
         "decision_revisit_trigger_assessment": revisit_assessment,
@@ -979,15 +957,14 @@ def make_capsule(
             "verification_status": "not_run",
         },
         "phase_8_ready": bool(
-            v11_result
-            and v11_result.get("phase_8_ready")
+            v11_stage["status"] == "passed"
             and revisit_completed
             and revisit_triggers == []
             and credential_audit
             and credential_audit.get("status") == "passed"
             and dogfood_rehearsal is not None
             and dogfood_rehearsal.get("status") == "passed"
-            and provider_qualification is not None
+            and provider_stage["status"] == "passed"
             and blocking_classification is None
         ),
     }
@@ -1105,8 +1082,10 @@ def orchestrate(
     contract_execution_owner: Callable[[dict[str, Any]], Check] = contract_execution_check,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     rehearsal = REHEARSAL["not_run_stage"]()
+    provider_stage = None
     def capsule_with_rehearsal(**evidence):
-        return make_capsule(gate_invocation=gate_directory.name, dogfood_rehearsal=rehearsal, **evidence)
+        return make_capsule(gate_invocation=gate_directory.name, dogfood_rehearsal=rehearsal,
+                            provider_stage=provider_stage, **evidence)
     continuity_checks = []
     def continuity(boundary):
         observed = candidate_check_owner(admission["candidate_head"])
@@ -1198,15 +1177,28 @@ def orchestrate(
             pre_final_check=pre_final, final_artifact_produced=True, contract_execution=contract_execution)
 
     counts["provider_live_qualification"] += 1
-    provider_qualification, provider_execution, provider_path = provider_owner(candidate_head)
-    provider_hash = sha256(provider_path) if provider_path.is_file() else None
+    provider_report, provider_execution, provider_path = provider_owner(candidate_head)
+    retained = gate_evidence.read_artifact(provider_path)
     expected_provider_model = admission.get("gate_configuration", {}).get("provider_model")
-    if (
-        not command_completed(provider_execution)
-        or not provider_qualification_passed(
-            provider_qualification, candidate_head, expected_provider_model
-        )
-    ):
+    reported_passed = provider_qualification_passed(provider_report, candidate_head, expected_provider_model)
+    evidence_error = retained.error
+    if evidence_error is None:
+        try:
+            if gate_evidence.evidence_sha256(retained.value) != retained.sha256:
+                evidence_error = "invalid_result"
+            elif gate_evidence.encoded(provider_report) != gate_evidence.encoded(retained.value):
+                evidence_error = "result_mismatch"
+        except (ValueError, TypeError, RecursionError):
+            evidence_error = "invalid_result"
+    provider_accepted = (gate_evidence.command_passed(provider_execution) and evidence_error is None
+                         and provider_qualification_passed(retained.value, candidate_head, expected_provider_model))
+    provider_stage = {
+        **gate_evidence.stage_view(provider_accepted, "passed" if reported_passed else None, provider_execution),
+        "evidence_sha256": retained.sha256,
+        "evidence": retained.value if provider_accepted else None,
+        **({"result_error": evidence_error} if evidence_error else {}),
+    }
+    if not provider_accepted:
         return capsule_with_rehearsal(
             admission=admission,
             candidate_head=candidate_head,
@@ -1214,16 +1206,13 @@ def orchestrate(
             final_summary=final_summary,
             final_summary_hash=final_hash,
             contract_execution=contract_execution,
-            provider_qualification_hash=provider_hash,
-            provider_qualification_status="failed",
             pre_final_check=pre_final,
             final_artifact_produced=True,
         ), counts
 
     if not continuity("before_v11"):
         return candidate_failure(final_summary=final_summary, final_summary_hash=final_hash,
-            provider_qualification=provider_qualification, provider_qualification_hash=provider_hash,
-            provider_qualification_status="passed", pre_final_check=pre_final, final_artifact_produced=True, contract_execution=contract_execution)
+            pre_final_check=pre_final, final_artifact_produced=True, contract_execution=contract_execution)
 
     counts["preflight"] += 1
     preflight, preflight_execution = preflight_owner(candidate_head, final_path)
@@ -1234,10 +1223,7 @@ def orchestrate(
             blocking_classification="v11_preflight_failed",
             final_summary=final_summary,
             final_summary_hash=final_hash,
-            provider_qualification=provider_qualification,
             contract_execution=contract_execution,
-            provider_qualification_hash=provider_hash,
-            provider_qualification_status="passed",
             pre_final_check=pre_final,
             final_artifact_produced=True,
             preflight_consumed_final_artifact=True,
@@ -1248,25 +1234,19 @@ def orchestrate(
     v11_execution = v11_owner(candidate_head, final_path, output_directory)
     counts["credential_audit"] += 1
     audit, audit_execution = audit_owner(output_directory)
-    audit = audit or {
-        "status": "failed",
-        "auth_named_file_count": 0,
-        "credential_content_match_count": 0,
-        "scan_error_count": 1,
-    }
+    audit_stage = gate_evidence.audit_view(audit, audit_execution)
     v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
     v11_accepted = (
-        command_completed(v11_execution)
+        gate_evidence.command_passed(v11_execution)
         and v11_result is not None and v11_result["phase_8_ready"] is True
         and v11_result.get("validated_production_head") == candidate_head
         and v11_result.get("final_gate_artifact") == str(final_path.resolve())
         and v11_result.get("qualification", {}).get("final_sha256") == final_hash
         and v11_result.get("qualification", {}).get("gate_invocation") == gate_directory.name
     )
-    audit_passed = (
-        command_completed(audit_execution)
-        and audit.get("status") == "passed"
-    )
+    v11_stage = gate_evidence.stage_view(
+        v11_accepted, v11_result["status"] if v11_result is not None else None, v11_execution)
+    audit_passed = audit_stage["status"] == "passed"
     blocking = None if v11_accepted and audit_passed else (
         "credential_retention_audit_failed" if not audit_passed else "v11_failed"
     )
@@ -1286,14 +1266,12 @@ def orchestrate(
         blocking_classification=blocking,
         final_summary=final_summary,
         final_summary_hash=final_hash,
-        provider_qualification=provider_qualification,
         contract_execution=contract_execution,
-        provider_qualification_hash=provider_hash,
-        provider_qualification_status="passed",
         v11_result=v11_result,
         v11_result_hash=v11_hash,
         v11_result_error=v11_result_error,
-        credential_audit=audit,
+        credential_audit=audit_stage,
+        v11_stage=v11_stage,
         pre_final_check=pre_final,
         final_artifact_produced=True,
         preflight_consumed_final_artifact=True,

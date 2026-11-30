@@ -16,6 +16,8 @@ import tempfile
 from typing import Any, Sequence
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/shared"))
+import gate_evidence
 
 REHEARSAL = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_contract.py"))
 
@@ -192,7 +194,7 @@ def optional_digest(
 
 
 def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
+    errors = gate_evidence.capsule_stage_errors(capsule)
     try:
         rehearsal_passed = REHEARSAL["validate_stage"](capsule)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
@@ -588,8 +590,13 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
 
     audit = mapping(capsule.get("credential_retention_audit"), "credential_retention_audit", errors)
     audit_status = nonempty_string(audit.get("status"), "credential_retention_audit.status", errors)
-    for key in ("auth_named_file_count", "credential_content_match_count", "scan_error_count"):
-        if not isinstance(audit.get(key), int) or audit.get(key, -1) < 0:
+    if audit_status not in ("passed", "failed", "not_run"):
+        errors.append("capsule credential audit status is invalid")
+    for key in gate_evidence.AUDIT_COUNTS:
+        count = audit.get(key)
+        if audit_status == "failed" and "execution" in audit and key in audit and count is None:
+            continue
+        if type(count) is not int or count < 0:
             errors.append(f"capsule credential audit count must be an integer: {key}")
     evidence_archive = mapping(capsule.get("evidence_archive"), "evidence_archive", errors)
     archive_status = evidence_archive.get("status")
@@ -1258,6 +1265,8 @@ def self_test_capsule() -> dict[str, Any]:
     }
 
 
+    provider_stage = capsule["live_provider_qualification"]
+    provider_stage["evidence_sha256"] = gate_evidence.evidence_sha256(provider_stage["evidence"])
     fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
     capsule["dependency_snapshot"]["dogfood_rehearsal"] = REHEARSAL["dependencies"](Path(__file__).resolve().parents[2])
     capsule["contract_coverage_execution"] = {"status": "passed"}

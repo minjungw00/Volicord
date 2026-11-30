@@ -18,6 +18,9 @@ from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
+import gate_evidence
+
 BUILDER = HERE / "evidence_archive.py"
 VERIFIER = ROOT / "rebuild/scripts/verify-validation-archive"
 PROVIDER_EVALUATION = (
@@ -216,10 +219,11 @@ def add_successful_provider_evidence(
 ) -> dict[str, object]:
     capsule = archive_payloads["capsule.json"]
     assert isinstance(capsule, dict)
+    evidence = successful_provider_evidence(candidate_head)
     capsule["live_provider_qualification"] = {
         "status": "passed",
-        "evidence_sha256": "d" * 64,
-        "evidence": successful_provider_evidence(candidate_head),
+        "evidence_sha256": gate_evidence.evidence_sha256(evidence),
+        "evidence": evidence,
     }
     return archive_payloads
 
@@ -964,7 +968,7 @@ def integration_archive(root: Path) -> tuple[Path, str]:
         "official_v11": {"status": "not_run", "required_by_target": {}},
         "live_provider_qualification": {
             "status": "passed",
-            "evidence_sha256": "2" * 64,
+            "evidence_sha256": gate_evidence.evidence_sha256(successful_provider_evidence(head)),
             "evidence": successful_provider_evidence(head),
         },
     }
@@ -1318,6 +1322,15 @@ def main() -> int:
             return archive_payloads["capsule.json"]["live_provider_qualification"][
                 "evidence"
             ]["retained_evidence"]
+
+        mismatched_provider = rejected_attestation("provider-hash-mismatch", lambda values:
+            values["capsule.json"]["live_provider_qualification"]["evidence"]["success"].update(
+                semantic_annotation_count=999))
+        assert "provider evidence digest" in mismatched_provider.stderr
+        contradictory_audit = rejected_attestation("audit-count-mismatch", lambda values:
+            values["capsule.json"].update(credential_retention_audit={"status": "passed",
+                "auth_named_file_count": 1, "credential_content_match_count": 0, "scan_error_count": 0}))
+        assert "explicit zero counts" in contradictory_audit.stderr
 
         for metric in PERFORMANCE["METRICS"]:
             rejected_attestation(

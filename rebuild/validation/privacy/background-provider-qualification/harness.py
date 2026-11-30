@@ -14,6 +14,9 @@ from typing import Callable, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
+from gate_evidence import encoded as encode_evidence
+
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "bounded-rust"
 AUTHORIZATION_ASSERTION = "openai-codex-background-semantic-bounded-rust-v1"
 V11_AUTHORIZATION_ASSERTION = "v11-openai-codex-project-health-three-targets"
@@ -248,11 +251,11 @@ def main(arguments: list[str]) -> int:
     if args.model is None:
         raise RuntimeError("--live requires --model")
     evidence = execute_live(args.authorize_source_transmission, args.model)
-    encoded = json.dumps(evidence, indent=2, sort_keys=True) + "\n"
+    encoded = encode_evidence(evidence)
     if args.evidence_output is not None:
         args.evidence_output.parent.mkdir(parents=True, exist_ok=True)
-        args.evidence_output.write_text(encoded, encoding="utf-8")
-    print(encoded, end="")
+        args.evidence_output.write_bytes(encoded)
+    sys.stdout.write(encoded.decode("utf-8"))
     return 0
 
 

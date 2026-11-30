@@ -282,7 +282,7 @@ class Owners:
             },
         }
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(evidence), encoding="utf-8")
+        path.write_bytes(gate.gate_evidence.encoded(evidence))
         return (evidence if self.provider_passes else None), {
             "exit_code": 0 if self.provider_passes else 1
         }, path
@@ -542,6 +542,56 @@ def assert_mcp_cleanup_evidence(result: dict[str, Any], run_root: Path) -> None:
         evidence["probe"] = harness.v11_evidence.validate_codex_probe(
             changed_transcript, FIXTURE_PROJECT_ID, Path(observed_runtime))
         assert not gate.v11_passed(result, run_root, "synthetic-model")
+
+
+def assert_persisted_stage_evidence(root: Path, admitted: dict[str, Any]) -> None:
+    for variant in ("provider_missing", "provider_mismatch", "audit_missing_count",
+                    "audit_positive_counts", "audit_failed_wrapper", "v11_failed_wrapper"):
+        class ChangedOwner(Owners):
+            def provider(self, candidate):
+                reported, execution, path = super().provider(candidate)
+                if variant == "provider_missing":
+                    path.unlink()
+                elif variant == "provider_mismatch":
+                    persisted = copy.deepcopy(reported)
+                    persisted["success"]["semantic_annotation_count"] += 1
+                    path.write_bytes(gate.gate_evidence.encoded(persisted))
+                return reported, execution, path
+
+            def audit(self, path):
+                reported, execution = super().audit(path)
+                if variant == "audit_missing_count":
+                    del reported["scan_error_count"]
+                elif variant == "audit_positive_counts":
+                    reported.update(auth_named_file_count=1, credential_content_match_count=2, scan_error_count=1)
+                elif variant == "audit_failed_wrapper":
+                    execution["wrapper_exit_code"] = 1
+                return reported, execution
+
+            def v11(self, *args):
+                result, execution = super().v11(*args)
+                if variant == "v11_failed_wrapper":
+                    execution["wrapper_exit_code"] = 1
+                return result, execution
+
+        owner = ChangedOwner(root / variant / "owner")
+        capsule, counts = run_orchestration(root / variant / "gate", admitted, owner)
+        assert capsule["phase_8_ready"] is False
+        if variant.startswith("provider_"):
+            assert counts["official_v11"] == 0
+            stage = capsule["live_provider_qualification"]
+            assert stage["evidence"] is None
+            assert stage["result_error"] == ("missing_result" if variant == "provider_missing" else "result_mismatch")
+        elif variant.startswith("audit_"):
+            stage = capsule["credential_retention_audit"]
+            observed = {"audit_missing_count": None, "audit_positive_counts": 1, "audit_failed_wrapper": 0}
+            assert stage["scan_error_count"] == observed[variant]
+        else:
+            stage = capsule["official_v11"]
+            assert stage["phase_8_ready"] is False
+        assert stage["status"] == "failed" and stage["reported_status"] == "passed"
+        assert stage["execution"]["wrapper_exit_code"] == (1 if variant.endswith("wrapper") else 0)
+        assert not gate.gate_evidence.capsule_stage_errors(capsule)
 
 
 def assert_unusable_v11_results(root: Path, admitted: dict[str, Any]) -> None:
@@ -919,6 +969,7 @@ def main() -> int:
             provider_model="synthetic-model",
         )
         assert admitted["eligible"] is True
+        assert_persisted_stage_evidence(root / "persisted-stage-evidence", admitted)
         assert_unusable_v11_results(root / "unusable-v11-results", admitted)
         owners = Owners(root / "success-owners")
         old = root / "older-unrelated-final.json"
