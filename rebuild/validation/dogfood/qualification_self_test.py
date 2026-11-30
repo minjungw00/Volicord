@@ -1719,6 +1719,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
              lambda c: c['dependency_snapshot']['qualification_inputs'].pop(evidence.DECISION_REGISTER_PATH)),
             ('incomplete-candidate-source', 'candidate Decision register',
              lambda c: c['dependency_snapshot']['qualification_inputs'][evidence.DECISION_REGISTER_PATH].pop('bytes')),
+            ('unassessed-candidate-register', 'candidate Decision register',
+             lambda c: c['dependency_snapshot']['qualification_inputs'][evidence.DECISION_REGISTER_PATH].update(
+                 decision_register=None)),
         ):
             with self.subTest(label=label):
                 terminal = copy.deepcopy(self.capsule)
@@ -1793,6 +1796,11 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             ('details', lambda stage: stage.pop('details')),
             ('count', lambda stage: stage['details'].update(mapped_test_count=0)),
             ('receipt', lambda stage: stage['details']['mapped_tests'][0].pop('execution_sha256')),
+            ('different-receipt-hash', lambda stage: stage['details']['mapped_tests'][0].update(
+                execution_sha256='9' * 64)),
+            ('missing-execution', lambda stage: stage['details']['executions'].clear()),
+            ('different-execution', lambda stage: stage['details']['executions'][0].update(binary_sha256='9' * 64)),
+            ('failed-execution', lambda stage: stage['details']['executions'][0].update(exit_code=1)),
             ('mapping', lambda stage: stage['details'].update(mapping_sha256='b' * 64)),
             ('scope', lambda stage: stage['details'].update(receipt_scope='b' * 32)),
             ('package', lambda stage: stage['details']['mapped_tests'][0].update(package='other-package')),

@@ -1,15 +1,19 @@
 """Own Linux command groups until cleanup and process evidence are complete."""
 
+from array import array
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import shlex
+import selectors
 import signal
 import subprocess
+import termios
 import threading
 import time
 
@@ -194,6 +198,34 @@ def wait_for_command(process, timeout, interruption):
         except subprocess.TimeoutExpired:
             if remaining <= 0:
                 raise
+
+
+def relay_stdout_until_exit(process, forward):
+    """Relay a child's pipe without letting an inherited writer hold up cleanup."""
+    if process.stdout is None:
+        raise ValueError("stdout relay requires a pipe")
+    descriptor = process.stdout.fileno()
+    with selectors.DefaultSelector() as selector:
+        selector.register(descriptor, selectors.EVENT_READ)
+        while process.poll() is None:
+            if selector.select(timeout=0.05):
+                chunk = os.read(descriptor, 64 * 1024)
+                if not chunk:
+                    return process.wait()
+                forward(chunk)
+
+    # The main child is reaped. Drain the queued prefix once; the enclosing
+    # command owner will handle any descendants that still hold the pipe.
+    queued = array("i", [0])
+    fcntl.ioctl(descriptor, termios.FIONREAD, queued, True)
+    remaining = queued[0]
+    while remaining:
+        chunk = os.read(descriptor, min(remaining, 64 * 1024))
+        if not chunk:
+            break
+        forward(chunk)
+        remaining -= len(chunk)
+    return process.returncode
 
 
 @dataclass(frozen=True)

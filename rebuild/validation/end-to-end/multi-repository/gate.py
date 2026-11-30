@@ -694,9 +694,9 @@ def contract_execution_check(summary: dict[str, Any]) -> Check:
             if artifact.error is not None:
                 raise ValueError("unreadable Final build or execution receipt")
             receipts[path.name] = artifact.value
-        rows = coverage.validate_execution(mapping, metadata, receipts, test_leaf["test_receipt_scope"], context_hash, ROOT)
+        executions = coverage.validate_execution(mapping, metadata, receipts, test_leaf["test_receipt_scope"], context_hash, ROOT)
         evidence = gate_evidence.coverage_execution_details(
-            rows, gate_evidence.bytes_identity(mapping_body)["sha256"], metadata_leaf, test_leaf)
+            executions, gate_evidence.bytes_identity(mapping_body)["sha256"], metadata_leaf, test_leaf)
     except (AssertionError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
         return check(name, "failed", "mapped tests lack exact-candidate Final execution evidence",
                      error_type=type(error).__name__)

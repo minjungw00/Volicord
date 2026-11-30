@@ -234,11 +234,16 @@ comments/literals, and rejects ignored/conditional/nested/ordinary declarations.
 After successful Final, the gate resolves each mapped source to one package and
 test target in the captured Cargo metadata. The existing Cargo runner observes
 each compiled test executable in the Final attempt and keeps its paired start
-and completion receipts and test outcomes. The gate requires exactly one
-successful result for each mapped source and test name from that executable.
-The capsule binds the complete coverage receipt to the candidate mapping, the
-captured metadata and test streams, the target inventory, and the Final receipt
-scope. The independent archive and later readers check those same bindings.
+and completion receipts and test outcomes. When the executable exits, the runner
+forwards the bytes already queued on its output pipe and leaves descendant
+cleanup to the enclosing command capture. Forced cleanup makes the stage
+ineligible even if the executable exited successfully. The gate requires exactly
+one successful result for each mapped source and test name from that executable.
+The capsule retains one normalized execution receipt per mapped target and
+binds the coverage evidence to the candidate mapping, the captured metadata and
+test streams, the target inventory, and the Final receipt scope. The independent
+archive and later readers check those same bindings and recompute the receipt
+digest referenced by each mapped test.
 Missing or conflicting proof, an interrupted executable, or a result from
 another target blocks qualification before either external stage.
 
@@ -1430,10 +1435,11 @@ with the required stage outcomes and same-session Final evidence. V11 reads
 the register from the exact candidate commit. Its source digest must match
 the candidate input observed by the gate and the archive's candidate file
 inventory. The accepted Decision inventory and active trigger list must match
-the facts derived from those bytes. An unknown status or an unreadable register
-retains an unassessed result. An unavailable V11 result retains a not-run
-assessment and null trigger and source fields. An empty trigger list requires
-a completed assessment.
+the facts derived from those bytes. A malformed Decision heading, an unknown
+status or an unreadable register retains an unassessed result. Headings and
+statuses inside fenced examples are excluded from the assessment. An unavailable
+V11 result retains a not-run assessment and null trigger and source fields. An
+empty trigger list requires a completed assessment.
 The archive and report also use the same stage and failure blocker validation.
 Dogfood reapplies these checks when reading a retained verdict.
 Capsule-backed reports compare exact field assignments in the required sections.

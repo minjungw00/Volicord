@@ -447,20 +447,23 @@ def execute(argv):
 
 def run_final_test_binary(argv):
     from gate_evidence import MAX_RESULT_BYTES, bytes_identity, libtest_records
+    from process_capture import relay_stdout_until_exit
 
     env = dict(os.environ)
     del env[FINAL_TEST_SCOPE]
     body = bytearray()
     size = 0
+
+    def forward(chunk):
+        nonlocal size
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        size += len(chunk)
+        if size <= MAX_RESULT_BYTES:
+            body.extend(chunk)
+
     with subprocess.Popen(argv, stdout=subprocess.PIPE, env=env, close_fds=False) as child:
-        assert child.stdout is not None
-        while chunk := child.stdout.read1(64 * 1024):
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-            size += len(chunk)
-            if size <= MAX_RESULT_BYTES:
-                body.extend(chunk)
-        code = child.wait()
+        code = relay_stdout_until_exit(child, forward)
     if size > MAX_RESULT_BYTES:
         raise ValueError("Final test binary output exceeds its receipt bound")
     return code, {"test_stdout": bytes_identity(body),

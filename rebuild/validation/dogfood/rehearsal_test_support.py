@@ -20,13 +20,18 @@ def attach_fake_test_targets(commands, mapping):
 
 
 def fake_contract_evidence(commands, mapping):
-    rows = [
-        {"source": source, "test": test, "package": Path(source).parts[2],
-         "target": Path(source).stem, "execution_sha256": "d" * 64}
-        for source, test in mapping["mapped_tests"]
-    ]
+    executions = {}
+    for source, test in mapping["mapped_tests"]:
+        execution = executions.setdefault(source, {
+            "source": source, "package": Path(source).parts[2], "target": Path(source).stem,
+            "execution_id": f"{len(executions):032x}", "receipt_scope": commands[-1]["test_receipt_scope"],
+            "binary_sha256": "d" * 64, "exit_code": 0, "test_stdout": gate_evidence.bytes_identity(b""),
+            "test_results": [],
+        })
+        execution["test_results"].append([test, "ok"])
     return {"name": "contract_coverage_execution", "status": "passed", "summary": "synthetic test receipts",
-            "details": gate_evidence.coverage_execution_details(rows, mapping["sha256"], commands[0], commands[-1])}
+            "details": gate_evidence.coverage_execution_details(
+                list(executions.values()), mapping["sha256"], commands[0], commands[-1])}
 
 
 def fake_final_interval(index=None):

@@ -28,7 +28,11 @@ DECISION_REGISTER_PATH = "rebuild/docs/design/open-decisions.md"
 COVERAGE_MAPPING_PATH = "rebuild/validation/shared/contract-coverage.json"
 COVERAGE_EXECUTION_OWNER = "exact_candidate_final_workspace_tests"
 DECISION_ID = re.compile(r"Q[0-9]+(?:-[A-Z])?")
-DECISION_HEADING = re.compile(r"^## \d+\. (" + DECISION_ID.pattern + r") —", re.MULTILINE)
+DECISION_HEADING = re.compile(r"## \d+\. (" + DECISION_ID.pattern + r") — \S.*")
+REGISTER_HEADING = re.compile(r"^ {0,3}(#{1,6})(?!#)[ \t]*(\S.*)$", re.MULTILINE)
+DECISION_TITLE_PREFIX = re.compile(r"(?:\d+\s*[.):\-]?\s*)?Q[0-9]")
+DECISION_STATUS_LINE = re.compile(r"^- 상태: `([^`]+)`$", re.MULTILINE)
+FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 DECISION_STATUSES = {"accepted", "delegated", "deferred", "out_of_scope", "superseded"}
 QUALIFICATION_INPUTS = {DECISION_REGISTER_PATH: 256 * 1024, PROVIDER_SOURCE_PATH: PROVIDER_MAX_SOURCE_BYTES,
                         COVERAGE_MAPPING_PATH: 256 * 1024}
@@ -365,10 +369,37 @@ def valid_test_receipt_scope(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
 
-def coverage_execution_details(rows, mapping_digest, metadata_leaf, test_leaf):
-    return {"schema_version": 1, "execution_owner": COVERAGE_EXECUTION_OWNER, "mapping_sha256": mapping_digest,
-            "mapped_test_count": len(rows), "mapped_tests": rows, "receipt_scope": test_leaf["test_receipt_scope"],
+def coverage_execution_details(executions, mapping_digest, metadata_leaf, test_leaf):
+    rows = []
+    for execution in executions:
+        digest = evidence_sha256(execution)
+        target = {key: execution[key] for key in ("source", "package", "target")}
+        rows.extend({**target, "test": test, "execution_sha256": digest} for test, _ in execution["test_results"])
+    return {"schema_version": 2, "execution_owner": COVERAGE_EXECUTION_OWNER, "mapping_sha256": mapping_digest,
+            "mapped_test_count": len(rows), "mapped_tests": rows, "executions": executions,
+            "receipt_scope": test_leaf["test_receipt_scope"],
             "metadata_stdout": metadata_leaf["streams"]["stdout"], "test_stdout": test_leaf["streams"]["stdout"]}
+
+
+def valid_coverage_executions(executions, expected_tests, targets, scope):
+    if not isinstance(executions, list) or len(executions) != len(expected_tests):
+        return False
+    expected_keys = {"source", "package", "target", "execution_id", "receipt_scope", "binary_sha256",
+                     "test_stdout", "test_results", "exit_code"}
+    ids = set()
+    for execution, (source, tests) in zip(executions, expected_tests.items()):
+        if (not isinstance(execution, dict) or execution.keys() != expected_keys or execution["source"] != source
+                or [execution["package"], execution["target"]] != targets[source]
+                or not all(isinstance(execution[key], str) and re.fullmatch(r"[A-Za-z0-9_-]+", execution[key])
+                           for key in ("package", "target"))
+                or not valid_test_receipt_scope(execution["execution_id"]) or execution["execution_id"] in ids
+                or execution["receipt_scope"] != scope or not valid_digest(execution["binary_sha256"])
+                or not valid_stream_identity(execution["test_stdout"])
+                or type(execution["exit_code"]) is not int or execution["exit_code"] != 0
+                or execution["test_results"] != tests):
+            return False
+        ids.add(execution["execution_id"])
+    return True
 
 
 def coverage_execution_matches(stage, final, mapping):
@@ -382,26 +413,23 @@ def coverage_execution_matches(stage, final, mapping):
     if not isinstance(details, dict) or not isinstance(commands, list) or not commands:
         return False
     metadata, test = commands[0], commands[-1]
-    rows = details.get("mapped_tests")
-    if (not isinstance(rows, list) or not all(
-            isinstance(row, dict) and row.keys() == {"source", "test", "package", "target", "execution_sha256"}
-            and all(isinstance(row[key], str) and re.fullmatch(r"[A-Za-z0-9_-]+", row[key])
-                    for key in ("package", "target")) and valid_digest(row["execution_sha256"]) for row in rows)
-            or [[row["source"], row["test"]] for row in rows] != mapping["mapped_tests"]):
+    if not isinstance(metadata, dict) or not isinstance(test, dict):
         return False
-    if (not isinstance(metadata, dict) or not isinstance(test, dict)
-            or metadata.get("test_receipt_scope") != test.get("test_receipt_scope")):
-        return False
+    scope = test.get("test_receipt_scope")
     targets = metadata.get("mapped_test_targets")
-    if (not isinstance(targets, dict) or targets.keys() != {source for source, _ in mapping["mapped_tests"]}
-            or any(targets[row["source"]] != [row["package"], row["target"]] for row in rows)):
+    expected_tests = {}
+    for source, name in mapping["mapped_tests"]:
+        expected_tests.setdefault(source, []).append([name, "ok"])
+    executions = details.get("executions")
+    if (not valid_test_receipt_scope(scope) or metadata.get("test_receipt_scope") != scope
+            or not isinstance(targets, dict) or targets.keys() != expected_tests.keys()
+            or not valid_coverage_executions(executions, expected_tests, targets, scope)):
         return False
     try:
-        expected = coverage_execution_details(rows, mapping["sha256"], metadata, test)
+        expected = coverage_execution_details(executions, mapping["sha256"], metadata, test)
     except (KeyError, TypeError):
         return False
-    return (valid_test_receipt_scope(expected["receipt_scope"])
-            and all(valid_stream_identity(expected[field]) for field in ("metadata_stdout", "test_stdout"))
+    return (all(valid_stream_identity(expected[field]) for field in ("metadata_stdout", "test_stdout"))
             and encoded(details) == encoded(expected))
 
 
@@ -451,29 +479,52 @@ def admission_receipt_errors(capsule, receipt):
     return []
 
 
+def unfenced_register_text(source):
+    lines = []
+    fence = None
+    for line in source.splitlines():
+        marker = FENCE_LINE.fullmatch(line)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = marker[1]
+        else:
+            lines.append(line)
+    if fence is not None:
+        raise ValueError("the Decision register has an unclosed code fence")
+    return "\n".join(lines)
+
+
 def decision_register_facts(source):
     """Interpret the maintained register once for V11 and candidate input evidence."""
-    headings = list(DECISION_HEADING.finditer(source))
-    if not headings:
-        raise ValueError("the accepted Decision register has no Question decisions")
-    decision_ids = [match.group(1) for match in headings]
-    if len(decision_ids) != len(set(decision_ids)):
-        raise ValueError("the accepted Decision register repeats a Question decision ID")
-
+    source = unfenced_register_text(source)
+    headings = [heading for heading in REGISTER_HEADING.finditer(source)
+                if len(heading[1]) <= 2 or DECISION_TITLE_PREFIX.match(heading[2])]
+    decision_ids = set()
     accepted_ids: list[str] = []
     for index, match in enumerate(headings):
         block_end = headings[index + 1].start() if index + 1 < len(headings) else len(source)
         block = source[match.end():block_end]
-        statuses = re.findall(r"^- 상태: `([^`]+)`$", block, re.MULTILINE)
+        statuses = DECISION_STATUS_LINE.findall(block)
+        if not statuses and not DECISION_TITLE_PREFIX.match(match[2]):
+            continue
+        decision = DECISION_HEADING.fullmatch(match[0])
+        if decision is None:
+            raise ValueError("the Decision register has a malformed Decision heading")
+        decision_id = decision[1]
+        if decision_id in decision_ids:
+            raise ValueError("the accepted Decision register repeats a Question decision ID")
+        decision_ids.add(decision_id)
         if len(statuses) != 1:
-            raise ValueError(f"Decision {match.group(1)} has no unambiguous maintained status")
+            raise ValueError(f"Decision {decision_id} has no unambiguous maintained status")
         if statuses[0] not in DECISION_STATUSES:
-            raise ValueError(f"Decision {match.group(1)} has an unknown maintained status")
+            raise ValueError(f"Decision {decision_id} has an unknown maintained status")
         if statuses[0] == "accepted":
-            accepted_ids.append(match.group(1))
+            accepted_ids.append(decision_id)
             if block.count("- 재검토 조건:") != 1:
                 raise ValueError(
-                    f"accepted Decision {match.group(1)} has no unambiguous revisit-trigger section"
+                    f"accepted Decision {decision_id} has no unambiguous revisit-trigger section"
                 )
 
     if not accepted_ids:

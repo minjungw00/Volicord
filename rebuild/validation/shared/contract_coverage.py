@@ -81,7 +81,7 @@ def executable_test(source: str, name: str) -> bool:
 def validate_execution(mapping: dict[str, Any], metadata: dict[str, Any], receipts: dict[str, Any],
                        scope: str, context_hash: str, root: Path = ROOT) -> list[dict[str, Any]]:
     """Bind mapped outcomes to the actual binaries executed by the Final Cargo child."""
-    from gate_evidence import evidence_sha256, valid_digest, valid_stream_identity, valid_test_receipt_scope
+    from gate_evidence import valid_digest, valid_stream_identity, valid_test_receipt_scope
 
     if not valid_test_receipt_scope(scope):
         raise ValueError("Final test execution has no receipt scope")
@@ -128,15 +128,19 @@ def validate_execution(mapping: dict[str, Any], metadata: dict[str, Any], receip
                 raise ValueError(f"mapped source {source} has ambiguous Final executable evidence")
             by_source[source] = end
 
-    rows = []
+    executions = {}
     for source, name in mapped_test_coordinates(mapping):
         end = by_source.get(source)
         if not end or [outcome for observed, outcome in end["test_results"] if observed == name] != ["ok"]:
             raise ValueError(f"mapped test {source}:{name} lacks one successful Final target execution")
         package, target = targets[source]
-        rows.append({"source": source, "test": name, "package": package, "target": target,
-                     "execution_sha256": evidence_sha256(end)})
-    return rows
+        execution = executions.setdefault(source, {
+            "source": source, "package": package, "target": target, "execution_id": end["execution_id"],
+            "receipt_scope": scope, "binary_sha256": end["binary"]["sha256"], "exit_code": end["exit_code"],
+            "test_stdout": end["test_stdout"], "test_results": [],
+        })
+        execution["test_results"].append([name, "ok"])
+    return list(executions.values())
 
 
 def validate_mapping(mapping: dict[str, Any], root: Path = ROOT) -> None:
@@ -265,6 +269,10 @@ fn mapped_test() {
         println!("test-started-before-interruption");
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
+    if std::env::var_os("VOLICORD_COVERAGE_DESCENDANT_TEST").is_some() {
+        assert!(std::process::Command::new("sh").args(["-c", "sleep 15 &"]).status().unwrap().success());
+        println!("test-finished-with-inherited-stdout");
+    }
 }
 ''')
     (crate / "Cargo.toml").write_text('[package]\nname = "coverage-fixture"\nversion = "0.1.0"\nedition = "2021"\n')
@@ -319,7 +327,22 @@ fn mapped_test() {
         assert interrupted.timed_out and interrupted.cleanup["complete"]
         stdout.seek(0)
         assert b"test-started-before-interruption" in stdout.read()
+    descendant_scope = "5" * 32
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        descendant = process_capture.capture_command(
+            ["cargo", "test", *cargo_args, "--test", "other", "--", "--nocapture"], cwd=root,
+            env=env | {build_boundary.FINAL_TEST_SCOPE: descendant_scope, "VOLICORD_COVERAGE_DESCENDANT_TEST": "1"},
+            stdout=stdout, stderr=stderr, timeout=3, cleanup_grace_seconds=0.5,
+            interruption=process_capture.Interruption())
+        assert descendant.returncode == 0 and not descendant.timed_out
+        assert descendant.cleanup["complete"] and descendant.cleanup["signals_sent"]
+        assert not process_capture.cooperative_cleanup(descendant.cleanup)
+        stdout.seek(0)
+        output = stdout.read()
+        assert b"test-finished-with-inherited-stdout" in output and b"1 passed; 0 failed" in output
     receipts = {path.name: read_artifact(path).value for path in Path(context["receipts"]).glob("*.json")}
+    assert sorted(record["kind"] for record in receipts.values() if record.get("final_test_scope") == descendant_scope) == [
+        "execution_finished", "execution_started"]
     assert [record["kind"] for record in receipts.values()
             if record.get("final_test_scope") == interrupted_scope] == ["execution_started"]
     expect_rejected(lambda: validate_execution(mapping, metadata, receipts, interrupted_scope, context_hash, root),

@@ -288,11 +288,27 @@ def assert_candidate_decision_source() -> None:
         active_head = commit()
         assert read_decision_revisit_assessment(active_head, repository_root=repository)[
             "active_decision_revisit_triggers"] == ["Q3"]
-        source.write_bytes(baseline.replace(b"`accepted`\n", b"`acceptd`\n", 1))
-        invalid_head = commit()
-        invalid = read_decision_revisit_assessment(invalid_head, repository_root=repository)
-        assert gate_evidence.failed_revisit_assessment_valid(invalid)
-        assert invalid["decision_revisit_trigger_source"]["assessed_decision_ids"] == []
+        heading = "## 4. Q1 —".encode("utf-8")
+        for malformed in (
+            baseline.replace(b"`accepted`\n", b"`acceptd`\n", 1),
+            baseline.replace(heading, b"## 4. Q1 -", 1),
+            baseline.replace(heading, "### 4. Q1 —".encode("utf-8"), 1),
+            baseline.replace(heading, "## 4. 제목 —".encode("utf-8"), 1),
+            baseline + b"\n```text\nunterminated\n",
+        ):
+            assert malformed != baseline
+            source.write_bytes(malformed)
+            invalid = read_decision_revisit_assessment(commit(), repository_root=repository)
+            assert gate_evidence.failed_revisit_assessment_valid(invalid)
+            assert invalid["decision_revisit_trigger_source"]["assessed_decision_ids"] == []
+            assert gate_evidence.qualification_input_identity(gate_evidence.DECISION_REGISTER_PATH, malformed)[
+                "decision_register"] is None
+        example = "\n```markdown\n## 4. Q1 - Example\n- 상태: `unknown`\n```\n".encode("utf-8")
+        source.write_bytes(baseline + example)
+        documented = read_decision_revisit_assessment(commit(), repository_root=repository)
+        assert gate_evidence.no_active_revisit_triggers(documented)
+        assert documented["decision_revisit_trigger_source"]["assessed_decision_ids"] == observation[
+            "decision_revisit_trigger_source"]["assessed_decision_ids"]
         source.unlink()
         missing_head = commit()
         unavailable = read_decision_revisit_assessment(missing_head, repository_root=repository)
