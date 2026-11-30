@@ -44,6 +44,38 @@ def git(candidate: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     return run(("git", *arguments), cwd=candidate)
 
 
+def copy_candidate_inputs(candidate: Path, paths: Sequence[Path]) -> None:
+    for source in paths:
+        target = candidate / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def copy_v11_harness(candidate: Path) -> None:
+    copy_candidate_inputs(candidate, (
+        *(HERE / name for name in (
+            "harness.py", "performance.py", "performance-budgets.json", "final_evidence.py",
+            "restart_recall.py", "multi_work.py", "result_contract.py", "multi_work_self_test.py",
+            "analysis_metadata.py", "materiality_scenarios.py",
+        )),
+        *(ROOT / "rebuild/validation/shared" / name for name in (
+            "recorded_action_evidence.py", "mcp_frames.py", "process_capture.py",
+        )),
+    ))
+
+
+def copy_gate_result_fixtures(candidate: Path) -> Path:
+    copy_v11_harness(candidate)
+    owners = HERE / "gate_self_test.py"
+    copy_candidate_inputs(candidate, (
+        owners, HERE / "execution_controls_self_test.py",
+        HERE / "fixtures/authenticated-project-health.jsonl",
+        ROOT / "rebuild/validation/dogfood/rehearsal_test_support.py",
+        ROOT / "rebuild/docs/design/open-decisions.md",
+    ))
+    return candidate / owners.relative_to(ROOT)
+
+
 def structured_stdout(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     try:
         value = json.loads(result.stdout)
@@ -80,7 +112,12 @@ def make_candidate(parent: Path) -> tuple[Path, dict[str, str], Path, Path]:
     for name in ("performance.py", "performance-budgets.json", "final_evidence.py",
                  "build_boundary_self_test.py"):
         shutil.copy2(GATE.with_name(name), gate.with_name(name))
-    shutil.copy2(RESOURCE_ESTIMATE, resource_estimate)
+    # This fixture builds a few small binaries at most. Exercise the admission
+    # calculation at the fixture's scale rather than a cold Product build's.
+    estimate = json.loads(RESOURCE_ESTIMATE.read_bytes())
+    estimate.update(minimum_build_and_evidence_bytes=16 * 1024 * 1024,
+                    basis="isolated synthetic gate and build controls")
+    resource_estimate.write_text(json.dumps(estimate), encoding="utf-8")
     shutil.copy2(GATE.with_name("result_contract.py"), gate.with_name("result_contract.py"))
 
     # Copy every bounded rehearsal producer into this explicit isolated test candidate.
@@ -223,15 +260,7 @@ def invoke(candidate: Path, env: dict[str, str], *arguments: str) -> subprocess.
 def assert_maintained_preflight(parent: Path) -> None:
     candidate = parent / "preflight-candidate"
     harness = candidate / "rebuild/validation/end-to-end/multi-repository/harness.py"
-    harness.parent.mkdir(parents=True)
-    shutil.copy2(HARNESS, harness)
-    for name in ("performance.py", "performance-budgets.json", "final_evidence.py",
-                 "restart_recall.py", "multi_work.py", "result_contract.py",
-                 "multi_work_self_test.py", "analysis_metadata.py", "materiality_scenarios.py"):
-        shutil.copy2(HARNESS.with_name(name), harness.with_name(name))
-    shared = candidate / 'rebuild/validation/shared/recorded_action_evidence.py'
-    shared.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / 'rebuild/validation/shared/recorded_action_evidence.py', shared)
+    copy_v11_harness(candidate)
     runner = candidate / "rebuild/scripts/validate"
     runner.parent.mkdir(parents=True)
     shared_boundary = candidate / "rebuild/validation/shared/build_boundary.py"

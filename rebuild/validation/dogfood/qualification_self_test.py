@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -670,15 +671,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         cls.artifacts = campaign.bind_candidate_artifacts(cls.binary)
         entrypoint_fixture = runpy.run_path(str(entrypoint))
         candidate, _, _, _ = entrypoint_fixture['make_candidate'](parent)
-        # Use the maintained V11 result validator instead of the preflight-only
-        # fixture's deliberately non-passing shell harness. No real V11 runs.
-        shutil.copy2(entrypoint.with_name('harness.py'),
-            candidate / 'rebuild/validation/end-to-end/multi-repository/harness.py')
-        for helper in ('restart_recall.py', 'materiality_scenarios.py',
-                       'multi_work.py', 'result_contract.py', 'multi_work_self_test.py',
-                       'analysis_metadata.py'):
-            shutil.copy2(entrypoint.with_name(helper),
-                candidate / 'rebuild/validation/end-to-end/multi-repository' / helper)
+        # Stage the evidence producer and validator under the same candidate
+        # root so every process receipt uses the same checkout coordinates.
+        owners_path = entrypoint_fixture['copy_gate_result_fixtures'](candidate)
         # The reuse consumer also publishes a collector revision witness. Its
         # isolated Git commit must contain the exact retained producer bytes,
         # rather than the entrypoint fixture's deliberately stubbed owners.
@@ -707,7 +702,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 return collect(**kwargs)
             except (OSError, RuntimeError, ValueError) as error:
                 raise AssertionError('synthetic archive fixture invalid') from error
-        owners_fixture = runpy.run_path(str(entrypoint.with_name('gate_self_test.py')))
+        with patch.object(sys, 'path', [str(owners_path.parent), *sys.path]):
+            owners_fixture = runpy.run_path(str(owners_path))
         fixtures = owners_fixture['admission_overrides'].__globals__
         cls.candidate = entrypoint_fixture['git'](
             candidate, 'rev-parse', 'HEAD').stdout.strip()
