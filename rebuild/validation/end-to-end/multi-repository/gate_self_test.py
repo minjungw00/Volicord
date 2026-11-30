@@ -391,11 +391,17 @@ class Owners:
 
 def run_orchestration(root: Path, admitted: dict[str, Any], owners: Owners, candidate_checker=None, execution_checker=None) -> tuple[dict[str, Any], dict[str, int]]:
     root.mkdir(parents=True, exist_ok=True)
+
+    def verify_fixture_final(path, expected_digest):
+        if gate_evidence.read_artifact(path).sha256 != expected_digest:
+            raise ValueError("synthetic Final artifact changed or disappeared")
+
     return gate.orchestrate(
         gate_directory=root,
         admission=admitted,
         final_commands=FINAL_COMMANDS,
         final_owner=owners.final,
+        verify_final_owner=verify_fixture_final,
         rehearsal_owner=lambda head, final: owners.rehearsal(head, final, root.name),
         contract_execution_owner=execution_checker or (lambda summary: passed("contract_coverage_execution", execution_owner="exact_candidate_final_workspace_tests", mapped_test_count=12)),
         provider_owner=owners.provider,

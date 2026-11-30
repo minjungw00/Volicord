@@ -1072,6 +1072,7 @@ def orchestrate(
     admission: dict[str, Any],
     final_commands: Sequence[Sequence[str]],
     final_owner: Callable[[], tuple[dict[str, Any], Path]],
+    verify_final_owner: Callable[[Path, str], None],
     final_binding_owner: Callable[[str, Path, str], None] | None = None,
     rehearsal_owner: Callable[[str, Path], tuple[dict[str, Any], Path]],
     provider_owner: Callable[[str], tuple[dict[str, Any] | None, dict[str, Any], Path]],
@@ -1189,15 +1190,16 @@ def orchestrate(
             contract_execution=contract_execution,
         ), counts
 
-    if final_binding_owner is not None:
-        try:
+    try:
+        verify_final_owner(final_path, final_hash)
+        if final_binding_owner is not None:
             final_binding_owner(candidate_head, final_path, final_hash)
-        except (OSError, ValueError):
-            return capsule_with_rehearsal(
-                admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
-                final_summary_hash=final_hash, final_result_error="binding_failed",
-                pre_final_check=pre_final,
-            ), counts
+    except (OSError, ValueError):
+        return capsule_with_rehearsal(
+            admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
+            final_summary_hash=final_hash, final_result_error="binding_failed",
+            pre_final_check=pre_final,
+        ), counts
 
     counts["dogfood_rehearsal"] += 1
     execution, result_path = rehearsal_owner(candidate_head, final_path)
@@ -1314,10 +1316,13 @@ def orchestrate(
         "credential_retention_audit_failed" if not audit_passed and not v11_stopped else "v11_failed"
     )
     candidate_continues = continuity("after_v11_and_audit")
-    final_unchanged = gate_evidence.read_artifact(final_path).sha256 == final_hash
-    if not final_unchanged:
+    try:
+        verify_final_owner(final_path, final_hash)
+        final_unchanged = True
+    except (OSError, ValueError):
+        final_unchanged = False
         continuity_checks.append({"boundary": "final_artifact_publication",
-            **check("final_artifact_continuity", "environment_blocked", "bound Final artifact changed or disappeared")})
+            **check("final_artifact_continuity", "environment_blocked", "bound Final summary or command evidence changed or disappeared")})
     if not candidate_continues or not final_unchanged:
         blocking = "candidate_changed_during_qualification"
     capsule = capsule_with_rehearsal(

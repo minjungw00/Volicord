@@ -855,7 +855,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
 
         original_run = namespace['run_in_directory']
         real_aggregate = namespace['run_aggregate']
-        damage_v11 = False
+        damage_v11 = None
         verification_signal = None
 
         def run_command(directory, argv, *, env=None):
@@ -869,6 +869,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     Path(argv[argv.index('--output-dir') + 1]))
                 if damage_v11:
                     (owners.v11_root / 'result.json').write_bytes(b'{"partial":')
+                if damage_v11 == 'result_and_final_stdout':
+                    final = json.loads(owners.final_path.read_bytes())
+                    Path(final['commands'][-1]['stdout']).write_bytes(b'different Final output')
                 return retain_wrapper(directory, argv, execution)
             return original_run(directory, argv, env=env)
 
@@ -889,11 +892,18 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             code = runner['run_gate'](arguments)
             assert owners.counts == {'rehearsal': 1, 'final': 1, 'provider': 1, 'preflight': 1, 'v11': 1, 'audit': 1}
             invalid_stdout, invalid_stderr = io.StringIO(), io.StringIO()
-            damage_v11 = True
+            damage_v11 = 'result'
             with contextlib.redirect_stdout(invalid_stdout), contextlib.redirect_stderr(invalid_stderr):
                 invalid_code = runner['run_gate'](arguments)
             assert invalid_code == 1 and owners.counts['audit'] == 2
-            damage_v11 = False
+            damaged_final_stdout, damaged_final_stderr = io.StringIO(), io.StringIO()
+            damage_v11 = 'result_and_final_stdout'
+            with contextlib.redirect_stdout(damaged_final_stdout), contextlib.redirect_stderr(damaged_final_stderr):
+                damaged_final_code = runner['run_gate'](arguments)
+            damaged_final_path = Path(next(line.removeprefix('evidence capsule: ')
+                for line in damaged_final_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
+            cls.final_drift_after_v11 = damaged_final_code, damaged_final_path
+            damage_v11 = None
             cls.final_controls = {}
             for final_control in ('interrupted', 'missing_result', 'invalid_result', 'build_boundary_refused',
                                   'summary_write_failed', 'interrupted_summary_write_failed'):
@@ -1347,6 +1357,20 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 archive, = root.glob('validation-evidence-*.tar.gz')
                 with self.assertRaisesRegex(ValueError, 'differs from verified archive'):
                     policy.verify_technical(self.candidate, path, archive)
+
+    def test_post_v11_final_drift_is_detected_when_v11_has_invalid_result(self):
+        import runpy
+        exit_code, path = self.final_drift_after_v11
+        capsule = json.loads(path.read_bytes())
+        archive, = path.parent.glob('validation-evidence-*.tar.gz')
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(capsule['official_v11']['status'], 'failed')
+        self.assertEqual(capsule['blocking_classification'], 'candidate_changed_during_qualification')
+        self.assertIn(('final_artifact_publication', 'final_artifact_continuity', 'environment_blocked'),
+            [(entry['boundary'], entry['name'], entry['status']) for entry in capsule['candidate_continuity_checks']])
+        self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+        self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
 
     def test_commit_time_archive_loss_blocks_ready_verdict(self):
         import runpy

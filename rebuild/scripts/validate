@@ -1132,7 +1132,6 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
 
     def bind_final(candidate_head: str, final_path: Path, final_hash: str) -> None:
         nonlocal binding_env, bound_final_path
-        gate.final_evidence.verify_bound_final(REPOSITORY_ROOT, final_path, final_hash)
         binding_env = os.environ.copy() | gate.final_evidence.issue_gate_binding(
             run_directory, candidate_head, final_path, expected_final_sha256=final_hash)
         bound_final_path = final_path
@@ -1208,6 +1207,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         admission=admission,
         final_commands=FINAL_COMMANDS,
         final_owner=final_owner,
+        verify_final_owner=lambda path, digest: gate.final_evidence.verify_bound_final(REPOSITORY_ROOT, path, digest),
         final_binding_owner=bind_final,
         rehearsal_owner=rehearsal_owner,
         provider_owner=provider_owner,
@@ -1244,7 +1244,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         observations = [{"boundary": boundary, **repository}]
         if not final_valid:
             observations.append({"boundary": boundary, **gate.check(
-                "final_artifact_continuity", "environment_blocked", "bound Final artifact changed or disappeared")})
+                "final_artifact_continuity", "environment_blocked", "bound Final summary or command evidence changed or disappeared")})
         if input_check is not None:
             observations.append({"boundary": boundary, **input_check})
         return observations
