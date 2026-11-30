@@ -115,10 +115,70 @@ def record_successful_prerequisites(steps):
                                                 import_operation=completed(), bind_operation=completed())
 
 
+def check_cli_output_attribution(h, root, env):
+    responses = {
+        "valid": ('{"title":"설치"}'.encode(), 0),
+        "init": (b"\xff", 0),
+        "nonzero": (b"\xff", 1),
+        "broken": (b"{", 0),
+        "array": (b"[]", 0),
+    }
+    cli = root / "fixture-cli"
+    cli.write_text(f"#!{sys.executable}\nimport sys\n"
+                   f"data, status = {responses!r}.get(sys.argv[2], (b'', 0))\n"
+                   "sys.stdout.buffer.write(data)\nraise SystemExit(status)\n", encoding="utf-8")
+    cli.chmod(0o700)
+    recorder = h.Recorder(root / "cli-output-evidence")
+    for command, expected_error in {
+        "valid": None, "nonzero": None, "init": "invalid_utf8", "broken": "invalid_json",
+        "array": "expected_json_object",
+    }.items():
+        value, operation = h.cli_json(recorder, command, cli, env, command)
+        assert value == ({"title": "설치"} if command == "valid" else None), command
+        assert operation.get("output_error") == expected_error, operation
+        assert h.process_succeeded(operation) == (command != "nonzero"), operation
+        stdout = Path(operation["stdout"])
+        assert stdout.read_bytes() == responses[command][0]
+        assert json.loads(stdout.with_name("result.json").read_text()) == {
+            key: value for key, value in operation.items() if key != "output_error"
+        }
+    with patch.object(h, "decoded", side_effect=FileNotFoundError):
+        value, operation = h.cli_json(recorder, "stdout-unavailable", cli, env, "valid")
+    assert value is None and operation["output_error"] == "stdout_unavailable"
+    assert h.process_succeeded(operation)
+    with patch.object(h.json, "loads", side_effect=RecursionError):
+        value, operation = h.cli_json(recorder, "parser-nesting-limit", cli, env, "valid")
+    assert value is None and operation["output_error"] == "json_nesting_limit"
+    assert h.process_succeeded(operation)
+
+    installer = root / "fixture-installer"
+    installer.write_text(f"#!{sys.executable}\nimport shutil, sys\nfrom pathlib import Path\n"
+                         "bin_dir = Path(sys.argv[2]) / 'bin'\nbin_dir.mkdir(parents=True)\n"
+                         "for name in ('volicord', 'volicord-mcp', 'volicord-viewer'):\n"
+                         f"    shutil.copy2({str(cli)!r}, bin_dir / name)\n", encoding="utf-8")
+    installer.chmod(0o700)
+
+    def prepare_fixture(_kind, repository, _recorder, _env):
+        repository.mkdir()
+        return {"source": "authored fixture"}
+
+    with patch.object(h, "INSTALLER", installer), patch.object(h, "prepare_repository", prepare_fixture):
+        repository = h.rehearse_target("small-python", root, recorder, env, None, "unused")
+    steps = repository["steps"]
+    assert steps["clean_install"]["status"] == "passed", steps
+    assert steps["project_binding"]["status"] == "failed", steps
+    operation = steps["project_binding"]["evidence"]["operation"]
+    assert h.process_succeeded(operation) and operation["output_error"] == "invalid_utf8", operation
+    assert all(step["status"] == "skipped" for name, step in steps.items()
+               if name not in ("clean_install", "project_binding")), steps
+    print("V11 CLI output: 7 decoding controls and Project binding attribution passed")
+
+
 def self_check(h):
     with tempfile.TemporaryDirectory(prefix="volicord-v11-execution-") as temporary:
         root = Path(temporary)
         env = dict(os.environ)
+        check_cli_output_attribution(h, root, env)
         sequence = 0
 
         def server(body, *, startup="", readiness_timeout=READINESS_TIMEOUT_SECONDS,

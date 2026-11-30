@@ -636,9 +636,19 @@ def cli_json(
         return None, result
     try:
         value = json.loads(decoded(result))
-    except json.JSONDecodeError:
-        return None, result
-    return (value if isinstance(value, dict) else None), result
+    except UnicodeDecodeError:
+        output_error = "invalid_utf8"
+    except OSError:
+        output_error = "stdout_unavailable"
+    except RecursionError:
+        output_error = "json_nesting_limit"
+    except ValueError:
+        output_error = "invalid_json"
+    else:
+        if isinstance(value, dict):
+            return value, result
+        output_error = "expected_json_object"
+    return None, {**result, "output_error": output_error}
 
 
 def qualify_candidate_dependency_failures(
