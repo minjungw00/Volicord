@@ -58,6 +58,7 @@ def load_builder() -> Any:
 
 REHEARSAL_TEST = runpy.run_path(str(ROOT / "rebuild/validation/dogfood/rehearsal_test_support.py"))
 REHEARSAL = runpy.run_path(str(ROOT / "rebuild/validation/dogfood/rehearsal_contract.py"))
+GATE = runpy.run_path(str(HERE / "gate.py"))
 builder = load_builder()
 contract_spec = importlib.util.spec_from_file_location(
     "archive_v11_contract", HERE / "result_contract.py")
@@ -196,8 +197,32 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
     final.setdefault('ended_at', '2026-08-21T00:00:01.000000+00:00')
     capsule['final_summary_sha256'] = builder.sha256_bytes(builder.json_bytes(final))
     REHEARSAL_TEST['attach_stage'](capsule, gate, candidate, capsule['final_summary_sha256'])
+    capsule["final_aggregate"] = GATE["final_summary_view"](final)
+    for stage in gate_evidence.STAGE_INVOCATIONS:
+        if capsule.get(stage, {}).get("status") == "passed":
+            artifact, receipt = stage_fixture(capsule, stage, gate, candidate)
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            artifact.write_text(json.dumps(receipt))
     return final
 
+
+def stage_fixture(capsule, name, gate, candidate):
+    directory, subcommand = gate_evidence.STAGE_INVOCATIONS[name]
+    final_path = str(gate / "final/summary.json")
+    output = str(gate / "official-v11")
+    argv = {
+        "--live": [str(GATE["ROOT"] / "rebuild/validation/privacy/background-provider-qualification/harness.py"),
+                   "--live", "--authorize-source-transmission", GATE["PROVIDER_AUTHORIZATION_ASSERTION"],
+                   "--model", "fixture-model", "--evidence-output", str(gate / directory / "evidence.json")],
+        "run": [str(HERE / "harness.py"), "run", "--validated-head", candidate, "--final-artifact", final_path,
+                "--output-dir", output, "--model", "fixture-model"],
+        "credential-audit": [str(HERE / "harness.py"), "credential-audit", "--artifact-dir", output],
+    }[subcommand]
+    receipt = execution(argv, ROOT)
+    receipt.update(started_at="2026-08-21T00:01:00.000000+00:00", ended_at="2026-08-21T00:01:00.001000+00:00",
+                   cleanup={"complete": True, "signals_sent": [], "error_kinds": []})
+    capsule[name].update(gate_evidence.stage_view(True, "passed", receipt))
+    return gate / directory / "result.json", receipt
 
 
 def successful_provider_evidence(candidate_head: str) -> dict[str, object]:
@@ -225,6 +250,13 @@ def add_successful_provider_evidence(
         "evidence_sha256": gate_evidence.evidence_sha256(evidence),
         "evidence": evidence,
     }
+    with tempfile.TemporaryDirectory(prefix="explicit-provider-archive-") as directory:
+        gate = Path(directory)
+        artifact, receipt = stage_fixture(capsule, "live_provider_qualification", gate, candidate_head)
+        archive_payloads["processes.json"]["processes"].append({
+            "artifact": artifact.relative_to(gate).as_posix(),
+            **builder.sanitized_execution(receipt, ROOT, gate),
+        })
     return archive_payloads
 
 
@@ -1258,6 +1290,8 @@ def rehearsal_archive_controls(root):
     capsule = value['capsule.json']
     capsule.update(blocking_classification='dogfood_rehearsal_failed', authenticated_codex_outcomes=[],
         official_v11={'status': 'not_run', 'required_by_target': {}})
+    value["processes.json"]["processes"] = [p for p in value["processes.json"]["processes"]
+        if p["artifact"] != "official-v11-invocation/result.json"]
     stage = capsule['dogfood_rehearsal']
     stage.update(status='failed', result=None, result_sha256=None)
     del value['dogfood-rehearsal.json']

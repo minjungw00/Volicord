@@ -11,8 +11,12 @@ import os
 import runpy
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))
+import gate_evidence
 
 
 ARCHIVE_ROOT = "validation-evidence"
@@ -612,6 +616,7 @@ def sanitized_execution(
         "wrapper_exit_code": value.get("wrapper_exit_code"),
         "termination": value.get("termination"),
         **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
+        **({"cleanup": value["cleanup"]} if gate_evidence.valid_cleanup(value.get("cleanup")) else {}),
         "streams": {name: ({"bytes": Path(value[name]).stat().st_size,
             "sha256": sha256_bytes(Path(value[name]).read_bytes())}
             if isinstance(value.get(name), str) and Path(value[name]).is_file() else None)
@@ -688,18 +693,16 @@ def sanitized_admission(value: dict[str, Any]) -> dict[str, Any]:
 def collected_processes(gate_directory: Path, repository_root: Path) -> dict[str, Any]:
     processes: list[dict[str, Any]] = []
     for path in sorted(gate_directory.rglob("result.json")):
-        # Inner rehearsal sources, Runtime and operation bodies stay private.
-        if path.relative_to(gate_directory).parts[0] == "dogfood-rehearsal":
+        relative = path.relative_to(gate_directory)
+        # The official result is a stage payload, and rehearsal internals stay private.
+        if relative.parts[0] == "dogfood-rehearsal" or relative.as_posix() == "official-v11/result.json":
             continue
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(value, dict) or "argv" not in value or "working_directory" not in value:
+        value = gate_evidence.read_artifact(path).value
+        if value is None or "argv" not in value or "working_directory" not in value:
             continue
         processes.append(
             {
-                "artifact": path.relative_to(gate_directory).as_posix(),
+                "artifact": relative.as_posix(),
                 **sanitized_execution(value, repository_root, gate_directory),
             }
         )

@@ -2,14 +2,25 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 from typing import NamedTuple
+
+from process_capture import cooperative_cleanup
 
 
 AUDIT_KIND = "v11_credential_retention_audit"
 AUDIT_COUNTS = ("auth_named_file_count", "credential_content_match_count", "scan_error_count")
 PROCESS_OUTCOMES = ("succeeded", "failed", "terminated", "spawn_failed", "build_boundary_refused")
+MAX_RESULT_BYTES = 32 * 1024 * 1024
+SUMMARY_WRITE_FAILED = "summary_write_failed"
+STAGE_INVOCATIONS = {
+    "live_provider_qualification": ("live-provider-qualification", "--live"),
+    "official_v11": ("official-v11-invocation", "run"),
+    "credential_retention_audit": ("credential-retention-audit", "credential-audit"),
+}
 
 
 def encoded(value) -> bytes:
@@ -26,12 +37,37 @@ class ArtifactResult(NamedTuple):
     error: str | None
 
 
-def read_artifact(path: Path) -> ArtifactResult:
+class SummaryWriteError(OSError):
+    def __init__(self, directory: Path, summary: dict):
+        super().__init__("could not persist the Final summary")
+        self.directory = directory
+        self.summary = summary
+
+
+def bounded_artifact_bytes(path: Path, maximum: int = MAX_RESULT_BYTES) -> bytes:
+    def open_artifact(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=open_artifact) as source:
+        metadata = os.fstat(source.fileno())
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("expected a regular evidence file")
+        if metadata.st_size > maximum:
+            raise ValueError("evidence file exceeds its byte bound")
+        data = source.read(metadata.st_size + 1)
+        if len(data) > maximum:
+            raise ValueError("evidence file exceeds its byte bound")
+        if len(data) != metadata.st_size:
+            raise ValueError("evidence file changed size while being read")
+    return data
+
+
+def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult:
     try:
-        body = path.read_bytes()
+        body = bounded_artifact_bytes(path, maximum)
     except FileNotFoundError:
         return ArtifactResult(None, None, "missing_result")
-    except OSError:
+    except (OSError, ValueError):
         return ArtifactResult(None, None, "unreadable_result")
     digest = hashlib.sha256(body).hexdigest()
     try:
@@ -47,37 +83,45 @@ def _integer(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def process_view(execution):
-    """Retain numeric process observations without paths, streams or messages."""
+def valid_cleanup(cleanup):
+    return (isinstance(cleanup, dict) and set(cleanup) == {"complete", "signals_sent", "error_kinds"}
+            and type(cleanup["complete"]) is bool
+            and isinstance(cleanup["signals_sent"], list)
+            and all(type(number) is int and number in (9, 15) for number in cleanup["signals_sent"])
+            and isinstance(cleanup["error_kinds"], list)
+            and all(isinstance(kind, str) and kind.isidentifier() for kind in cleanup["error_kinds"]))
+
+
+def process_view(execution, *, spawn_failed=None):
+    """Retain process observations without paths, streams or messages."""
     termination = execution.get("termination")
     stop = execution.get("stop_cause")
     cleanup = execution.get("cleanup")
     outcome = execution.get("outcome")
     return {
         "exit_code": _integer(execution.get("exit_code")),
-        "wrapper_exit_code": _integer(execution.get("wrapper_exit_code", execution.get("exit_code"))),
+        "wrapper_exit_code": _integer(execution.get("wrapper_exit_code")),
         "outcome": outcome if outcome in PROCESS_OUTCOMES else None,
         "termination_signal": _integer(termination.get("number")) if isinstance(termination, dict) else None,
         "stop_signal": _integer(stop.get("signal")) if isinstance(stop, dict) else None,
-        "cleanup_complete": cleanup["complete"] if isinstance(cleanup, dict)
-            and type(cleanup.get("complete")) is bool else None,
+        "terminated": termination is not None,
+        "stopped": stop is not None,
+        "spawn_failed": execution.get("spawn_error") is not None if spawn_failed is None else spawn_failed,
+        "cleanup": cleanup if valid_cleanup(cleanup) else None,
     }
 
 
 def process_passed(observed):
     return (type(observed.get("exit_code")) is int and observed["exit_code"] == 0
             and type(observed.get("wrapper_exit_code")) is int and observed["wrapper_exit_code"] == 0
-            and observed.get("outcome") in (None, "succeeded")
+            and observed.get("outcome") == "succeeded"
             and observed.get("termination_signal") is None and observed.get("stop_signal") is None
-            and observed.get("cleanup_complete") is not False)
+            and not any(observed.get(key) for key in ("terminated", "stopped", "spawn_failed"))
+            and cooperative_cleanup(observed.get("cleanup")))
 
 
 def command_passed(execution):
-    cleanup = execution.get("cleanup")
-    return (process_passed(process_view(execution))
-            and all(execution.get(key) is None for key in ("stop_cause", "spawn_error", "termination"))
-            and (cleanup is None or isinstance(cleanup, dict) and cleanup.get("complete") is True
-                 and cleanup.get("signals_sent") == [] and cleanup.get("error_kinds") == []))
+    return process_passed(process_view(execution))
 
 
 def stage_view(accepted, reported_status, execution):
@@ -105,6 +149,9 @@ def final_artifact_errors(stage, digest):
     if not isinstance(stage, dict) or "result_error" not in stage:
         return []
     error = stage["result_error"]
+    if error == SUMMARY_WRITE_FAILED:
+        return ([] if digest is None and stage.get("status") in ("failed", "interrupted")
+                else ["Final summary write failure claims a persisted or successful result"])
     without_digest = error in ("missing_result", "unreadable_result")
     known = without_digest or error in ("invalid_result", "result_mismatch", "binding_failed")
     digest_valid = (digest is None if without_digest else
@@ -128,14 +175,14 @@ def capsule_stage_errors(capsule):
     archive = capsule.get("evidence_archive")
     ready = capsule.get("phase_8_ready") is True or (
         isinstance(archive, dict) and archive.get("prerequisites_passed") is True)
-    for name in ("live_provider_qualification", "official_v11", "credential_retention_audit"):
+    for name in STAGE_INVOCATIONS:
         stage = capsule.get(name)
         if ready and (not isinstance(stage, dict) or stage.get("status") != "passed"):
             errors.append(f"gate readiness requires a passed {name}")
         if not isinstance(stage, dict):
             continue
         status = stage.get("status")
-        if "execution" in stage or "reported_status" in stage:
+        if status in ("passed", "failed") or "execution" in stage or "reported_status" in stage:
             execution = stage.get("execution")
             if (status not in ("passed", "failed") or "reported_status" not in stage
                     or stage["reported_status"] not in (None, "passed", "failed")
@@ -143,7 +190,8 @@ def capsule_stage_errors(capsule):
                     or any(value is not None and _integer(value) is None for key, value in execution.items()
                            if key in ("exit_code", "wrapper_exit_code", "termination_signal", "stop_signal"))
                     or execution["outcome"] not in (None, *PROCESS_OUTCOMES)
-                    or (execution["cleanup_complete"] is not None and type(execution["cleanup_complete"]) is not bool)):
+                    or any(type(execution[key]) is not bool for key in ("terminated", "stopped", "spawn_failed"))
+                    or (execution["cleanup"] is not None and not valid_cleanup(execution["cleanup"]))):
                 errors.append(f"invalid {name} execution receipt")
             elif status == "passed" and (stage["reported_status"] != "passed" or not process_passed(execution)):
                 errors.append(f"{name} passed without successful execution and reported evidence")
@@ -158,4 +206,79 @@ def capsule_stage_errors(capsule):
                 bound = False
             if not bound or stage.get("result_error") is not None:
                 errors.append("passed provider evidence digest does not bind the reported result")
+    return errors
+
+
+def retained_stage_errors(capsule, processes):
+    """Bind each attempted stage to its own wrapper's portable observation."""
+    errors = []
+    for name, (directory, subcommand) in STAGE_INVOCATIONS.items():
+        stage = capsule.get(name, {})
+        attempted = isinstance(stage, dict) and stage.get("status") in ("passed", "failed")
+        matches = [process for process in processes
+                   if process.get("artifact") == f"{directory}/result.json"]
+        if len(matches) != int(attempted):
+            errors.append(f"{name} invocation count disagrees with retained process evidence")
+        elif attempted:
+            process = matches[0]
+            observed = process_view(process, spawn_failed=process["spawn"]["status"] == "failed")
+            if process["argv"][:2] != ["harness.py", subcommand] or observed != stage.get("execution"):
+                errors.append(f"{name} disagrees with its retained wrapper")
+    return errors
+
+
+def final_progress_errors(summary, expected_commands):
+    """Validate the outcome and ordered command coverage of an aggregate."""
+    commands = summary.get("commands")
+    outcome = summary.get("outcome")
+    if (not isinstance(commands, list)
+            or type(summary.get("command_count")) is not int or summary["command_count"] != len(commands)
+            or len(commands) > len(expected_commands)
+            or any(not isinstance(command, dict) or command.get("argv") != list(argv)
+                   or command.get("outcome") not in PROCESS_OUTCOMES
+                   for command, argv in zip(commands, expected_commands))):
+        return ["invalid retained Final command coverage"]
+    failures = sum(command["outcome"] != "succeeded" for command in commands)
+    if type(summary.get("failure_count")) is not int or summary["failure_count"] != failures:
+        return ["Final counts disagree with retained commands"]
+    if any(type(command.get("wrapper_exit_code")) is not int
+           or (command["wrapper_exit_code"] == 0) != (command["outcome"] == "succeeded")
+           for command in commands):
+        return ["Final wrapper exits disagree with retained command outcomes"]
+    suffix = [list(argv) for argv in expected_commands[len(commands):]]
+    if outcome == "interrupted":
+        if interruption_signal(summary.get("stop_cause")) is None or summary.get("unstarted_commands") != suffix:
+            return ["interrupted Final must account for the ordered unstarted commands"]
+    elif (suffix or "stop_cause" in summary or "unstarted_commands" in summary or
+          outcome != ("failed" if failures else "succeeded")):
+        return ["completed Final has inconsistent outcome or coverage"]
+    return []
+
+
+def final_evidence_errors(stage, summary, expected_commands):
+    """Match the portable Final snapshot with the capsule."""
+    commands = [
+        {**command, "argv": [arg.removeprefix("./") if arg == "./rebuild/Cargo.toml" else arg
+                             for arg in command["argv"]]}
+        for command in summary["commands"]
+    ]
+    errors = final_progress_errors({**summary, "commands": commands}, expected_commands)
+    if any(summary.get(key) != stage.get(key) for key in
+           ("command_count", "failure_count", "stop_cause", "unstarted_commands")):
+        errors.append("Final counts or interruption disagree with the capsule")
+    outcome = summary.get("outcome")
+    interrupted = outcome == "interrupted"
+    expected_status = ("failed" if stage.get("result_error") == SUMMARY_WRITE_FAILED and not interrupted
+                       else outcome)
+    saved = stage.get("commands")
+    if stage.get("status") != expected_status or not isinstance(saved, list) or len(saved) != len(commands):
+        errors.append("Final capsule status or command list disagrees with retained summary")
+        return errors
+    for raw, portable in zip(saved, commands):
+        if (not isinstance(raw, dict)
+                or raw.get("spawn_error") is not (portable["spawn"]["status"] == "failed")
+                or any(encoded(raw.get(key)) != encoded(portable.get(key))
+                       for key in ("argv", "exit_code", "wrapper_exit_code", "outcome", "termination",
+                                   "stop_cause", "cleanup", "duration_ms"))):
+            errors.append("Final capsule command disagrees with retained execution or order")
     return errors

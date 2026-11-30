@@ -303,6 +303,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     final_status = nonempty_string(final.get("status"), "final_aggregate.status", errors)
     final_started = final_status != "not_run"
     final_result_error = final.get("result_error")
+    summary_write_failed = final_result_error == gate_evidence.SUMMARY_WRITE_FAILED
     final_interrupt = gate_evidence.interruption_signal(final.get("stop_cause"))
     command_count = final.get("command_count")
     failure_count = final.get("failure_count")
@@ -338,13 +339,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         termination = command.get("termination")
         spawn_error = command.get("spawn_error")
         cleanup = command.get("cleanup")
-        if "cleanup" in command and (
-            not isinstance(cleanup, dict) or type(cleanup.get("complete")) is not bool
-            or not isinstance(cleanup.get("signals_sent"), list)
-            or not all(type(number) is int and number in (9, 15) for number in cleanup["signals_sent"])
-            or not isinstance(cleanup.get("error_kinds"), list)
-            or not all(isinstance(kind, str) and kind.isidentifier() for kind in cleanup["error_kinds"])
-        ):
+        if "cleanup" in command and not gate_evidence.valid_cleanup(cleanup):
             errors.append(f"capsule final command cleanup receipt is invalid: index {index}")
         unclean = isinstance(cleanup, dict) and (
             cleanup.get("complete") is False or bool(cleanup.get("signals_sent")) or bool(cleanup.get("error_kinds"))
@@ -382,7 +377,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     if final_started:
         if admission_status != "eligible":
             errors.append("capsule final commands cannot run after blocked admission")
-    if final_started and final_result_error is None:
+    if final_started and (final_result_error is None or summary_write_failed):
         if final_status not in {"succeeded", "failed", "interrupted"}:
             errors.append("capsule started final aggregate status is invalid")
         if final_status == "interrupted":
@@ -395,9 +390,11 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
             errors.append("capsule started final aggregate must contain the exact final command set")
         if failure_count != command_failures:
             errors.append("capsule final aggregate failure count does not match command outcomes")
-        if final_status != "interrupted" and (final_status == "succeeded") != (failure_count == 0):
+        if (not summary_write_failed and final_status != "interrupted"
+                and (final_status == "succeeded") != (failure_count == 0)):
             errors.append("capsule final aggregate status does not match failure count")
-        digest(capsule.get("final_summary_sha256"), "final_summary_sha256", errors)
+        if not summary_write_failed:
+            digest(capsule.get("final_summary_sha256"), "final_summary_sha256", errors)
     elif not final_started and (command_count != 0 or failure_count != 0 or commands or capsule.get("final_summary_sha256") is not None):
         errors.append("capsule final-not-run state contains final execution evidence")
 
@@ -1290,6 +1287,11 @@ def self_test_capsule() -> dict[str, Any]:
 
     provider_stage = capsule["live_provider_qualification"]
     provider_stage["evidence_sha256"] = gate_evidence.evidence_sha256(provider_stage["evidence"])
+    for stage in gate_evidence.STAGE_INVOCATIONS:
+        capsule[stage].update(gate_evidence.stage_view(True, "passed", {
+            "exit_code": 0, "wrapper_exit_code": 0, "outcome": "succeeded",
+            "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+        }))
     fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
     capsule["dependency_snapshot"]["dogfood_rehearsal"] = REHEARSAL["dependencies"](Path(__file__).resolve().parents[2])
     capsule["contract_coverage_execution"] = {"status": "passed"}
@@ -1375,7 +1377,10 @@ def self_test_report(capsule: dict[str, Any]) -> str:
     if observed_values:
         content["Observed results"] = "\n".join(flat_lines(observed_values))
     audit_lines = (
-        flat_lines({"credential_retention_audit": capsule["credential_retention_audit"]})
+        flat_lines({"credential_retention_audit": {
+            key: value for key, value in capsule["credential_retention_audit"].items() if key != "execution"
+        }}) + ([f"credential_retention_audit.execution = {scalar_text(capsule['credential_retention_audit']['execution'])}"]
+                if "execution" in capsule["credential_retention_audit"] else [])
         if capsule["credential_retention_audit"]["status"] != "not_run"
         else []
     )
@@ -1557,7 +1562,10 @@ def self_test() -> int:
     without_official_v11(provider_failed)
     provider_failed["blocking_classification"] = "provider_live_qualification_failed"
     provider_failed["live_provider_qualification"] = {
-        "status": "failed",
+        **gate_evidence.stage_view(False, None, {
+            "exit_code": 1, "wrapper_exit_code": 1, "outcome": "failed",
+            "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+        }),
         "evidence_sha256": "6" * 64,
         "evidence": None,
     }

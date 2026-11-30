@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -14,6 +15,8 @@ import tarfile
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/shared"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/end-to-end/multi-repository"))
+import final_evidence
 import gate_evidence
 
 ROOT = "validation-evidence"
@@ -641,9 +644,15 @@ def verify_portable_execution(value: Any, location: str) -> None:
         if code_index >= len(argv) or not argv[code_index].startswith("<redacted:"):
             fail(f"portable Python execution retains an inline program in {location}")
     verify_current_command_grammar(argv, roles_by_index, location)
+    spawn = value.get("spawn")
+    if not isinstance(spawn, dict) or spawn.get("status") not in ("started", "failed"):
+        fail(f"portable execution spawn evidence is invalid in {location}")
+    cleanup = value.get("cleanup")
+    if cleanup is not None and not gate_evidence.valid_cleanup(cleanup):
+        fail(f"portable execution cleanup evidence is invalid in {location}")
 
 
-def verify_process_payloads(contents: dict[str, bytes]) -> None:
+def verify_process_payloads(contents: dict[str, bytes]) -> tuple[list, dict | None]:
     processes = load_json(contents, f"{ROOT}/processes.json")
     if processes.get("kind") != "sanitized_gate_processes" or not isinstance(
         processes.get("processes"), list
@@ -653,6 +662,7 @@ def verify_process_payloads(contents: dict[str, bytes]) -> None:
     for index, process in enumerate(processes["processes"]):
         verify_portable_execution(process, f"processes.json.processes[{index}]")
     final_name = f"{ROOT}/final-summary.json"
+    final = None
     if final_name in contents:
         final = load_json(contents, final_name)
         if final.get("kind") != "sanitized_exact_final_summary" or not isinstance(
@@ -662,20 +672,24 @@ def verify_process_payloads(contents: dict[str, bytes]) -> None:
         verify_argv_policy(final.get("argv_policy"), "final-summary.json")
         for index, command in enumerate(final["commands"]):
             verify_portable_execution(command, f"final-summary.json.commands[{index}]")
+    return processes["processes"], final
 
 
-def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
-    if path.stat().st_size > MAX_ARCHIVE_BYTES:
-        fail("archive exceeds the bounded size")
+def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    archive_bytes = gate_evidence.bounded_artifact_bytes(path, MAX_ARCHIVE_BYTES)
     contents: dict[str, bytes] = {}
     observed_modes: dict[str, tuple[str, str]] = {}
-    with tarfile.open(path, "r:*") as archive:
-        for member in archive.getmembers():
+    allowed = {ROOT, *(f"{ROOT}/{name}" for name in REQUIRED_PAYLOADS | OPTIONAL_PAYLOADS),
+               f"{ROOT}/archive-manifest.json"}
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
+        for member in archive:
             pure = PurePosixPath(member.name)
             if pure.is_absolute() or ".." in pure.parts or not pure.parts or pure.parts[0] != ROOT:
                 fail(f"unsafe archive member path: {member.name}")
             if member.name in observed_modes:
                 fail(f"duplicate archive member: {member.name}")
+            if member.name not in allowed:
+                fail(f"archive member is outside the bounded evidence contract: {member.name}")
             if member.isdir():
                 observed_modes[member.name] = ("directory", f"{member.mode & 0o7777:04o}")
                 continue
@@ -746,10 +760,11 @@ def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
             fail(f"absolute host path is prohibited in {name}")
         inspect_keys(load_json(contents, member_name), name)
 
-    verify_process_payloads(contents)
+    processes, final = verify_process_payloads(contents)
 
     capsule = load_json(contents, f"{ROOT}/capsule.json")
-    stage_errors = gate_evidence.capsule_stage_errors(capsule)
+    stage_errors = (gate_evidence.capsule_stage_errors(capsule)
+                    + gate_evidence.retained_stage_errors(capsule, processes))
     if stage_errors:
         fail("gate stage evidence: " + ", ".join(stage_errors))
     contract_errors = V11_CONTRACT["capsule_technical_errors"](
@@ -785,17 +800,16 @@ def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
     final_stage = capsule.get("final_aggregate", {})
     if not isinstance(final_stage, dict):
         fail("invalid Final aggregate evidence in the capsule")
-    usable_final = capsule.get("final_summary_sha256") is not None and "result_error" not in final_stage
-    if usable_final != ("final-summary.json" in names):
+    final_error = final_stage.get("result_error")
+    usable_final = ((capsule.get("final_summary_sha256") is not None and final_error is None)
+                    or final_error == gate_evidence.SUMMARY_WRITE_FAILED)
+    if usable_final != (final is not None):
         fail("sanitized final-summary presence disagrees with the capsule")
-    if final_stage.get("status") == "interrupted":
-        if not usable_final:
-            fail("interrupted Final lacks a retained summary")
-        final = load_json(contents, f"{ROOT}/final-summary.json")
-        if (final.get("outcome") != "interrupted" or gate_evidence.interruption_signal(final.get("stop_cause")) is None
-                or any(final.get(key) != final_stage.get(key) for key in (
-                    "command_count", "failure_count", "stop_cause", "unstarted_commands"))):
-            fail("interrupted Final observations disagree with the capsule")
+    if final is not None:
+        commands = final_evidence.maintained_final_commands(Path(__file__).resolve().parents[2])
+        final_errors = gate_evidence.final_evidence_errors(final_stage, final, commands)
+        if final_errors:
+            fail("; ".join(final_errors))
 
     tracked_files = tracked.get("files")
     if tracked.get("kind") != "candidate_tracked_file_modes" or not isinstance(tracked_files, list):
@@ -826,7 +840,6 @@ def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
         for entry in capsule['dependency_snapshot']['dogfood_rehearsal']['inputs'].values():
             if by_path.get(entry['path'], {}).get('sha256') != entry['sha256']:
                 fail('rehearsal dependency differs from candidate source manifest')
-        processes = load_json(contents, f'{ROOT}/processes.json')['processes']
         invocations = [p for p in processes if p['artifact'] == 'dogfood-rehearsal-invocation/result.json']
         if len(invocations) != stage['invocation_count']:
             fail('rehearsal invocation count lacks matching process evidence')
@@ -839,9 +852,8 @@ def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
                 fail('rehearsal execution is inconsistent with retained wrapper')
             from datetime import datetime
             start, end = (datetime.fromisoformat(process[k]) for k in ('started_at', 'ended_at'))
-            if 'final-summary.json' not in names or start < datetime.fromisoformat(load_json(contents, f'{ROOT}/final-summary.json')['ended_at']):
+            if final is None or start < datetime.fromisoformat(final['ended_at']):
                 fail('rehearsal started before ordered Final completed')
-            final = load_json(contents, f'{ROOT}/final-summary.json')
             commands = final['commands']
             if (final.get('outcome') != 'succeeded' or final.get('failure_count') != 0
                 or final.get('command_count') != 4 or len(commands) != 4
@@ -855,14 +867,20 @@ def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         fail('rehearsal current contract: ' + str(error))
 
-    return {
+    verification = {
         "kind": "validation_evidence_archive_verification",
         "status": "passed",
         "candidate_head": candidate,
-        "archive_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        "archive_size_bytes": path.stat().st_size,
+        "archive_sha256": hashlib.sha256(archive_bytes).hexdigest(),
+        "archive_size_bytes": len(archive_bytes),
         "member_count": len(observed_modes),
     }
+    return verification, capsule
+
+
+def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
+    verification, _ = verify_snapshot(path, expected_candidate)
+    return verification
 
 
 def main() -> int:

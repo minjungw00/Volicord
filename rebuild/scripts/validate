@@ -32,6 +32,7 @@ ARTIFACT_ROOT = REBUILD_ROOT / ".local" / "validation"
 COMMAND_CLEANUP_GRACE_SECONDS = 5.0
 sys.path.insert(0, str(REBUILD_ROOT / "validation/shared"))
 import build_boundary
+import gate_evidence
 import process_capture
 GATE_MODULE_PATH = REBUILD_ROOT / "validation/end-to-end/multi-repository/gate.py"
 GATE_SELF_TEST = REBUILD_ROOT / "validation/end-to-end/multi-repository/gate_self_test.py"
@@ -268,13 +269,22 @@ def run_aggregate(
             "commands": results,
         }
         output = aggregate_directory / "summary.json"
-        if interruption.signal_number is None:
-            write_json(output, summary)
-        if interruption.signal_number is not None:
+        def record_interruption():
             summary.update(outcome="interrupted",
                            stop_cause={"kind": "interruption", "signal": interruption.signal_number},
                            unstarted_commands=[list(command) for command in commands[len(results):]])
-            write_json(output, summary)
+
+        try:
+            if interruption.signal_number is None:
+                write_json(output, summary)
+            if interruption.signal_number is not None:
+                record_interruption()
+                write_json(output, summary)
+        except OSError as error:
+            if interruption.signal_number is not None:
+                record_interruption()
+            raise gate_evidence.SummaryWriteError(aggregate_directory, summary) from error
+        if interruption.signal_number is not None:
             raise ValidationInterrupted(interruption.signal_number, summary, aggregate_directory)
     return summary, aggregate_directory
 
@@ -282,6 +292,45 @@ def run_aggregate(
 def assert_self_test(condition: bool, message: str) -> None:
     if not condition:
         raise AssertionError(message)
+
+
+def assert_summary_write_failure() -> None:
+    from unittest.mock import patch
+    write_receipt = write_json
+
+    def write_leaf(path, value):
+        if path.name == "summary.json":
+            raise OSError("simulated summary write failure")
+        write_receipt(path, value)
+
+    with patch.dict(globals(), write_json=write_leaf):
+        try:
+            run_aggregate("runner-self-test-write-failure", ((sys.executable, "-c", "pass"),))
+        except gate_evidence.SummaryWriteError as error:
+            leaf = gate_evidence.read_artifact(error.directory / "01/result.json").value
+            assert_self_test(leaf is not None and leaf["outcome"] == "succeeded"
+                             and error.summary["command_count"] == 1
+                             and not (error.directory / "summary.json").exists(),
+                             "summary write failure retains the completed leaf")
+        else:
+            raise AssertionError("summary write failure was not reported")
+
+
+def assert_bounded_artifact_reads(root: Path) -> None:
+    result = root / "bounded-result.json"
+    result.write_bytes(b'{"status":"passed"}')
+    assert_self_test(gate_evidence.read_artifact(result).value == {"status": "passed"}
+                     and gate_evidence.read_artifact(result, 1).error == "unreadable_result",
+                     "evidence reader bounds regular content")
+    fifo = root / "nonregular-result.json"
+    os.mkfifo(fifo)
+    code = (
+        "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+        "from gate_evidence import read_artifact; print(read_artifact(Path(sys.argv[2])).error)"
+    )
+    probe = subprocess.run([sys.executable, "-B", "-c", code, str(REBUILD_ROOT / "validation/shared"), str(fifo)],
+                           capture_output=True, text=True, timeout=5, check=True)
+    assert_self_test(probe.stdout.strip() == "unreadable_result", "nonregular evidence fails without waiting")
 
 
 def assert_runner_parent_signal(root: Path, number: signal.Signals, *, aggregate: bool = False) -> None:
@@ -361,6 +410,8 @@ runner['run_aggregate'](sys.argv[2], json.loads(sys.argv[3]))
 def self_test() -> int:
     root = new_run_directory("runner-self-test")
     python = sys.executable
+    assert_summary_write_failure()
+    assert_bounded_artifact_reads(root)
 
     success = run_in_directory(root / "success", (python, "-c", "print('ok')"))
     assert_self_test(success["exit_code"] == 0 and success["outcome"] == "succeeded", "success outcome")
@@ -459,6 +510,8 @@ def self_test() -> int:
             "distinct stdout and stderr",
             "exact argv preservation",
             "missing command",
+            "summary write failure retains completed leaves",
+            "bounded regular-file evidence reads",
             "termination reporting" if hasattr(signal, "SIGTERM") else "termination reporting skipped",
             "parent SIGTERM and SIGINT retain exit and cleanup evidence" if hasattr(signal, "SIGTERM")
             else "parent interruption skipped",
@@ -608,6 +661,12 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
         except ValidationInterrupted as error:
             summary, directory = error.evidence, error.directory
             interruption_exit_code = error.code
+        except gate_evidence.SummaryWriteError as error:
+            final_summary = error.summary
+            interrupted = gate_evidence.interruption_signal(final_summary.get("stop_cause"))
+            if interrupted is not None:
+                interruption_exit_code = 128 + interrupted
+            raise
         final_summary = summary
         return summary, directory / "summary.json"
 
@@ -715,7 +774,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
                     and binding["candidate_head"] == admission["candidate_head"]
                     and binding["parent_pid"] == os.getpid()
                     and binding["gate_invocation"] == run_directory.name
-                    and gate.sha256(final_path) == capsule["final_summary_sha256"]
+                    and gate_evidence.read_artifact(final_path).sha256 == capsule["final_summary_sha256"]
                 )
             except (OSError, KeyError, TypeError, ValueError):
                 pass
@@ -754,7 +813,8 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
                 admission=admission,
                 capsule=capsule,
                 gate_result=current_gate_result(),
-                final_summary=None if capsule["final_aggregate"].get("result_error") else final_summary,
+                final_summary=final_summary if capsule["final_aggregate"].get("result_error") in (
+                    None, gate_evidence.SUMMARY_WRITE_FAILED) else None,
             )
         except (OSError, RuntimeError, ValueError):
             capsule = gate.fail_evidence_archive(capsule, "creation")

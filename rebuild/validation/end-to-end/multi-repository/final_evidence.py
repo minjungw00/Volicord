@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
-from gate_evidence import PROCESS_OUTCOMES, interruption_signal
+from gate_evidence import bounded_artifact_bytes, final_progress_errors
 from process_capture import cooperative_cleanup
 
 BINDING_PATH_ENV = "VOLICORD_GATE_FINAL_BINDING"
@@ -17,23 +17,8 @@ BINDING_HASH_ENV = "VOLICORD_GATE_FINAL_BINDING_SHA256"
 
 
 def valid_final_progress(summary: Any, final_commands: Sequence[Sequence[str]]) -> bool:
-    if not isinstance(summary, dict) or summary.get("schema_version") != 1:
-        return False
-    commands = summary.get("commands")
-    if (not isinstance(commands, list) or len(commands) > len(final_commands)
-            or type(summary.get("command_count")) is not int or summary["command_count"] != len(commands)
-            or any(not isinstance(command, dict) or command.get("argv") != list(expected)
-                   or command.get("outcome") not in PROCESS_OUTCOMES
-                   for command, expected in zip(commands, final_commands))):
-        return False
-    failures = sum(command["outcome"] != "succeeded" for command in commands)
-    if type(summary.get("failure_count")) is not int or summary["failure_count"] != failures:
-        return False
-    if summary.get("outcome") == "interrupted":
-        return (interruption_signal(summary.get("stop_cause")) is not None
-                and summary.get("unstarted_commands") == [list(argv) for argv in final_commands[len(commands):]])
-    return (len(commands) == len(final_commands) and "unstarted_commands" not in summary
-            and "stop_cause" not in summary and summary.get("outcome") == ("failed" if failures else "succeeded"))
+    return (isinstance(summary, dict) and summary.get("schema_version") == 1
+            and not final_progress_errors(summary, final_commands))
 
 
 def exact_final_passed(summary: dict[str, Any], final_commands: Sequence[Sequence[str]]) -> bool:
@@ -69,7 +54,7 @@ def maintained_final_commands(root: Path) -> tuple[tuple[str, ...], ...]:
 
 def issue_gate_binding(gate_directory: Path, candidate_head: str, final_path: Path,
                        *, expected_final_sha256: str | None = None) -> dict[str, str]:
-    final_sha256 = hashlib.sha256(final_path.read_bytes()).hexdigest()
+    final_sha256 = hashlib.sha256(bounded_artifact_bytes(final_path)).hexdigest()
     if expected_final_sha256 is not None and expected_final_sha256 != final_sha256:
         raise ValueError("Final artifact changed before binding")
     binding = {
@@ -92,7 +77,7 @@ def read_gate_final(root: Path, candidate_head: str, final_path: Path) -> dict[s
     if not path_value:
         raise ValueError("official V11 requires the current gate parent's Final binding")
     path = Path(path_value).resolve()
-    body = path.read_bytes()
+    body = bounded_artifact_bytes(path)
     if hashlib.sha256(body).hexdigest() != os.environ.get(BINDING_HASH_ENV):
         raise ValueError("current gate Final binding bytes changed")
     binding = json.loads(body)
@@ -106,7 +91,7 @@ def read_gate_final(root: Path, candidate_head: str, final_path: Path) -> dict[s
         raise ValueError("Final evidence does not belong to this gate parent and exact candidate")
     if not final_path.resolve().is_relative_to(root / "rebuild/.local/validation"):
         raise ValueError("Final artifact must be retained by the maintained validation runner")
-    final_body = final_path.read_bytes()
+    final_body = bounded_artifact_bytes(final_path)
     if hashlib.sha256(final_body).hexdigest() != binding.get("final_sha256"):
         raise ValueError("current gate Final artifact bytes changed")
     summary = json.loads(final_body)
@@ -120,7 +105,7 @@ def read_gate_final(root: Path, candidate_head: str, final_path: Path) -> dict[s
             or Path(command["stdout"]).resolve() != directory.resolve() / "stdout.log"
             or Path(command["stderr"]).resolve() != directory.resolve() / "stderr.log"):
             raise ValueError("Final leaf paths do not belong to the bound aggregate")
-        persisted = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        persisted = json.loads(bounded_artifact_bytes(directory / "result.json"))
         if (persisted != {key: value for key, value in command.items() if key != "artifact_directory"}
             or not Path(command["stdout"]).is_file() or not Path(command["stderr"]).is_file()):
             raise ValueError("Final command evidence does not match preserved runner leaves")

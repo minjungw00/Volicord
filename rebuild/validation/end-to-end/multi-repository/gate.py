@@ -695,7 +695,8 @@ def final_summary_view(summary: dict[str, Any], result_error: str | None = None)
             "commands": [],
         }
     return {
-        "status": summary.get("outcome", "invalid"),
+        "status": "failed" if result_error and summary.get("outcome") != "interrupted" else summary["outcome"],
+        **({"result_error": result_error} if result_error else {}),
         "command_count": summary.get("command_count", 0),
         "failure_count": summary.get("failure_count"),
         **({"stop_cause": summary["stop_cause"], "unstarted_commands": summary["unstarted_commands"]}
@@ -737,7 +738,8 @@ def v11_passed(result: Any, run_root: Path, expected_model: str | None) -> bool:
 
 def read_v11_result(run_root: Path, expected_model: str | None) -> tuple[dict | None, str | None, str | None]:
     """Read, hash and validate the same saved bytes before projecting a capsule."""
-    artifact = gate_evidence.read_artifact(run_root / "result.json")
+    # Official full results retain raw lifecycle and graph observations.
+    artifact = gate_evidence.read_artifact(run_root / "result.json", 512 * 1024 * 1024)
     if artifact.error is None and not valid_v11_result(artifact.value, run_root, expected_model):
         return gate_evidence.ArtifactResult(None, artifact.sha256, "invalid_result")
     return artifact
@@ -1060,15 +1062,8 @@ def run_json_command(
     argv: Sequence[str],
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     execution = command_runner(directory, argv)
-    value = None
     stdout_path = execution.get("stdout")
-    if stdout_path:
-        try:
-            parsed = json.loads(Path(str(stdout_path)).read_text(encoding="utf-8"))
-            if isinstance(parsed, dict):
-                value = parsed
-        except (OSError, TypeError, ValueError, RecursionError):
-            pass
+    value = gate_evidence.read_artifact(Path(str(stdout_path))).value if stdout_path else None
     return value, execution
 
 
@@ -1141,7 +1136,14 @@ def orchestrate(
         ), counts
 
     counts["final"] += 1
-    reported_final, final_path = final_owner()
+    try:
+        reported_final, final_path = final_owner()
+    except gate_evidence.SummaryWriteError as error:
+        return capsule_with_rehearsal(
+            admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
+            final_summary=error.summary, final_result_error=gate_evidence.SUMMARY_WRITE_FAILED,
+            pre_final_check=pre_final,
+        ), counts
     final_summary, final_hash, final_error = gate_evidence.read_artifact(final_path)
     if final_error is None and final_summary != reported_final:
         final_error = "result_mismatch"
@@ -1278,10 +1280,7 @@ def orchestrate(
         "credential_retention_audit_failed" if not audit_passed else "v11_failed"
     )
     candidate_continues = continuity("after_v11_and_audit")
-    try:
-        final_unchanged = sha256(final_path) == final_hash
-    except OSError:
-        final_unchanged = False
+    final_unchanged = gate_evidence.read_artifact(final_path).sha256 == final_hash
     if not final_unchanged:
         continuity_checks.append({"boundary": "final_artifact_publication",
             **check("final_artifact_continuity", "environment_blocked", "bound Final artifact changed or disappeared")})

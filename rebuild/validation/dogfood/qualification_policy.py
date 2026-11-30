@@ -260,11 +260,10 @@ def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifac
         return {"state": "not_provided"}
     review.require(capsule_path is not None and archive_path is not None, "technical evidence requires capsule and archive")
     import runpy
-    import tarfile
     import campaign
     verifier = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/verify-validation-archive"))
     capsule_checker = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/check-validation-report"))
-    verification = verifier["verify"](archive_path, candidate)
+    verification, prior = verifier["verify_snapshot"](archive_path, candidate)
     data = operations.bounded_read(capsule_path)
     capsule = decode_json_object(data, capsule_path)
     review.require(not capsule_checker["capsule_contract_errors"](capsule), "candidate gate capsule contract failed")
@@ -274,9 +273,6 @@ def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifac
         and evidence["size_bytes"] == verification["archive_size_bytes"]
         and evidence["member_count"] == verification["member_count"]
         and evidence["verification_status"] == "passed", "technical capsule/archive binding mismatch")
-    with tarfile.open(archive_path) as archive:
-        archived_name = "validation-evidence/capsule.json"
-        prior = decode_json_object(archive.extractfile(archived_name).read(), archived_name)
     # The final capsule differs from its archived pre-verification snapshot only
     # by archive completion and, when ready, one successful publication check.
     gate = runpy.run_path(str(campaign.ROOT / "rebuild/validation/end-to-end/multi-repository/gate.py"))

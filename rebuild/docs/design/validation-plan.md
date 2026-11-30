@@ -1376,15 +1376,27 @@ zero. A missing count stays unknown. Provider qualification validates the retain
 evidence bytes and compares the command's report with that result. The portable
 capsule verifier recomputes the digest of the canonical Provider evidence.
 Provider, V11 and audit stage records show the reported verdict, bounded process
-observations and the gate's effective verdict.
+observations and the gate's effective verdict. An attempted stage requires one
+portable receipt from its own wrapper. Independent archive verification compares
+its child and wrapper exits, outcome, spawn and stop observations, and cleanup
+with the capsule. Readiness requires a completed, cooperatively cleaned wrapper.
+Archive verification hashes, parses, and returns the capsule from one bounded
+regular-file read. Campaign reuse consumes that verified snapshot directly.
 Final success likewise requires each ordered exact argv once, numeric exit code
 0, succeeded outcome, and no spawn error or termination. The gate checks the
 saved summary before issuing the Final binding. Missing, unreadable, invalid,
 or mismatched summaries block later stages and produce a bounded diagnostic.
 A SIGINT or SIGTERM during Final preserves the attempted command receipts,
 the interruption and the ordered commands still unstarted. The gate publishes
-that partial result and exits with the signal's status. Report and archive
-readers preserve the build-boundary refusal separately from the child exit.
+that partial result and exits with the signal's status. A Final summary write
+failure blocks later stages and retains the ordered completed receipts in the
+failed capsule and its sanitized archive without claiming a persisted summary
+digest. If Final was interrupted, the signal exit and ordered unstarted commands
+remain available. Independent archive verification recomputes the command counts
+and checks each portable command against the exact order and capsule receipt.
+Report and archive readers preserve the build-boundary refusal separately from
+the child exit. Result readers bound file type and size before parsing, including
+the larger bound for the official result's raw lifecycle evidence.
 
 The bounded authenticated probe requires one completed successful `volicord` /
 `project_health` call with exact Project arguments in structured Codex CLI events,

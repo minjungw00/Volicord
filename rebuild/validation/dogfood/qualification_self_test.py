@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -707,7 +708,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         fixtures = owners_fixture['admission_overrides'].__globals__
         cls.candidate = entrypoint_fixture['git'](
             candidate, 'rev-parse', 'HEAD').stdout.strip()
-        owners = owners_fixture['Owners'](parent / 'owners')
+        owners = owners_fixture['Owners'](candidate / 'rebuild/.local/validation/synthetic-owners')
         admitted = gate.evaluate_admission(
             authorization_assertion=gate.AUTHORIZATION_ASSERTION,
             provider_authorization_assertion=gate.PROVIDER_AUTHORIZATION_ASSERTION,
@@ -775,15 +776,19 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 for command in summary['commands'])
             for command in summary['commands']:
                 command['working_directory'] = str(candidate)
-            if final_control == 'interrupted':
+            if final_control in ('interrupted', 'interrupted_summary_write_failed'):
                 summary.update(outcome='interrupted', command_count=2, failure_count=1,
                     stop_cause={'kind': 'interruption', 'signal': 15},
                     unstarted_commands=[list(argv) for argv in commands[2:]])
                 del summary['commands'][2:]
                 summary['commands'][1].update(outcome='terminated', wrapper_exit_code=143,
                     stop_cause=summary['stop_cause'])
+                if final_control == 'interrupted_summary_write_failed':
+                    raise gate.gate_evidence.SummaryWriteError(path.parent, summary)
                 runner['write_json'](path, summary)
                 raise runner['ValidationInterrupted'](15, summary, path.parent)
+            if final_control == 'summary_write_failed':
+                raise gate.gate_evidence.SummaryWriteError(path.parent, summary)
             if final_control == 'build_boundary_refused':
                 summary.update(outcome='failed', failure_count=1)
                 summary['commands'][0].update(outcome='build_boundary_refused', wrapper_exit_code=2)
@@ -802,11 +807,20 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 target = Path(argv[argv.index('--evidence-output') + 1])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target)
-                return value, execution
+                return value, retain_wrapper(directory, argv, execution)
             if argv[1] == 'preflight':
                 return owners.preflight(cls.candidate, Path(argv[-1]))
             assert argv[1] == 'credential-audit', argv
-            return owners.audit(Path(argv[-1]))
+            value, execution = owners.audit(Path(argv[-1]))
+            return value, retain_wrapper(directory, argv, execution)
+
+        def retain_wrapper(directory, argv, execution):
+            directory.mkdir(parents=True, exist_ok=True)
+            receipt = {**execution, 'argv': list(argv), 'working_directory': str(candidate),
+                'started_at': '2026-08-21T00:01:00.000000+00:00',
+                'ended_at': '2026-08-21T00:01:00.001000+00:00', 'duration_ms': 1.0}
+            runner['write_json'](directory / 'result.json', receipt)
+            return receipt
 
         original_run = namespace['run_in_directory']
         damage_v11 = False
@@ -817,7 +831,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     Path(argv[argv.index('--output-dir') + 1]))
                 if damage_v11:
                     (owners.v11_root / 'result.json').write_bytes(b'{"partial":')
-                return execution
+                return retain_wrapper(directory, argv, execution)
             return original_run(directory, argv, env=env)
 
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -843,12 +857,13 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             assert invalid_code == 1 and owners.counts['audit'] == 2
             damage_v11 = False
             cls.final_controls = {}
-            for final_control in ('interrupted', 'missing_result', 'invalid_result', 'build_boundary_refused'):
+            for final_control in ('interrupted', 'missing_result', 'invalid_result', 'build_boundary_refused',
+                                  'summary_write_failed', 'interrupted_summary_write_failed'):
                 result_stdout, result_stderr = io.StringIO(), io.StringIO()
                 prior = owners.counts.copy()
                 with contextlib.redirect_stdout(result_stdout), contextlib.redirect_stderr(result_stderr):
                     blocked_code = runner['run_gate'](arguments)
-                assert blocked_code == (143 if final_control == 'interrupted' else 1)
+                assert blocked_code == (143 if final_control.startswith('interrupted') else 1)
                 assert owners.counts == {**prior, 'final': prior['final'] + 1}
                 result_path = Path(next(line.removeprefix('evidence capsule: ')
                     for line in result_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
@@ -866,13 +881,19 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     contextlib.redirect_stdout(blocked_stdout), contextlib.redirect_stderr(blocked_stderr):
                 blocked_code = runner['run_gate'](arguments)
             assert blocked_code == 1 and owners.counts == counts
-        assert code == 0, (stdout.getvalue(), stderr.getvalue())
+        if code != 0:
+            runs = candidate / 'rebuild/.local/validation'
+            verifier = runpy.run_path(str(candidate / 'rebuild/scripts/verify-validation-archive'))
+            first_archive = min(runs.glob('*/validation-evidence-*.tar.gz'), key=lambda path: path.parent.name)
+            verifier['verify'](first_archive, cls.candidate)
+            raise AssertionError((code, stderr.getvalue()))
         cls.capsule = json.loads(stdout.getvalue())
         cls.path = Path(next(line.removeprefix('evidence capsule: ')
             for line in stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
         identity = json.loads((cls.path.parent / 'evidence-archive.json').read_bytes())
         cls.archive = Path(identity['path'])
         cls.gate = gate
+        cls.archive_builder = archive_builder
         cls.owners = owners
         cls.failed_path = Path(next(line.removeprefix('evidence capsule: ')
             for line in failed_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
@@ -932,16 +953,103 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.assertEqual(capsule['blocking_classification'], 'final_failed')
                 self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
                 final = capsule['final_aggregate']
-                if reason == 'interrupted':
+                if reason.startswith('interrupted'):
                     self.assertEqual(final['status'], 'interrupted')
                     self.assertEqual([r['outcome'] for r in final['commands']], ['succeeded', 'terminated'])
                     self.assertEqual(len(final['unstarted_commands']), 2)
                 elif reason == 'build_boundary_refused':
                     self.assertEqual(final['commands'][0]['outcome'], reason)
                     self.assertEqual(final['commands'][0]['exit_code'], 0)
+                elif reason == 'summary_write_failed':
+                    self.assertEqual(final['status'], 'failed')
+                    self.assertEqual(final['failure_count'], 0)
+                    self.assertEqual(len(final['commands']), 4)
                 else:
                     self.assertEqual(final['result_error'], reason)
                     self.assertEqual(final['commands'], [])
+                if reason.endswith('summary_write_failed'):
+                    self.assertEqual(final['result_error'], 'summary_write_failed')
+                    self.assertIsNone(capsule['final_summary_sha256'])
+
+    def archive_payloads(self, path):
+        with tarfile.open(path) as archive:
+            return {member.name.split('/', 1)[1]: json.load(archive.extractfile(member))
+                    for member in archive if member.isfile()
+                    and not member.name.endswith(('/archive-manifest.json', '/file-modes.json'))}
+
+    def write_archive(self, target, payloads):
+        return self.archive_builder.write_archive(target, candidate_head=self.candidate, payloads=payloads,
+            source_final_summary_sha256=payloads['capsule.json']['final_summary_sha256'])
+
+    def test_reuse_rejects_contradictory_stage_wrappers(self):
+        for stage, (directory, _) in self.gate.gate_evidence.STAGE_INVOCATIONS.items():
+            for mutation in ('exit', 'cleanup', 'spawn', 'stop', 'missing', 'duplicate'):
+                with self.subTest(stage=stage, mutation=mutation):
+                    payloads = self.archive_payloads(self.archive)
+                    processes = payloads['processes.json']['processes']
+                    receipt = next(value for value in processes if value['artifact'] == directory + '/result.json')
+                    if mutation == 'exit':
+                        receipt.update(outcome='failed', exit_code=1, wrapper_exit_code=1)
+                    elif mutation == 'cleanup':
+                        receipt['cleanup']['signals_sent'] = [15]
+                    elif mutation == 'spawn':
+                        receipt['spawn']['status'] = 'failed'
+                    elif mutation == 'stop':
+                        receipt['stop_cause'] = {'kind': 'wait_failure'}
+                    elif mutation == 'missing':
+                        processes.remove(receipt)
+                    else:
+                        processes.append(receipt)
+                    target = self.path.parent / f'{stage}-{mutation}.tar.gz'
+                    self.write_archive(target, payloads)
+                    with self.assertRaisesRegex(ValueError, stage):
+                        policy.verify_technical(self.candidate, self.path, target)
+
+    def test_reuse_rejects_conflicting_interrupted_final_leaves(self):
+        path, archive, _ = self.final_controls['interrupted']
+        for mutation, expected in (('outcome', 'Final counts'), ('order', 'retained execution or order')):
+            with self.subTest(mutation=mutation):
+                payloads = self.archive_payloads(archive)
+                commands = payloads['final-summary.json']['commands']
+                if mutation == 'outcome':
+                    commands[1].update(outcome='succeeded', wrapper_exit_code=0)
+                    del commands[1]['stop_cause']
+                else:
+                    commands.reverse()
+                target = self.path.parent / f'final-{mutation}.tar.gz'
+                self.write_archive(target, payloads)
+                with self.assertRaisesRegex(ValueError, expected):
+                    policy.verify_technical(self.candidate, path, target)
+
+    def test_reuse_uses_the_verified_archive_snapshot(self):
+        target = self.path.parent / self.archive.name
+        # Give this control its own directory while retaining the bound basename.
+        target = target.parent / 'snapshot-control' / target.name
+        target.parent.mkdir()
+        shutil.copyfile(self.archive, target)
+        payloads = self.archive_payloads(self.archive)
+        payloads['gate-result.json']['status'] = 'invalid-test-status'
+        replacement = target.with_name('replacement.tar.gz')
+        alternate = self.write_archive(replacement, payloads)
+
+        shared = self.gate.gate_evidence
+        read = shared.bounded_artifact_bytes
+        reads = []
+
+        def replace_after_read(path, *arguments):
+            data = read(path, *arguments)
+            if path == target:
+                reads.append(path)
+                replacement.replace(target)
+            return data
+
+        with patch.object(shared, 'bounded_artifact_bytes', side_effect=replace_after_read):
+            result = policy.verify_technical(self.candidate, self.path, target)
+        self.assertEqual(reads, [target])
+        self.assertEqual(result['archive_sha256'], self.capsule['evidence_archive']['sha256'])
+        self.assertNotEqual(result['archive_sha256'], alternate['sha256'])
+        with self.assertRaisesRegex(ValueError, 'truthful pre-verification'):
+            policy.verify_technical(self.candidate, self.path, target)
 
     def test_successful_producer_capsule_is_consumed(self):
         before = self.owners.counts.copy()

@@ -166,6 +166,16 @@ def admission(
     )
 
 
+def successful_cleanup():
+    return {"complete": True, "signals_sent": [], "error_kinds": []}
+
+
+def stage_execution(passed):
+    code = 0 if passed else 1
+    return {"exit_code": code, "wrapper_exit_code": code,
+            "outcome": "succeeded" if passed else "failed", "cleanup": successful_cleanup()}
+
+
 class Owners:
     def __init__(
         self,
@@ -283,9 +293,7 @@ class Owners:
         }
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(gate.gate_evidence.encoded(evidence))
-        return (evidence if self.provider_passes else None), {
-            "exit_code": 0 if self.provider_passes else 1
-        }, path
+        return (evidence if self.provider_passes else None), stage_execution(self.provider_passes), path
 
     def v11(
         self,
@@ -355,7 +363,7 @@ class Owners:
         result["raw_provider_payload"] = SECRET_SENTINELS[5]
         self.v11_result = result
         (output_directory / "result.json").write_text(json.dumps(result), encoding="utf-8")
-        return result, {"exit_code": 0 if result["status"] == "passed" else 1}
+        return result, stage_execution(result["status"] == "passed")
 
     def audit(self, _output_directory: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         self.counts["audit"] += 1
@@ -366,7 +374,7 @@ class Owners:
             "credential_content_match_count": 0,
             "scan_error_count": 0,
             "credential_fingerprint": SECRET_SENTINELS[2],
-        }, {"exit_code": 0}
+        }, stage_execution(True)
 
 
 def run_orchestration(root: Path, admitted: dict[str, Any], owners: Owners, candidate_checker=None, execution_checker=None) -> tuple[dict[str, Any], dict[str, int]]:
