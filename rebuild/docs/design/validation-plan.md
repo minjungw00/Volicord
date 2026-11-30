@@ -1398,7 +1398,9 @@ numeric exit/signal and cleanup completion. Failed cleanup prevents successful
 execution. V11 admits CLI output only after a successful Recorder outcome.
 Unreadable stdout or malformed JSON is recorded on the consuming V11 step as
 an output error. The original process result and its captured streams remain
-separate evidence.
+separate evidence. Project binding validates the returned Project identity and
+exact clone path before dependent steps. An unreadable diagnostic stream cannot
+substantiate an unsupported classification by text.
 V11 readiness rechecks the prerequisite process receipts for installation,
 Project binding, restart reads and portable clone operations. Parent SIGINT/SIGTERM unwinds this
 local boundary. Short fake-server/process regressions run within the maintained

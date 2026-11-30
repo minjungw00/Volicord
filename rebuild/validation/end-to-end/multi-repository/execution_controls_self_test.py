@@ -1,6 +1,9 @@
 """Short, local Linux process and fake-MCP regressions; no provider dispatch."""
 from __future__ import annotations
 
+import argparse
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -116,16 +119,26 @@ def record_successful_prerequisites(steps):
 
 
 def check_cli_output_attribution(h, root, env):
+    project_id = "1" * 32
     responses = {
         "valid": ('{"title":"설치"}'.encode(), 0),
         "init": (b"\xff", 0),
         "nonzero": (b"\xff", 1),
         "broken": (b"{", 0),
         "array": (b"[]", 0),
+        "V11 volicord": (json.dumps({"project_id": project_id, "binding": []}).encode(), 0),
+        "V11 small-python": (b"\xff", 0),
+        "V11 polyglot-medium": (json.dumps({"project_id": project_id,
+                                           "binding": {"path": "/different-clone"}}).encode(), 0),
     }
     cli = root / "fixture-cli"
     cli.write_text(f"#!{sys.executable}\nimport sys\n"
-                   f"data, status = {responses!r}.get(sys.argv[2], (b'', 0))\n"
+                   "if sys.argv[1:] == ['malformed-stderr']:\n"
+                   "    sys.stderr.buffer.write(bytes([255]))\n    raise SystemExit(1)\n"
+                   "if sys.argv[1:] == ['unsupported']:\n"
+                   "    sys.stderr.write('Unsupported capability')\n    raise SystemExit(1)\n"
+                   "key = sys.argv[3] if sys.argv[2] == 'init' and len(sys.argv) > 3 else sys.argv[2]\n"
+                   f"data, status = {responses!r}.get(key, (b'', 0))\n"
                    "sys.stdout.buffer.write(data)\nraise SystemExit(status)\n", encoding="utf-8")
     cli.chmod(0o700)
     recorder = h.Recorder(root / "cli-output-evidence")
@@ -151,6 +164,13 @@ def check_cli_output_attribution(h, root, env):
     assert value is None and operation["output_error"] == "json_nesting_limit"
     assert h.process_succeeded(operation)
 
+    invalid_stderr = recorder.run("invalid-stderr", [str(cli), "malformed-stderr"], env)
+    supported_classification = recorder.run("unsupported-stderr", [str(cli), "unsupported"], env)
+    assert Path(invalid_stderr["stderr"]).read_bytes() == b"\xff"
+    assert not h.unsupported_cli(invalid_stderr)
+    assert not h.unsupported_cli({**invalid_stderr, "stderr": str(root / "missing-stderr")})
+    assert h.unsupported_cli(invalid_stderr, supported_classification)
+
     installer = root / "fixture-installer"
     installer.write_text(f"#!{sys.executable}\nimport shutil, sys\nfrom pathlib import Path\n"
                          "bin_dir = Path(sys.argv[2]) / 'bin'\nbin_dir.mkdir(parents=True)\n"
@@ -162,16 +182,44 @@ def check_cli_output_attribution(h, root, env):
         repository.mkdir()
         return {"source": "authored fixture"}
 
-    with patch.object(h, "INSTALLER", installer), patch.object(h, "prepare_repository", prepare_fixture):
-        repository = h.rehearse_target("small-python", root, recorder, env, None, "unused")
-    steps = repository["steps"]
-    assert steps["clean_install"]["status"] == "passed", steps
-    assert steps["project_binding"]["status"] == "failed", steps
-    operation = steps["project_binding"]["evidence"]["operation"]
-    assert h.process_succeeded(operation) and operation["output_error"] == "invalid_utf8", operation
-    assert all(step["status"] == "skipped" for name, step in steps.items()
-               if name not in ("clean_install", "project_binding")), steps
-    print("V11 CLI output: 7 decoding controls and Project binding attribution passed")
+    output = root / "fixture-report"
+    candidate = "0" * 40
+    final_path = str(root / "fixture-final")
+    args = argparse.Namespace(validated_head=candidate, final_artifact=final_path,
+                              output_dir=str(output), model="unused")
+    preflight = ({"status": "passed", "head": candidate, "worktree_clean": True, "same_gate_final_valid": True},
+                 {"gate_invocation": "fixture", "final_artifact": final_path, "final_sha256": "0" * 64})
+    with (patch.object(h, "INSTALLER", installer),
+          patch.object(h, "prepare_repository", prepare_fixture),
+          patch.object(h, "qualification_preflight", return_value=preflight),
+          patch.object(h, "PERFORMANCE", h.performance_module.Collector()),
+          patch.object(h, "Mcp", side_effect=AssertionError("attempted a dependent MCP operation")) as mcp,
+          patch.object(h, "authenticated_codex", side_effect=AssertionError("attempted a dependent probe")) as probe,
+          redirect_stdout(io.StringIO())):
+        assert h.run(args) == 1
+    mcp.assert_not_called()
+    probe.assert_not_called()
+    report = json.loads((output / "result.json").read_text())
+    assert report["status"] == "failed" and report["phase_8_ready"] is False
+    expected = {
+        "volicord": ("invalid_clone_binding", None),
+        "small-python": ("initialization_response_unavailable", "invalid_utf8"),
+        "polyglot-medium": ("clone_binding_path_mismatch", None),
+    }
+    assert {item["class"] for item in report["repositories"]} == set(expected)
+    for item in report["repositories"]:
+        steps = item["steps"]
+        assert steps["clean_install"]["status"] == "passed", steps
+        assert steps["project_binding"]["status"] == "failed", steps
+        evidence = steps["project_binding"]["evidence"]
+        operation = evidence["operation"]
+        assert h.process_succeeded(operation), operation
+        assert (evidence["binding_error"], operation.get("output_error")) == expected[item["class"]], evidence
+        assert all(step["status"] == "skipped" for name, step in steps.items()
+                   if name not in ("clean_install", "project_binding")), steps
+    assert h.project_binding({"project_id": project_id, "binding": {"path": str(root)}}, root) == (project_id, None)
+    assert h.project_binding({"project_id": ["invalid"], "binding": {"path": str(root)}}, root) == (None, "invalid_project_id")
+    print("V11 CLI output: decoding controls, stderr classification and three-repository failure report passed")
 
 
 def self_check(h):

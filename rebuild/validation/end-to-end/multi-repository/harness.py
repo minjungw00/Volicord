@@ -1067,11 +1067,17 @@ def candidate_repository_source_basis(
 
 
 def unsupported_cli(*operations: dict[str, Any]) -> bool:
-    return any(
-        process_exited(operation) and operation.get("outcome") == "failed"
-        and (operation["exit_code"] == 2 or "unsupported" in stderr_text(operation).lower())
-        for operation in operations
-    )
+    for operation in operations:
+        if not process_exited(operation) or operation.get("outcome") != "failed":
+            continue
+        if operation["exit_code"] == 2:
+            return True
+        try:
+            if "unsupported" in stderr_text(operation).lower():
+                return True
+        except (OSError, UnicodeError, KeyError, TypeError):
+            continue
+    return False
 
 
 class AuthenticationCleanupError(RuntimeError):
@@ -1398,6 +1404,20 @@ def assert_codex_probe_completion() -> None:
         raise AssertionError(f"invalid bounded Codex probes accepted: {accepted}")
 
 
+def project_binding(value: dict[str, Any] | None, repository: Path) -> tuple[str | None, str | None]:
+    if value is None:
+        return None, "initialization_response_unavailable"
+    project_id = value.get("project_id")
+    if not isinstance(project_id, str) or re.fullmatch(r"[0-9a-f]{32}", project_id) is None:
+        return None, "invalid_project_id"
+    binding = value.get("binding")
+    if not isinstance(binding, dict) or not isinstance(binding.get("path"), str):
+        return None, "invalid_clone_binding"
+    if binding["path"] != str(repository.resolve()):
+        return None, "clone_binding_path_mismatch"
+    return project_id, None
+
+
 def rehearse_target(
     target_kind: str,
     run_root: Path,
@@ -1466,20 +1486,17 @@ def rehearse_target(
     initialized, init_op = cli_json(
         recorder, "project-init", cli, env, "init", f"V11 {target_kind}", cwd=repository
     )
-    project_id = initialized.get("project_id") if initialized else None
+    project_id, binding_error = project_binding(initialized, repository)
     steps["project_binding"] = step(
-        "passed" if project_id and initialized.get("binding", {}).get("path") == str(repository.resolve()) else "failed",
-        "Project initialized with an explicit clone binding" if project_id else "Project initialization failed",
-        operation=init_op, project_id=project_id,
+        "passed" if binding_error is None else "failed",
+        "Project initialized with an explicit clone binding" if binding_error is None
+        else "Project initialization did not establish the expected clone binding",
+        operation=init_op, project_id=project_id, binding_error=binding_error,
     )
-    project_prerequisite_status = "passed" if project_id else "skipped"
-    if not project_id:
-        for name in result_contract.required_steps_for_target(target_kind)[3:]:
-            steps[name] = step(project_prerequisite_status, "Project initialization failed")
-        steps["codex_mcp_connection"] = step(
-            project_prerequisite_status,
-            "Project initialization failed",
-        )
+    if binding_error is not None:
+        for name in result_contract.required_steps_for_target(target_kind):
+            if name not in steps:
+                steps[name] = step("skipped", "prerequisite Project binding failed")
         return {"class": target_kind, "identity": identity, "steps": steps}
 
     mcp_evidence: dict[str, Any] = {}
