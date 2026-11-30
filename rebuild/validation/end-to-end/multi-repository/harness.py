@@ -416,11 +416,13 @@ class Recorder:
     def __init__(self, root: Path):
         self.root = root
         self.sequence = 0
+        self.recorded_result: dict[str, Any] | None = None
 
     def run(
         self, label: str, argv: list[str], env: dict[str, str], *,
         cwd: Path = ROOT, timeout: float = 300, cleanup_grace_seconds: float = 1.0,
     ) -> dict[str, Any]:
+        self.recorded_result = None
         self.sequence += 1
         directory = self.root / "operations" / f"{self.sequence:03d}-{label}"
         directory.mkdir(parents=True)
@@ -469,6 +471,7 @@ class Recorder:
             ),
         }
         write_json(directory / "result.json", result)
+        self.recorded_result = result
         if interrupted is not None:
             raise interrupted
         PERFORMANCE.snapshots(env)

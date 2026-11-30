@@ -59,7 +59,7 @@ class ProductReadReceiptError(CampaignError):
 
 
 class ProductOutputLimitError(CampaignError):
-    """Complete process output was kept in local diagnostics."""
+    """Product output exceeds its retained size limit."""
 
 
 @contextmanager
@@ -86,7 +86,7 @@ def record_product_read(meta, streams):
                 _copy_process_stream(path, staged / name, meta[name])
             write_json(staged / "process.json", {**meta, "phase": "post_session_collection"})
     except (OSError, ValueError) as error:
-        raise ProductReadReceiptError("Product read process receipt could not be retained") from error
+        raise ProductReadReceiptError("Product read process receipt could not be retained", diagnostic=meta) from error
 
 
 @dataclass(frozen=True)
@@ -96,7 +96,7 @@ class ProductProcess:
     failure: str | None
 
 
-def _record_metadata(result, argv, streams, command, project):
+def _record_metadata(result, argv, command, project):
     metadata = {key: result[key] for key in (
         "duration_ms", "exit_code", "stop_cause", "cleanup", "spawn_error", "outcome",
     )}
@@ -105,7 +105,7 @@ def _record_metadata(result, argv, streams, command, project):
         metadata[field] = datetime.fromtimestamp(micros / 1_000_000, timezone.utc).isoformat()
     metadata["termination"] = (result["termination"] or result["stop_cause"]
                                or ("exited" if result["exit_code"] is not None else None))
-    metadata.update({name: binding(path) for name, path in streams.items()})
+    metadata.update({name: binding(Path(result[name])) for name in ("stdout", "stderr")})
     metadata["command"] = argv[1:] if command is None else list(command)
     try:
         metadata["candidate_executable_sha256"] = evidence_paths.sha256(Path(argv[0]))
@@ -145,6 +145,19 @@ def _retain_document_process(result, directory, output_root, metadata):
     return retained
 
 
+def _retain_local_process(directory, metadata):
+    identity = secrets.token_hex(16)
+    try:
+        with _stage_process_directory(PROCESS_DIAGNOSTICS / identity) as staged:
+            for path in directory.iterdir():
+                shutil.copyfile(path, staged / path.name)
+            write_json(staged / "process.json", {**metadata, "local_diagnostic_id": identity})
+    except OSError as error:
+        metadata["local_diagnostic_failure"] = {"error_kind": type(error).__name__, "errno": error.errno}
+    else:
+        metadata["local_diagnostic_id"] = identity
+
+
 @contextmanager
 def product_process(label, argv, *, cwd=ROOT, timeout=300, stderr_limit=evidence_paths.MAX_FILE_BYTES,
                     command=None, project=None, document_process_root=None):
@@ -152,30 +165,42 @@ def product_process(label, argv, *, cwd=ROOT, timeout=300, stderr_limit=evidence
     from harness import load_v11
 
     with tempfile.TemporaryDirectory(prefix="volicord-product-process-") as temporary:
-        result = load_v11().Recorder(Path(temporary)).run(label, argv, os.environ.copy(), cwd=cwd, timeout=timeout)
-        streams = {name: Path(result[name]) for name in ("stdout", "stderr")}
-        directory = streams["stdout"].parent
-        metadata = _record_metadata(result, argv, streams, command, project)
-        failure = _process_failure(result)
-        limits = {"stdout": evidence_paths.MAX_FILE_BYTES, "stderr": stderr_limit}
-        exceeded = {name: maximum for name, maximum in limits.items() if metadata[name]["bytes"] > maximum}
-        if exceeded:
-            metadata["output_limit_exceeded"] = exceeded
-        if exceeded or (failure and PROCESS_ROOT.get() is None and document_process_root is None):
-            identity = secrets.token_hex(16)
-            metadata["local_diagnostic_id"] = identity
-            with _stage_process_directory(PROCESS_DIAGNOSTICS / identity) as staged:
-                for path in directory.iterdir():
-                    shutil.copyfile(path, staged / path.name)
-                write_json(staged / "process.json", metadata)
-        if exceeded:
-            record_product_read(metadata, {})
-            failure = "exceeded the retained output size limit"
-        elif document_process_root is not None:
-            result = _retain_document_process(result, directory, document_process_root, metadata)
-        else:
-            record_product_read(metadata, streams)
-        yield ProductProcess(result, metadata, failure)
+        recorder = load_v11().Recorder(Path(temporary))
+        metadata = None
+        try:
+            result = recorder.run(label, argv, os.environ.copy(), cwd=cwd, timeout=timeout)
+            streams = {name: Path(result[name]) for name in ("stdout", "stderr")}
+            directory = streams["stdout"].parent
+            metadata = _record_metadata(result, argv, command, project)
+            failure = _process_failure(result)
+            limits = {"stdout": evidence_paths.MAX_FILE_BYTES, "stderr": stderr_limit}
+            exceeded = {name: maximum for name, maximum in limits.items() if metadata[name]["bytes"] > maximum}
+            if exceeded:
+                metadata["output_limit_exceeded"] = exceeded
+            if exceeded or (failure and PROCESS_ROOT.get() is None and document_process_root is None):
+                _retain_local_process(directory, metadata)
+            if exceeded:
+                record_product_read(metadata, {})
+                failure = "exceeded the retained output size limit"
+            elif document_process_root is not None:
+                result = _retain_document_process(result, directory, document_process_root, metadata)
+            else:
+                record_product_read(metadata, streams)
+            yield ProductProcess(result, metadata, failure)
+        except BaseException as error:
+            recorded = recorder.recorded_result
+            stop = (recorded or {}).get("stop_cause") or {}
+            interrupted = isinstance(error, (KeyboardInterrupt, SystemExit)) or stop.get("kind") == "interruption"
+            if interrupted and recorded is not None and not (metadata or {}).get("local_diagnostic_id"):
+                try:
+                    diagnostic = _record_metadata(recorded, argv, command, project)
+                    _retain_local_process(Path(recorded["stdout"]).parent, diagnostic)
+                except (OSError, ValueError) as diagnostic_error:
+                    error.add_note(f"Post-session process diagnostic unavailable ({type(diagnostic_error).__name__})")
+                else:
+                    if failure := diagnostic.get("local_diagnostic_failure"):
+                        error.add_note(f'Post-session process diagnostic unavailable ({failure["error_kind"]})')
+            raise
 
 
 def register_product_reads(root):

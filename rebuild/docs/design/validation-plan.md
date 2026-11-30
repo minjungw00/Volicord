@@ -1767,10 +1767,12 @@ results require the recorder's successful outcome, including completed cleanup
 within the execution policy. A timeout remains a failure when a process has
 already written output and later returns zero. The collector seals admitted
 stdout, stderr and process metadata together after a receipt is complete.
-Output above the collection limit remains in private local diagnostics. The
-collection seals a receipt with the failed limit, full stream lengths and
-hashes, and the process outcome. Evaluation and copied lineage can continue
-over the remaining admitted evidence.
+Interrupted calls retain completed process records in private local
+diagnostics before propagating the interruption. For output above the
+collection limit, the collector attempts to retain the full streams privately.
+The collection seals the failed limit, full stream lengths and hashes,
+process outcome, and local retention outcome. A private storage failure keeps
+the bounded receipt available for evaluation and copied lineage.
 Reprocessing a collected source preserves these original bindings. Independent
 verification compares the output with the retained source bytes or the
 deterministic conversion for an earlier index format. Historical
@@ -1780,6 +1782,7 @@ body export. A candidate without the Product read reports unavailable evidence.
 Current capture admission is Codex-only and recognizes the maintained JSONL rollout
 schema: one leading `session_meta`, consistent nonempty `id`/`session_id`, absolute
 cwd, typed source/originator/client-version/thread metadata and task lifecycle.
+JSON decoding errors, including excessive nesting, remain scoped to the affected input.
 The bounded decoder uses physical line breaks in the UTF-8 bytes, retaining
 Unicode separators inside JSON strings. First-completion verification uses the
 same event boundaries to hash the original byte prefix through the terminal event.

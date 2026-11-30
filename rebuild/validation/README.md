@@ -1101,9 +1101,11 @@ Product reads from the original campaign. Explanation packages are checked and
 retained, not regenerated, and no resource observer is started.
 Direct collection and reprocessing record post-session process outcomes with
 the same runner. A timed-out export remains failed even when it leaves a file.
-For an oversized output, inspect the retained receipt for the limit, stream
-hashes and local diagnostic identity. The complete streams are held privately
-under the reconstruction workspace's ignored post-session process diagnostics.
+An interrupted call preserves any completed process record in private local
+diagnostics. For oversized output, the retained receipt gives the limit,
+stream lengths and hashes, and either the local diagnostic identity or the
+storage failure. Full streams are kept under the ignored post-session process
+diagnostics when local retention succeeds.
 Schema 9 evidence sets require collection provenance; copied publications and
 result lineage verify it without the mutable staging Runtime. Run `evaluate` and
 review preparation against the new publication only after collection succeeded.

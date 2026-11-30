@@ -1,6 +1,7 @@
 """Authored old-candidate support; never measured user evidence."""
 import copy
 from contextlib import redirect_stdout
+import errno
 import hashlib
 import io
 import json
@@ -9,6 +10,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -475,6 +477,96 @@ else:
         for name in ('stdout', 'stderr'):
             self.assertEqual(runs.binding(private / (name + '.log')), overflow[name])
             self.assertEqual(overflow[name]['bytes'], overflow['output_limit_exceeded'][name] + 1)
+
+    def test_interrupted_operation_keeps_local_record_and_propagates_original_error(self):
+        root = self.parent / 'interruption'
+        root.mkdir()
+        ready = root / 'ready'
+        diagnostics = root / 'diagnostics'
+        source = """import sys, time
+from pathlib import Path
+print('stdout before interruption', flush=True)
+print('stderr before interruption', file=sys.stderr, flush=True)
+Path(sys.argv[1]).touch()
+time.sleep(30)
+"""
+        backend = harness.load_v11()
+        spawn = backend.subprocess.Popen
+        interrupted = KeyboardInterrupt("fixture cancellation")
+
+        def spawn_child(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            original_wait = child.wait
+
+            def wait_until_observed(*args, **kwargs):
+                child.wait = original_wait
+                deadline = time.monotonic() + 5
+                while not ready.is_file() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                if not ready.is_file():
+                    raise AssertionError("fixture streams did not become ready")
+                raise interrupted
+
+            child.wait = wait_until_observed
+            return child
+
+        with patch.object(harness, 'load_v11', return_value=backend), \
+             patch.object(backend.subprocess, 'Popen', side_effect=spawn_child), \
+             patch.object(runs, 'PROCESS_DIAGNOSTICS', diagnostics), \
+             runs.runtime_scope({}, root / runs.PRODUCT_READS_PATH):
+            with self.assertRaises(KeyboardInterrupt) as raised:
+                with runs.product_process('interrupted', [sys.executable, '-B', '-c', source, str(ready)]):
+                    self.fail("interrupted operation returned a result")
+        self.assertIs(raised.exception, interrupted)
+        retained, = diagnostics.iterdir()
+        result = c.read_json(retained / 'result.json')
+        metadata = c.read_json(retained / 'process.json')
+        self.assertEqual(result["outcome"], "terminated")
+        self.assertEqual(result["stop_cause"]["kind"], "interruption")
+        self.assertTrue(result["cleanup"]["complete"])
+        self.assertEqual(metadata["local_diagnostic_id"], retained.name)
+        for channel in ("stdout", "stderr"):
+            stream = retained / (channel + ".log")
+            self.assertEqual(stream.read_text(), f"{channel} before interruption\n")
+            self.assertEqual(metadata[channel], runs.binding(stream))
+        self.assertFalse((root / runs.PRODUCT_READS_PATH).exists())
+
+    def test_oversized_read_seals_metadata_when_local_diagnostics_cannot_be_copied(self):
+        import explanation_evidence as explanation
+
+        root = self.parent / 'quota-lineage'
+        source = root / 'source'
+        diagnostics = self.parent / 'private-process-diagnostics'
+        excess = b'x' * ((1 << 20) + 1)
+        self.binary.write_text('#!' + sys.executable + ' -B\n' + '''
+import sys
+sys.stderr.buffer.write(b'x' * ((1 << 20) + 1))
+''', encoding='utf-8')
+        self.binary.chmod(0o700)
+        copyfile = runs.shutil.copyfile
+
+        def copy_except_private_stream(src, dst, **kwargs):
+            if Path(dst).is_relative_to(diagnostics) and Path(src).name == 'stderr.log':
+                raise OSError(errno.ENOSPC, 'fixture private diagnostics quota')
+            return copyfile(src, dst, **kwargs)
+
+        with runs.runtime_scope({}, source / runs.PRODUCT_READS_PATH), \
+             patch.object(runs, 'PROCESS_DIAGNOSTICS', diagnostics), \
+             patch.object(runs.shutil, 'copyfile', side_effect=copy_except_private_stream):
+            with self.assertRaisesRegex(runs.ProductOutputLimitError, 'output size limit') as raised:
+                explanation.invoke(self.binary, source, 'fixture-project', ['oversized'])
+        runs.register_product_reads(source)
+        (name, binding), = c.load_inventory(source)['artifacts'].items()
+        self.assertEqual(Path(name).name, 'process.json')
+        result_lineage.verify_member(root, 'source/' + name, binding)
+        metadata = c.read_json(source / name)
+        self.assertEqual(metadata['output_limit_exceeded'], {'stderr': 1 << 20})
+        self.assertEqual(metadata['stderr'], explanation.binding(excess))
+        self.assertEqual(metadata['local_diagnostic_failure'],
+                         {'error_kind': 'OSError', 'errno': errno.ENOSPC})
+        self.assertNotIn('local_diagnostic_id', metadata)
+        self.assertEqual(raised.exception.diagnostic['stderr'], metadata['stderr'])
+        self.assertEqual(list(diagnostics.iterdir()), [])
 
     def test_first_reader_command_checks_both_snapshots_and_preserves_the_first_turn(self):
         from reader_delivery import first_completed_capture, verify_first_completion
@@ -947,6 +1039,8 @@ def check_collection_reader_regressions():
         CollectionTests('test_interrupted_product_read_receipt_never_seals_fragments'),
         CollectionTests('test_materialization_rejects_timeout_after_output_and_zero_exit'),
         CollectionTests('test_oversized_read_keeps_local_streams_and_copied_lineage_verifies'),
+        CollectionTests('test_interrupted_operation_keeps_local_record_and_propagates_original_error'),
+        CollectionTests('test_oversized_read_seals_metadata_when_local_diagnostics_cannot_be_copied'),
         CollectionTests('test_reprocessing_rejects_a_resealed_index_that_disagrees_with_retained_source'),
         CollectionTests('test_current_collection_requires_first_index_and_git_observation_reference'),
         CollectionTests('test_collection_readers_require_one_bound_result_per_prepared_journey_and_work'),

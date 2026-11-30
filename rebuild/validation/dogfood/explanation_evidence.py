@@ -81,7 +81,7 @@ def invoke(binary, runtime, project, args):
         if execution.failure:
             error = (collection_runs.ProductOutputLimitError if execution.metadata.get('output_limit_exceeded')
                      else api().CampaignError)
-            raise error('Product explanation command ' + execution.failure)
+            raise error('Product explanation command ' + execution.failure, diagnostic=execution.metadata)
         stdout = Path(execution.result['stdout']).read_bytes()
         stderr = Path(execution.result['stderr']).read_bytes()
     try:
