@@ -479,8 +479,19 @@ def assert_command_identity_failure() -> None:
     from unittest.mock import patch
 
     argv = (sys.executable, "-c", "pass")
-    identity = build_boundary.identity(sys.executable)
-    with patch.object(build_boundary, "identity", side_effect=(identity, FileNotFoundError())):
+    identify = build_boundary.identity
+    selected_count = 0
+
+    def identify_with_missing_second_command(path):
+        nonlocal selected_count
+        # An official gate also identifies its build tools during this self-test.
+        if os.fspath(path) == argv[0]:
+            selected_count += 1
+            if selected_count == 2:
+                raise FileNotFoundError("simulated missing selected executable")
+        return identify(path)
+
+    with patch.object(build_boundary, "identity", side_effect=identify_with_missing_second_command):
         try:
             run_aggregate("runner-self-test-command-identity", (argv, argv, argv))
         except gate_evidence.CommandSetupError as error:
