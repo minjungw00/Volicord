@@ -121,8 +121,9 @@ class ValidationInterrupted(SystemExit):
         self.directory = directory
 
 
-def run_in_directory(
-    run_directory: Path, argv: Sequence[str], *, env: dict[str, str] | None = None
+def observe_command(
+    run_directory: Path, argv: Sequence[str], env: dict[str, str] | None,
+    interruption: process_capture.Interruption,
 ) -> dict[str, object]:
     run_directory.mkdir(parents=True, exist_ok=True)
     stdout_path = run_directory / "stdout.log"
@@ -149,81 +150,105 @@ def run_in_directory(
     }
     completion = None
     spawn_error = None
-    with process_capture.defer_interruptions() as interruption:
-        write_json(run_directory / "command.json", metadata)
-        with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
-            try:
-                if boundary_error:
-                    raise ValueError(boundary_error)
-                completion = process_capture.capture_command(
-                    list(argv), cwd=REPOSITORY_ROOT, env=env, stdout=stdout_file, stderr=stderr_file,
-                    timeout=None, cleanup_grace_seconds=COMMAND_CLEANUP_GRACE_SECONDS,
-                    interruption=interruption,
-                )
-            except (KeyboardInterrupt, SystemExit) as error:
-                if interruption.error is not error:
-                    raise
-            except (OSError, ValueError) as error:
-                spawn_error = f"{type(error).__name__}: {error}"
-                stderr_file.write((spawn_error + "\n").encode("utf-8", errors="replace"))
+    write_json(run_directory / "command.json", metadata)
+    with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
+        try:
+            if boundary_error:
+                raise ValueError(boundary_error)
+            completion = process_capture.capture_command(
+                list(argv), cwd=REPOSITORY_ROOT, env=env, stdout=stdout_file, stderr=stderr_file,
+                timeout=None, cleanup_grace_seconds=COMMAND_CLEANUP_GRACE_SECONDS,
+                interruption=interruption,
+            )
+        except (KeyboardInterrupt, SystemExit) as error:
+            if interruption.error is not error:
+                raise
+        except (OSError, ValueError) as error:
+            spawn_error = f"{type(error).__name__}: {error}"
+            stderr_file.write((spawn_error + "\n").encode("utf-8", errors="replace"))
 
-        if build_boundary.CONTEXT in effective_env and boundary_error is None and interruption.error is None:
-            try:
-                build_boundary.check(effective_env)
-            except (OSError, ValueError, KeyError) as error:
-                boundary_error = str(error)
-        return_code = completion.returncode if completion else None
-        cleanup = completion.cleanup if completion else None
-        signal_number = -return_code if return_code is not None and return_code < 0 else None
-        signal_name = None
-        if signal_number is not None:
-            try:
-                signal_name = signal.Signals(signal_number).name
-            except ValueError:
-                signal_name = "UNKNOWN"
-        exit_code = return_code if return_code is not None and return_code >= 0 else None
-        if boundary_error:
-            outcome, wrapper_exit_code = "build_boundary_refused", 2
-        elif spawn_error is not None:
-            outcome, wrapper_exit_code = "spawn_failed", 127
-        elif signal_number is not None:
-            outcome, wrapper_exit_code = "terminated", 128 + signal_number
-        elif exit_code == 0 and process_capture.cooperative_cleanup(cleanup):
-            outcome, wrapper_exit_code = "succeeded", 0
-        else:
-            outcome, wrapper_exit_code = "failed", exit_code or 1
-        result: dict[str, object] = {
-            **metadata,
-            "build_boundary_error": boundary_error,
-            "ended_at": utc_now(),
-            "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
-            "outcome": outcome,
-            "exit_code": exit_code,
-            "wrapper_exit_code": wrapper_exit_code,
-            "termination": (
-                {"kind": "signal", "number": signal_number, "name": signal_name}
-                if signal_number is not None else None
-            ),
-            "stop_cause": None,
-            "cleanup": cleanup,
-            "spawn_error": spawn_error,
-            "stdout": str(stdout_path),
-            "stderr": str(stderr_path),
-        }
-        requested_signal = interruption.signal_number
-        if requested_signal is not None:
-            record_interrupted_command(result, requested_signal)
-        elif completion is not None and completion.interruption is not None:
-            result.update(outcome="failed", wrapper_exit_code=1,
-                          stop_cause={"kind": "wait_failure", "error_kind": type(completion.interruption).__name__})
-        result_path = run_directory / "result.json"
-        write_json(result_path, result)
-        if requested_signal is None and interruption.signal_number is not None:
-            record_interrupted_command(result, interruption.signal_number)
-            write_json(result_path, result)
-        if interruption.signal_number is not None:
-            raise ValidationInterrupted(interruption.signal_number, result, run_directory)
+    if build_boundary.CONTEXT in effective_env and boundary_error is None and interruption.error is None:
+        try:
+            build_boundary.check(effective_env)
+        except (OSError, ValueError, KeyError) as error:
+            boundary_error = str(error)
+    return_code = completion.returncode if completion else None
+    cleanup = completion.cleanup if completion else None
+    signal_number = -return_code if return_code is not None and return_code < 0 else None
+    signal_name = None
+    if signal_number is not None:
+        try:
+            signal_name = signal.Signals(signal_number).name
+        except ValueError:
+            signal_name = "UNKNOWN"
+    exit_code = return_code if return_code is not None and return_code >= 0 else None
+    if boundary_error:
+        outcome, wrapper_exit_code = "build_boundary_refused", 2
+    elif spawn_error is not None:
+        outcome, wrapper_exit_code = "spawn_failed", 127
+    elif signal_number is not None:
+        outcome, wrapper_exit_code = "terminated", 128 + signal_number
+    elif exit_code == 0 and process_capture.cooperative_cleanup(cleanup):
+        outcome, wrapper_exit_code = "succeeded", 0
+    else:
+        outcome, wrapper_exit_code = "failed", exit_code or 1
+    result: dict[str, object] = {
+        **metadata,
+        "build_boundary_error": boundary_error,
+        "ended_at": utc_now(),
+        "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+        "outcome": outcome,
+        "exit_code": exit_code,
+        "wrapper_exit_code": wrapper_exit_code,
+        "termination": (
+            {"kind": "signal", "number": signal_number, "name": signal_name}
+            if signal_number is not None else None
+        ),
+        "stop_cause": None,
+        "cleanup": cleanup,
+        "spawn_error": spawn_error,
+        "stdout": str(stdout_path),
+        "stderr": str(stderr_path),
+    }
+    if completion is not None and completion.interruption is not None and interruption.signal_number is None:
+        result.update(outcome="failed", wrapper_exit_code=1,
+                      stop_cause={"kind": "wait_failure", "error_kind": type(completion.interruption).__name__})
     return result
+
+
+def run_in_directory(
+    run_directory: Path, argv: Sequence[str], *, env: dict[str, str] | None = None
+) -> dict[str, object]:
+    result = None
+    try:
+        with process_capture.defer_interruptions() as interruption:
+            result = observe_command(run_directory, argv, env, interruption)
+            number = interruption.signal_number
+            if number is not None:
+                record_interrupted_command(result, number)
+            write_command_receipt(run_directory, result)
+            if number is not None:
+                raise ValidationInterrupted(number, result, run_directory)
+            interruption.check()
+    except gate_evidence.CommandReceiptWriteError as error:
+        if interruption.signal_number is not None:
+            record_interrupted_command(error.evidence, interruption.signal_number)
+        raise
+    except (KeyboardInterrupt, process_capture.TerminationSignal) as error:
+        if result is None:
+            raise
+        number = interruption.signal_number or process_capture.requested_signal(error)
+        record_interrupted_command(result, number)
+        write_command_receipt(run_directory, result)
+        raise ValidationInterrupted(number, result, run_directory) from error
+    return result
+
+
+def write_command_receipt(directory: Path, result: dict[str, object]) -> None:
+    try:
+        write_json(directory / "result.json", result)
+    except OSError as error:
+        raise gate_evidence.CommandReceiptWriteError(directory, result) from error
 
 
 def record_interrupted_command(result: dict[str, object], requested_signal: int) -> None:
@@ -244,48 +269,72 @@ def run_aggregate(
     started_at = utc_now()
     started = time.monotonic_ns()
     results: list[dict[str, object]] = []
-    with process_capture.defer_interruptions() as interruption:
-        try:
-            for index, command in enumerate(commands, start=1):
-                interruption.check()
-                command_directory = aggregate_directory / f"{index:02d}"
-                result = run_in_directory(command_directory, command)
-                results.append({**result, "artifact_directory": str(command_directory)})
-        except ValidationInterrupted as error:
-            results.append({**error.evidence, "artifact_directory": str(error.directory)})
-        except (KeyboardInterrupt, SystemExit) as error:
-            if error is not interruption.error:
-                raise
-        failures = sum(result["wrapper_exit_code"] != 0 for result in results)
-        summary: dict[str, object] = {
-            "schema_version": 1,
-            "working_directory": str(REPOSITORY_ROOT),
-            "started_at": started_at,
-            "ended_at": utc_now(),
-            "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
-            "command_count": len(results),
-            "failure_count": failures,
-            "outcome": "succeeded" if failures == 0 else "failed",
-            "commands": results,
-        }
-        output = aggregate_directory / "summary.json"
-        def record_interruption():
-            summary.update(outcome="interrupted",
-                           stop_cause={"kind": "interruption", "signal": interruption.signal_number},
-                           unstarted_commands=[list(command) for command in commands[len(results):]])
+    def mark_stopped(summary, number):
+        summary["unstarted_commands"] = [list(command) for command in commands[len(results):]]
+        if number is not None:
+            summary.update(outcome="interrupted", stop_cause={"kind": "interruption", "signal": number})
+        else:
+            summary["outcome"] = "failed"
 
+    def persist_summary(summary, interruption):
         try:
-            if interruption.signal_number is None:
-                write_json(output, summary)
-            if interruption.signal_number is not None:
-                record_interruption()
-                write_json(output, summary)
+            write_json(aggregate_directory / "summary.json", summary)
         except OSError as error:
             if interruption.signal_number is not None:
-                record_interruption()
+                mark_stopped(summary, interruption.signal_number)
             raise gate_evidence.SummaryWriteError(aggregate_directory, summary) from error
-        if interruption.signal_number is not None:
-            raise ValidationInterrupted(interruption.signal_number, summary, aggregate_directory)
+
+    failed_receipt = None
+    summary = None
+    try:
+        with process_capture.defer_interruptions() as interruption:
+            try:
+                for index, command in enumerate(commands, start=1):
+                    interruption.check()
+                    command_directory = aggregate_directory / f"{index:02d}"
+                    result = run_in_directory(command_directory, command)
+                    results.append({**result, "artifact_directory": str(command_directory)})
+            except (ValidationInterrupted, gate_evidence.CommandReceiptWriteError) as error:
+                results.append({**error.evidence, "artifact_directory": str(error.directory)})
+                if isinstance(error, gate_evidence.CommandReceiptWriteError):
+                    failed_receipt = error
+            except (KeyboardInterrupt, SystemExit) as error:
+                if error is not interruption.error:
+                    raise
+
+            failures = sum(result["wrapper_exit_code"] != 0 for result in results)
+            summary = {
+                "schema_version": 1,
+                "working_directory": str(REPOSITORY_ROOT),
+                "started_at": started_at,
+                "ended_at": utc_now(),
+                "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+                "command_count": len(results),
+                "failure_count": failures,
+                "outcome": "succeeded" if failures == 0 else "failed",
+                "commands": results,
+            }
+            number = interruption.signal_number
+            if number is None and results:
+                number = gate_evidence.interruption_signal(results[-1].get("stop_cause"))
+            if failed_receipt is not None:
+                mark_stopped(summary, number)
+                raise gate_evidence.SummaryWriteError(
+                    aggregate_directory, summary, failed_receipt=failed_receipt) from failed_receipt
+            if number is not None:
+                mark_stopped(summary, number)
+            persist_summary(summary, interruption)
+            if number is None:
+                interruption.check()
+            else:
+                raise ValidationInterrupted(number, summary, aggregate_directory)
+    except (KeyboardInterrupt, process_capture.TerminationSignal) as error:
+        if summary is None:
+            raise
+        number = interruption.signal_number or process_capture.requested_signal(error)
+        mark_stopped(summary, number)
+        persist_summary(summary, interruption)
+        raise ValidationInterrupted(number, summary, aggregate_directory) from error
     return summary, aggregate_directory
 
 
@@ -314,6 +363,64 @@ def assert_summary_write_failure() -> None:
                              "summary write failure retains the completed leaf")
         else:
             raise AssertionError("summary write failure was not reported")
+
+
+def assert_signal_handoff(root: Path, number: signal.Signals) -> None:
+    from unittest.mock import patch
+
+    restore = signal.signal
+    original = signal.getsignal(number)
+    delivered = False
+
+    def deliver_on_restore(signum, handler):
+        nonlocal delivered
+        if not delivered and signum == number and handler is original:
+            delivered = True
+            os.kill(os.getpid(), number)
+        return restore(signum, handler)
+
+    argv = (sys.executable, "-c", "pass")
+    directory = root / number.name
+    with patch.object(signal, "signal", side_effect=deliver_on_restore):
+        for action in (lambda: run_in_directory(directory, argv),
+                       lambda: run_aggregate("runner-self-test-handoff", (argv, argv))):
+            delivered = False
+            try:
+                action()
+            except ValidationInterrupted as error:
+                assert_self_test(error.code == 128 + number, "signal handoff returns the signal status")
+                name = "summary.json" if "commands" in error.evidence else "result.json"
+                receipt = gate_evidence.read_artifact(error.directory / name).value
+                assert_self_test(receipt["stop_cause"]["signal"] == number, "signal handoff updates durable receipt")
+            else:
+                raise AssertionError("signal handoff returned success")
+        recorder = process_capture.Recorder(directory / "recorder")
+        delivered = False
+        try:
+            recorder.run("handoff", list(argv), os.environ.copy(), cwd=directory)
+        except (KeyboardInterrupt, process_capture.TerminationSignal) as error:
+            retained = recorder.recorded_result
+            receipt = gate_evidence.read_artifact(Path(retained["stdout"]).with_name("result.json")).value
+            assert_self_test(process_capture.requested_signal(error) == number
+                             and receipt["outcome"] == "terminated", "Recorder persists handoff interruption")
+        else:
+            raise AssertionError("Recorder signal handoff returned success")
+        delivered = False
+        child = None
+        try:
+            with process_capture.starting_process_group(
+                (sys.executable, "-c", "import time; time.sleep(30)"), cleanup_grace_seconds=1.0,
+            ) as child:
+                pass
+        except (KeyboardInterrupt, process_capture.TerminationSignal) as error:
+            assert_self_test(child is not None and process_capture.requested_signal(error) == number
+                             and not process_capture.process_group_active(child.pid),
+                             "startup handoff cleans the unpublished process group")
+        else:
+            raise AssertionError("startup signal handoff returned success")
+        finally:
+            if child is not None and process_capture.process_group_active(child.pid):
+                process_capture.cleanup_process_group(child, 1.0, 1.0)
 
 
 def assert_bounded_artifact_reads(root: Path) -> None:
@@ -462,6 +569,7 @@ def self_test() -> int:
         for number in (signal.SIGTERM, signal.SIGINT):
             assert_runner_parent_signal(root, number)
             assert_runner_parent_signal(root, number, aggregate=True)
+            assert_signal_handoff(root, number)
 
         orphan = run_in_directory(root / "descendant", (python, "-c",
             "import os,subprocess,sys; "
@@ -636,13 +744,41 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
     gate = load_gate_module()
     evidence_archive = load_evidence_archive_module()
     external_network, authorization, provider_authorization, provider_model = lifecycle_options(arguments)
+    execution_stop = None
+    interruption_exit_code: int | None = None
+
+    def retain_stop(stage, error):
+        nonlocal execution_stop, interruption_exit_code
+        execution = error.evidence
+        number = gate_evidence.interruption_signal(execution.get("stop_cause"))
+        if number is not None:
+            interruption_exit_code = interruption_exit_code or 128 + number
+        receipt_failed = isinstance(error, gate_evidence.CommandReceiptWriteError)
+        order = gate_evidence.GATE_STAGE_ORDER
+        position = order.index(stage)
+        execution_stop = {
+            "stage": stage,
+            "reason": gate_evidence.COMMAND_RECEIPT_WRITE_FAILED if receipt_failed else "interrupted",
+            "execution": gate_evidence.process_view(execution),
+            "completed_stages": list(order[:position]),
+            "unstarted_stages": list(order[position + 1:]),
+        }
+        return ({**execution, "receipt_error": gate_evidence.COMMAND_RECEIPT_WRITE_FAILED,
+                 "outcome": "failed", "wrapper_exit_code": 2} if receipt_failed else execution)
+
+    def run_stage(stage, directory, argv, *, env=None):
+        try:
+            return run_in_directory(directory, argv, env=env)
+        except (ValidationInterrupted, gate_evidence.CommandReceiptWriteError) as error:
+            return retain_stop(stage, error)
+
     admission = gate.evaluate_admission(
         authorization_assertion=authorization,
         provider_authorization_assertion=provider_authorization,
         provider_model=provider_model,
         external_network=external_network,
         artifact_root=run_directory / "admission-checks",
-        command_runner=gate_command_runner,
+        command_runner=lambda directory, argv: run_stage("admission", directory, argv),
         runner_path=Path(__file__).resolve(),
     )
     toolchain = build_boundary.portable_toolchain(build_boundary.read_context())
@@ -653,7 +789,6 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
 
     final_summary: dict[str, object] | None = None
     binding_env: dict[str, str] | None = None
-    interruption_exit_code: int | None = None
 
     def final_owner() -> tuple[dict[str, object], Path]:
         nonlocal final_summary, interruption_exit_code
@@ -664,6 +799,8 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
             interruption_exit_code = error.code
         except gate_evidence.SummaryWriteError as error:
             final_summary = error.summary
+            if error.failed_receipt is not None:
+                retain_stop("final", error.failed_receipt)
             interrupted = gate_evidence.interruption_signal(final_summary.get("stop_cause"))
             if interrupted is not None:
                 interruption_exit_code = 128 + interrupted
@@ -676,14 +813,14 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
         binding_env = os.environ.copy() | gate.final_evidence.issue_gate_binding(
             run_directory, candidate_head, final_path, expected_final_sha256=final_hash)
 
-    def bound_v11_runner(directory: Path, argv: Sequence[str]) -> dict[str, object]:
+    def bound_v11_runner(stage, directory: Path, argv: Sequence[str]) -> dict[str, object]:
         if binding_env is None:
             raise RuntimeError("V11 requires Final evidence issued by this gate invocation")
-        return run_in_directory(directory, argv, env=binding_env)
+        return run_stage(stage, directory, argv, env=binding_env)
 
     def preflight_owner(candidate_head: str, final_path: Path) -> tuple[dict[str, object] | None, dict[str, object]]:
         return gate.run_json_command(
-            bound_v11_runner,
+            lambda directory, argv: bound_v11_runner("preflight", directory, argv),
             run_directory / "v11-preflight",
             (
                 str(gate.HARNESS), "preflight", "--validated-head", candidate_head,
@@ -693,7 +830,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
 
     def rehearsal_owner(candidate_head: str, final_path: Path):
         output = run_directory / "dogfood-rehearsal"
-        execution = bound_v11_runner(run_directory / "dogfood-rehearsal-invocation",
+        execution = bound_v11_runner("dogfood_rehearsal", run_directory / "dogfood-rehearsal-invocation",
             (str(gate.DOGFOOD_REHEARSAL), "--candidate-head", candidate_head,
              "--final-artifact", str(final_path), "--output", str(output)))
         return execution, output / "result.json"
@@ -703,7 +840,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
     ) -> tuple[dict[str, object] | None, dict[str, object], Path]:
         evidence_path = run_directory / "live-provider-qualification" / "evidence.json"
         result, execution = gate.run_json_command(
-            gate_command_runner,
+            lambda directory, argv: run_stage("live_provider_qualification", directory, argv),
             run_directory / "live-provider-qualification",
             (
                 str(PROVIDER_QUALIFICATION),
@@ -726,6 +863,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
         output_directory: Path,
     ) -> dict[str, object]:
         return bound_v11_runner(
+            "official_v11",
             run_directory / "official-v11-invocation",
             (
                 str(gate.HARNESS), "run", "--validated-head", candidate_head,
@@ -736,7 +874,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
 
     def audit_owner(output_directory: Path) -> tuple[dict[str, object] | None, dict[str, object]]:
         return gate.run_json_command(
-            gate_command_runner,
+            lambda directory, argv: run_stage("credential_retention_audit", directory, argv),
             run_directory / "credential-retention-audit",
             (str(gate.HARNESS), "credential-audit", "--artifact-dir", str(output_directory)),
         )
@@ -783,9 +921,6 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
             if "evidence_archive" in capsule:
                 capsule["evidence_archive"]["prerequisites_passed"] = False
 
-    publication_check("before_archive")
-    capsule = gate.stage_evidence_archive(capsule)
-
     def current_gate_result() -> dict[str, object]:
         archive = capsule["evidence_archive"]
         return {
@@ -795,13 +930,38 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
             "blocking_classification": capsule["blocking_classification"],
             "invocation_counts": invocation_counts,
             "evidence_archive_status": archive["status"],
+            **({"execution_stop": execution_stop} if execution_stop is not None else {}),
             **({"verification_interruption": archive["verification_interruption"]}
                if "verification_interruption" in archive else {}),
         }
 
-    write_json(run_directory / "capsule.json", capsule)
-    write_json(run_directory / "gate-result.json", current_gate_result())
+    def retain_gate_result():
+        if execution_stop is not None:
+            capsule["execution_stop"] = execution_stop
+        write_json(run_directory / "capsule.json", capsule)
+        write_json(run_directory / "gate-result.json", current_gate_result())
+
+    def finish_gate():
+        retain_gate_result()
+        print(json.dumps(capsule, indent=2, sort_keys=True))
+        print(f"evidence capsule: {run_directory / 'capsule.json'}", file=sys.stderr)
+        if archive_identity is not None:
+            print(f"sanitized evidence archive: {archive_identity['path']}; sha256={archive_identity['sha256']}",
+                  file=sys.stderr)
+        if interruption_exit_code is not None:
+            return interruption_exit_code
+        if execution_stop is not None and execution_stop["reason"] == gate_evidence.COMMAND_RECEIPT_WRITE_FAILED:
+            return 2
+        return 0 if capsule["phase_8_ready"] else 1
+
     archive_identity = None
+    if execution_stop is not None:
+        return finish_gate()
+
+    publication_check("before_archive")
+    capsule = gate.stage_evidence_archive(capsule)
+
+    retain_gate_result()
     candidate_head = capsule.get("validated_candidate_head")
     if isinstance(candidate_head, str) and candidate_head:
         try:
@@ -824,18 +984,17 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
                 "size_bytes": archive_identity["size_bytes"],
                 "member_count": archive_identity["member_count"],
             })
-            write_json(run_directory / "capsule.json", capsule)
-            write_json(run_directory / "gate-result.json", current_gate_result())
+            retain_gate_result()
             verification_argv = (
                 str(EVIDENCE_ARCHIVE_VERIFIER), str(archive_identity["path"]),
                 "--expected-candidate", candidate_head,
             )
-            try:
-                execution = run_in_directory(run_directory / "evidence-archive-verification", verification_argv)
-            except ValidationInterrupted as error:
-                interruption_exit_code = interruption_exit_code or error.code
+            execution = run_stage("archive_verification", run_directory / "evidence-archive-verification",
+                                  verification_argv)
+            if execution_stop is not None:
                 capsule = gate.fail_evidence_archive(capsule, "verification")
-                capsule["evidence_archive"]["verification_interruption"] = gate_evidence.process_view(error.evidence)
+                if execution_stop["reason"] == "interrupted":
+                    capsule["evidence_archive"]["verification_interruption"] = execution_stop["execution"]
             else:
                 stdout_path = execution.get("stdout")
                 verification = (gate_evidence.read_artifact(Path(str(stdout_path))).value
@@ -852,17 +1011,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
     else:
         capsule = gate.fail_evidence_archive(capsule, "creation")
     publication_check("archive_publication")
-    write_json(run_directory / "capsule.json", capsule)
-    write_json(run_directory / "gate-result.json", current_gate_result())
-    print(json.dumps(capsule, indent=2, sort_keys=True))
-    print(f"evidence capsule: {run_directory / 'capsule.json'}", file=sys.stderr)
-    if archive_identity is not None:
-        print(
-            "sanitized evidence archive: "
-            f"{archive_identity['path']}; sha256={archive_identity['sha256']}",
-            file=sys.stderr,
-        )
-    return interruption_exit_code or (0 if capsule["phase_8_ready"] else 1)
+    return finish_gate()
 
 
 def usage() -> int:

@@ -1395,6 +1395,12 @@ If SIGINT or SIGTERM interrupts archive verification, the gate retains the
 invocation receipt in its run directory, publishes a terminal verification
 failure with the interruption and cleanup observation, and returns the signal
 exit status. An interrupted archive is ineligible for technical reuse.
+An interrupted admission command, rehearsal, Provider, V11 preflight, V11 or
+credential audit also stops the gate. The local capsule and gate result keep
+the completed stages, the interruption with its process and cleanup evidence,
+and the stages that were not started. After interruption in official V11, the
+credential audit remains explicitly not run. These incomplete runs keep local
+diagnostics without creating a qualification archive.
 Final success likewise requires each ordered exact argv once, numeric exit code
 0, succeeded outcome, and no spawn error or termination. The gate checks the
 saved summary before issuing the Final binding. Missing, unreadable, invalid,
@@ -1410,6 +1416,12 @@ and checks each portable command against the exact order and capsule receipt.
 Report and archive readers preserve the build-boundary refusal separately from
 the child exit. Result readers bound file type and size before parsing, including
 the larger bound for the official result's raw lifecycle evidence.
+If a command receipt cannot be written, the gate retains the observed command
+outcome separately from the persistence failure. A partial Final keeps its
+ordered observations and unstarted commands and has no persisted summary
+digest. A receipt write error during archive verification ends in a terminal
+verification failure. Signals arriving during handler restoration are reflected
+in command and aggregate receipts before the wrapper returns.
 
 The bounded authenticated probe requires one completed successful `volicord` /
 `project_health` call with exact Project arguments in structured Codex CLI events,

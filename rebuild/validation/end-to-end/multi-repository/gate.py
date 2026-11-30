@@ -613,9 +613,11 @@ def evaluate_admission(
 
     preflight_blockers = [value['name'] for value in checks if value['status'] != 'passed']
     preflight_eligible = not preflight_blockers
+    support_stopped = False
     for name, argv in support_commands(runner_path):
-        if not preflight_eligible or not run_support:
-            reason = "cheap_preflight_blocked" if preflight_blockers else "diagnostic_preflight_only"
+        if not preflight_eligible or not run_support or support_stopped:
+            reason = ("prior_support_stopped" if support_stopped else
+                      "cheap_preflight_blocked" if preflight_blockers else "diagnostic_preflight_only")
             support = check(name, "not_run", "support command intentionally not started",
                             reason=reason, blocking_checks=preflight_blockers, argv=list(argv))
         else:
@@ -623,6 +625,7 @@ def evaluate_admission(
             if support is None:
                 directory = artifact_root / name.replace('_', '-')
                 result = command_runner(directory, argv)
+                support_stopped = gate_evidence.command_stopped(result)
                 support = command_check(name, result, f"{name.replace('_', ' ')} completed")
                 support['details']['artifact_directory'] = str(directory)
         checks.append(support)
@@ -699,8 +702,7 @@ def final_summary_view(summary: dict[str, Any], result_error: str | None = None)
         **({"result_error": result_error} if result_error else {}),
         "command_count": summary.get("command_count", 0),
         "failure_count": summary.get("failure_count"),
-        **({"stop_cause": summary["stop_cause"], "unstarted_commands": summary["unstarted_commands"]}
-           if summary.get("outcome") == "interrupted" else {}),
+        **{key: summary[key] for key in ("stop_cause", "unstarted_commands") if key in summary},
         "commands": [
             {
                 "name": FINAL_COMMAND_LABELS[index] if index < len(FINAL_COMMAND_LABELS) else f"command_{index + 1}",
@@ -1141,7 +1143,7 @@ def orchestrate(
     except gate_evidence.SummaryWriteError as error:
         return capsule_with_rehearsal(
             admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
-            final_summary=error.summary, final_result_error=gate_evidence.SUMMARY_WRITE_FAILED,
+            final_summary=error.summary, final_result_error=error.result_error,
             pre_final_check=pre_final,
         ), counts
     final_summary, final_hash, final_error = gate_evidence.read_artifact(final_path)
@@ -1261,9 +1263,13 @@ def orchestrate(
     output_directory = gate_directory / "official-v11"
     counts["official_v11"] += 1
     v11_execution = v11_owner(candidate_head, final_path, output_directory)
-    counts["credential_audit"] += 1
-    audit, audit_execution = audit_owner(output_directory)
-    audit_stage = gate_evidence.audit_view(audit, audit_execution)
+    v11_stopped = gate_evidence.command_stopped(v11_execution)
+    if v11_stopped:
+        audit_stage = gate_evidence.audit_view(None)
+    else:
+        counts["credential_audit"] += 1
+        audit, audit_execution = audit_owner(output_directory)
+        audit_stage = gate_evidence.audit_view(audit, audit_execution)
     v11_result, v11_hash, v11_result_error = read_v11_result(output_directory, expected_provider_model)
     v11_accepted = (
         gate_evidence.command_passed(v11_execution)
@@ -1277,7 +1283,7 @@ def orchestrate(
         v11_accepted, v11_result["status"] if v11_result is not None else None, v11_execution)
     audit_passed = audit_stage["status"] == "passed"
     blocking = None if v11_accepted and audit_passed else (
-        "credential_retention_audit_failed" if not audit_passed else "v11_failed"
+        "credential_retention_audit_failed" if not audit_passed and not v11_stopped else "v11_failed"
     )
     candidate_continues = continuity("after_v11_and_audit")
     final_unchanged = gate_evidence.read_artifact(final_path).sha256 == final_hash

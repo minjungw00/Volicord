@@ -14,8 +14,22 @@ import threading
 import time
 
 
+class TerminationSignal(SystemExit):
+    def __init__(self, number):
+        super().__init__(128 + number)
+        self.signal_number = number
+
+
 def interrupted_by_signal(number, _frame):
-    raise SystemExit(128 + number)
+    raise TerminationSignal(number)
+
+
+def requested_signal(error):
+    if isinstance(error, KeyboardInterrupt):
+        return int(signal.SIGINT)
+    if isinstance(error, TerminationSignal):
+        return error.signal_number
+    return None
 
 
 def install_cli_termination_handler():
@@ -30,7 +44,7 @@ class Interruption:
     def remember(self, number, _frame):
         if self.error is None:
             self.signal_number = number
-            self.error = KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
+            self.error = KeyboardInterrupt() if number == signal.SIGINT else TerminationSignal(number)
 
     def check(self):
         if self.error is not None:
@@ -59,9 +73,15 @@ def defer_interruptions():
                     signal.signal(number, current.remember)
         yield current
     finally:
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
-        _interruption.reset(token)
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, handlers) if handlers else None
+        try:
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
+        finally:
+            _interruption.reset(token)
+            if previous_mask is not None:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+    current.check()
 
 
 def process_group_active(pid):
@@ -143,21 +163,24 @@ def start_process_group(argv, **kwargs):
 @contextmanager
 def starting_process_group(argv, *, cleanup_grace_seconds, **kwargs):
     """Own a group until its caller finishes setting up the live session."""
-    with defer_interruptions() as interruption:
-        interruption.check()
-        process = start_process_group(argv, **kwargs)
-        try:
+    process = None
+    try:
+        with defer_interruptions() as interruption:
+            interruption.check()
+            process = start_process_group(argv, **kwargs)
             interruption.check()
             yield process
             interruption.check()
-        except BaseException:
-            try:
-                cleanup_process_group(process, cleanup_grace_seconds, cleanup_grace_seconds)
-            finally:
-                for stream in (process.stdin, process.stdout, process.stderr):
-                    if stream is not None:
-                        stream.close()
-            raise
+    except BaseException:
+        if process is not None:
+            with defer_interruptions():
+                try:
+                    cleanup_process_group(process, cleanup_grace_seconds, cleanup_grace_seconds)
+                finally:
+                    for stream in (process.stdin, process.stdout, process.stderr):
+                        if stream is not None:
+                            stream.close()
+        raise
 
 
 def wait_for_command(process, timeout, interruption):
@@ -216,50 +239,65 @@ class Recorder:
                                                 encoding="utf-8")
         stdout_path, stderr_path = directory / "stdout.log", directory / "stderr.log"
         completion = spawn_error = None
-        with defer_interruptions() as interruption:
-            with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-                try:
-                    completion = capture_command(argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
-                                                 timeout=timeout, cleanup_grace_seconds=cleanup_grace_seconds,
-                                                 interruption=interruption)
-                except OSError as error:
-                    spawn_error = f"{type(error).__name__}: {error}"
-                    stderr.write((spawn_error + "\n").encode())
-            interrupted = (completion.interruption if completion else None) or interruption.error
-            code = completion.returncode if completion else None
-            exit_code = code if code is not None and code >= 0 else None
-            termination = {"kind": "signal", "number": -code} if code is not None and code < 0 else None
-            cleanup = completion.cleanup if completion else None
-            stop_cause = None
-            if completion and completion.timed_out:
-                stop_cause = {"kind": "timeout", "timeout_seconds": timeout}
-            elif interrupted is not None:
-                stop_cause = {"kind": "interruption", "exception_kind": type(interrupted).__name__}
-            ended_at = time.time_ns() // 1_000
-            duration = round((time.monotonic_ns() - started) / 1_000_000, 3)
-            bindings = binding_error = None
-            if spawn_error or (cleanup and cleanup["complete"]):
-                try:
-                    bindings = {"stdout": stream_binding(stdout_path), "stderr": stream_binding(stderr_path)}
-                except OSError as error:
-                    binding_error = {"kind": type(error).__name__, "errno": error.errno}
-            result = {
-                **metadata, "ended_at_unix_micros": ended_at, "duration_ms": duration,
-                "exit_code": exit_code, "termination": termination, "stop_cause": stop_cause,
-                "cleanup": cleanup, "spawn_error": spawn_error, "stdout": str(stdout_path),
-                "stderr": str(stderr_path), "stream_bindings": bindings,
-                "stream_binding_error": binding_error, "outcome": (
-                    "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
-                    "failed" if not cleanup or not cleanup["complete"] or bindings is None else
-                    "succeeded" if exit_code == 0 else "failed"),
-            }
-            (directory / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n",
+        result = None
+
+        def retain(value):
+            (directory / "result.json").write_text(json.dumps(value, indent=2, sort_keys=True) + "\n",
                                                   encoding="utf-8")
-            self.recorded_result = result
-            if interrupted is not None:
-                raise interrupted
-            interruption.check()
-            return result
+            self.recorded_result = value
+
+        try:
+            with defer_interruptions() as interruption:
+                with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+                    try:
+                        completion = capture_command(argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
+                                                     timeout=timeout, cleanup_grace_seconds=cleanup_grace_seconds,
+                                                     interruption=interruption)
+                    except (KeyboardInterrupt, TerminationSignal) as error:
+                        if error is not interruption.error:
+                            raise
+                    except OSError as error:
+                        spawn_error = f"{type(error).__name__}: {error}"
+                        stderr.write((spawn_error + "\n").encode())
+                interrupted = (completion.interruption if completion else None) or interruption.error
+                code = completion.returncode if completion else None
+                exit_code = code if code is not None and code >= 0 else None
+                termination = {"kind": "signal", "number": -code} if code is not None and code < 0 else None
+                cleanup = completion.cleanup if completion else None
+                stop_cause = None
+                if completion and completion.timed_out:
+                    stop_cause = {"kind": "timeout", "timeout_seconds": timeout}
+                elif interrupted is not None:
+                    stop_cause = {"kind": "interruption", "exception_kind": type(interrupted).__name__}
+                ended_at = time.time_ns() // 1_000
+                duration = round((time.monotonic_ns() - started) / 1_000_000, 3)
+                bindings = binding_error = None
+                if spawn_error or (cleanup and cleanup["complete"]):
+                    try:
+                        bindings = {"stdout": stream_binding(stdout_path), "stderr": stream_binding(stderr_path)}
+                    except OSError as error:
+                        binding_error = {"kind": type(error).__name__, "errno": error.errno}
+                result = {
+                    **metadata, "ended_at_unix_micros": ended_at, "duration_ms": duration,
+                    "exit_code": exit_code, "termination": termination, "stop_cause": stop_cause,
+                    "cleanup": cleanup, "spawn_error": spawn_error, "stdout": str(stdout_path),
+                    "stderr": str(stderr_path), "stream_bindings": bindings,
+                    "stream_binding_error": binding_error, "outcome": (
+                        "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
+                        "failed" if not cleanup or not cleanup["complete"] or bindings is None else
+                        "succeeded" if exit_code == 0 else "failed"),
+                }
+                retain(result)
+                if interrupted is not None:
+                    raise interrupted
+                interruption.check()
+        except (KeyboardInterrupt, TerminationSignal) as error:
+            if result is not None and result["stop_cause"] is None:
+                result.update(outcome="terminated", stop_cause={
+                    "kind": "interruption", "exception_kind": type(error).__name__})
+                retain(result)
+            raise
+        return result
 
 
 def stream_binding(path: Path) -> dict[str, str | int]:

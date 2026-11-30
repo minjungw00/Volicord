@@ -16,11 +16,14 @@ AUDIT_COUNTS = ("auth_named_file_count", "credential_content_match_count", "scan
 PROCESS_OUTCOMES = ("succeeded", "failed", "terminated", "spawn_failed", "build_boundary_refused")
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 SUMMARY_WRITE_FAILED = "summary_write_failed"
+COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
 STAGE_INVOCATIONS = {
     "live_provider_qualification": ("live-provider-qualification", "--live"),
     "official_v11": ("official-v11-invocation", "run"),
     "credential_retention_audit": ("credential-retention-audit", "credential-audit"),
 }
+GATE_STAGE_ORDER = ("admission", "final", "dogfood_rehearsal", "live_provider_qualification",
+                    "preflight", "official_v11", "credential_retention_audit", "archive_verification")
 
 
 def encoded(value) -> bytes:
@@ -37,11 +40,20 @@ class ArtifactResult(NamedTuple):
     error: str | None
 
 
+class CommandReceiptWriteError(OSError):
+    def __init__(self, directory: Path, evidence: dict):
+        super().__init__("could not persist the command receipt")
+        self.directory = directory
+        self.evidence = evidence
+
+
 class SummaryWriteError(OSError):
-    def __init__(self, directory: Path, summary: dict):
+    def __init__(self, directory: Path, summary: dict, *, failed_receipt=None):
         super().__init__("could not persist the Final summary")
         self.directory = directory
         self.summary = summary
+        self.failed_receipt = failed_receipt
+        self.result_error = COMMAND_RECEIPT_WRITE_FAILED if failed_receipt else SUMMARY_WRITE_FAILED
 
 
 def bounded_artifact_bytes(path: Path, maximum: int = MAX_RESULT_BYTES) -> bytes:
@@ -172,9 +184,9 @@ def final_artifact_errors(stage, digest):
     if not isinstance(stage, dict) or "result_error" not in stage:
         return []
     error = stage["result_error"]
-    if error == SUMMARY_WRITE_FAILED:
+    if error in (SUMMARY_WRITE_FAILED, COMMAND_RECEIPT_WRITE_FAILED):
         return ([] if digest is None and stage.get("status") in ("failed", "interrupted")
-                else ["Final summary write failure claims a persisted or successful result"])
+                else ["Final write failure claims a persisted or successful result"])
     without_digest = error in ("missing_result", "unreadable_result")
     known = without_digest or error in ("invalid_result", "result_mismatch", "binding_failed")
     digest_valid = (digest is None if without_digest else
@@ -193,8 +205,57 @@ def interruption_signal(cause):
     return None
 
 
+def command_stopped(execution):
+    return (interruption_signal(execution.get("stop_cause")) is not None
+            or execution.get("receipt_error") == COMMAND_RECEIPT_WRITE_FAILED)
+
+
+def execution_stop_errors(capsule):
+    if "execution_stop" not in capsule:
+        return []
+    stop = capsule["execution_stop"]
+    if not isinstance(stop, dict) or set(stop) != {
+            "stage", "reason", "execution", "completed_stages", "unstarted_stages"}:
+        return ["invalid gate execution stop"]
+    stage, reason, execution = stop["stage"], stop["reason"], stop["execution"]
+    if (stage not in GATE_STAGE_ORDER or reason not in ("interrupted", COMMAND_RECEIPT_WRITE_FAILED)
+            or not valid_process_view(execution) or capsule.get("phase_8_ready") is not False):
+        return ["invalid gate execution stop"]
+    index = GATE_STAGE_ORDER.index(stage)
+    archive = capsule.get("evidence_archive", {})
+    if (stop["completed_stages"] != list(GATE_STAGE_ORDER[:index])
+            or stop["unstarted_stages"] != list(GATE_STAGE_ORDER[index + 1:])
+            or not isinstance(archive, dict)
+            or archive.get("status") != ("verification_failed" if stage == "archive_verification" else "not_run")):
+        return ["gate execution stop disagrees with lifecycle progress"]
+    number = execution["stop_signal"]
+    if reason == "interrupted" or number is not None:
+        if (number not in (2, 15) or execution["outcome"] != "terminated" or not execution["stopped"]
+                or execution["wrapper_exit_code"] != 128 + number):
+            return ["gate execution stop has inconsistent signal evidence"]
+    if stage == "archive_verification" and reason == "interrupted" and archive.get("verification_interruption") != execution:
+        return ["archive verification stop disagrees with its interruption receipt"]
+    if stage == "final":
+        final = capsule.get("final_aggregate", {})
+        commands = final.get("commands") if isinstance(final, dict) else None
+        if (reason != COMMAND_RECEIPT_WRITE_FAILED or not isinstance(commands, list) or not commands
+                or not isinstance(commands[-1], dict) or type(commands[-1].get("spawn_error")) is not bool
+                or process_view(commands[-1], spawn_failed=commands[-1]["spawn_error"]) != execution):
+            return ["Final command receipt stop disagrees with its last observed command"]
+    if stage in STAGE_INVOCATIONS or stage == "dogfood_rehearsal":
+        phase = capsule.get(stage)
+        expected = execution if reason == "interrupted" else {**execution, "outcome": "failed", "wrapper_exit_code": 2}
+        phase_execution = phase.get("execution") if isinstance(phase, dict) else None
+        if stage == "dogfood_rehearsal" and isinstance(phase_execution, dict):
+            phase_execution = phase_execution.get("process")
+        if phase_execution != expected or phase.get("status") not in ("failed", "environment_blocked"):
+            return ["gate execution stop disagrees with its stage receipt"]
+    return []
+
+
 def capsule_stage_errors(capsule):
-    errors = final_artifact_errors(capsule.get("final_aggregate"), capsule.get("final_summary_sha256"))
+    errors = (final_artifact_errors(capsule.get("final_aggregate"), capsule.get("final_summary_sha256"))
+              + execution_stop_errors(capsule))
     archive = capsule.get("evidence_archive")
     ready = capsule.get("phase_8_ready") is True or (
         isinstance(archive, dict) and archive.get("prerequisites_passed") is True)

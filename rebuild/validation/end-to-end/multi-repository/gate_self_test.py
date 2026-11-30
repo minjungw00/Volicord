@@ -812,6 +812,19 @@ def assert_support_scheduling(root: Path) -> None:
     failures = [value for value in rejected['checks'] if value['status'] == 'failed']
     assert [value['name'] for value in failures] == [names[0], names[2]]
     assert all(value['details']['exit_code'] == 37 and value['details']['artifact_directory'] for value in failures)
+    interrupted = []
+
+    def interrupted_runner(directory, argv):
+        interrupted.append(directory.name)
+        return {'exit_code': None, 'wrapper_exit_code': 143, 'outcome': 'terminated',
+                'stop_cause': {'kind': 'interruption', 'signal': 15}}
+
+    stopped = gate.evaluate_admission(**options, command_runner=interrupted_runner)
+    assert interrupted == [names[0].replace('_', '-')]
+    assert not stopped['eligible'] and stopped['support_command_count'] == 1
+    skipped = [value for value in stopped['checks'] if value['name'] in names[1:]]
+    assert all(value['status'] == 'not_run' and value['details']['reason'] == 'prior_support_stopped'
+               for value in skipped)
 
 
 def assert_rehearsal_controls(root):

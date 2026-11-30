@@ -304,6 +304,11 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     final_started = final_status != "not_run"
     final_result_error = final.get("result_error")
     summary_write_failed = final_result_error == gate_evidence.SUMMARY_WRITE_FAILED
+    command_receipt_failed = final_result_error == gate_evidence.COMMAND_RECEIPT_WRITE_FAILED
+    stop = capsule.get("execution_stop")
+    stopped_stage = stop.get("stage") if isinstance(stop, dict) else None
+    if command_receipt_failed and (stopped_stage != "final" or stop.get("reason") != final_result_error):
+        errors.append("capsule Final command receipt failure lacks matching gate stop")
     final_interrupt = gate_evidence.interruption_signal(final.get("stop_cause"))
     command_count = final.get("command_count")
     failure_count = final.get("failure_count")
@@ -377,11 +382,12 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     if final_started:
         if admission_status != "eligible":
             errors.append("capsule final commands cannot run after blocked admission")
-    if final_started and (final_result_error is None or summary_write_failed):
+    if final_started and (final_result_error is None or summary_write_failed or command_receipt_failed):
         if final_status not in {"succeeded", "failed", "interrupted"}:
             errors.append("capsule started final aggregate status is invalid")
-        if final_status == "interrupted":
-            if (final_interrupt is None or tuple(command_names) != FINAL_COMMAND_LABELS[:len(commands)]
+        if final_status == "interrupted" or command_receipt_failed:
+            if ((final_status == "interrupted") != (final_interrupt is not None)
+                    or tuple(command_names) != FINAL_COMMAND_LABELS[:len(commands)]
                     or tuple(command_vectors) != FINAL_COMMANDS[:len(commands)]
                     or final.get("unstarted_commands") != [list(argv) for argv in FINAL_COMMANDS[len(commands):]]):
                 errors.append("capsule interrupted Final must account for the exact attempted and unstarted commands")
@@ -390,10 +396,10 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
             errors.append("capsule started final aggregate must contain the exact final command set")
         if failure_count != command_failures:
             errors.append("capsule final aggregate failure count does not match command outcomes")
-        if (not summary_write_failed and final_status != "interrupted"
+        if (not summary_write_failed and not command_receipt_failed and final_status != "interrupted"
                 and (final_status == "succeeded") != (failure_count == 0)):
             errors.append("capsule final aggregate status does not match failure count")
-        if not summary_write_failed:
+        if not summary_write_failed and not command_receipt_failed:
             digest(capsule.get("final_summary_sha256"), "final_summary_sha256", errors)
     elif not final_started and (command_count != 0 or failure_count != 0 or commands or capsule.get("final_summary_sha256") is not None):
         errors.append("capsule final-not-run state contains final execution evidence")
@@ -798,7 +804,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         if blocking not in {"v11_preflight_failed", "candidate_changed_during_qualification"} or outcomes or audit_status != "not_run":
             errors.append("capsule V11 preflight failure contains inconsistent official V11 evidence")
     else:
-        if audit_status == "not_run":
+        if audit_status == "not_run" and not (stopped_stage == "official_v11" and official_status == "failed"):
             errors.append("capsule official V11 start requires credential-audit evidence")
         if blocking not in {
             None,

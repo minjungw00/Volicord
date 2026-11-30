@@ -734,9 +734,14 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             dependency_evidence=gate.dependency_snapshot(cls.candidate))
         assert not blocked_admission['eligible']
         original_orchestrate = gate.orchestrate
+        stopped_directory = None
 
         def orchestrate(**kwargs):
+            real_rehearsal = kwargs["rehearsal_owner"]
+
             def rehearsal(head, final):
+                if stopped_directory == 'dogfood-rehearsal-invocation':
+                    return real_rehearsal(head, final)
                 owners.counts['rehearsal'] += 1
                 fake = runpy.run_path(str(root / 'rebuild/validation/dogfood/rehearsal_test_support.py'))
                 value, execution, path = fake['fake_owner'](kwargs['gate_directory'] / 'dogfood-rehearsal', head,
@@ -803,6 +808,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         def json_command(command_runner, directory, argv):
             # Replace only costly owners; run_gate still owns their sequencing,
             # Final binding, publication checks, collection and independent verification.
+            if directory.name == stopped_directory:
+                return None, command_runner(directory, argv)
             if '--live' in argv:
                 value, execution, path = owners.provider(cls.candidate)
                 target = Path(argv[argv.index('--evidence-output') + 1])
@@ -824,11 +831,13 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             return receipt
 
         original_run = namespace['run_in_directory']
+        real_aggregate = namespace['run_aggregate']
         damage_v11 = False
         verification_signal = None
 
         def run_command(directory, argv, *, env=None):
-            if verification_signal is not None and directory.name == 'evidence-archive-verification':
+            if verification_signal is not None and directory.name == (
+                    stopped_directory or 'evidence-archive-verification'):
                 return original_run(directory, (sys.executable, '-c',
                     'import os, signal, sys, time; os.kill(os.getppid(), int(sys.argv[1])); time.sleep(30)',
                     str(verification_signal)), env=env)
@@ -890,6 +899,48 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             finally:
                 signal.signal(signal.SIGTERM, previous_term)
                 verification_signal = None
+            cls.stage_stops = {}
+            cls.receipt_failures = {}
+            run_root = candidate / 'rebuild/.local/validation'
+            runner['process_capture'].install_cli_termination_handler()
+            try:
+                for stopped_directory in ('dogfood-rehearsal-invocation', 'live-provider-qualification',
+                        'v11-preflight', 'official-v11-invocation', 'credential-retention-audit'):
+                    verification_signal = signal.SIGTERM
+                    before = set(run_root.glob('*v11-gate-*'))
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        exit_code = runner['run_gate'](arguments)
+                    completed_run, = set(run_root.glob('*v11-gate-*')) - before
+                    cls.stage_stops[stopped_directory] = (exit_code, completed_run)
+            finally:
+                signal.signal(signal.SIGTERM, previous_term)
+                verification_signal = stopped_directory = None
+
+            real_write = runner['write_json']
+            capture = runner['process_capture'].capture_command
+            for failure in ('02', 'evidence-archive-verification'):
+                def refuse_receipt(path, value):
+                    if path.name == 'result.json' and path.parent.name == failure:
+                        raise OSError('local receipt persistence failure')
+                    return real_write(path, value)
+
+                def bounded_local_capture(argv, **kwargs):
+                    # Run harmless stand-ins for the expensive Final commands while
+                    # retaining the maintained wrapper and its exact command metadata.
+                    if argv[0] == 'cargo':
+                        argv = [sys.executable, '-c', 'pass']
+                    return capture(argv, **kwargs)
+
+                prior = set(run_root.glob('*v11-gate-*'))
+                overrides = {'write_json': refuse_receipt}
+                if failure == '02':
+                    overrides['run_aggregate'] = real_aggregate
+                with patch.dict(namespace, overrides), \
+                     patch.object(runner['process_capture'], 'capture_command', side_effect=bounded_local_capture), \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    exit_code = runner['run_gate'](arguments)
+                completed_run, = set(run_root.glob('*v11-gate-*')) - prior
+                cls.receipt_failures[failure] = (exit_code, completed_run)
             owners.final_passes = False
             failed_stdout, failed_stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(failed_stdout), contextlib.redirect_stderr(failed_stderr):
@@ -992,6 +1043,56 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.assertTrue(reporter['capsule_contract_errors'](contradictory))
                 with self.assertRaisesRegex(ValueError, 'capsule/archive binding mismatch'):
                     policy.verify_technical(self.candidate, path, path.parent / archive['filename'])
+
+    def test_intermediate_stage_stops_retain_terminal_gate_evidence(self):
+        import runpy
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        stages = ('dogfood_rehearsal', 'live_provider_qualification', 'preflight', 'official_v11',
+                  'credential_retention_audit')
+        for stage, (directory, (exit_code, root)) in zip(stages, self.stage_stops.items(), strict=True):
+            with self.subTest(stage=stage):
+                capsule = json.loads((root / 'capsule.json').read_bytes())
+                result = json.loads((root / 'gate-result.json').read_bytes())
+                receipt = json.loads((root / directory / 'result.json').read_bytes())
+                stop = capsule['execution_stop']
+                self.assertEqual(exit_code, 143)
+                self.assertEqual(stop['stage'], stage)
+                self.assertEqual(stop['reason'], 'interrupted')
+                self.assertEqual(stop['execution'], self.gate.gate_evidence.process_view(receipt))
+                self.assertTrue(stop['execution']['cleanup']['complete'])
+                self.assertEqual(result['execution_stop'], stop)
+                self.assertEqual(result['evidence_archive_status'], 'not_run')
+                self.assertFalse(capsule['phase_8_ready'])
+                self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
+                if stage == 'official_v11':
+                    self.assertEqual(capsule['credential_retention_audit']['status'], 'not_run')
+                    self.assertEqual(result['invocation_counts']['credential_audit'], 0)
+
+    def test_command_receipt_write_errors_preserve_actual_outcome_and_block(self):
+        import runpy
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        for directory, (exit_code, root) in self.receipt_failures.items():
+            with self.subTest(directory=directory):
+                capsule = json.loads((root / 'capsule.json').read_bytes())
+                result = json.loads((root / 'gate-result.json').read_bytes())
+                stop = capsule['execution_stop']
+                self.assertEqual(exit_code, 2)
+                self.assertEqual(stop['reason'], 'command_receipt_write_failed')
+                self.assertEqual(stop['execution']['outcome'], 'succeeded')
+                self.assertEqual(stop['execution']['exit_code'], 0)
+                self.assertEqual(result['execution_stop'], stop)
+                self.assertFalse(capsule['phase_8_ready'])
+                if directory == '02':
+                    self.assertEqual(stop['stage'], 'final')
+                    final = capsule['final_aggregate']
+                    self.assertEqual(final['result_error'], stop['reason'])
+                    self.assertEqual(final['command_count'], 2)
+                    self.assertEqual(len(final['unstarted_commands']), 2)
+                    self.assertEqual(result['evidence_archive_status'], 'not_run')
+                else:
+                    self.assertEqual(stop['stage'], 'archive_verification')
+                    self.assertEqual(result['evidence_archive_status'], 'verification_failed')
+                self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
 
     def test_failed_and_interrupted_final_keep_verifiable_gate_reports(self):
         for reason, (path, archive, capsule) in self.final_controls.items():

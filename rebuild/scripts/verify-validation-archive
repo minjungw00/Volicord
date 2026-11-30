@@ -789,9 +789,11 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         or not isinstance(evidence, dict)
         or evidence.get("status") != "pending"
         or "verification_interruption" in evidence
+        or "execution_stop" in capsule
         or gate_result.get("status") != "blocked"
         or gate_result.get("evidence_archive_status") != "pending"
         or "verification_interruption" in gate_result
+        or "execution_stop" in gate_result
     ):
         fail("archive does not contain a truthful pre-verification gate snapshot")
     capsule_bytes = contents[f"{ROOT}/capsule.json"]
