@@ -1388,8 +1388,12 @@ result. Credential scanning counts traversal and read failures, rejects linked
 entries, and continues scanning the reachable parts of the retained directory.
 The gate checks the audit kind and requires every required count to be explicitly
 zero. A missing count stays unknown. Provider qualification validates the retained
-evidence bytes and compares the command's report with that result. The portable
-capsule verifier recomputes the digest of the canonical Provider evidence.
+evidence bytes and compares the command's report with that result. The provider
+harness, gate, independent archive verifier, report checker and Dogfood reuse
+use the same provider proof predicate, including exact candidate and model,
+one transmitted source, and a positive payload size of at most 4096 bytes.
+The portable capsule verifier recomputes the digest of the canonical Provider
+evidence and then checks the proof.
 Provider, V11 and audit stage records show the reported verdict, bounded process
 observations and the gate's effective verdict. An attempted stage requires one
 portable receipt from its own wrapper. Independent archive verification compares
@@ -1412,6 +1416,11 @@ The terminal result binds the exact capsule bytes and mirrors its execution stop
 and stage invocation counts. The independent archive verifier matches the pending
 verdict to the archived capsule, checks the preflight wrapper for an attempted
 preflight, and requires each path in the shared tool and rehearsal inventory exactly once.
+Archive preparation, independent verification, report checking and completion
+recompute the same technical prerequisites. A passing verdict requires a
+completed Decision-register assessment with no active revisit triggers, along
+with the required stage outcomes and same-session Final evidence. Dogfood
+reapplies those checks when reading a retained verdict.
 Technical reuse
 requires that result alongside the capsule and the independently verified
 archive. These evidence readers reject duplicate object members and non-finite
@@ -1450,6 +1459,12 @@ failed capsule and its sanitized archive without claiming a persisted summary
 digest. If Final was interrupted, the signal exit and ordered unstarted commands
 remain available. Independent archive verification recomputes the command counts
 and checks each portable command against the exact order and capsule receipt.
+Final summary schema 2 records the runner's monotonic start and end times in
+nanoseconds for the aggregate and each observed command. The same runner clock
+orders the later gate wrappers. UTC remains in the receipts for display, so
+a wall-clock adjustment does not invalidate serial execution. Missing or
+reversed monotonic intervals, overlap and disagreement between retained
+receipts prevent qualification.
 Report and archive readers preserve the build-boundary refusal separately from
 the child exit. Result readers bound file type and size before parsing, including
 the larger bound for the official result's raw lifecycle evidence.

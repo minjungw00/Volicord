@@ -564,7 +564,7 @@ def not_run_stage():
         'result_sha256': None, 'result': None, 'execution': None}
 
 
-EXECUTION_TIMES = ('duration_ms', 'started_at', 'ended_at')
+EXECUTION_TIMES = ('duration_ms', *gate_evidence.EXECUTION_TIMES)
 EXECUTION_STREAMS = gate_evidence.STREAM_NAMES
 
 
@@ -630,9 +630,7 @@ def validate_stage(capsule):
         'rehearsal ran before passed Final/mapped tests')
     require(type(execution['duration_ms']) in (int, float)
         and execution['duration_ms'] >= 0, 'invalid rehearsal execution observations')
-    from datetime import datetime
-    require(datetime.fromisoformat(execution['ended_at']) >= datetime.fromisoformat(execution['started_at']),
-        'rehearsal execution timestamps reversed')
+    gate_evidence.execution_interval(execution, 'rehearsal')
     for name in EXECUTION_STREAMS:
         stream = execution[name]
         if stream is None and status != 'passed':

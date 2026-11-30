@@ -574,8 +574,7 @@ def sanitized_execution(
         "working_directory": normalized_working_directory(
             value.get("working_directory"), repository_root, gate_directory
         ),
-        "started_at": value.get("started_at"),
-        "ended_at": value.get("ended_at"),
+        **{key: value.get(key) for key in gate_evidence.EXECUTION_TIMES},
         "duration_ms": value.get("duration_ms"),
         "outcome": value.get("outcome"),
         "exit_code": value.get("exit_code"),
@@ -609,8 +608,7 @@ def sanitized_final_summary(
         "working_directory": normalized_working_directory(
             summary.get("working_directory"), repository_root, gate_directory
         ),
-        "started_at": summary.get("started_at"),
-        "ended_at": summary.get("ended_at"),
+        **{key: summary.get(key) for key in gate_evidence.EXECUTION_TIMES},
         "duration_ms": summary.get("duration_ms"),
         "command_count": summary.get("command_count"),
         "failure_count": summary.get("failure_count"),

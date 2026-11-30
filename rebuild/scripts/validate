@@ -160,6 +160,7 @@ def observe_command(
         "command": shlex.join(argv),
         "working_directory": str(REPOSITORY_ROOT),
         "started_at": started_at,
+        "started_monotonic_ns": started,
     }
     completion = None
     spawn_error = None
@@ -225,11 +226,13 @@ def observe_command(
         outcome, wrapper_exit_code = "succeeded", 0
     else:
         outcome, wrapper_exit_code = "failed", exit_code or 1
+    ended = time.monotonic_ns()
     result: dict[str, object] = {
         **metadata,
         "build_boundary_error": boundary_error,
         "ended_at": utc_now(),
-        "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+        "ended_monotonic_ns": ended,
+        "duration_ms": round((ended - started) / 1_000_000, 3),
         "outcome": outcome,
         "exit_code": exit_code,
         "wrapper_exit_code": wrapper_exit_code,
@@ -340,12 +343,15 @@ def run_aggregate(
                     raise
 
             failures = sum(result["wrapper_exit_code"] != 0 for result in results)
+            ended = time.monotonic_ns()
             summary = {
-                "schema_version": 1,
+                "schema_version": gate_evidence.FINAL_SUMMARY_SCHEMA,
                 "working_directory": str(REPOSITORY_ROOT),
                 "started_at": started_at,
                 "ended_at": utc_now(),
-                "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+                "started_monotonic_ns": started,
+                "ended_monotonic_ns": ended,
+                "duration_ms": round((ended - started) / 1_000_000, 3),
                 "command_count": len(results),
                 "failure_count": failures,
                 "outcome": "succeeded" if failures == 0 else "failed",
@@ -727,6 +733,15 @@ def self_test() -> int:
     )
     assert_self_test(not gate_evidence.final_progress_errors(aggregate, fake_commands),
                      "aggregate brackets its ordered child execution intervals")
+
+    from unittest.mock import patch
+    wall_clock = iter(f"2026-08-21T00:00:{second:02d}+00:00" for second in (10, 11, 8, 7, 9, 6))
+    sequential = ((python, "-c", "pass"),) * 2
+    with patch.dict(globals(), {"utc_now": lambda: next(wall_clock)}):
+        clock_step, _ = run_aggregate("runner-self-test-wall-clock-step", sequential)
+    assert_self_test(clock_step["outcome"] == "succeeded"
+                     and not gate_evidence.final_progress_errors(clock_step, sequential),
+                     "wall clock adjustments do not invalidate ordered child execution")
 
     summary = {
         "schema_version": 1,

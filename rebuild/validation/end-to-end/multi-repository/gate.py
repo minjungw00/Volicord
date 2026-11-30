@@ -56,7 +56,7 @@ REQUIRED_FIXTURE_IDS = (
 )
 FINAL_COMMAND_LABELS = ("cargo_metadata", "cargo_fmt", "cargo_clippy", "cargo_test")
 AUTHORIZATION_ASSERTION = "v11-openai-codex-project-health-three-targets"
-PROVIDER_AUTHORIZATION_ASSERTION = "openai-codex-background-semantic-bounded-rust-v1"
+PROVIDER_AUTHORIZATION_ASSERTION = gate_evidence.PROVIDER_AUTHORIZATION_ASSERTION
 VERSION_OUTPUT_LIMIT_BYTES = 4096
 TOOL_VERSION_COMMANDS = {
     "python": ("python3", "--version"),
@@ -74,7 +74,7 @@ EXTERNAL_TRANSMISSION = {
     "required": True,
     "destination": "OpenAI Codex service used by the installed Codex CLI",
     "purpose": "three authenticated turns that select each repository-scoped Volicord project_health MCP tool",
-    "scope": ["volicord", "small-python", "polyglot-medium"],
+    "scope": list(gate_evidence.V11_TARGETS),
     "source_scope": "bounded V11 prompt, Project identity, and project_health tool result; no intended repository source body",
     "authorization_assertion": AUTHORIZATION_ASSERTION,
 }
@@ -743,55 +743,6 @@ def read_v11_result(run_root: Path, expected_model: str | None) -> tuple[dict | 
     return artifact
 
 
-def provider_qualification_passed(
-    evidence: dict[str, Any] | None,
-    candidate_head: str,
-    expected_model: str | None,
-) -> bool:
-    if not isinstance(evidence, dict):
-        return False
-    authorization = evidence.get("authorization")
-    provider = evidence.get("provider")
-    fixture = evidence.get("fixture")
-    success = evidence.get("success")
-    degradation = evidence.get("degradation")
-    retained = evidence.get("retained_evidence")
-    return bool(
-        evidence.get("schema_version") == 1
-        and evidence.get("qualification_id") == "background-provider-openai-codex-v1"
-        and evidence.get("production_head") == candidate_head
-        and isinstance(authorization, dict)
-        and authorization.get("assertion_id") == PROVIDER_AUTHORIZATION_ASSERTION
-        and authorization.get("distinct_from_v11") is True
-        and isinstance(provider, dict)
-        and provider.get("identity") == "openai-codex"
-        and isinstance(expected_model, str)
-        and bool(expected_model.strip())
-        and provider.get("model") == expected_model
-        and isinstance(fixture, dict)
-        and fixture.get("id") == "background-provider-bounded-rust-v1"
-        and fixture.get("source_locator") == "src/lib.rs"
-        and fixture.get("source_count") == 1
-        and isinstance(fixture.get("transmitted_bytes"), int)
-        and 0 < fixture["transmitted_bytes"] <= 4096
-        and isinstance(success, dict)
-        and success.get("guarded_outcome") == "dispatched_and_completed"
-        and success.get("provider_request_outcome") == "completed"
-        and success.get("transmission_outcome") == "transmitted"
-        and isinstance(success.get("semantic_annotation_count"), int)
-        and success["semantic_annotation_count"] > 0
-        and success.get("annotation_provenance_complete") is True
-        and isinstance(degradation, dict)
-        and degradation.get("guarded_confirmation_consumed") is True
-        and degradation.get("provider_request_outcome") == "provider_unavailable"
-        and degradation.get("transmission_outcome") == "not_transmitted"
-        and degradation.get("local_canonical_continuity") is True
-        and isinstance(retained, dict)
-        and set(retained) == {"source_body", "provider_response_body", "credential"}
-        and all(value is False for value in retained.values())
-    )
-
-
 def authenticated_outcomes(result: dict[str, Any] | None) -> list[dict[str, Any]]:
     if not result:
         return []
@@ -817,14 +768,14 @@ def authenticated_outcomes(result: dict[str, Any] | None) -> list[dict[str, Any]
 
 def revisit_evidence_view(
     result: dict[str, Any] | None,
-) -> tuple[str, list[str] | None, dict[str, Any] | None, bool]:
+) -> tuple[str, list[str] | None, dict[str, Any] | None]:
     if not result:
-        return "not_run", None, None, False
+        return "not_run", None, None
     assessment = result.get("decision_revisit_trigger_assessment")
     triggers = result.get("active_decision_revisit_triggers")
     raw_source = result.get("decision_revisit_trigger_source")
     if not isinstance(raw_source, dict):
-        return assessment if isinstance(assessment, str) else "invalid", None, None, False
+        return assessment if isinstance(assessment, str) else "invalid", None, None
     source = {
         "kind": raw_source.get("kind"),
         "path": raw_source.get("path"),
@@ -832,31 +783,9 @@ def revisit_evidence_view(
         "assessed_decision_ids": raw_source.get("assessed_decision_ids"),
         "assessed_decision_count": raw_source.get("assessed_decision_count"),
     }
-    assessed_ids = source["assessed_decision_ids"]
-    source_valid = (
-        source["kind"] == "accepted_decision_register"
-        and source["path"] == "rebuild/docs/design/open-decisions.md"
-        and isinstance(source["content_sha256"], str)
-        and re.fullmatch(r"[0-9a-f]{64}", source["content_sha256"]) is not None
-        and isinstance(assessed_ids, list)
-        and bool(assessed_ids)
-        and all(isinstance(value, str) and re.fullmatch(r"Q[0-9]+(?:-[A-Z])?", value) for value in assessed_ids)
-        and len(assessed_ids) == len(set(assessed_ids))
-        and source["assessed_decision_count"] == len(assessed_ids)
-    )
-    triggers_valid = (
-        isinstance(triggers, list)
-        and all(isinstance(value, str) and value in assessed_ids for value in triggers)
-        and len(triggers) == len(set(triggers))
-    ) if isinstance(assessed_ids, list) else False
-    completed = (
-        assessment == "reported_by_official_v11" and source_valid and triggers_valid
-    )
-    if completed:
-        return assessment, list(triggers), source, True
-    if assessment == "official_v11_assessment_failed" and triggers is None:
-        return assessment, None, source, False
-    return assessment if isinstance(assessment, str) else "invalid", None, source, False
+    if gate_evidence.revisit_assessment_complete(result):
+        return assessment, list(triggers), source
+    return assessment if isinstance(assessment, str) else "invalid", None, source
 
 
 def make_capsule(
@@ -883,7 +812,7 @@ def make_capsule(
     v11_stage = v11_stage or {"status": "not_run"}
     provider_stage = provider_stage or {"status": "not_run", "evidence": None, "evidence_sha256": None}
     counts = v11_result.get("counts", {}) if v11_result else {}
-    revisit_assessment, revisit_triggers, revisit_source, revisit_completed = (
+    revisit_assessment, revisit_triggers, revisit_source = (
         revisit_evidence_view(v11_result)
     )
     capsule = {
@@ -946,19 +875,9 @@ def make_capsule(
             "member_count": None,
             "verification_status": "not_run",
         },
-        "phase_8_ready": bool(
-            v11_stage["status"] == "passed"
-            and revisit_completed
-            and revisit_triggers == []
-            and credential_audit
-            and credential_audit.get("status") == "passed"
-            and dogfood_rehearsal is not None
-            and dogfood_rehearsal.get("status") == "passed"
-            and provider_stage["status"] == "passed"
-            and blocking_classification is None
-        ),
     }
     capsule["gate_configuration"]["same_session_artifact_flow"] = gate_evidence.same_session_artifact_flow(capsule)
+    capsule["phase_8_ready"] = blocking_classification is None and gate_evidence.technical_prerequisites_passed(capsule)
     if capsule['phase_8_ready']:
         try:
             REHEARSAL['validate_stage'](capsule)
@@ -970,7 +889,11 @@ def make_capsule(
 
 def stage_evidence_archive(capsule: dict[str, Any]) -> dict[str, Any]:
     staged = copy.deepcopy(capsule)
-    prerequisites_passed = staged.get("phase_8_ready") is True and REHEARSAL["validate_stage"](staged)
+    prerequisites_passed = gate_evidence.technical_prerequisites_passed(staged)
+    if prerequisites_passed != (staged.get("phase_8_ready") is True):
+        raise ValueError("gate readiness differs from observed technical prerequisites")
+    if prerequisites_passed and not REHEARSAL["validate_stage"](staged):
+        raise ValueError("archive readiness requires passed rehearsal")
     staged["evidence_archive"] = {
         "status": "pending",
         "prerequisites_passed": prerequisites_passed,
@@ -1218,7 +1141,7 @@ def orchestrate(
     enter("provider_assessment")
     retained = gate_evidence.read_artifact(provider_path)
     expected_provider_model = admission.get("gate_configuration", {}).get("provider_model")
-    reported_passed = provider_qualification_passed(provider_report, candidate_head, expected_provider_model)
+    reported_passed = gate_evidence.provider_qualification_passed(provider_report, candidate_head, expected_provider_model)
     evidence_error = retained.error
     if evidence_error is None:
         try:
@@ -1229,7 +1152,8 @@ def orchestrate(
         except (ValueError, TypeError, RecursionError):
             evidence_error = "invalid_result"
     provider_accepted = (gate_evidence.command_passed(provider_execution) and evidence_error is None
-                         and provider_qualification_passed(retained.value, candidate_head, expected_provider_model))
+                         and gate_evidence.provider_qualification_passed(
+                             retained.value, candidate_head, expected_provider_model))
     provider_stage = {
         **gate_evidence.stage_view(provider_accepted, "passed" if reported_passed else None, provider_execution),
         "evidence_sha256": retained.sha256,

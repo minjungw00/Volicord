@@ -16,6 +16,11 @@ from process_capture import cooperative_cleanup
 
 AUDIT_KIND = "v11_credential_retention_audit"
 AUDIT_COUNTS = ("auth_named_file_count", "credential_content_match_count", "scan_error_count")
+PROVIDER_AUTHORIZATION_ASSERTION = "openai-codex-background-semantic-bounded-rust-v1"
+PROVIDER_MAX_SOURCE_BYTES = 4096
+V11_TARGETS = ("volicord", "small-python", "polyglot-medium")
+REVISIT_ASSESSMENT = "reported_by_official_v11"
+DECISION_REGISTER_PATH = "rebuild/docs/design/open-decisions.md"
 PROCESS_OUTCOMES = ("succeeded", "failed", "terminated", "spawn_failed", "build_boundary_refused")
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 SUMMARY_WRITE_FAILED = "summary_write_failed"
@@ -30,7 +35,10 @@ ARCHIVE_CONTINUITY_BOUNDARIES = ("after_final", "after_rehearsal", "before_v11",
                                  "after_v11_and_audit", "before_archive")
 TERMINAL_CONTINUITY_BOUNDARY = "archive_publication"
 ARCHIVE_PENDING_BLOCKER = "evidence_archive_pending"
-EXECUTION_TIMES = ("started_at", "ended_at")
+WALL_CLOCK_TIMES = ("started_at", "ended_at")
+MONOTONIC_TIMES = ("started_monotonic_ns", "ended_monotonic_ns")
+EXECUTION_TIMES = (*WALL_CLOCK_TIMES, *MONOTONIC_TIMES)
+FINAL_SUMMARY_SCHEMA = 2
 ADMISSION_BLOCKERS = ("authorization_blocked", "environment_blocked")
 ADMISSION_CHECK_STATUSES = ("passed", "failed", "not_run", *ADMISSION_BLOCKERS)
 REQUIRED_ADMISSION_CHECKS = frozenset(("candidate_identity_and_clean_worktree",
@@ -280,6 +288,63 @@ def admission_receipt_errors(capsule, receipt):
     return []
 
 
+def assessed_decision_ids(source):
+    if not isinstance(source, dict):
+        return None
+    ids = source.get("assessed_decision_ids")
+    count = source.get("assessed_decision_count")
+    if (source.get("kind") == "accepted_decision_register" and source.get("path") == DECISION_REGISTER_PATH
+            and valid_digest(source.get("content_sha256")) and isinstance(ids, list) and ids
+            and all(isinstance(value, str) and re.fullmatch(r"Q[0-9]+(?:-[A-Z])?", value) for value in ids)
+            and len(set(ids)) == len(ids) and type(count) is int and count == len(ids)):
+        return ids
+    return None
+
+
+def revisit_assessment_complete(capsule):
+    ids = assessed_decision_ids(capsule.get("decision_revisit_trigger_source"))
+    triggers = capsule.get("active_decision_revisit_triggers")
+    return (capsule.get("decision_revisit_trigger_assessment") == REVISIT_ASSESSMENT and ids is not None
+            and isinstance(triggers, list) and all(isinstance(value, str) and value in ids for value in triggers)
+            and len(set(triggers)) == len(triggers))
+
+
+def no_active_revisit_triggers(capsule):
+    return revisit_assessment_complete(capsule) and capsule["active_decision_revisit_triggers"] == []
+
+
+def technical_prerequisites_passed(capsule):
+    """Compute readiness from observed stages, independently of archive state and claimed readiness."""
+    def stage(name):
+        value = capsule.get(name)
+        return value if isinstance(value, dict) else {}
+
+    outcomes = capsule.get("authenticated_codex_outcomes")
+    final = stage("final_aggregate")
+    return (capsule.get("admission_status") == "eligible"
+            and capsule.get("blocking_classification") != "candidate_changed_during_qualification"
+            and final.get("status") == "succeeded"
+            and type(final.get("failure_count")) is int and final["failure_count"] == 0
+            and stage("contract_coverage_execution").get("status") == "passed"
+            and stage("dogfood_rehearsal").get("status") == "passed"
+            and all(stage(name).get("status") == "passed" for name in STAGE_INVOCATIONS)
+            and capsule_provider_evidence_passed(capsule)
+            and stage("official_v11").get("phase_8_ready") is True
+            and no_active_revisit_triggers(capsule) and all(same_session_artifact_flow(capsule).values())
+            and isinstance(outcomes, list) and len(outcomes) == len(V11_TARGETS)
+            and all(isinstance(value, dict) and value.get("target") == target
+                    and value.get("status") == "passed" and value.get("classification") == "passed"
+                    for value, target in zip(outcomes, V11_TARGETS)))
+
+
+def archive_prerequisite_errors(capsule):
+    archive = capsule.get("evidence_archive")
+    if (not isinstance(archive, dict)
+            or archive.get("prerequisites_passed") is not technical_prerequisites_passed(capsule)):
+        return ["capsule evidence archive prerequisite state is inconsistent"]
+    return []
+
+
 def pending_archive_errors(capsule):
     archive = capsule.get("evidence_archive")
     prerequisites = archive.get("prerequisites_passed") if isinstance(archive, dict) else None
@@ -294,7 +359,7 @@ def pending_archive_errors(capsule):
             or prerequisites != (blocker == ARCHIVE_PENDING_BLOCKER)
             or (prerequisites and capsule.get("admission_status") != "eligible")):
         return ["pre-verification gate snapshot has a contradictory archive blocker or admission verdict"]
-    return []
+    return archive_prerequisite_errors(capsule)
 
 
 def gate_invocation_counts(capsule):
@@ -400,6 +465,64 @@ def command_passed(execution):
 def stage_view(accepted, reported_status, execution):
     return {"status": "passed" if accepted else "failed", "reported_status": reported_status,
             "execution": process_view(execution)}
+
+
+def provider_qualification_passed(evidence, candidate_head, expected_model):
+    if not isinstance(evidence, dict):
+        return False
+    authorization = evidence.get("authorization")
+    provider = evidence.get("provider")
+    fixture = evidence.get("fixture")
+    success = evidence.get("success")
+    degradation = evidence.get("degradation")
+    retained = evidence.get("retained_evidence")
+    return bool(
+        type(evidence.get("schema_version")) is int and evidence["schema_version"] == 1
+        and evidence.get("qualification_id") == "background-provider-openai-codex-v1"
+        and evidence.get("production_head") == candidate_head
+        and isinstance(authorization, dict)
+        and authorization.get("assertion_id") == PROVIDER_AUTHORIZATION_ASSERTION
+        and authorization.get("distinct_from_v11") is True
+        and isinstance(provider, dict)
+        and provider.get("identity") == "openai-codex"
+        and isinstance(expected_model, str)
+        and bool(expected_model.strip())
+        and provider.get("model") == expected_model
+        and isinstance(fixture, dict)
+        and fixture.get("id") == "background-provider-bounded-rust-v1"
+        and fixture.get("source_locator") == "src/lib.rs"
+        and type(fixture.get("source_count")) is int and fixture["source_count"] == 1
+        and type(fixture.get("transmitted_bytes")) is int
+        and 0 < fixture["transmitted_bytes"] <= PROVIDER_MAX_SOURCE_BYTES
+        and isinstance(success, dict)
+        and success.get("guarded_outcome") == "dispatched_and_completed"
+        and success.get("provider_request_outcome") == "completed"
+        and success.get("transmission_outcome") == "transmitted"
+        and type(success.get("semantic_annotation_count")) is int
+        and success["semantic_annotation_count"] > 0
+        and success.get("annotation_provenance_complete") is True
+        and isinstance(degradation, dict)
+        and degradation.get("guarded_confirmation_consumed") is True
+        and degradation.get("provider_request_outcome") == "provider_unavailable"
+        and degradation.get("transmission_outcome") == "not_transmitted"
+        and degradation.get("local_canonical_continuity") is True
+        and isinstance(retained, dict)
+        and set(retained) == {"source_body", "provider_response_body", "credential"}
+        and all(value is False for value in retained.values())
+    )
+
+
+def capsule_provider_evidence_passed(capsule):
+    stage = capsule.get("live_provider_qualification")
+    configuration = capsule.get("gate_configuration")
+    if not isinstance(stage, dict) or not isinstance(configuration, dict):
+        return False
+    transmission = configuration.get("provider_external_transmission")
+    return (isinstance(transmission, dict)
+            and transmission.get("authorization_assertion") == PROVIDER_AUTHORIZATION_ASSERTION
+            and configuration.get("provider_authorization_assertion_id") == PROVIDER_AUTHORIZATION_ASSERTION
+            and provider_qualification_passed(stage.get("evidence"), capsule.get("validated_candidate_head"),
+                                              configuration.get("provider_model")))
 
 
 def final_use_view(invocation, digest):
@@ -631,6 +754,8 @@ def capsule_stage_errors(capsule):
             if isinstance(qualification, dict) and (official.get("status") == "passed"
                     and qualification.get("status") != "passed"):
                 errors.append("passed official V11 requires passed qualification observations")
+            if official.get("status") == "passed" and not no_active_revisit_triggers(capsule):
+                errors.append("passed official V11 requires a completed Decision assessment with no active revisit triggers")
         elif qualification is not None:
             errors.append("unavailable official V11 result cannot carry qualification observations")
     if isinstance(preflight, dict) and preflight.get("status") in ("failed", "passed"):
@@ -674,6 +799,8 @@ def capsule_stage_errors(capsule):
                 bound = False
             if not bound or stage.get("result_error") is not None:
                 errors.append("passed provider evidence digest does not bind the reported result")
+            if not capsule_provider_evidence_passed(capsule):
+                errors.append("passed provider qualification lacks bounded success/degradation evidence or matching authorization")
     return errors
 
 
@@ -731,8 +858,10 @@ def final_progress_errors(summary, expected_commands):
 
 def execution_interval(receipt, label):
     try:
-        start, end = (datetime.fromisoformat(receipt[key]) for key in EXECUTION_TIMES)
-        if start.tzinfo is not None and end.tzinfo is not None and start <= end:
+        wall_times = [datetime.fromisoformat(receipt[key]) for key in WALL_CLOCK_TIMES]
+        start, end = (receipt[key] for key in MONOTONIC_TIMES)
+        if (all(value.tzinfo is not None for value in wall_times)
+                and type(start) is int and type(end) is int and 0 <= start <= end):
             return start, end
     except (KeyError, TypeError, ValueError):
         pass

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
-from gate_evidence import (STREAM_NAMES, bounded_artifact_bytes, decode_json_object,
+from gate_evidence import (FINAL_SUMMARY_SCHEMA, STREAM_NAMES, bounded_artifact_bytes, decode_json_object,
                            final_progress_errors, read_bound_stream)
 from process_capture import cooperative_cleanup
 
@@ -18,7 +18,8 @@ BINDING_HASH_ENV = "VOLICORD_GATE_FINAL_BINDING_SHA256"
 
 
 def valid_final_progress(summary: Any, final_commands: Sequence[Sequence[str]]) -> bool:
-    return (isinstance(summary, dict) and summary.get("schema_version") == 1
+    return (isinstance(summary, dict) and type(summary.get("schema_version")) is int
+            and summary["schema_version"] == FINAL_SUMMARY_SCHEMA
             and not final_progress_errors(summary, final_commands))
 
 

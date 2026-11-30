@@ -206,7 +206,7 @@ class Owners:
         directory.mkdir(parents=True)
         failed = not self.final_passes
         summary = {
-            "schema_version": 1,
+            "schema_version": gate_evidence.FINAL_SUMMARY_SCHEMA,
             **REHEARSAL_TEST.fake_final_interval(),
             "outcome": "failed" if failed else "succeeded",
             "command_count": len(FINAL_COMMANDS),

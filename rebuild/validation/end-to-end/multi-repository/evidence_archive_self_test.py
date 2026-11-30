@@ -206,6 +206,15 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
         capsule['official_v11']['final_use'] = final_use
         capsule['official_v11']['qualification'] = REHEARSAL_TEST['fake_v11_qualification'](
             candidate, gate.name, capsule['final_summary_sha256'])
+        capsule.update(decision_revisit_trigger_assessment=gate_evidence.REVISIT_ASSESSMENT,
+            active_decision_revisit_triggers=[], decision_revisit_trigger_source={
+                'kind': 'accepted_decision_register', 'path': gate_evidence.DECISION_REGISTER_PATH,
+                'content_sha256': 'd' * 64, 'assessed_decision_ids': ['Q1'], 'assessed_decision_count': 1,
+            })
+    if capsule.get('live_provider_qualification', {}).get('status') == 'passed':
+        configuration['provider_model'] = capsule['live_provider_qualification']['evidence']['provider']['model']
+        configuration['provider_authorization_assertion_id'] = gate_evidence.PROVIDER_AUTHORIZATION_ASSERTION
+        configuration['provider_external_transmission'] = GATE['PROVIDER_EXTERNAL_TRANSMISSION']
     for stage in gate_evidence.STAGE_INVOCATIONS:
         if capsule.get(stage, {}).get("status") == "passed":
             artifact, receipt = stage_fixture(capsule, stage, gate, candidate)
@@ -232,6 +241,7 @@ def stage_fixture(capsule, name, gate, candidate):
     receipt = execution(argv, ROOT)
     minute = list(gate_evidence.STAGE_INVOCATIONS).index(name) + 1
     receipt.update(started_at=f"2026-08-21T00:0{minute}:00.000000+00:00", ended_at=f"2026-08-21T00:0{minute}:00.001000+00:00",
+                   started_monotonic_ns=minute * 60_000_000_000, ended_monotonic_ns=minute * 60_000_000_000 + 1_000_000,
                    cleanup={"complete": True, "signals_sent": [], "error_kinds": []})
     capsule[name].update(gate_evidence.stage_view(True, "passed", receipt))
     if name == "preflight":
@@ -1255,7 +1265,7 @@ def rehearsal_archive_controls(root):
         if name == 'missing': del capsule['dogfood_rehearsal']
         elif name == 'execution': stage['execution'] = None
         elif name == 'order':
-            process['started_at'] = stage['execution']['started_at'] = '2026-08-21T00:00:00.000000+00:00'
+            process['started_monotonic_ns'] = stage['execution']['started_monotonic_ns'] = 0
         elif name == 'nonzero':
             process['exit_code'] = stage['execution']['process']['exit_code'] = 1
             process['wrapper_exit_code'] = stage['execution']['process']['wrapper_exit_code'] = 1
@@ -1434,7 +1444,7 @@ def main() -> int:
             official = executions["official-v11-invocation/result.json"]
             streams = values["final-summary.json"]["commands"][0]["streams"]
             if mutation == "reversed-preflight-order":
-                preflight["ended_at"] = official["ended_at"]
+                preflight["ended_monotonic_ns"] = official["ended_monotonic_ns"]
             elif mutation == "different-final-path":
                 official["argv"][5] = "<gate-artifact>/alternate/summary.json"
             elif mutation == "both-use-a-different-final":

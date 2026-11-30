@@ -16,15 +16,15 @@ from typing import Callable, Sequence
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
 from gate_evidence import encoded as encode_evidence
+from gate_evidence import (PROVIDER_AUTHORIZATION_ASSERTION as AUTHORIZATION_ASSERTION,
+                           PROVIDER_MAX_SOURCE_BYTES as MAX_SOURCE_BYTES, provider_qualification_passed)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "bounded-rust"
-AUTHORIZATION_ASSERTION = "openai-codex-background-semantic-bounded-rust-v1"
 V11_AUTHORIZATION_ASSERTION = "v11-openai-codex-project-health-three-targets"
 AUTHORIZATION_ENV = "VOLICORD_PROVIDER_QUALIFICATION_AUTHORIZATION"
 MODEL_ENV = "VOLICORD_PROVIDER_QUALIFICATION_MODEL"
 HEAD_ENV = "VOLICORD_PROVIDER_QUALIFICATION_PRODUCTION_HEAD"
 EVIDENCE_PREFIX = "VOLICORD_PROVIDER_QUALIFICATION_EVIDENCE="
-MAX_SOURCE_BYTES = 4 * 1024
 
 
 class AuthorizationBlocked(RuntimeError):
@@ -197,9 +197,10 @@ def execute_live(
         )
     evidence = extract_evidence(combined)
     evidence["fixture"]["content_sha256"] = fixture_hash
-    evidence["fixture"]["source_count"] = source_count
     evidence["fixture"]["maintained_bytes"] = source_bytes
     audit_evidence(evidence)
+    if not provider_qualification_passed(evidence, production_head, model) or evidence["fixture"]["source_count"] != source_count:
+        raise RuntimeError("live provider result does not satisfy bounded qualification evidence")
     return evidence
 
 
@@ -229,7 +230,26 @@ def self_test() -> None:
             raise AssertionError(f"non-exact assertion was admitted: {assertion!r}")
     if calls:
         raise AssertionError("authorization refusal invoked the live runner")
-    print("background-provider qualification self-test passed: blocked assertions made zero live invocations")
+
+    def cargo_receipt(command: Sequence[str], *, env: dict[str, str], **_: object) -> subprocess.CompletedProcess[str]:
+        evidence = json.loads(maintained_evaluation.read_text(encoding="utf-8"))
+        evidence["production_head"] = env[HEAD_ENV]
+        evidence["provider"]["model"] = env[MODEL_ENV]
+        evidence["fixture"].update(fixture_changes)
+        return subprocess.CompletedProcess(command, 0, EVIDENCE_PREFIX + json.dumps(evidence), "")
+
+    fixture_changes = {}
+    execute_live(AUTHORIZATION_ASSERTION, "self-test-model", cargo_receipt)
+    for fixture_changes in ({"transmitted_bytes": MAX_SOURCE_BYTES + 1}, {"transmitted_bytes": 0},
+                            {"transmitted_bytes": True}, {"source_count": 2}, {"source_count": None}):
+        try:
+            execute_live(AUTHORIZATION_ASSERTION, "self-test-model", cargo_receipt)
+        except RuntimeError as error:
+            if "does not satisfy bounded qualification evidence" not in str(error):
+                raise
+        else:
+            raise AssertionError(f"invalid Cargo receipt was accepted: {fixture_changes!r}")
+    print("background-provider qualification self-test passed (authorization and bounded Cargo receipts)")
 
 
 def parse_args(arguments: list[str]) -> argparse.Namespace:

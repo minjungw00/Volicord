@@ -12,9 +12,11 @@ ROOT = Path(__file__).resolve().parents[3]
 def fake_final_interval(index=None):
     if index is None:
         return {'started_at': '2026-08-21T00:00:00.000000+00:00',
-                'ended_at': '2026-08-21T00:00:01.000000+00:00'}
+                'ended_at': '2026-08-21T00:00:01.000000+00:00',
+                'started_monotonic_ns': 0, 'ended_monotonic_ns': 1_000_000_000}
     return {'started_at': f'2026-08-21T00:00:00.{index:03d}000+00:00',
-            'ended_at': f'2026-08-21T00:00:00.{index:03d}001+00:00'}
+            'ended_at': f'2026-08-21T00:00:00.{index:03d}001+00:00',
+            'started_monotonic_ns': index * 1_000_000, 'ended_monotonic_ns': index * 1_000_000 + 1000}
 
 
 def fake_candidate_observations(candidate, *, terminal=False):
@@ -195,6 +197,7 @@ def fake_owner(root, candidate, final_hash, invocation):
         '--output', str(root)], 'working_directory': str(ROOT),
         'started_at': '2026-08-21T00:00:02.000000+00:00',
         'ended_at': '2026-08-21T00:00:02.001000+00:00', 'duration_ms': 1.0,
+        'started_monotonic_ns': 2_000_000_000, 'ended_monotonic_ns': 2_001_000_000,
         'outcome': 'succeeded', 'exit_code': 0, 'wrapper_exit_code': 0,
         'cleanup': {'complete': True, 'signals_sent': [], 'error_kinds': []},
         'termination': None, 'spawn_error': None, 'stdout': str(stdout), 'stderr': str(stderr)}

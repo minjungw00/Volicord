@@ -819,7 +819,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 summary.update(outcome='failed', failure_count=1)
                 summary['commands'][0].update(outcome='build_boundary_refused', wrapper_exit_code=2)
             elif final_control == 'late_leaf':
-                summary['commands'][-1]['ended_at'] = '2026-08-21T00:03:01.500000+00:00'
+                summary['commands'][-1]['ended_monotonic_ns'] = 181_500_000_000
             for command in summary['commands']:
                 directory = Path(command['artifact_directory'])
                 runner['write_json'](directory / 'result.json', {
@@ -858,7 +858,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             minute = stage_directories.index(directory.name) + 1
             receipt = {**execution, 'argv': list(argv), 'working_directory': str(candidate),
                 'started_at': f'2026-08-21T00:0{minute}:00.000000+00:00',
-                'ended_at': f'2026-08-21T00:0{minute}:00.001000+00:00', 'duration_ms': 1.0}
+                'ended_at': f'2026-08-21T00:0{minute}:00.001000+00:00', 'duration_ms': 1.0,
+                'started_monotonic_ns': minute * 60_000_000_000,
+                'ended_monotonic_ns': minute * 60_000_000_000 + 1_000_000}
             runner['write_json'](directory / 'result.json', receipt)
             return receipt
 
@@ -1584,7 +1586,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 elif mutation == 'order':
                     commands.reverse()
                 else:
-                    del commands[1]['ended_at']
+                    del commands[1]['ended_monotonic_ns']
                 target = self.path.parent / f'final-{mutation}.tar.gz'
                 self.write_archive(target, payloads)
                 with self.assertRaisesRegex(ValueError, expected):
@@ -1625,11 +1627,11 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         import runpy
         report = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
         for mutation, changes, diagnostic in (
-            ('missing-time', {'ended_at': None}, 'invalid execution interval'),
+            ('missing-time', {'ended_monotonic_ns': None}, 'invalid execution interval'),
             ('naive-time', {'ended_at': '2026-08-21T00:00:00.500000'}, 'invalid execution interval'),
-            ('reversed', {'ended_at': '2026-08-21T00:00:00.000000+00:00'}, 'invalid execution interval'),
-            ('overlap', {'started_at': '2026-08-21T00:00:00.001000+00:00'}, 'outside the aggregate interval'),
-            ('after-official', {'ended_at': '2026-08-21T00:03:01.500000+00:00'}, 'outside the aggregate interval'),
+            ('reversed', {'ended_monotonic_ns': 0}, 'invalid execution interval'),
+            ('overlap', {'started_monotonic_ns': 1_000_000}, 'outside the aggregate interval'),
+            ('after-official', {'ended_monotonic_ns': 181_500_000_000}, 'outside the aggregate interval'),
             ('snapshot-disagreement', {'ended_at': '2026-08-21T00:00:00.500000+00:00'}, 'disagrees with retained execution'),
         ):
             with self.subTest(mutation=mutation):
@@ -1645,6 +1647,79 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     policy.verify_technical(self.candidate, self.path, target)
 
+    def test_reuse_accepts_wall_clock_rollback_with_ordered_monotonic_receipts(self):
+        import runpy
+        evidence = self.gate.gate_evidence
+        report = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        values = self.archive_payloads(self.archive)
+        rollback = '2025-08-20T23:59:59+00:00'
+        for final in (values['final-summary.json'], values['capsule.json']['final_aggregate']):
+            final['commands'][-1]['ended_at'] = rollback
+            final['ended_at'] = rollback
+        preflight = next(row for row in values['processes.json']['processes']
+                         if row['artifact'] == 'v11-preflight/result.json')
+        preflight.update(started_at=rollback, ended_at=rollback)
+        target = self.path.parent / 'clock-rollback' / self.archive.name
+        target.parent.mkdir()
+        identity = self.write_archive(target, values)
+        verified, pending = verifier['verify_snapshot'](target, self.candidate)
+        terminal = self.gate.complete_evidence_archive(pending, identity, verified)
+        terminal['candidate_continuity_checks'].append({'boundary': evidence.TERMINAL_CONTINUITY_BOUNDARY,
+            **self.gate.candidate_continuity_check(self.candidate, self.candidate, 0, [])})
+        capsule_path = target.with_name('capsule.json')
+        capsule_bytes = evidence.encoded(terminal)
+        capsule_path.write_bytes(capsule_bytes)
+        capsule_path.with_name('gate-result.json').write_bytes(evidence.encoded({
+            **evidence.gate_result_projection(terminal), 'capsule_sha256': evidence.bytes_identity(capsule_bytes)['sha256']}))
+        self.assertEqual(report['capsule_contract_errors'](terminal), [])
+        before = self.owners.counts.copy()
+        self.assertEqual(policy.verify_technical(self.candidate, capsule_path, target)['state'], 'passed')
+        self.assertEqual(self.owners.counts, before)
+
+    def test_reuse_rejects_rehashed_provider_scope_or_incomplete_decision_clearance(self):
+        import runpy
+        evidence = self.gate.gate_evidence
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+
+        def mutate_provider(capsule, field, value):
+            provider = capsule['live_provider_qualification']
+            if value is None:
+                del provider['evidence']['fixture'][field]
+            else:
+                provider['evidence']['fixture'][field] = value
+            provider['evidence_sha256'] = evidence.evidence_sha256(provider['evidence'])
+
+        for label, diagnostic, mutate in (
+            ('source-count', 'bounded success/degradation', lambda c: mutate_provider(c, 'source_count', 2)),
+            ('oversized', 'bounded success/degradation',
+             lambda c: mutate_provider(c, 'transmitted_bytes', evidence.PROVIDER_MAX_SOURCE_BYTES + 1)),
+            ('missing-size', 'bounded success/degradation', lambda c: mutate_provider(c, 'transmitted_bytes', None)),
+            ('wrong-authorization', 'matching authorization',
+             lambda c: c['gate_configuration'].update(provider_authorization_assertion_id='other-assertion')),
+            ('active-trigger', 'no active revisit triggers', lambda c: c['active_decision_revisit_triggers'].append(
+                c['decision_revisit_trigger_source']['assessed_decision_ids'][0])),
+            ('missing-triggers', 'no active revisit triggers', lambda c: c.pop('active_decision_revisit_triggers')),
+            ('wrong-source-count', 'no active revisit triggers',
+             lambda c: c['decision_revisit_trigger_source'].update(assessed_decision_count=True)),
+        ):
+            with self.subTest(label=label):
+                terminal = copy.deepcopy(self.capsule)
+                mutate(terminal)
+                self.assertTrue(any(diagnostic in error for error in reporter['capsule_contract_errors'](terminal)))
+                values = self.archive_payloads(self.archive)
+                pending = values['capsule.json']
+                mutate(pending)
+                with self.assertRaisesRegex(ValueError, 'prerequisite state is inconsistent'):
+                    self.gate.complete_evidence_archive(pending, {}, {})
+                target = self.path.parent / f'stage-proof-{label}.tar.gz'
+                self.write_archive(target, values)
+                for read in (lambda: verifier['verify_snapshot'](target, self.candidate),
+                             lambda: policy.verify_technical(self.candidate, self.path, target)):
+                    with self.assertRaisesRegex(ValueError, 'prerequisite state is inconsistent|' + diagnostic):
+                        read()
+
     def test_reuse_rejects_changed_final_use_path_order_and_stream(self):
         for condition, expected in (("path", "retained Final artifact"),
                                     ("order", "preflight must complete before"),
@@ -1657,7 +1732,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 if condition == 'path':
                     official['argv'][5] = '<gate-artifact>/alternate/summary.json'
                 elif condition == 'order':
-                    preflight['ended_at'] = official['ended_at']
+                    preflight['ended_monotonic_ns'] = official['ended_monotonic_ns']
                 else:
                     values['final-summary.json']['commands'][-1]['streams']['stdout']['sha256'] = '0' * 64
                 target = self.path.parent / f'final-use-{condition}.tar.gz'
@@ -1717,11 +1792,12 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 official = receipts['official-v11-invocation/result.json']
                 audit = receipts['credential-retention-audit/result.json']
                 if label == 'provider-preflight':
-                    provider['ended_at'] = preflight['ended_at']
+                    provider['ended_monotonic_ns'] = preflight['ended_monotonic_ns']
                 elif label == 'audit-order':
-                    audit.update(started_at=preflight['started_at'], ended_at=preflight['ended_at'])
+                    audit.update(started_monotonic_ns=preflight['started_monotonic_ns'],
+                                 ended_monotonic_ns=preflight['ended_monotonic_ns'])
                 elif label == 'missing-time':
-                    del preflight['ended_at']
+                    del preflight['ended_monotonic_ns']
                 else:
                     alternate = '<gate-artifact>/different-v11-output'
                     audit['argv'][-1] = alternate

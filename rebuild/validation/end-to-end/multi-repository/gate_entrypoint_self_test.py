@@ -299,13 +299,17 @@ def assert_maintained_preflight(parent: Path) -> None:
         leaf = {"argv": list(argv), "outcome": "succeeded", "exit_code": 0,
                 "wrapper_exit_code": 0, "spawn_error": None, "termination": None,
                 "started_at": f"2026-08-21T00:00:0{index}.000000+00:00",
-                "ended_at": f"2026-08-21T00:00:0{index}.001000+00:00",
+                "ended_at": f"2026-08-21T00:00:0{index}.001000+00:00" if index < 3 else "2026-08-20T23:59:59+00:00",
+                "started_monotonic_ns": index * 1_000_000_000,
+                "ended_monotonic_ns": index * 1_000_000_000 + 1_000_000,
                 "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
                 "stdout": str(stdout), "stderr": str(stderr)}
         (directory / "result.json").write_text(json.dumps(leaf))
         commands.append({**leaf, "artifact_directory": str(directory)})
-    summary = {"schema_version": 1, "working_directory": str(candidate),
+    summary = {"schema_version": gate_evidence.FINAL_SUMMARY_SCHEMA, "working_directory": str(candidate),
                "started_at": commands[0]["started_at"], "ended_at": commands[-1]["ended_at"],
+               "started_monotonic_ns": commands[0]["started_monotonic_ns"],
+               "ended_monotonic_ns": commands[-1]["ended_monotonic_ns"],
                "outcome": "succeeded", "failure_count": 0, "command_count": 4, "commands": commands}
     final_artifact.write_text(json.dumps(summary))
     build_environment = build_boundary.prepare(candidate, gate_dir, os.environ)
@@ -348,8 +352,8 @@ def assert_maintained_preflight(parent: Path) -> None:
     environment.update(final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact))
     last_leaf_path = Path(commands[-1]["artifact_directory"]) / "result.json"
     last_leaf_body = last_leaf_path.read_bytes()
-    for changed_times in ({"started_at": None}, {"ended_at": "2026-08-21T00:00:59+00:00"},
-                          {"started_at": commands[-2]["started_at"]}):
+    for changed_times in ({"started_monotonic_ns": None}, {"ended_monotonic_ns": 59_000_000_000},
+                          {"started_monotonic_ns": commands[-2]["started_monotonic_ns"]}):
         changed = json.loads(original)
         last = changed["commands"][-1]
         last.update(changed_times)

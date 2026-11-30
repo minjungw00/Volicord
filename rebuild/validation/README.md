@@ -923,6 +923,11 @@ The archive uses the preserved admission receipt. Its verdict, eligibility,
 candidate, blocker and ordered checks must agree with the capsule. Only a
 pending snapshot with eligible admission, passed prerequisites and the explicit
 archive-pending blocker can be promoted to a passing terminal verdict.
+The gate, archive verifier, report checker and Dogfood reuse recompute the same
+prerequisites from the retained stage evidence. They require a completed,
+source-backed Decision assessment with an empty active-trigger list. The
+provider producer and evidence readers enforce the same one-source, 4096-byte
+limit and match the receipt to the candidate and configured provider model.
 
 The terminal `gate-result.json` binds the exact capsule bytes. After syncing a
 passing result, the gate rechecks the verified archive, the bound Final summary and its output streams,
@@ -937,7 +942,10 @@ archive verifier checks the ordered Final, rehearsal, provider, preflight,
 official V11 and credential-audit execution intervals for the stages reached.
 Each observed Final command has its own time interval within the aggregate.
 The Final reader, capsule report and archive verifier enforce the same order
-and interval bounds for completed, failed and interrupted aggregates.
+and interval bounds for completed, failed and interrupted aggregates. Final
+summary schema 2 and gate process receipts record monotonic nanosecond endpoints
+from the gate runner for ordering. UTC timestamps document the observed wall
+clock, which may move backward during the run.
 It checks the Final reference of each consumer and verifies that the audit
 inspected the gate-owned official V11 output directory. Passing readiness
 requires ordered exact-candidate and clean-worktree observations from the

@@ -207,10 +207,9 @@ def optional_digest(
 def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     errors = gate_evidence.capsule_stage_errors(capsule)
     try:
-        rehearsal_passed = REHEARSAL["validate_stage"](capsule)
+        REHEARSAL["validate_stage"](capsule)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         errors.append("capsule dogfood_rehearsal: " + str(error))
-        rehearsal_passed = False
     if capsule.get("kind") != "validation_handoff_capsule":
         errors.append("capsule kind must be validation_handoff_capsule")
     candidate_head = optional_digest(
@@ -446,7 +445,6 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     ):
         errors.append("capsule provider transmission source scope must identify one bounded fixture")
     flow = mapping(configuration.get("same_session_artifact_flow"), "gate_configuration.same_session_artifact_flow", errors)
-    actual_flow = tuple(flow.get(key) for key in FLOW_KEYS)
     for key in FLOW_KEYS:
         if not isinstance(flow.get(key), bool):
             errors.append(f"capsule artifact-flow fact must be a boolean: {key}")
@@ -473,41 +471,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         digest(provider_hash, "live_provider_qualification.evidence_sha256", errors)
     else:
         optional_digest(provider_hash, "live_provider_qualification.evidence_sha256", errors)
-    if provider_passed:
-        evidence = mapping(provider_evidence, "live_provider_qualification.evidence", errors)
-        authorization = mapping(evidence.get("authorization"), "live_provider_qualification.evidence.authorization", errors)
-        provider = mapping(evidence.get("provider"), "live_provider_qualification.evidence.provider", errors)
-        fixture = mapping(evidence.get("fixture"), "live_provider_qualification.evidence.fixture", errors)
-        success = mapping(evidence.get("success"), "live_provider_qualification.evidence.success", errors)
-        degradation = mapping(evidence.get("degradation"), "live_provider_qualification.evidence.degradation", errors)
-        retained = mapping(evidence.get("retained_evidence"), "live_provider_qualification.evidence.retained_evidence", errors)
-        semantic_count = success.get("semantic_annotation_count")
-        provider_evidence_valid = (
-            evidence.get("schema_version") == 1
-            and evidence.get("qualification_id") == "background-provider-openai-codex-v1"
-            and evidence.get("production_head") == candidate_head
-            and authorization.get("assertion_id") == provider_transmission.get("authorization_assertion")
-            and authorization.get("distinct_from_v11") is True
-            and provider.get("identity") == "openai-codex"
-            and provider.get("model") == configuration.get("provider_model")
-            and fixture.get("id") == "background-provider-bounded-rust-v1"
-            and fixture.get("source_locator") == "src/lib.rs"
-            and success.get("guarded_outcome") == "dispatched_and_completed"
-            and success.get("provider_request_outcome") == "completed"
-            and success.get("transmission_outcome") == "transmitted"
-            and isinstance(semantic_count, int)
-            and semantic_count > 0
-            and success.get("annotation_provenance_complete") is True
-            and degradation.get("guarded_confirmation_consumed") is True
-            and degradation.get("provider_request_outcome") == "provider_unavailable"
-            and degradation.get("transmission_outcome") == "not_transmitted"
-            and degradation.get("local_canonical_continuity") is True
-            and set(retained) == {"source_body", "provider_response_body", "credential"}
-            and all(value is False for value in retained.values())
-        )
-        if not provider_evidence_valid:
-            errors.append("capsule passed provider qualification lacks bounded success/degradation evidence")
-    elif provider_evidence is not None:
+    if not provider_passed and provider_evidence is not None:
         errors.append("capsule non-passing provider qualification contains provider evidence")
 
     official = mapping(capsule.get("official_v11"), "official_v11", errors)
@@ -680,25 +644,6 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     if not isinstance(assessment, str) or not assessment:
         errors.append("capsule decision_revisit_trigger_assessment must be a nonempty string")
     source_value = capsule.get("decision_revisit_trigger_source")
-    source_valid = False
-    source_ids: list[Any] = []
-    if isinstance(source_value, dict):
-        source_ids_value = source_value.get("assessed_decision_ids")
-        if isinstance(source_ids_value, list):
-            source_ids = source_ids_value
-        source_ids_valid = bool(source_ids) and all(
-            isinstance(value, str) and re.fullmatch(r"Q[0-9]+(?:-[A-Z])?", value)
-            for value in source_ids
-        )
-        source_valid = (
-            source_value.get("kind") == "accepted_decision_register"
-            and source_value.get("path") == "rebuild/docs/design/open-decisions.md"
-            and isinstance(source_value.get("content_sha256"), str)
-            and SHA256.fullmatch(source_value["content_sha256"]) is not None
-            and source_ids_valid
-            and len(source_ids) == len(set(source_ids))
-            and source_value.get("assessed_decision_count") == len(source_ids)
-        )
     outcomes = sequence(capsule.get("authenticated_codex_outcomes"), "authenticated_codex_outcomes", errors)
     outcome_targets: list[str] = []
     for index, value in enumerate(outcomes):
@@ -803,12 +748,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         if assessment != "not_run" or trigger_value is not None or source_value is not None:
             errors.append("capsule without a usable official V11 result contains revisit assessment evidence")
     elif assessment == "reported_by_official_v11":
-        if not triggers_available or not source_valid:
+        if not gate_evidence.revisit_assessment_complete(capsule):
             errors.append("capsule official revisit assessment lacks bounded source-backed evidence")
-        elif any(value not in source_ids for value in triggers):
-            errors.append("capsule active revisit trigger is outside the assessed Decision source")
-        if official_status == "passed" and triggers != []:
-            errors.append("capsule passed official V11 cannot contain an active revisit trigger")
     elif assessment == "official_v11_assessment_failed":
         if trigger_value is not None:
             errors.append("capsule failed revisit assessment must not project an empty trigger list")
@@ -817,30 +758,9 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     else:
         errors.append("capsule started official V11 lacks an official revisit assessment state")
 
-    fully_passed = (
-        admission_status == "eligible"
-        and blocking is None
-        and final_passed
-        and rehearsal_passed
-        and provider_passed
-        and official_status == "passed"
-        and official_ready is True
-        and audit_status == "passed"
-        and archive_verified
-        and archive_prerequisites is True
-        and assessment == "reported_by_official_v11"
-        and triggers_available
-        and triggers == []
-        and source_valid
-        and actual_flow == (True, True, True)
-        and set(outcome_targets) == set(scopes)
-        and all(
-            isinstance(value, dict)
-            and value.get("status") == "passed"
-            and value.get("classification") == "passed"
-            for value in outcomes
-        )
-    )
+    technical_prerequisites_passed = gate_evidence.technical_prerequisites_passed(capsule)
+    fully_passed = (technical_prerequisites_passed and blocking is None and archive_verified
+                    and archive_prerequisites is True)
     if phase_8_ready is True and not fully_passed:
         errors.append("capsule phase_8_ready requires a fully passed unified V11 gate")
     if fully_passed and phase_8_ready is not True:
@@ -849,23 +769,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         errors.append("capsule non-passing lifecycle must mark phase_8_ready false")
     if official_status == "passed" and assessment != "reported_by_official_v11":
         errors.append("capsule passed V11 requires the official revisit-trigger assessment")
-    technical_prerequisites_passed = (
-        admission_status == "eligible"
-        and not candidate_mutated
-        and final_passed
-        and rehearsal_passed
-        and provider_passed
-        and official_status == "passed"
-        and official_ready is True
-        and audit_status == "passed"
-        and assessment == "reported_by_official_v11"
-        and triggers_available
-        and triggers == []
-        and source_valid
-        and actual_flow == (True, True, True)
-    )
-    if archive_prerequisites is not technical_prerequisites_passed:
-        errors.append("capsule evidence archive prerequisite state is inconsistent")
+    if archive_status != "pending":
+        errors.extend(gate_evidence.archive_prerequisite_errors(capsule))
     if technical_prerequisites_passed and not archive_verified:
         expected_blocker = {
             "pending": "evidence_archive_pending",
@@ -1108,6 +1013,7 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
 
 def self_test_capsule() -> dict[str, Any]:
     head = "a" * 40
+    provider_authorization = gate_evidence.PROVIDER_AUTHORIZATION_ASSERTION
     fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
     tools = {
         name: {
@@ -1164,11 +1070,11 @@ def self_test_capsule() -> dict[str, Any]:
             "fixture_manifest": {"path": "rebuild/validation/shared/fixture-manifest.json", "status": "available", "sha256": "d" * 64},
         },
         "gate_configuration": {
-            "argv": ["rebuild/scripts/validate", "gate", "--external-network", "available", "--authorize-external-transmission", "v11-test-authorization", "--authorize-provider-source-transmission", "provider-test-authorization", "--provider-model", "test-model"],
+            "argv": ["rebuild/scripts/validate", "gate", "--external-network", "available", "--authorize-external-transmission", "v11-test-authorization", "--authorize-provider-source-transmission", provider_authorization, "--provider-model", "test-model"],
             "argv_status": "complete",
             "technical_external_network_assertion": "available",
             "authorization_assertion_id": "v11-test-authorization",
-            "provider_authorization_assertion_id": "provider-test-authorization",
+            "provider_authorization_assertion_id": provider_authorization,
             "provider_model": "test-model",
             "external_transmission": {
                 "required": True,
@@ -1184,7 +1090,7 @@ def self_test_capsule() -> dict[str, Any]:
                 "purpose": "one bounded provider qualification",
                 "scope": ["rebuild/validation/privacy/background-provider-qualification/fixtures/bounded-rust/src/lib.rs"],
                 "source_scope": "one bounded maintained Rust source body",
-                "authorization_assertion": "provider-test-authorization",
+                "authorization_assertion": provider_authorization,
             },
             "same_session_artifact_flow": {
                 "final_artifact_produced_by_gate": True,
@@ -1206,12 +1112,13 @@ def self_test_capsule() -> dict[str, Any]:
                 "qualification_id": "background-provider-openai-codex-v1",
                 "production_head": head,
                 "authorization": {
-                    "assertion_id": "provider-test-authorization",
+                    "assertion_id": provider_authorization,
                     "distinct_from_v11": True,
                     "supplied_by": "current_invocation",
                 },
                 "provider": {"identity": "openai-codex", "model": "test-model"},
-                "fixture": {"id": "background-provider-bounded-rust-v1", "source_locator": "src/lib.rs"},
+                "fixture": {"id": "background-provider-bounded-rust-v1", "source_locator": "src/lib.rs",
+                            "source_count": 1, "transmitted_bytes": 1024},
                 "success": {
                     "guarded_outcome": "dispatched_and_completed",
                     "provider_request_outcome": "completed",
