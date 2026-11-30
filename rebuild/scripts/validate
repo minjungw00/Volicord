@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 from contextlib import ExitStack, suppress
 import shutil
@@ -833,9 +834,9 @@ def print_gate_result(directory: Path, capsule, archive_identity=None, *, capsul
 
 
 class GatePublicationDrift(Exception):
-    def __init__(self, observations):
+    def __init__(self, blocked_capsule):
         super().__init__("gate continuity changed before terminal publication")
-        self.observations = observations
+        self.blocked_capsule = blocked_capsule
 
 
 def record_publication(capsule, observations, *, replace_provisional=False):
@@ -941,7 +942,7 @@ class GateLifecycle:
         return exit_code
 
 
-def commit_gate_result(lifecycle: GateLifecycle, capsule, current_result, observe_continuity,
+def commit_gate_result(lifecycle: GateLifecycle, capsule, current_result, check_ready_publication,
                        *, exit_override: int | None) -> int:
     lifecycle.enter("terminal_publication")
     directory = lifecycle.directory
@@ -950,10 +951,10 @@ def commit_gate_result(lifecycle: GateLifecycle, capsule, current_result, observ
             def check_commit():
                 publication.check()
                 if capsule["phase_8_ready"]:
-                    observations = observe_continuity()
+                    blocked = check_ready_publication()
                     publication.check()
-                    if any(check["status"] != "passed" for check in observations):
-                        raise GatePublicationDrift(observations)
+                    if blocked is not None:
+                        raise GatePublicationDrift(blocked)
 
             def retain_pair(before_replace):
                 publication.check()
@@ -969,7 +970,7 @@ def commit_gate_result(lifecycle: GateLifecycle, capsule, current_result, observ
                 try:
                     retain_pair(check_commit)
                 except GatePublicationDrift as error:
-                    record_publication(capsule, error.observations, replace_provisional=True)
+                    capsule.update(error.blocked_capsule)
                     retain_pair(publication.check)
             except OSError:
                 publication.check()
@@ -1228,7 +1229,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
             "invocation_counts": invocation_counts,
             "evidence_archive_status": archive["status"],
             **({"execution_stop": execution_stop} if execution_stop is not None else {}),
-            **{key: archive[key] for key in ("creation_interruption", "verification_interruption") if key in archive},
+            **{key: archive[key] for key in gate_evidence.ARCHIVE_VERDICT_DETAILS if key in archive},
         }
 
     def retain_gate_result():
@@ -1237,6 +1238,22 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         write_json(run_directory / "capsule.json", capsule)
         write_json(run_directory / "gate-result.json", current_gate_result())
 
+    def check_ready_publication():
+        retained_archive = gate_evidence.stream_identity(
+            archive_identity["path"], maximum=evidence_archive.ARCHIVE_MAX_BYTES,
+        )
+        archive_current = retained_archive == {
+            "bytes": archive_identity["size_bytes"], "sha256": archive_identity["sha256"],
+        }
+        observations = observe_publication("archive_publication")
+        if archive_current and all(check["status"] == "passed" for check in observations):
+            return None
+        blocked = copy.deepcopy(capsule) if archive_current else gate.fail_evidence_archive(capsule, "verification")
+        record_publication(blocked, observations, replace_provisional=True)
+        if not archive_current:
+            blocked["evidence_archive"]["publication_status"] = "archive_changed_or_unavailable"
+        return blocked
+
     def finish_gate():
         exit_override = interruption_exit_code
         if execution_stop is not None:
@@ -1244,10 +1261,15 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
             if exit_override is None and execution_stop["reason"] == gate_evidence.COMMAND_RECEIPT_WRITE_FAILED:
                 exit_override = 2
         exit_code = commit_gate_result(
-            lifecycle, capsule, current_gate_result, lambda: observe_publication("archive_publication"),
+            lifecycle, capsule, current_gate_result, check_ready_publication,
             exit_override=exit_override,
         )
-        print_gate_result(run_directory, capsule, archive_identity)
+        display_archive = archive_identity
+        if "publication_status" in capsule["evidence_archive"]:
+            display_archive = None
+            with suppress(OSError):
+                (run_directory / "evidence-archive.json").unlink(missing_ok=True)
+        print_gate_result(run_directory, capsule, display_archive)
         return exit_code
 
     archive_identity = None

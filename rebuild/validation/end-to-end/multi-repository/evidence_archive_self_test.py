@@ -1374,6 +1374,7 @@ def main() -> int:
             ("gate-result.json", "kind", "unrecognized"),
             ("gate-result.json", "capsule_sha256", "a" * 64),
             ("gate-result.json", "lifecycle_failure", {"reason": "local_io_failed"}),
+            ("gate-result.json", "publication_status", "archive_changed_or_unavailable"),
             ("capsule.json", "lifecycle_failure", {"reason": "local_io_failed"}),
         ):
             invalid_payloads = payloads()
@@ -1384,6 +1385,14 @@ def main() -> int:
             invalid = run_verifier(invalid_archive)
             assert invalid.returncode == 1, (record, field, invalid.stdout)
             assert "truthful pre-verification gate snapshot" in invalid.stderr, invalid.stderr
+
+        invalid_payloads = payloads()
+        invalid_payloads["capsule.json"]["evidence_archive"]["publication_status"] = "archive_changed_or_unavailable"
+        invalid_archive = root / "pending-with-publication-status.tar.gz"
+        write_fixture_archive(invalid_archive, candidate_head=HEAD, payloads=invalid_payloads,
+            source_final_summary_sha256=None)
+        invalid = run_verifier(invalid_archive)
+        assert invalid.returncode == 1 and "truthful pre-verification gate snapshot" in invalid.stderr
 
         successful_provider_archive = root / "successful-provider-attestation.tar.gz"
         write_fixture_archive(

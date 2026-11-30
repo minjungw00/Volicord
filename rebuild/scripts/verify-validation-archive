@@ -788,15 +788,13 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         capsule.get("phase_8_ready") is not False
         or not isinstance(evidence, dict)
         or evidence.get("status") != "pending"
-        or "verification_interruption" in evidence
-        or "creation_interruption" in evidence
+        or any(key in evidence for key in gate_evidence.ARCHIVE_VERDICT_DETAILS)
         or "execution_stop" in capsule
         or "lifecycle_failure" in capsule
         or gate_result.get("kind") != "validation_gate_result"
         or gate_result.get("status") != "blocked"
         or gate_result.get("evidence_archive_status") != "pending"
-        or "verification_interruption" in gate_result
-        or "creation_interruption" in gate_result
+        or any(key in gate_result for key in gate_evidence.ARCHIVE_VERDICT_DETAILS)
         or "execution_stop" in gate_result
         or "lifecycle_failure" in gate_result
         or "capsule_sha256" in gate_result

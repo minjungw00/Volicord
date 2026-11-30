@@ -19,6 +19,7 @@ MAX_RESULT_BYTES = 32 * 1024 * 1024
 SUMMARY_WRITE_FAILED = "summary_write_failed"
 COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
 GATE_DIAGNOSTIC_KIND = "validation_gate_diagnostic_capsule"
+ARCHIVE_VERDICT_DETAILS = ("creation_interruption", "verification_interruption", "publication_status")
 STAGE_INVOCATIONS = {
     "live_provider_qualification": ("live-provider-qualification", "--live"),
     "official_v11": ("official-v11-invocation", "run"),
@@ -113,11 +114,11 @@ def bounded_artifact_bytes(path: Path, maximum: int = MAX_RESULT_BYTES) -> bytes
     return data
 
 
-def stream_identity(path):
+def stream_identity(path, maximum: int = MAX_RESULT_BYTES):
     if not isinstance(path, str) or not path:
         return None
     try:
-        body = bounded_artifact_bytes(Path(path))
+        body = bounded_artifact_bytes(Path(path), maximum)
     except (OSError, ValueError):
         return None
     return {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
@@ -151,6 +152,8 @@ def terminal_result_matches(result, capsule, capsule_hash):
             and result.get("status") == ("passed" if capsule.get("phase_8_ready") is True else "blocked")
             and result.get("evidence_archive_status") == archive["status"]
             and result.get("blocking_classification") == capsule.get("blocking_classification")
+            and all((key in result) == (key in archive) and result.get(key) == archive.get(key)
+                    for key in ARCHIVE_VERDICT_DETAILS)
             and "lifecycle_failure" not in result)
 
 

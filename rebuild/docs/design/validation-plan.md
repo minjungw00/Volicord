@@ -1388,9 +1388,9 @@ capsule. Replacing the input pair during installation cannot change the
 evidence used by the preparation.
 The final gate result is written atomically after the capsule. After syncing a
 passing result and before replacing the pending result, the gate checks for
-interruption and rechecks the candidate and bound Final artifact. If either
-changed, the gate retains a blocked verdict and its failed continuity
-observation. Candidate checks read HEAD and worktree state in one Git command.
+interruption and rechecks the verified archive, the candidate, and the bound
+Final artifact. If any changed, the gate retains a blocked verdict and its
+failed continuity observation. Candidate checks read HEAD and worktree state in one Git command.
 The terminal result binds the exact capsule bytes. Technical reuse
 requires that result alongside the capsule and the independently verified
 archive. These evidence readers reject duplicate object members and non-finite

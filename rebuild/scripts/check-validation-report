@@ -672,6 +672,12 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     elif archive_status == "verification_failed":
         if evidence_archive.get("verification_status") != "failed":
             errors.append("capsule archive verification failure lacks failed verification state")
+    if "publication_status" in evidence_archive and (
+        evidence_archive["publication_status"] != "archive_changed_or_unavailable"
+        or archive_status != "verification_failed"
+        or "verification_interruption" in evidence_archive
+    ):
+        errors.append("capsule archive publication failure is inconsistent")
     if "creation_interruption" in evidence_archive:
         interruption = evidence_archive["creation_interruption"]
         if (archive_status != "creation_failed" or not isinstance(interruption, dict)

@@ -1008,14 +1008,20 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     return real_write(path, value, **kwargs)
                 if change == 'worktree':
                     source = candidate / 'rebuild/scripts/check-validation-report'
-                else:
+                elif change == 'final':
                     binding = json.loads(path.with_name('final-binding.json').read_bytes())
                     source = Path(binding['final_artifact'])
+                else:
+                    identity = json.loads(path.with_name('evidence-archive.json').read_bytes())
+                    source = Path(identity['path'])
                 original = source.read_bytes()
 
                 def sync_then_change(descriptor):
                     sync(descriptor)
-                    source.write_bytes(original + b'\n')
+                    if change == 'archive_missing':
+                        source.unlink()
+                    else:
+                        source.write_bytes(original + b'\n')
 
                 try:
                     with patch.object(os, 'fsync', side_effect=sync_then_change):
@@ -1056,7 +1062,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     completed_run, = set(run_root.glob('*v11-gate-*')) - prior
                     cls.lifecycle_failures[label] = (exit_code, completed_run)
                 cls.publication_drift = {}
-                for change in ('worktree', 'final'):
+                for change in ('worktree', 'final', 'archive', 'archive_missing'):
                     prior = set(run_root.glob('*v11-gate-*'))
                     injection = partial(drift_before_terminal_replace, change=change)
                     with patch.dict(namespace, write_json=injection), \
@@ -1287,7 +1293,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         report_checker = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
         failures = {'worktree': 'pre_final_candidate_identity_and_clean_worktree',
                     'final': 'final_artifact_continuity'}
-        for change, (exit_code, root) in self.publication_drift.items():
+        for change, reason in failures.items():
+            exit_code, root = self.publication_drift[change]
             with self.subTest(change=change):
                 path = root / 'capsule.json'
                 capsule = self.gate.gate_evidence.read_artifact(path)
@@ -1299,13 +1306,36 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.assertEqual(terminal['capsule_sha256'], capsule.sha256)
                 failed = capsule.value['candidate_continuity_checks'][-1]
                 self.assertEqual((failed['boundary'], failed['name'], failed['status']),
-                    ('archive_publication', failures[change], 'environment_blocked'))
+                    ('archive_publication', reason, 'environment_blocked'))
                 self.assertEqual(report_checker['capsule_contract_errors'](capsule.value), [])
                 archive, = root.glob('validation-evidence-*.tar.gz')
                 with self.assertRaisesRegex(ValueError, 'differs from verified archive'):
                     policy.verify_technical(self.candidate, path, archive)
 
-    def test_both_gate_readers_reject_invalid_terminal_json(self):
+    def test_commit_time_archive_loss_blocks_ready_verdict(self):
+        import runpy
+        checker = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        for change in ('archive', 'archive_missing'):
+            with self.subTest(change=change):
+                exit_code, root = self.publication_drift[change]
+                path = root / 'capsule.json'
+                capsule = self.gate.gate_evidence.read_artifact(path)
+                terminal = json.loads(root.joinpath('gate-result.json').read_bytes())
+                archive = capsule.value['evidence_archive']
+                self.assertEqual(exit_code, 1)
+                self.assertFalse(capsule.value['phase_8_ready'])
+                self.assertEqual(archive['publication_status'], 'archive_changed_or_unavailable')
+                self.assertEqual(terminal['evidence_archive_status'], 'verification_failed')
+                self.assertEqual(terminal['publication_status'], archive['publication_status'])
+                self.assertEqual(terminal['blocking_classification'], 'evidence_archive_verification_failed')
+                self.assertEqual(terminal['capsule_sha256'], capsule.sha256)
+                self.assertFalse((root / 'evidence-archive.json').exists())
+                self.assertEqual(checker['capsule_contract_errors'](capsule.value), [])
+                restored = root / archive['filename']
+                with self.assertRaisesRegex(ValueError, 'capsule/archive binding mismatch'):
+                    policy.verify_technical(self.candidate, path, restored)
+
+    def test_both_gate_readers_reject_malformed_or_contradictory_terminal_verdicts(self):
         import runpy
         report_checker = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
         with tempfile.TemporaryDirectory() as local:
@@ -1316,7 +1346,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             terminal.write_bytes(valid)
             self.assertTrue(report_checker['copied_capsule'](capsule)['phase_8_ready'])
             self.assertEqual(policy.verify_technical(self.candidate, capsule, self.archive)['state'], 'passed')
-            for field in (b'"status":"blocked"', b'"annotation":NaN', b'"annotation":1e999'):
+            for field in (b'"status":"blocked"', b'"annotation":NaN', b'"annotation":1e999',
+                          b'"publication_status":"archive_changed_or_unavailable"'):
                 with self.subTest(field=field):
                     terminal.write_bytes(b'{' + field + b',' + valid[1:])
                     with self.assertRaisesRegex(ValueError, 'matching terminal gate result'):
