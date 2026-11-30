@@ -3609,6 +3609,7 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.modules.setdefault("campaign", sys.modules[__name__])
+    collection_runs.install_cli_termination_handler()
     try:
         raise SystemExit(main())
     except (CampaignError, EvidenceError, OSError, ValueError) as error:

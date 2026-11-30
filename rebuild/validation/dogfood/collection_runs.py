@@ -15,6 +15,7 @@ import posixpath
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import tempfile
 
@@ -37,6 +38,14 @@ PROCESS_ROOT = ContextVar("collection_process_root", default=None)
 OWNER_FILES = ("rebuild/docs/design/validation-plan.md",
     "rebuild/docs/design/privacy-and-provider-boundary.md",
     "rebuild/docs/design/failure-and-recovery.md")
+
+
+def install_cli_termination_handler():
+    """Let post-session CLI commands unwind their process and publication scopes."""
+    def terminate(number, _frame):
+        raise SystemExit(128 + number)
+
+    signal.signal(signal.SIGTERM, terminate)
 
 
 def runtime_path(path):

@@ -1101,8 +1101,10 @@ Product reads from the original campaign. Explanation packages are checked and
 retained, not regenerated, and no resource observer is started.
 Direct collection and reprocessing record post-session process outcomes with
 the same runner. A timed-out export remains failed even when it leaves a file.
-An interrupted call preserves any completed process record in private local
-diagnostics. For oversized output, the retained receipt gives the limit,
+SIGTERM to the campaign or first-publication CLI runs process-group cleanup
+and exits with the signal-derived status. An interrupted call preserves any
+completed process record in private local diagnostics. For oversized output,
+the retained receipt gives the limit,
 stream lengths and hashes, and either the local diagnostic identity or the
 storage failure. Full streams are kept under the ignored post-session process
 diagnostics when local retention succeeds.

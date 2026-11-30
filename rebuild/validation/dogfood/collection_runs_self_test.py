@@ -5,9 +5,12 @@ import errno
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -1015,6 +1018,91 @@ sys.stderr.buffer.write(b'x' * ((1 << 20) + 1))
             runs.verify_run(self.output, manifest)
 
 
+class CollectionCommandTests(unittest.TestCase):
+    def test_sigterm_keeps_process_receipt_through_both_entrypoints(self):
+        driver = """import runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+
+import collection_runs
+
+entry, fixture, ready, diagnostics = sys.argv[1:5]
+sys.argv = [entry, *sys.argv[5:]]
+collection_runs.PROCESS_DIAGNOSTICS = Path(diagnostics)
+
+def run_fixture(*args, **kwargs):
+    with collection_runs.product_process('fixture', [sys.executable, '-B', fixture, ready], timeout=30):
+        raise AssertionError('expected interruption')
+
+target = ('reprocess_collection.reprocess' if Path(entry).name == 'campaign.py'
+          else 'campaign.read_collected_evidence')
+with patch(target, run_fixture):
+    runpy.run_path(entry, run_name='__main__')
+"""
+        child = """import os, signal, sys
+from pathlib import Path
+
+print('stdout before SIGTERM', flush=True)
+print('stderr before SIGTERM', file=sys.stderr, flush=True)
+ready = Path(sys.argv[1])
+staged = ready.with_suffix('.tmp')
+staged.write_text(str(os.getpid()))
+staged.replace(ready)
+signal.pause()
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / 'product.py'
+            fixture.write_text(child)
+            rollouts = root / 'rollouts'
+            rollouts.mkdir()
+            for index in range(c.BATCH_CAPTURE_COUNT):
+                (rollouts / f'{index}.jsonl').touch()
+            campaign_args = ['--campaign-root', str(root)]
+            cases = {
+                'campaign.py': ['reprocess-collection', *campaign_args,
+                                '--rollout-directory', str(rollouts), '--source-campaign-sha256', '0' * 64,
+                                '--output', str(root / 'publication')],
+                'first_publications.py': [*campaign_args, '--archive', str(root / 'publications.zip')],
+            }
+            for name, command in cases.items():
+                with self.subTest(entrypoint=name):
+                    ready = root / f'{name}.ready'
+                    diagnostics = root / f'{name}.diagnostics'
+                    source = Path(__file__).resolve().with_name(name)
+                    with subprocess.Popen(
+                        [sys.executable, '-B', '-c', driver, str(source), str(fixture),
+                         str(ready), str(diagnostics), *command],
+                        cwd=source.parent, start_new_session=True,
+                    ) as parent:
+                        try:
+                            deadline = time.monotonic() + 6
+                            while not ready.exists():
+                                self.assertIsNone(parent.poll(), 'command exited before the Product read')
+                                self.assertLess(time.monotonic(), deadline, 'Product read did not start')
+                                time.sleep(.01)
+                            parent.terminate()
+                            self.assertEqual(parent.wait(timeout=5), 128 + signal.SIGTERM)
+                            with self.assertRaises(ProcessLookupError):
+                                os.kill(int(ready.read_text()), 0)
+                        except BaseException:
+                            if parent.poll() is None:
+                                parent.kill()
+                            if ready.exists():
+                                try:
+                                    os.killpg(int(ready.read_text()), signal.SIGKILL)
+                                except ProcessLookupError:
+                                    pass
+                            raise
+                    receipt, = diagnostics.glob('*/process.json')
+                    metadata = c.read_json(receipt)
+                    self.assertEqual(metadata['stop_cause']['kind'], 'interruption')
+                    self.assertEqual(metadata['termination']['number'], signal.SIGTERM)
+                    self.assertTrue(metadata['cleanup']['complete'])
+                    self.assertEqual(receipt.with_name('stdout.log').read_bytes(), b'stdout before SIGTERM\n')
+                    self.assertEqual(receipt.with_name('stderr.log').read_bytes(), b'stderr before SIGTERM\n')
+
+
 class LineageCaptureBoundsTests(unittest.TestCase):
     def test_capture_and_review_metadata_have_separate_limits(self):
         from result_lineage import read_lineage_artifact
@@ -1034,6 +1122,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
+        CollectionCommandTests('test_sigterm_keeps_process_receipt_through_both_entrypoints'),
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
         CollectionTests('test_first_publication_archive_keeps_verified_batches_and_journeys'),
         CollectionTests('test_interrupted_product_read_receipt_never_seals_fragments'),

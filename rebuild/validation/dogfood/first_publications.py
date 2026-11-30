@@ -12,7 +12,9 @@ import tempfile
 import zipfile
 
 from campaign_artifacts import CampaignError, json_bytes, read_evidence_set_artifact, register_artifact, write_json
-from collection_runs import ProductOutputLimitError, ProductReadReceiptError, runtime_path
+from collection_runs import (
+    ProductOutputLimitError, ProductReadReceiptError, install_cli_termination_handler, runtime_path,
+)
 from evidence_paths import bounded_read, decode_json_object, digest, sha256
 import explanation_evidence
 
@@ -416,6 +418,7 @@ unpublished drafts or the rendered Viewer at those times.</p><ul>''' + ''.join(l
 
 
 if __name__ == '__main__':
+    install_cli_termination_handler()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--campaign-root', required=True, type=Path)
     parser.add_argument('--archive', required=True, type=Path)

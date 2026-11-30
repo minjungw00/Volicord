@@ -1767,9 +1767,11 @@ results require the recorder's successful outcome, including completed cleanup
 within the execution policy. A timeout remains a failure when a process has
 already written output and later returns zero. The collector seals admitted
 stdout, stderr and process metadata together after a receipt is complete.
-Interrupted calls retain completed process records in private local
-diagnostics before propagating the interruption. For output above the
-collection limit, the collector attempts to retain the full streams privately.
+SIGTERM to the campaign or first-publication CLI unwinds the active command.
+Interrupted calls clean up the owned process group and retain its process
+record in private local diagnostics before propagating the interruption. For
+output above the collection limit, the collector attempts to retain the full
+streams privately.
 The collection seals the failed limit, full stream lengths and hashes,
 process outcome, and local retention outcome. A private storage failure keeps
 the bounded receipt available for evaluation and copied lineage.
