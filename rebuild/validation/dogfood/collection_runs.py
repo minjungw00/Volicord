@@ -109,7 +109,7 @@ def _record_metadata(result, argv, command, project):
         metadata[field] = datetime.fromtimestamp(micros / 1_000_000, timezone.utc).isoformat()
     metadata["termination"] = (result["termination"] or result["stop_cause"]
                                or ("exited" if result["exit_code"] is not None else None))
-    metadata.update({name: binding(Path(result[name])) for name in ("stdout", "stderr")})
+    metadata.update(result["stream_bindings"] or {name: binding(Path(result[name])) for name in ("stdout", "stderr")})
     metadata["command"] = argv[1:] if command is None else list(command)
     try:
         metadata["candidate_executable_sha256"] = evidence_paths.sha256(Path(argv[0]))
@@ -131,6 +131,8 @@ def _process_failure(result):
         return "terminated by signal"
     if not result["cleanup"] or not result["cleanup"]["complete"]:
         return "did not complete process cleanup"
+    if result["stream_binding_error"]:
+        return "could not seal the captured streams"
     return f'exited {result["exit_code"]}'
 
 

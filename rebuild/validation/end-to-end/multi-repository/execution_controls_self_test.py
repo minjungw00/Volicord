@@ -26,6 +26,7 @@ RECORDER_TIMEOUT_SECONDS = .15
 RECORDER_ARMED_COMMAND_TIMEOUT_SECONDS = .3
 OUTER_WAIT_SECONDS = 5
 INTERRUPTED_COMMAND_TIMEOUT_SECONDS = 30
+FIXTURE_PROJECT_ID = "1" * 32
 
 # Delays inject phase-mixing regressions; none is a scheduling workaround.
 MCP_STARTUP_DELAY_SECONDS = 2 * RPC_TIMEOUT_SECONDS
@@ -117,7 +118,10 @@ def record_fixture_operation(h, run_root, label, argv, cwd, output="{}\n"):
     stderr.touch()
     receipt = {"outcome": "succeeded", "exit_code": 0, "termination": None, "argv": argv,
                "working_directory": str(cwd), "stdout": str(stdout), "stderr": str(stderr),
-               "stop_cause": None, "spawn_error": None, "cleanup": {"complete": True}}
+               "stop_cause": None, "spawn_error": None, "cleanup": {"complete": True},
+               "stream_bindings": {"stdout": h.process_capture.stream_binding(stdout),
+                                   "stderr": h.process_capture.stream_binding(stderr)},
+               "stream_binding_error": None}
     h.write_json(directory / "result.json", receipt)
     return receipt
 
@@ -127,8 +131,10 @@ def record_successful_prerequisites(h, steps, run_root, target, project_id):
     for step_name, fields in h.REQUIRED_CLI_EVIDENCE.items():
         for field, label in fields.items():
             command = commands[label]
+            output = (json.dumps({"project_id": project_id, "binding": {"path": str(command.cwd)}})
+                      if label == "project-init" else "{}\n")
             steps[step_name]["evidence"][field] = record_fixture_operation(
-                h, run_root, label, command.argv, command.cwd)
+                h, run_root, label, command.argv, command.cwd, output)
 
 
 def record_fixture_authenticated(h, run_root, target, output):
@@ -579,8 +585,17 @@ def self_check(h):
         assert success["stop_cause"] is None and success["termination"] is None
         assert Path(success["stdout"]).read_text() == "stdout\n"
         assert Path(success["stderr"]).read_text() == "stderr\n"
+        assert success["stream_bindings"] == {
+            name: h.process_capture.stream_binding(Path(success[name])) for name in ("stdout", "stderr")
+        }
         assert h.process_succeeded(success)
         assert not h.process_succeeded(success | {"cleanup": {"complete": False}})
+        with patch.object(h.process_capture, "stream_binding", side_effect=OSError("authored binding failure")):
+            unsealed = recorder.run("unsealed-output", [sys.executable, "-B", "-c", "print('retained')"], env)
+        assert unsealed["exit_code"] == 0 and unsealed["cleanup"]["complete"]
+        assert unsealed["stream_bindings"] is None and unsealed["stream_binding_error"]["kind"] == "OSError"
+        assert not h.process_succeeded(unsealed)
+        assert Path(unsealed["stdout"]).read_text() == "retained\n"
 
         # This control measures the whole spawned command's bounded timeout.
         # It requires no interpreter setup, marker, output or handler to beat the

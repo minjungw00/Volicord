@@ -1418,6 +1418,9 @@ must explicitly confirm cleanup and be free from stop and output errors.
 The V11 runner and gate share the expected prerequisite invocations for each
 target. The gate verifies the exact argument vector and working directory
 against the retained operation receipt under its own V11 output directory.
+Receipts bind each captured stream's byte count and SHA-256 after process
+cleanup. The gate verifies the retained streams and replays Project
+initialization to confirm the reported Project ID and exact checkout path.
 The authenticated probe also verifies that its retained command targeted the
 same checkout and that its result names the bound Project. Parent SIGINT/SIGTERM
 unwinds this local boundary. Short fake-server/process regressions run within the maintained

@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -227,14 +228,22 @@ class Recorder:
                 stop_cause = {"kind": "timeout", "timeout_seconds": timeout}
             elif interrupted is not None:
                 stop_cause = {"kind": "interruption", "exception_kind": type(interrupted).__name__}
+            ended_at = time.time_ns() // 1_000
+            duration = round((time.monotonic_ns() - started) / 1_000_000, 3)
+            bindings = binding_error = None
+            if spawn_error or (cleanup and cleanup["complete"]):
+                try:
+                    bindings = {"stdout": stream_binding(stdout_path), "stderr": stream_binding(stderr_path)}
+                except OSError as error:
+                    binding_error = {"kind": type(error).__name__, "errno": error.errno}
             result = {
-                **metadata, "ended_at_unix_micros": time.time_ns() // 1_000,
-                "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+                **metadata, "ended_at_unix_micros": ended_at, "duration_ms": duration,
                 "exit_code": exit_code, "termination": termination, "stop_cause": stop_cause,
                 "cleanup": cleanup, "spawn_error": spawn_error, "stdout": str(stdout_path),
-                "stderr": str(stderr_path), "outcome": (
+                "stderr": str(stderr_path), "stream_bindings": bindings,
+                "stream_binding_error": binding_error, "outcome": (
                     "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
-                    "failed" if not cleanup or not cleanup["complete"] else
+                    "failed" if not cleanup or not cleanup["complete"] or bindings is None else
                     "succeeded" if exit_code == 0 else "failed"),
             }
             (directory / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n",
@@ -244,3 +253,15 @@ class Recorder:
                 raise interrupted
             interruption.check()
             return result
+
+
+def stream_binding(path: Path) -> dict[str, str | int]:
+    """Hash captured bytes after the writer's process group has been cleaned up."""
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(stream.fileno())
+    if ((before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+        raise OSError("captured stream changed during binding")
+    return {"bytes": after.st_size, "sha256": digest}

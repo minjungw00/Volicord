@@ -15,7 +15,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from typing import Any, Sequence
 
-from execution_controls_self_test import record_fixture_authenticated, record_successful_prerequisites
+from execution_controls_self_test import (
+    FIXTURE_PROJECT_ID, record_fixture_authenticated, record_successful_prerequisites,
+)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -304,22 +306,23 @@ class Owners:
             lifecycle_raw = None
             if target == "volicord" and self.v11_passes:
                 lifecycle_raw, restart, proof = harness.multi_work_self_test.contract_fixture(
-                    harness.result_contract, "synthetic-project")
+                    harness.result_contract, FIXTURE_PROJECT_ID)
                 steps["restart_recall"]["evidence"] = restart
                 steps["multi_work_continuity"] = harness.step(
                     status, "synthetic installed lifecycle", proof=proof,
                     checks=harness.multi_work.verify_rehearsal(
                         lifecycle_raw, restart["expected_state"], lifecycle_raw["portable_status"]))
-            probe_stdout = (HERE / "fixtures/authenticated-project-health.jsonl").read_text()
+            probe_stdout = (HERE / "fixtures/authenticated-project-health.jsonl").read_text().replace(
+                "synthetic-project", FIXTURE_PROJECT_ID)
             operation = record_fixture_authenticated(harness, output_directory, target, probe_stdout)
             authenticated = harness.step(status, "synthetic-secret-must-not-be-copied",
                 operation=operation,
-                probe=harness.validate_codex_probe(probe_stdout, "synthetic-project"))
+                probe=harness.validate_codex_probe(probe_stdout, FIXTURE_PROJECT_ID))
             steps["codex_mcp_connection"]["evidence"] = {"authenticated": authenticated}
-            steps["project_binding"]["evidence"] = {"project_id": "synthetic-project"}
-            record_successful_prerequisites(harness, steps, output_directory, target, "synthetic-project")
+            steps["project_binding"]["evidence"] = {"project_id": FIXTURE_PROJECT_ID}
+            record_successful_prerequisites(harness, steps, output_directory, target, FIXTURE_PROJECT_ID)
             repositories.append({
-                "class": target, "project_id": "synthetic-project", "steps": steps,
+                "class": target, "project_id": FIXTURE_PROJECT_ID, "steps": steps,
                 **({"multi_work_rehearsal": lifecycle_raw} if lifecycle_raw is not None else {}),
             })
         result = harness.make_v11_result(
@@ -440,8 +443,8 @@ def assert_command_receipt_bindings(result: dict[str, Any], run_root: Path, scra
     directory = run_root / "operations" / "1000-project-init"
     directory.mkdir()
     stdout, stderr = directory / "stdout.log", directory / "stderr.log"
-    stdout.touch()
-    stderr.touch()
+    stdout.write_bytes(Path(original["stdout"]).read_bytes())
+    stderr.write_bytes(Path(original["stderr"]).read_bytes())
     for altered in ({"argv": unrelated["argv"]}, {"working_directory": str(scratch)}):
         operation = original | {"stdout": str(stdout), "stderr": str(stderr)} | altered
         harness.write_json(directory / "result.json", operation)
@@ -452,6 +455,28 @@ def assert_command_receipt_bindings(result: dict[str, Any], run_root: Path, scra
     evidence["operation"] = operation
     assert not gate.v11_passed(replaced, run_root), "embedded and retained receipts differ"
     assert not gate.v11_passed(result, scratch), "wrong run root"
+
+    for name in ("stdout", "stderr"):
+        stream = Path(original[name])
+        saved = stream.read_bytes()
+        try:
+            stream.write_bytes(b"altered captured bytes")
+            assert not gate.v11_passed(result, run_root), name
+        finally:
+            stream.write_bytes(saved)
+    assert gate.v11_passed(result, run_root)
+
+    initialized = json.loads(Path(original["stdout"]).read_text())
+    for invalid in (None, initialized | {"project_id": "f" * 32},
+                    initialized | {"binding": {"path": str(scratch)}}):
+        stdout.write_bytes(b"{" if invalid is None else json.dumps(invalid).encode())
+        resealed = operation | {"stream_bindings": {
+            "stdout": harness.process_capture.stream_binding(stdout), "stderr": original["stream_bindings"]["stderr"],
+        }}
+        harness.write_json(directory / "result.json", resealed)
+        evidence["operation"] = resealed
+        assert harness.retained_command_matches(resealed, "project-init", run_root)
+        assert not gate.v11_passed(replaced, run_root), invalid
 
 
 def assert_maintained_contract_admission(root: Path) -> None:

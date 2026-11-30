@@ -576,6 +576,8 @@ REQUIRED_CLI_EVIDENCE = {
                        "import_operation": "bundle-import", "bind_operation": "clone-bind"},
 }
 MAX_OPERATION_RECEIPT_BYTES = 64 * 1024
+MAX_PROJECT_INIT_STDOUT_BYTES = 1024 * 1024
+MAX_AUTHENTICATED_PROBE_STDOUT_BYTES = 32 * 1024 * 1024
 
 
 def required_cli_commands(target: str, run_root: Path, project_id: str | None) -> dict[str, RequiredCommand]:
@@ -3322,7 +3324,7 @@ def authenticated_target_passed(repository: dict[str, Any], run_root: Path) -> b
                 or Path(argv[0]).name != "codex" or not argv[8].strip() or operation["working_directory"] != str(ROOT)
                 or argv != authenticated_probe_argv(argv[0], argv[8], checkout, argv[-1])):
             return False
-        proof = validate_codex_probe(decoded(operation), project_id)
+        proof = validate_codex_probe(verified_stdout(operation, MAX_AUTHENTICATED_PROBE_STDOUT_BYTES), project_id)
         return proof == authenticated["evidence"]["probe"]
     except (KeyError, TypeError, ValueError, OSError):
         return False
@@ -3346,9 +3348,28 @@ def retained_command_matches(operation: Any, label: str, run_root: Path) -> bool
         if len(data) > MAX_OPERATION_RECEIPT_BYTES:
             return False
         recorded = json.loads(data)
-        return command_evidence_usable(recorded) and recorded == operation
+        if not command_evidence_usable(recorded) or recorded != operation:
+            return False
+        bindings = recorded.get("stream_bindings")
+        return (isinstance(bindings, dict) and set(bindings) == {"stdout", "stderr"}
+                and all(binding_matches(bindings[name], process_capture.stream_binding(path))
+                        for name, path in (("stdout", stdout), ("stderr", stderr))))
     except (KeyError, TypeError, ValueError, OSError, RuntimeError):
         return False
+
+
+def binding_matches(expected: Any, actual: dict[str, Any]) -> bool:
+    return (isinstance(expected, dict) and type(expected.get("bytes")) is int and expected == actual)
+
+
+def verified_stdout(operation: dict[str, Any], limit: int) -> str:
+    """Use the exact bytes checked against the receipt for semantic replay."""
+    with Path(operation["stdout"]).open("rb") as stream:
+        data = stream.read(limit + 1)
+    binding = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    if len(data) > limit or not binding_matches(operation["stream_bindings"]["stdout"], binding):
+        raise ValueError("captured stdout does not match its bounded receipt")
+    return data.decode("utf-8")
 
 
 def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path) -> bool:
@@ -3364,7 +3385,15 @@ def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path)
                     or operation.get("argv") != command.argv
                     or operation.get("working_directory") != str(command.cwd)):
                 return False
-    return True
+    try:
+        operation = repository["steps"]["project_binding"]["evidence"]["operation"]
+        initialized = json.loads(verified_stdout(operation, MAX_PROJECT_INIT_STDOUT_BYTES))
+        if not isinstance(initialized, dict):
+            return False
+        observed_project, error = project_binding(initialized, commands["project-init"].cwd)
+        return error is None and observed_project == project_id
+    except (KeyError, TypeError, ValueError, OSError, RecursionError):
+        return False
 
 
 def v11_readiness(
@@ -4124,11 +4153,14 @@ def assert_current_materiality_review_contract(source: str) -> None:
 
 def assert_qualification_publication() -> None:
     from unittest.mock import patch
-    from execution_controls_self_test import record_fixture_authenticated, record_successful_prerequisites
+    from execution_controls_self_test import (
+        FIXTURE_PROJECT_ID, record_fixture_authenticated, record_successful_prerequisites,
+    )
 
     with tempfile.TemporaryDirectory(prefix="volicord-v11-publication-self-check-") as directory:
         root = Path(directory)
-        probe = (HERE / "fixtures/authenticated-project-health.jsonl").read_text()
+        probe = (HERE / "fixtures/authenticated-project-health.jsonl").read_text().replace(
+            "synthetic-project", FIXTURE_PROJECT_ID)
         performance = performance_module.qualify({
             **{key: 1 for key in performance_module.METRICS}, "mcp_call_count": 1,
             "mcp_sample_count": 1, "sampling_error_count": 0,
@@ -4155,7 +4187,7 @@ def assert_qualification_publication() -> None:
                          for key in result_contract.required_steps_for_target(name)}
                 if name == "volicord":
                     raw, restart, proof = multi_work_self_test.contract_fixture(
-                        result_contract, "synthetic-project")
+                        result_contract, FIXTURE_PROJECT_ID)
                     synthetic_lifecycle_status = "passed"
                     steps["multi_work_continuity"] = step(
                         synthetic_lifecycle_status, "synthetic publication fixture",
@@ -4164,13 +4196,13 @@ def assert_qualification_publication() -> None:
                             raw, restart["expected_state"], raw["portable_status"]),
                     )
                     steps["restart_recall"]["evidence"] = restart
-                steps["project_binding"]["evidence"] = {"project_id": "synthetic-project"}
+                steps["project_binding"]["evidence"] = {"project_id": FIXTURE_PROJECT_ID}
                 steps["codex_mcp_connection"]["evidence"] = {"authenticated": step("passed", "fixture",
                     operation=record_fixture_authenticated(sys.modules[__name__], run_root, name, probe),
-                    probe=validate_codex_probe(probe, "synthetic-project"))}
-                record_successful_prerequisites(sys.modules[__name__], steps, run_root, name, "synthetic-project")
+                    probe=validate_codex_probe(probe, FIXTURE_PROJECT_ID))}
+                record_successful_prerequisites(sys.modules[__name__], steps, run_root, name, FIXTURE_PROJECT_ID)
                 return {
-                    "class": name, "project_id": "synthetic-project", "steps": steps,
+                    "class": name, "project_id": FIXTURE_PROJECT_ID, "steps": steps,
                     **({"multi_work_rehearsal": raw} if name == "volicord" else {}),
                 }
             args = SimpleNamespace(model="synthetic-model", validated_head=candidate,
