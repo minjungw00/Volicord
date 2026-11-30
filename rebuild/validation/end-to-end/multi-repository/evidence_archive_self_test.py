@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 from typing import Any, Callable
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
@@ -1331,6 +1332,44 @@ def main() -> int:
         assert positive.returncode == 0, positive.stderr
         assert json.loads(positive.stdout)["candidate_head"] == HEAD
 
+        json_bytes = builder.json_bytes
+        for name, invalid_bytes in (
+            ("duplicate-status", lambda body: b'{"status":"passed",' + body[1:]),
+            ("non-finite-number", lambda body: b'{"annotation":NaN,' + body[1:]),
+            ("out-of-range-number", lambda body: b'{"annotation":1e999,' + body[1:]),
+            ("non-object", lambda _body: b'[]'),
+        ):
+            bad_payloads = payloads()
+            gate_result = bad_payloads["gate-result.json"]
+            invalid_archive = root / f"gate-result-{name}.tar.gz"
+
+            def encode(value):
+                body = json_bytes(value)
+                return invalid_bytes(body) if value is gate_result else body
+
+            with patch.object(builder, "json_bytes", side_effect=encode):
+                write_fixture_archive(invalid_archive, candidate_head=HEAD, payloads=bad_payloads,
+                    source_final_summary_sha256=None)
+            invalid = run_verifier(invalid_archive)
+            assert invalid.returncode == 1, (name, invalid.stdout)
+            assert "invalid JSON in validation-evidence/gate-result.json" in invalid.stderr, invalid.stderr
+
+        non_object_entry = payloads()
+        non_object_entry["tracked-files.json"]["files"].append(None)
+        invalid_archive = root / "invalid-tracked-entry.tar.gz"
+        write_fixture_archive(invalid_archive, candidate_head=HEAD, payloads=non_object_entry,
+            source_final_summary_sha256=None)
+        invalid = run_verifier(invalid_archive)
+        assert invalid.returncode == 1 and "invalid tracked/executable file-mode evidence" in invalid.stderr
+
+        invalid_candidate = payloads()
+        invalid_candidate["gate-result.json"]["candidate_head"] = []
+        invalid_archive = root / "invalid-candidate-identity.tar.gz"
+        write_fixture_archive(invalid_archive, candidate_head=HEAD, payloads=invalid_candidate,
+            source_final_summary_sha256=None)
+        invalid = run_verifier(invalid_archive)
+        assert invalid.returncode == 1 and "candidate identities disagree" in invalid.stderr
+
         for record, field, value in (
             ("gate-result.json", "kind", "unrecognized"),
             ("gate-result.json", "capsule_sha256", "a" * 64),
@@ -1801,6 +1840,9 @@ def main() -> int:
         "production_scale": scale,
         "scenarios": [
             "positive",
+            "strict_archive_member_json",
+            "invalid_tracked_file_entry",
+            "invalid_candidate_identity_type",
             "pending_archive_cannot_claim_terminal_publication",
             "integration_shaped_gate_and_official_v11",
             "logical_official_v11_working_directory",

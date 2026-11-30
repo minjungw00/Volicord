@@ -702,13 +702,25 @@ def assert_dirty_candidate_admission(root: Path) -> None:
     from unittest.mock import patch
     import subprocess
     def dirty_git(*arguments):
-        output = HEAD + "\n" if arguments == ("rev-parse", "HEAD") else " M tracked\n?? untracked\n"
+        assert arguments[-4:] == ("status", "--porcelain=v2", "--branch", "--untracked-files=all")
+        output = f"# branch.oid {HEAD}\n# branch.head (detached)\n1 .M N... tracked\n? untracked\n"
         return subprocess.CompletedProcess(["git", *arguments], 0, output, "")
-    with patch.object(gate, "git_output", side_effect=dirty_git):
+    with patch.object(gate, "git_output", side_effect=dirty_git) as git:
         candidate_check, head = gate.repository_check()
+        assert git.call_count == 1
     assert head == HEAD
     assert candidate_check["status"] == "environment_blocked"
     assert candidate_check["details"]["dirty_entry_count"] == 2
+    for header in ("", "# branch.oid (initial)\n", f"# branch.oid {HEAD}\n# branch.oid {HEAD}\n"):
+        with patch.object(gate, "git_output", return_value=subprocess.CompletedProcess([], 0, header)):
+            unbound, head = gate.repository_check()
+            assert head is None and unbound["status"] == "environment_blocked"
+    other_head = "e" * 40 if HEAD != "e" * 40 else "d" * 40
+    clean_other = subprocess.CompletedProcess([], 0, f"# branch.oid {other_head}\n# branch.head (detached)\n")
+    with patch.object(gate, "git_output", return_value=clean_other) as git:
+        changed = gate.pre_final_repository_check(HEAD)
+        assert git.call_count == 1 and changed["status"] == "environment_blocked"
+        assert changed["details"]["observed_candidate_head"] == other_head
     overrides = admission_overrides()
     overrides["candidate_identity_and_clean_worktree"] = candidate_check
     rejected = gate.evaluate_admission(

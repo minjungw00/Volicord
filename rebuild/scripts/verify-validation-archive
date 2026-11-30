@@ -286,13 +286,13 @@ def fail(message: str) -> None:
     raise ValueError(message)
 
 
-def load_json(contents: dict[str, bytes], name: str) -> Any:
+def load_json(contents: dict[str, bytes], name: str) -> dict[str, Any]:
     try:
-        return json.loads(contents[name])
+        return gate_evidence.decode_json_object(contents[name])
     except KeyError:
         fail(f"missing archive member: {name}")
-    except json.JSONDecodeError as error:
-        fail(f"invalid JSON in {name}: {error.msg}")
+    except ValueError as error:
+        fail(f"invalid JSON in {name}: {error}")
 
 
 def verify_negative_retention_attestation(value: Any, location: str) -> None:
@@ -652,8 +652,8 @@ def verify_portable_execution(value: Any, location: str) -> None:
         fail(f"portable execution cleanup evidence is invalid in {location}")
 
 
-def verify_process_payloads(contents: dict[str, bytes]) -> tuple[list, dict | None]:
-    processes = load_json(contents, f"{ROOT}/processes.json")
+def verify_process_payloads(payloads: dict[str, dict]) -> tuple[list, dict | None]:
+    processes = payloads["processes.json"]
     if processes.get("kind") != "sanitized_gate_processes" or not isinstance(
         processes.get("processes"), list
     ):
@@ -661,10 +661,8 @@ def verify_process_payloads(contents: dict[str, bytes]) -> tuple[list, dict | No
     verify_argv_policy(processes.get("argv_policy"), "processes.json")
     for index, process in enumerate(processes["processes"]):
         verify_portable_execution(process, f"processes.json.processes[{index}]")
-    final_name = f"{ROOT}/final-summary.json"
-    final = None
-    if final_name in contents:
-        final = load_json(contents, final_name)
+    final = payloads.get("final-summary.json")
+    if final is not None:
         if final.get("kind") != "sanitized_exact_final_summary" or not isinstance(
             final.get("commands"), list
         ):
@@ -743,6 +741,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     expected_files = {manifest_name, *[f"{ROOT}/{name}" for name in files]}
     if set(contents) != expected_files:
         fail("archive payload is incomplete or has unlisted files")
+    payloads = {}
     for name, identity in files.items():
         member_name = f"{ROOT}/{name}"
         body = contents[member_name]
@@ -758,11 +757,12 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
                 fail(f"credential-like prohibited content in {name}")
         if ABSOLUTE_HOST_PATH.search(body):
             fail(f"absolute host path is prohibited in {name}")
-        inspect_keys(load_json(contents, member_name), name)
+        payloads[name] = modes if member_name == modes_name else load_json(contents, member_name)
+        inspect_keys(payloads[name], name)
 
-    processes, final = verify_process_payloads(contents)
+    processes, final = verify_process_payloads(payloads)
 
-    capsule = load_json(contents, f"{ROOT}/capsule.json")
+    capsule = payloads["capsule.json"]
     stage_errors = (gate_evidence.capsule_stage_errors(capsule)
                     + gate_evidence.retained_stage_errors(capsule, processes))
     if stage_errors:
@@ -772,16 +772,16 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     if contract_errors:
         fail("V11 current technical contract: " + ", ".join(contract_errors))
     verify_performance(capsule)
-    admission = load_json(contents, f"{ROOT}/admission.json")
-    gate_result = load_json(contents, f"{ROOT}/gate-result.json")
-    tracked = load_json(contents, f"{ROOT}/tracked-files.json")
-    candidates = {
+    admission = payloads["admission.json"]
+    gate_result = payloads["gate-result.json"]
+    tracked = payloads["tracked-files.json"]
+    candidates = (
         capsule.get("validated_candidate_head"),
         admission.get("candidate_head"),
         gate_result.get("candidate_head"),
         tracked.get("candidate_head"),
-    }
-    if candidates != {candidate}:
+    )
+    if any(observed != candidate for observed in candidates):
         fail("candidate identities disagree inside the archive")
     evidence = capsule.get("evidence_archive")
     if (
@@ -825,7 +825,9 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     if tracked.get("kind") != "candidate_tracked_file_modes" or not isinstance(tracked_files, list):
         fail("invalid tracked-file mode evidence")
     for entry in tracked_files:
-        mode = entry.get("git_mode") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            fail("invalid tracked/executable file-mode evidence")
+        mode = entry.get("git_mode")
         if (
             entry.get("tracked") is not True
             or mode not in {"100644", "100755"}
@@ -844,7 +846,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
             fail('rehearsal retained result presence differs from capsule')
         if member in names:
             body = contents[f'{ROOT}/{member}']
-            if hashlib.sha256(body).hexdigest() != stage['result_sha256'] or json.loads(body) != stage['result']:
+            if hashlib.sha256(body).hexdigest() != stage['result_sha256'] or payloads[member] != stage['result']:
                 fail('rehearsal retained result hash/body differs from capsule')
         by_path = {entry['path']: entry for entry in tracked_files}
         for entry in capsule['dependency_snapshot']['dogfood_rehearsal']['inputs'].values():

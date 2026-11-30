@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
-from gate_evidence import bounded_artifact_bytes, final_progress_errors
+from gate_evidence import bounded_artifact_bytes, decode_json_object, final_progress_errors
 from process_capture import cooperative_cleanup
 
 BINDING_PATH_ENV = "VOLICORD_GATE_FINAL_BINDING"
@@ -80,8 +80,8 @@ def read_gate_final(root: Path, candidate_head: str, final_path: Path) -> dict[s
     body = bounded_artifact_bytes(path)
     if hashlib.sha256(body).hexdigest() != os.environ.get(BINDING_HASH_ENV):
         raise ValueError("current gate Final binding bytes changed")
-    binding = json.loads(body)
-    if (not isinstance(binding, dict) or binding.get("kind") != "current_gate_final_binding"
+    binding = decode_json_object(body)
+    if (binding.get("kind") != "current_gate_final_binding"
         or binding.get("parent_pid") != os.getppid()
         or binding.get("candidate_head") != candidate_head
         or binding.get("final_artifact") != str(final_path.resolve())
@@ -94,8 +94,8 @@ def read_gate_final(root: Path, candidate_head: str, final_path: Path) -> dict[s
     final_body = bounded_artifact_bytes(final_path)
     if hashlib.sha256(final_body).hexdigest() != binding.get("final_sha256"):
         raise ValueError("current gate Final artifact bytes changed")
-    summary = json.loads(final_body)
-    if (not isinstance(summary, dict) or summary.get("schema_version") != 1
+    summary = decode_json_object(final_body)
+    if (summary.get("schema_version") != 1
         or summary.get("working_directory") != str(root.resolve())
         or not exact_final_passed(summary, maintained_final_commands(root))):
         raise ValueError("current gate Final artifact has invalid command evidence")
@@ -105,7 +105,7 @@ def read_gate_final(root: Path, candidate_head: str, final_path: Path) -> dict[s
             or Path(command["stdout"]).resolve() != directory.resolve() / "stdout.log"
             or Path(command["stderr"]).resolve() != directory.resolve() / "stderr.log"):
             raise ValueError("Final leaf paths do not belong to the bound aggregate")
-        persisted = json.loads(bounded_artifact_bytes(directory / "result.json"))
+        persisted = decode_json_object(bounded_artifact_bytes(directory / "result.json"))
         if (persisted != {key: value for key, value in command.items() if key != "artifact_directory"}
             or not Path(command["stdout"]).is_file() or not Path(command["stderr"]).is_file()):
             raise ValueError("Final command evidence does not match preserved runner leaves")

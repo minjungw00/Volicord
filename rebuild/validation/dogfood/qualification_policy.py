@@ -278,8 +278,9 @@ def read_technical(candidate, capsule_path, archive_path):
     verifier = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/verify-validation-archive"))
     capsule_checker = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/check-validation-report"))
     verification, prior = verifier["verify_snapshot"](archive_path, candidate)
-    data = operations.bounded_read(capsule_path)
-    capsule = decode_json_object(data, capsule_path)
+    artifact = gate_evidence.read_artifact(capsule_path)
+    review.require(artifact.value is not None, "candidate gate capsule must be a bounded JSON object")
+    capsule, capsule_hash = artifact.value, artifact.sha256
     review.require(not capsule_checker["capsule_contract_errors"](capsule), "candidate gate capsule contract failed")
     review.require(capsule.get("validated_candidate_head") == candidate, "technical gate Product candidate mismatch")
     evidence = capsule["evidence_archive"]
@@ -300,7 +301,6 @@ def read_technical(candidate, capsule_path, archive_path):
     # JSON encoding also distinguishes booleans from numerically equal values.
     review.require(operations.encoded(capsule) == operations.encoded(expected),
         "final capsule differs from verified archive completion/publication")
-    capsule_hash = operations.digest(data)
     terminal = gate_evidence.read_artifact(capsule_path.with_name("gate-result.json")).value
     review.require(gate_evidence.terminal_result_matches(terminal, capsule, capsule_hash),
         "technical evidence lacks the matching terminal gate result")

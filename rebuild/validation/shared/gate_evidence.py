@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,34 @@ def encoded(value) -> bytes:
 
 def evidence_sha256(value) -> str:
     return hashlib.sha256(encoded(value)).hexdigest()
+
+
+def decode_json_object(body: bytes) -> dict:
+    def unique_members(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON member")
+            result[key] = value
+        return result
+
+    def reject_constant(_value):
+        raise ValueError("non-JSON numeric constant")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("JSON number exceeds the finite range")
+        return number
+
+    try:
+        value = json.loads(body.decode("utf-8"), object_pairs_hook=unique_members,
+                           parse_constant=reject_constant, parse_float=finite_float)
+    except RecursionError as error:
+        raise ValueError("JSON exceeds the decoder's nesting limit") from error
+    if not isinstance(value, dict):
+        raise ValueError("expected a JSON object")
+    return value
 
 
 class ArtifactResult(NamedTuple):
@@ -103,10 +132,8 @@ def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult
         return ArtifactResult(None, None, "unreadable_result")
     digest = hashlib.sha256(body).hexdigest()
     try:
-        value = json.loads(body.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return ArtifactResult(None, digest, "invalid_result")
-    if not isinstance(value, dict):
+        value = decode_json_object(body)
+    except ValueError:
         return ArtifactResult(None, digest, "invalid_result")
     return ArtifactResult(value, digest, None)
 

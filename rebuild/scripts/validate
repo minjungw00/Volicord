@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import datetime as dt
 from contextlib import ExitStack, suppress
-import hashlib
 import shutil
 import importlib.util
 import json
@@ -141,10 +140,6 @@ def observe_command(
     run_directory: Path, argv: Sequence[str], env: dict[str, str] | None,
     interruption: process_capture.Interruption,
 ) -> dict[str, object]:
-    try:
-        run_directory.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise gate_evidence.CommandSetupError(run_directory, "directory", interruption.signal_number) from error
     stdout_path = run_directory / "stdout.log"
     stderr_path = run_directory / "stderr.log"
     started_at = utc_now()
@@ -156,11 +151,9 @@ def observe_command(
             build_boundary.check(effective_env)
         except (OSError, ValueError, KeyError) as error:
             boundary_error = str(error)
-    selected = shutil.which(argv[0], path=effective_env.get("PATH"))
     metadata = {
         "build_context": effective_env.get(build_boundary.CONTEXT),
         "build_context_sha256": effective_env.get(build_boundary.CONTEXT_HASH),
-        "selected_executable": build_boundary.identity(selected) if selected else None,
         "schema_version": 1,
         "argv": list(argv),
         "command": shlex.join(argv),
@@ -170,8 +163,13 @@ def observe_command(
     completion = None
     spawn_error = None
     with ExitStack() as outputs:
-        artifact = "command.json"
+        artifact = "directory"
         try:
+            run_directory.mkdir(parents=True, exist_ok=True)
+            artifact = "selected_executable"
+            selected = shutil.which(argv[0], path=effective_env.get("PATH"))
+            metadata["selected_executable"] = build_boundary.identity(selected) if selected else None
+            artifact = "command.json"
             write_json(run_directory / artifact, metadata)
             artifact = "stdout.log"
             stdout_file = outputs.enter_context(stdout_path.open("wb"))
@@ -459,6 +457,11 @@ def assert_bounded_artifact_reads(root: Path) -> None:
     assert_self_test(gate_evidence.read_artifact(result).value == {"status": "passed"}
                      and gate_evidence.read_artifact(result, 1).error == "unreadable_result",
                      "evidence reader bounds regular content")
+    for body in (b'{"nested":{"status":"blocked","status":"passed"}}',
+                 b'{"value":NaN}', b'{"value":Infinity}', b'{"value":1e999}', b'[]'):
+        result.write_bytes(body)
+        assert_self_test(gate_evidence.read_artifact(result).error == "invalid_result",
+                         "evidence reader rejects ambiguous or non-finite data")
     fifo = root / "nonregular-result.json"
     os.mkfifo(fifo)
     code = (
@@ -469,6 +472,61 @@ def assert_bounded_artifact_reads(root: Path) -> None:
     probe = subprocess.run([sys.executable, "-B", "-c", code, str(REBUILD_ROOT / "validation/shared"), str(fifo)],
                            capture_output=True, text=True, timeout=5, check=True)
     assert_self_test(probe.stdout.strip() == "unreadable_result None", "nonregular evidence fails without waiting")
+
+
+def assert_command_identity_failure() -> None:
+    from unittest.mock import patch
+
+    argv = (sys.executable, "-c", "pass")
+    identity = build_boundary.identity(sys.executable)
+    with patch.object(build_boundary, "identity", side_effect=(identity, FileNotFoundError())):
+        try:
+            run_aggregate("runner-self-test-command-identity", (argv, argv, argv))
+        except gate_evidence.CommandSetupError as error:
+            assert_self_test(error.artifact == "selected_executable"
+                             and len(error.completed_commands) == 1
+                             and error.completed_commands[0]["outcome"] == "succeeded"
+                             and not (error.directory / "result.json").exists()
+                             and not (error.directory.parent / "03").exists(),
+                             "failed executable identity preserves the completed prefix and stops dispatch")
+        else:
+            raise AssertionError("missing selected executable identity did not stop command setup")
+
+
+def assert_closed_gate_display(root: Path) -> None:
+    child = """
+from pathlib import Path
+import runpy
+import sys
+from unittest.mock import patch
+
+runner = runpy.run_path(sys.argv[1])
+run = runner['run_gate']
+def unavailable():
+    raise RuntimeError('simulated gate load failure')
+sys.stdin.read(1)
+with patch.dict(run.__globals__, ARTIFACT_ROOT=Path(sys.argv[2]), load_gate_module=unavailable):
+    with patch.object(runner['build_boundary'], 'prepare', side_effect=lambda root, path, env, **kwargs: env):
+        raise SystemExit(run([]))
+"""
+    for name in ("stdout", "stderr"):
+        directory = root / ("closed-" + name)
+        with subprocess.Popen((sys.executable, "-B", "-c", child, __file__, str(directory)),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as process:
+            getattr(process, name).close()
+            setattr(process, name, None)
+            stdout, stderr = process.communicate("x", timeout=10)
+            receipt, = directory.glob("*/gate-result.json")
+            result = gate_evidence.read_artifact(receipt).value
+            assert_self_test(process.returncode == result["lifecycle_failure"]["exit_code"] == 2,
+                             f"closing {name} preserves the gate verdict exit code")
+            if name == "stdout":
+                assert_self_test("evidence capsule:" in stderr and "BrokenPipeError" not in stderr,
+                                 "closed standard output preserves the artifact path on standard error")
+            else:
+                assert_self_test(json.loads(stdout)["phase_8_ready"] is False,
+                                 "closed standard error preserves the capsule on standard output")
 
 
 def assert_runner_parent_signal(root: Path, number: signal.Signals, *, aggregate: bool = False) -> None:
@@ -550,6 +608,8 @@ def self_test() -> int:
     python = sys.executable
     assert_summary_write_failure()
     assert_bounded_artifact_reads(root)
+    assert_command_identity_failure()
+    assert_closed_gate_display(root)
 
     success = run_in_directory(root / "success", (python, "-c", "print('ok')"))
     assert_self_test(success["exit_code"] == 0 and success["outcome"] == "succeeded", "success outcome")
@@ -651,6 +711,8 @@ def self_test() -> int:
             "missing command",
             "summary write failure retains completed leaves",
             "bounded regular-file evidence reads",
+            "executable identity failure retains the completed command prefix",
+            "closed display streams preserve the stored gate verdict exit code",
             "termination reporting" if hasattr(signal, "SIGTERM") else "termination reporting skipped",
             "parent SIGTERM and SIGINT retain exit and cleanup evidence" if hasattr(signal, "SIGTERM")
             else "parent interruption skipped",
@@ -743,17 +805,51 @@ def run_admission(arguments: Sequence[str]) -> int:
     return 0 if result["preflight_eligible"] else 1
 
 
-def print_gate_result(directory: Path, capsule, archive_identity=None, *, capsule_retained=True) -> None:
+def display_gate_message(message: str, stream) -> None:
+    if stream is None:
+        return
     try:
-        print(json.dumps(capsule, indent=2, sort_keys=True))
-        if capsule_retained:
-            print(f"evidence capsule: {directory / 'capsule.json'}", file=sys.stderr)
-        if archive_identity is not None:
-            print(f"sanitized evidence archive: {archive_identity['path']}; sha256={archive_identity['sha256']}",
-                  file=sys.stderr)
-    except OSError:
-        # A closed display pipe does not invalidate an already persisted verdict.
+        if stream is sys.__stdout__ or stream is sys.__stderr__:
+            # Keep failed display bytes out of the standard stream's buffer.
+            # Python may otherwise retry them at shutdown and override the exit code.
+            with open(stream.fileno(), "w", closefd=False, encoding=stream.encoding,
+                      errors=stream.errors) as output:
+                print(message, file=output, flush=True)
+        else:
+            print(message, file=stream, flush=True)
+    except (OSError, ValueError):
         pass
+
+
+def print_gate_result(directory: Path, capsule, archive_identity=None, *, capsule_retained=True) -> None:
+    display_gate_message(json.dumps(capsule, indent=2, sort_keys=True), sys.stdout)
+    if capsule_retained:
+        display_gate_message(f"evidence capsule: {directory / 'capsule.json'}", sys.stderr)
+    if archive_identity is not None:
+        display_gate_message(
+            f"sanitized evidence archive: {archive_identity['path']}; sha256={archive_identity['sha256']}",
+            sys.stderr,
+        )
+
+
+class GatePublicationDrift(Exception):
+    def __init__(self, observations):
+        super().__init__("gate continuity changed before terminal publication")
+        self.observations = observations
+
+
+def record_publication(capsule, observations, *, replace_provisional=False):
+    checks = capsule.setdefault("candidate_continuity_checks", [])
+    if replace_provisional:
+        # Only a single passing publication observation can reach the commit guard.
+        checks[-1:] = observations
+    else:
+        checks.extend(observations)
+    if any(check["status"] != "passed" for check in observations):
+        capsule["phase_8_ready"] = False
+        capsule["blocking_classification"] = "candidate_changed_during_qualification"
+        if "evidence_archive" in capsule:
+            capsule["evidence_archive"]["prerequisites_passed"] = False
 
 
 class GateLifecycle:
@@ -845,6 +941,47 @@ class GateLifecycle:
         return exit_code
 
 
+def commit_gate_result(lifecycle: GateLifecycle, capsule, current_result, observe_continuity,
+                       *, exit_override: int | None) -> int:
+    lifecycle.enter("terminal_publication")
+    directory = lifecycle.directory
+    try:
+        with process_capture.defer_interruptions() as publication:
+            def check_commit():
+                publication.check()
+                if capsule["phase_8_ready"]:
+                    observations = observe_continuity()
+                    publication.check()
+                    if any(check["status"] != "passed" for check in observations):
+                        raise GatePublicationDrift(observations)
+
+            def retain_pair(before_replace):
+                publication.check()
+                write_json(directory / "capsule.json", capsule)
+                publication.check()
+                write_json(
+                    directory / "gate-result.json",
+                    {**current_result(), "capsule_sha256": gate_evidence.evidence_sha256(capsule)},
+                    before_replace=before_replace,
+                )
+
+            try:
+                try:
+                    retain_pair(check_commit)
+                except GatePublicationDrift as error:
+                    record_publication(capsule, error.observations, replace_provisional=True)
+                    retain_pair(publication.check)
+            except OSError:
+                publication.check()
+                raise
+            lifecycle.committed_exit = exit_override if exit_override is not None else (
+                0 if capsule["phase_8_ready"] else 1)
+    except (KeyboardInterrupt, process_capture.TerminationSignal):
+        if lifecycle.committed_exit is None:
+            raise
+    return lifecycle.committed_exit
+
+
 def run_gate(arguments: Sequence[str]) -> int:
     run_directory = new_run_directory("v11-gate")
     lifecycle = GateLifecycle(run_directory)
@@ -863,7 +1000,7 @@ def run_gate(arguments: Sequence[str]) -> int:
                                                  toolchain=toolchain)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             write_json(run_directory / "build-refusal.json", {"exit_code": 2, "reason": str(error)})
-            print(f"qualification build refused: {error}; artifacts: {run_directory}", file=sys.stderr)
+            display_gate_message(f"qualification build refused: {error}; artifacts: {run_directory}", sys.stderr)
             return 2
         os.environ.clear()
         os.environ.update(environment)
@@ -1052,12 +1189,8 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         progress=lifecycle.enter,
     )
     lifecycle.capsule = capsule
-    def publication_check(boundary: str) -> None:
-        if not capsule["phase_8_ready"]:
-            return
-        publication = gate.pre_final_repository_check(admission["candidate_head"])
-        checks = capsule.setdefault("candidate_continuity_checks", [])
-        checks.append({"boundary": boundary, **publication})
+
+    def observe_publication(boundary: str) -> list[dict]:
         final_valid = False
         if binding_env is not None:
             try:
@@ -1074,14 +1207,16 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
                 )
             except (OSError, KeyError, TypeError, ValueError):
                 pass
+        repository = gate.pre_final_repository_check(admission["candidate_head"])
+        observations = [{"boundary": boundary, **repository}]
         if not final_valid:
-            checks.append({"boundary": boundary, **gate.check(
+            observations.append({"boundary": boundary, **gate.check(
                 "final_artifact_continuity", "environment_blocked", "bound Final artifact changed or disappeared")})
-        if publication["status"] != "passed" or not final_valid:
-            capsule["phase_8_ready"] = False
-            capsule["blocking_classification"] = "candidate_changed_during_qualification"
-            if "evidence_archive" in capsule:
-                capsule["evidence_archive"]["prerequisites_passed"] = False
+        return observations
+
+    def publication_check(boundary: str) -> None:
+        if capsule["phase_8_ready"]:
+            record_publication(capsule, observe_publication(boundary))
 
     def current_gate_result() -> dict[str, object]:
         archive = capsule["evidence_archive"]
@@ -1103,33 +1238,15 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         write_json(run_directory / "gate-result.json", current_gate_result())
 
     def finish_gate():
-        lifecycle.enter("terminal_publication")
-        if interruption_exit_code is not None:
-            exit_code = interruption_exit_code
-        elif execution_stop is not None and execution_stop["reason"] == gate_evidence.COMMAND_RECEIPT_WRITE_FAILED:
-            exit_code = 2
-        else:
-            exit_code = 0 if capsule["phase_8_ready"] else 1
+        exit_override = interruption_exit_code
         if execution_stop is not None:
             capsule["execution_stop"] = execution_stop
-        try:
-            with process_capture.defer_interruptions() as publication:
-                publication.check()
-                try:
-                    write_json(run_directory / "capsule.json", capsule)
-                    digest = hashlib.sha256(gate_evidence.encoded(capsule)).hexdigest()
-                    publication.check()
-                    write_json(
-                        run_directory / "gate-result.json", {**current_gate_result(), "capsule_sha256": digest},
-                        before_replace=publication.check,
-                    )
-                except OSError:
-                    publication.check()
-                    raise
-                lifecycle.committed_exit = exit_code
-        except (KeyboardInterrupt, process_capture.TerminationSignal):
-            if lifecycle.committed_exit is None:
-                raise
+            if exit_override is None and execution_stop["reason"] == gate_evidence.COMMAND_RECEIPT_WRITE_FAILED:
+                exit_override = 2
+        exit_code = commit_gate_result(
+            lifecycle, capsule, current_gate_result, lambda: observe_publication("archive_publication"),
+            exit_override=exit_override,
+        )
         print_gate_result(run_directory, capsule, archive_identity)
         return exit_code
 
@@ -1265,8 +1382,8 @@ def main(arguments: Sequence[str]) -> int:
     if arguments and arguments[0] == "gate":
         try:
             return run_gate(arguments[1:])
-        except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-            print(f"validation gate failed: {error}", file=sys.stderr)
+        except (OSError, RuntimeError, ValueError) as error:
+            display_gate_message(f"validation gate failed: {error}", sys.stderr)
             return 2
     if arguments == ("final",) or list(arguments) == ["final"]:
         print(

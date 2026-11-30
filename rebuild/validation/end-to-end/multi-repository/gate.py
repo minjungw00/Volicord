@@ -266,10 +266,17 @@ def git_output(*arguments: str) -> subprocess.CompletedProcess[str]:
 
 
 def repository_check() -> tuple[Check, str | None]:
-    head_result = git_output("rev-parse", "HEAD")
-    status_result = git_output("status", "--porcelain=v1", "--untracked-files=all")
-    head = head_result.stdout.strip() if head_result.returncode == 0 else None
-    dirty_entries = status_result.stdout.splitlines() if status_result.returncode == 0 else None
+    # Keep the HEAD identity and dirty entries from the same Git observation.
+    result = git_output("--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=true",
+                        "status", "--porcelain=v2", "--branch", "--untracked-files=all")
+    head = None
+    dirty_entries = None
+    if result.returncode == 0:
+        lines = result.stdout.split("\n")
+        heads = [line.removeprefix("# branch.oid ") for line in lines if line.startswith("# branch.oid ")]
+        if len(heads) == 1 and re.fullmatch(r"[0-9a-f]{40}", heads[0]):
+            head = heads[0]
+        dirty_entries = [line for line in lines if line and not line.startswith("# ")]
     dirty_count = len(dirty_entries) if dirty_entries is not None else None
     passed = head is not None and dirty_count == 0
     return (

@@ -919,11 +919,13 @@ a passed top-level gate by themselves. Archive creation or verification failure
 publishes a corresponding blocked capsule with `phase_8_ready = false`; no final
 or V11 retry is performed.
 
-The terminal `gate-result.json` binds the exact capsule bytes. The gate checks
-for interruption after syncing the result and before atomically replacing the
-pending result. An interruption delivered after the replacement preserves the
-committed verdict. Later consumers require the matching terminal result, so a
-capsule left by an interrupted or failed publication cannot qualify.
+The terminal `gate-result.json` binds the exact capsule bytes. After syncing a
+passing result, the gate rechecks the bound Final artifact and the candidate
+before replacing the pending result. A late change publishes a blocked verdict
+with the failed observation. An interruption delivered after replacement
+preserves the committed verdict. Later consumers require the matching terminal
+result and reject duplicate JSON members and non-finite numbers. CLI output
+delivery errors preserve the committed exit code and the other output stream.
 
 Independent archive verification proves membership, hashes, modes, bounds,
 candidate agreement and prohibited-content integrity. It does not replay Final,
