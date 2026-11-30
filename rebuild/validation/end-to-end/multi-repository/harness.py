@@ -380,8 +380,9 @@ def process_exited(operation: Any) -> bool:
     cleanup = operation.get("cleanup")
     return (
         operation["exit_code"] >= 0
-        and all(operation.get(field) is None for field in ("termination", "stop_cause", "spawn_error"))
-        and ("cleanup" not in operation or (isinstance(cleanup, dict) and cleanup.get("complete") is True))
+        and all(field in operation and operation[field] is None
+                for field in ("termination", "stop_cause", "spawn_error"))
+        and isinstance(cleanup, dict) and cleanup.get("complete") is True
     )
 
 
@@ -3140,17 +3141,22 @@ def rehearse_target(
     }
 
 
+def command_evidence_usable(operation: Any) -> bool:
+    return process_succeeded(operation) and "output_error" not in operation
+
+
 def authenticated_target_passed(repository: dict[str, Any]) -> bool:
     """Replay the bounded probe evidence for this repository's exact Project."""
     try:
         project_id = repository["project_id"]
         if not isinstance(project_id, str) or not project_id:
             return False
-        if repository["steps"]["project_binding"]["evidence"]["project_id"] != project_id:
+        binding = repository["steps"]["project_binding"]["evidence"]
+        if binding["project_id"] != project_id or binding.get("binding_error") is not None:
             return False
         authenticated = repository["steps"]["codex_mcp_connection"]["evidence"]["authenticated"]
         operation = authenticated["evidence"]["operation"]
-        if authenticated["status"] != "passed" or not process_succeeded(operation):
+        if authenticated["status"] != "passed" or not command_evidence_usable(operation):
             return False
         proof = validate_codex_probe(decoded(operation), project_id)
         return proof == authenticated["evidence"]["probe"]
@@ -3168,7 +3174,7 @@ def required_cli_processes_succeeded(repository: dict[str, Any]) -> bool:
         "portable_clone": ("export_operation", "clone_operation", "import_operation", "bind_operation"),
     }
     return all(
-        process_succeeded(repository["steps"][step_name].get("evidence", {}).get(field))
+        command_evidence_usable(repository["steps"][step_name].get("evidence", {}).get(field))
         for step_name, fields in required.items() for field in fields
     )
 
@@ -3970,7 +3976,8 @@ def assert_qualification_publication() -> None:
                 steps["project_binding"]["evidence"] = {"project_id": "synthetic-project"}
                 steps["codex_mcp_connection"]["evidence"] = {"authenticated": step("passed", "fixture",
                     operation={"exit_code": 0, "outcome": "succeeded", "spawn_error": None,
-                               "termination": None, "stdout": str(probe)},
+                               "termination": None, "stop_cause": None, "cleanup": {"complete": True},
+                               "stdout": str(probe)},
                     probe=validate_codex_probe(probe.read_text(), "synthetic-project"))}
                 record_successful_prerequisites(steps)
                 return {

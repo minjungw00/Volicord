@@ -310,7 +310,8 @@ class Owners:
             probe_stdout = output_directory / f"{target}-probe.jsonl"
             probe_stdout.write_text((HERE / "fixtures/authenticated-project-health.jsonl").read_text())
             operation = {"exit_code": 0, "outcome": "succeeded", "termination": None,
-                         "spawn_error": None, "stdout": str(probe_stdout)}
+                         "spawn_error": None, "stop_cause": None, "cleanup": {"complete": True},
+                         "stdout": str(probe_stdout)}
             authenticated = harness.step(status, "synthetic-secret-must-not-be-copied",
                 operation=operation,
                 probe=harness.validate_codex_probe(probe_stdout.read_text(), "synthetic-project"))
@@ -940,6 +941,25 @@ def main() -> int:
         timed_out["repositories"][0]["steps"]["project_binding"]["evidence"]["operation"].update(
             exit_code=0, outcome="terminated", stop_cause={"kind": "timeout"})
         assert not gate.v11_passed(timed_out)
+        for alteration in ("missing_cleanup", "incomplete_cleanup", "missing_stop_cause",
+                           "output_error", "binding_error", "authenticated_probe_cleanup"):
+            contradictory = copy.deepcopy(real_builder_result)
+            steps = contradictory["repositories"][0]["steps"]
+            binding = steps["project_binding"]["evidence"]
+            operation = binding["operation"]
+            if alteration == "missing_cleanup":
+                del operation["cleanup"]
+            elif alteration == "incomplete_cleanup":
+                operation["cleanup"]["complete"] = False
+            elif alteration == "missing_stop_cause":
+                del operation["stop_cause"]
+            elif alteration == "output_error":
+                operation["output_error"] = "invalid_utf8"
+            elif alteration == "binding_error":
+                binding["binding_error"] = "invalid_clone_binding"
+            else:
+                del steps["codex_mcp_connection"]["evidence"]["authenticated"]["evidence"]["operation"]["cleanup"]
+            assert not gate.v11_passed(contradictory), alteration
         assert gate_consumed_result_contract(owners.v11_result)["result_fields"] == sorted({
             "status", "phase_8_ready", "counts", "repositories",
             "active_decision_revisit_triggers",

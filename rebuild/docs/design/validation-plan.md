@@ -1402,7 +1402,10 @@ separate evidence. Project binding validates the returned Project identity and
 exact clone path before dependent steps. An unreadable diagnostic stream cannot
 substantiate an unsupported classification by text.
 V11 readiness rechecks the prerequisite process receipts for installation,
-Project binding, restart reads and portable clone operations. Parent SIGINT/SIGTERM unwinds this
+Project binding, restart reads and portable clone operations. Required receipts
+must explicitly confirm cleanup and be free from stop and output errors.
+The authenticated probe also requires a complete process receipt and a matching
+Project binding. Parent SIGINT/SIGTERM unwinds this
 local boundary. Short fake-server/process regressions run within the maintained
 harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`
 to check that a large stderr record retains the final failure cause.
