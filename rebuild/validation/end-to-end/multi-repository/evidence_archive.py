@@ -24,42 +24,8 @@ ARCHIVE_MAX_BYTES = 512 * 1024
 MEMBER_MAX_BYTES = 256 * 1024
 PAYLOAD_MODE = 0o644
 DIRECTORY_MODE = 0o755
-TRACKED_EVIDENCE_PATHS = (
-    "rebuild/scripts/validate",
-    "rebuild/scripts/verify-validation-archive",
-    "rebuild/scripts/check-validation-report",
-    "rebuild/validation/end-to-end/multi-repository/evidence_archive.py",
-    "rebuild/validation/end-to-end/multi-repository/gate.py",
-    "rebuild/validation/end-to-end/multi-repository/gate_self_test.py",
-    "rebuild/validation/end-to-end/multi-repository/gate_entrypoint_self_test.py",
-    "rebuild/validation/end-to-end/multi-repository/build_boundary_self_test.py",
-    "rebuild/validation/end-to-end/multi-repository/evidence_archive_self_test.py",
-    "rebuild/validation/end-to-end/multi-repository/final_evidence.py",
-    "rebuild/validation/end-to-end/multi-repository/harness.py",
-    "rebuild/validation/end-to-end/multi-repository/restart_recall.py",
-    "rebuild/validation/end-to-end/multi-repository/multi_work.py",
-    "rebuild/validation/end-to-end/multi-repository/multi_work_self_test.py",
-    "rebuild/validation/end-to-end/multi-repository/result_contract.py",
-    "rebuild/validation/end-to-end/multi-repository/performance.py",
-    "rebuild/validation/end-to-end/multi-repository/performance-budgets.json",
-    "rebuild/scripts/check-fixture-manifest",
-    "rebuild/scripts/check-architecture-contracts",
-    "rebuild/validation/shared/contract-coverage.json",
-    "rebuild/validation/shared/contract_coverage.py",
-    "rebuild/crates/volicord-host/tests/mcp.rs",
-    "rebuild/validation/repository-intelligence/realistic-qualification/assertions.py",
-    "rebuild/validation/dogfood/harness.py",
-    "rebuild/validation/dogfood/qualification_policy.py",
-    "rebuild/validation/dogfood/qualification_self_test.py",
-    "rebuild/validation/dogfood/assertions.py",
-    "rebuild/validation/dogfood/campaign_self_test.py",
-    "rebuild/validation/dogfood/remediation_integration.py",
-    "rebuild/validation/privacy/background-provider-qualification/harness.py",
-)
 REHEARSAL = runpy.run_path(str(Path(__file__).resolve().parents[2] / "dogfood/rehearsal_contract.py"))
-TRACKED_EVIDENCE_PATHS += tuple(entry["path"] for entry in
-    REHEARSAL["dependencies"](Path(__file__).resolve().parents[4])["inputs"].values()
-    if entry["path"] not in TRACKED_EVIDENCE_PATHS)
+TRACKED_EVIDENCE_PATHS = gate_evidence.required_archive_paths(REHEARSAL["dependency_paths"]().values())
 OWNED_PYTHON_SCRIPTS = ('rebuild/validation/shared/contract_coverage.py', 'rebuild/validation/dogfood/assertions.py', 'rebuild/validation/dogfood/campaign_self_test.py', 'rebuild/validation/dogfood/remediation_integration.py', 'rebuild/validation/dogfood/rehearsal_self_test.py', 'rebuild/validation/repository-intelligence/realistic-qualification/assertions.py', 'rebuild/validation/privacy/background-provider-qualification/harness.py')
 V11_TARGETS = {"volicord", "small-python", "polyglot-medium"}
 V11_EXECUTION_ROOTS = {"repository", "clone"}
@@ -857,13 +823,12 @@ def create_review_archive(
     candidate_head: str,
     admission: dict[str, Any],
     capsule: dict[str, Any],
-    gate_result: dict[str, Any],
     final_summary: dict[str, Any] | None,
 ) -> dict[str, Any]:
     payloads: dict[str, object] = {
         "admission.json": sanitized_admission(admission),
         "capsule.json": capsule,
-        "gate-result.json": gate_result,
+        "gate-result.json": gate_evidence.gate_result_projection(capsule),
         "processes.json": collected_processes(gate_directory, repository_root),
         "tracked-files.json": tracked_file_evidence(repository_root, candidate_head),
     }

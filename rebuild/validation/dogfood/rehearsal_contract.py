@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from posixpath import normpath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 import gate_evidence
@@ -27,7 +28,7 @@ PRODUCER_FILES = ("rehearsal.py", "rehearsal_support.py", "launch_boundary_suppo
     "review_operations.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "human_observation_plan.py", "human_observation_plan_self_test.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py",
     "publication.py", "qualification_policy.py", "result_lineage.py", "resource_observer.py", "harness.py",
     "harness_contract_tests.py", "harness_entrypoint.py", "../shared/mcp_frames.py", "../shared/process_capture.py",
-    "../shared/gate_evidence.py",
+    "../shared/gate_evidence.py", "../shared/candidate_repository.py",
     "../end-to-end/multi-repository/harness.py", "../end-to-end/multi-repository/performance.py",
     "../end-to-end/multi-repository/v11_evidence.py", "../end-to-end/multi-repository/result_contract.py",
     "evaluation.json", "evaluation_runs.py", "machine_findings.py", "machine-policy.json",
@@ -531,11 +532,16 @@ def validate_retained_result(value, candidate, expected):
     return value
 
 
+def dependency_paths():
+    base = Path('rebuild/validation/dogfood')
+    return {name: normpath((base / ('fixtures/evidence-rehearsal.json' if name == 'fixture' else name)).as_posix())
+            for name in ('fixture', *PRODUCER_FILES)}
+
+
 def dependencies(root):
-    base = root / 'rebuild/validation/dogfood'
-    paths = {'fixture': base / 'fixtures/evidence-rehearsal.json',
-        **{name: base / name for name in PRODUCER_FILES}}
-    return {'contract': CONTRACT, 'inputs': {name: {'path': path.resolve().relative_to(root.resolve()).as_posix(),
+    root = root.resolve()
+    paths = {name: (root / relative).resolve() for name, relative in dependency_paths().items()}
+    return {'contract': CONTRACT, 'inputs': {name: {'path': path.relative_to(root).as_posix(),
         'sha256': sha256(path), 'status': 'available'} for name, path in paths.items()}}
 
 
@@ -543,12 +549,10 @@ def expected_from_dependencies(value):
     require(set(value) == {'contract', 'inputs'} and value['contract'] == CONTRACT,
         'rehearsal dependencies are missing')
     inputs = value['inputs']
-    require(set(inputs) == {'fixture', *PRODUCER_FILES}, 'rehearsal dependency inventory changed')
+    paths = dependency_paths()
+    require(set(inputs) == set(paths), 'rehearsal dependency inventory changed')
     for name, entry in inputs.items():
-        path = (Path('rebuild/validation/dogfood') / ('fixtures/evidence-rehearsal.json' if name == 'fixture' else name))
-        # Resolve lexical ../shared without consulting a source checkout.
-        from posixpath import normpath
-        require(entry == {'path': normpath(str(path)), 'sha256': entry.get('sha256'), 'status': 'available'}
+        require(entry == {'path': paths[name], 'sha256': entry.get('sha256'), 'status': 'available'}
             and isinstance(entry['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', entry['sha256']),
             'rehearsal dependency identity malformed')
     return {'contract': CONTRACT, 'fixture_sha256': inputs['fixture']['sha256'],

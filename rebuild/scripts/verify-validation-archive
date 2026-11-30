@@ -791,13 +791,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         or any(key in evidence for key in gate_evidence.ARCHIVE_VERDICT_DETAILS)
         or "execution_stop" in capsule
         or "lifecycle_failure" in capsule
-        or gate_result.get("kind") != "validation_gate_result"
-        or gate_result.get("status") != "blocked"
-        or gate_result.get("evidence_archive_status") != "pending"
-        or any(key in gate_result for key in gate_evidence.ARCHIVE_VERDICT_DETAILS)
-        or "execution_stop" in gate_result
-        or "lifecycle_failure" in gate_result
-        or "capsule_sha256" in gate_result
+        or gate_evidence.encoded(gate_result) != gate_evidence.encoded(gate_evidence.gate_result_projection(capsule))
     ):
         fail("archive does not contain a truthful pre-verification gate snapshot")
     capsule_bytes = contents[f"{ROOT}/capsule.json"]
@@ -822,20 +816,36 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     tracked_files = tracked.get("files")
     if tracked.get("kind") != "candidate_tracked_file_modes" or not isinstance(tracked_files, list):
         fail("invalid tracked-file mode evidence")
+    by_path = {}
     for entry in tracked_files:
         if not isinstance(entry, dict):
             fail("invalid tracked/executable file-mode evidence")
         mode = entry.get("git_mode")
+        relative = entry.get("path")
         if (
-            entry.get("tracked") is not True
-            or mode not in {"100644", "100755"}
-            or entry.get("executable") != (mode == "100755")
-            or re.fullmatch(r"[0-9a-f]{40}", str(entry.get("git_object_id"))) is None
-            or not SHA256.fullmatch(str(entry.get("sha256")))
+            not isinstance(relative, str) or relative in by_path
+            or entry.get("tracked") is not True
+            or mode not in ("100644", "100755")
+            or entry.get("executable") is not (mode == "100755")
+            or not isinstance(entry.get("git_object_id"), str)
+            or re.fullmatch(r"[0-9a-f]{40}", entry["git_object_id"]) is None
+            or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])
         ):
             fail("invalid tracked/executable file-mode evidence")
+        by_path[relative] = entry
 
     rehearsal = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_contract.py"))
+    if by_path.keys() != set(gate_evidence.required_archive_paths(rehearsal["dependency_paths"]().values())):
+        fail("tracked-file paths disagree with the required evidence inventory")
+    preflight_path = f"{gate_evidence.PREFLIGHT_DIRECTORY}/result.json"
+    preflights = [process for process in processes if process.get("artifact") == preflight_path]
+    counts = gate_evidence.gate_invocation_counts(capsule)
+    if (len(preflights) != counts["preflight"]
+            or any(process["argv"][:2] != ["harness.py", "preflight"] for process in preflights)):
+        fail("V11 preflight invocation count disagrees with retained process evidence")
+    if counts["official_v11"] and (not preflights or not gate_evidence.process_passed(
+            gate_evidence.portable_process_view(preflights[0]))):
+        fail("official V11 requires a successfully completed preflight receipt")
     try:
         rehearsal["validate_stage"](capsule)
         stage = capsule['dogfood_rehearsal']
@@ -846,7 +856,6 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
             body = contents[f'{ROOT}/{member}']
             if hashlib.sha256(body).hexdigest() != stage['result_sha256'] or payloads[member] != stage['result']:
                 fail('rehearsal retained result hash/body differs from capsule')
-        by_path = {entry['path']: entry for entry in tracked_files}
         for entry in capsule['dependency_snapshot']['dogfood_rehearsal']['inputs'].values():
             if by_path.get(entry['path'], {}).get('sha256') != entry['sha256']:
                 fail('rehearsal dependency differs from candidate source manifest')
@@ -872,7 +881,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
                     or p['termination'] is not None or p['spawn']['status'] != 'started' for p in commands)):
                 fail('rehearsal lacks successful ordered Final execution')
             for p in processes:
-                if p['artifact'] in {'live-provider-qualification/result.json', 'v11-preflight/result.json', 'official-v11-invocation/result.json'} and datetime.fromisoformat(p['started_at']) < end:
+                if p['artifact'] in {'live-provider-qualification/result.json', preflight_path, 'official-v11-invocation/result.json'} and datetime.fromisoformat(p['started_at']) < end:
                     fail('external qualification started before rehearsal teardown')
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         fail('rehearsal current contract: ' + str(error))

@@ -921,11 +921,15 @@ or V11 retry is performed.
 
 The terminal `gate-result.json` binds the exact capsule bytes. After syncing a
 passing result, the gate rechecks the verified archive, the bound Final artifact,
-and the candidate before replacing the pending result. A late change publishes
+the candidate, and the bound build inputs before replacing the pending result.
+The gate and V11 obtain HEAD and worktree status in one Git observation. A late change publishes
 a blocked verdict with the failed observation. An interruption delivered after replacement
 preserves the committed verdict. Later consumers require the matching terminal
 result and reject duplicate JSON members and non-finite numbers. CLI output
 delivery errors preserve the committed exit code and the other output stream.
+Both verdicts mirror their capsule's execution stop and invocation counts. The
+archive verifier requires a preflight receipt when preflight was attempted and
+one entry for each required tool or rehearsal dependency path.
 
 Independent archive verification proves membership, hashes, modes, bounds,
 candidate agreement and prohibited-content integrity. It does not replay Final,

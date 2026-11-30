@@ -914,7 +914,7 @@ class GateLifecycle:
         wrapper_directories = {
             **{stage: owner[0] for stage, owner in gate_evidence.STAGE_INVOCATIONS.items()},
             "dogfood_rehearsal": "dogfood-rehearsal-invocation",
-            "preflight": "v11-preflight",
+            "preflight": gate_evidence.PREFLIGHT_DIRECTORY,
             "archive_verification": "evidence-archive-verification",
         }
         receipts = {}
@@ -1129,7 +1129,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
     def preflight_owner(candidate_head: str, final_path: Path) -> tuple[dict[str, object] | None, dict[str, object]]:
         return gate.run_json_command(
             lambda directory, argv: bound_v11_runner("preflight", directory, argv),
-            run_directory / "v11-preflight",
+            run_directory / gate_evidence.PREFLIGHT_DIRECTORY,
             (
                 str(gate.HARNESS), "preflight", "--validated-head", candidate_head,
                 "--final-artifact", str(final_path),
@@ -1201,8 +1201,10 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         progress=lifecycle.enter,
     )
     lifecycle.capsule = capsule
+    if invocation_counts != gate_evidence.gate_invocation_counts(capsule):
+        raise RuntimeError("gate stage observations disagree with invocation counts")
 
-    def observe_publication(boundary: str) -> list[dict]:
+    def observe_publication(boundary: str, *, recheck_inputs=False) -> list[dict]:
         final_valid = False
         if binding_env is not None:
             try:
@@ -1219,11 +1221,20 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
                 )
             except (OSError, KeyError, TypeError, ValueError):
                 pass
+        input_check = None
+        if recheck_inputs:
+            try:
+                build_boundary.check_source_inputs(build_boundary.read_context(), os.environ)
+            except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+                input_check = gate.check("build_source_continuity", "environment_blocked",
+                                         "bound build source or configuration changed or is unavailable")
         repository = gate.pre_final_repository_check(admission["candidate_head"])
         observations = [{"boundary": boundary, **repository}]
         if not final_valid:
             observations.append({"boundary": boundary, **gate.check(
                 "final_artifact_continuity", "environment_blocked", "bound Final artifact changed or disappeared")})
+        if input_check is not None:
+            observations.append({"boundary": boundary, **input_check})
         return observations
 
     def publication_check(boundary: str) -> None:
@@ -1231,17 +1242,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
             record_publication(capsule, observe_publication(boundary))
 
     def current_gate_result() -> dict[str, object]:
-        archive = capsule["evidence_archive"]
-        return {
-            "kind": "validation_gate_result",
-            "candidate_head": capsule.get("validated_candidate_head"),
-            "status": "passed" if capsule["phase_8_ready"] else "blocked",
-            "blocking_classification": capsule["blocking_classification"],
-            "invocation_counts": invocation_counts,
-            "evidence_archive_status": archive["status"],
-            **({"execution_stop": execution_stop} if execution_stop is not None else {}),
-            **{key: archive[key] for key in gate_evidence.ARCHIVE_VERDICT_DETAILS if key in archive},
-        }
+        return gate_evidence.gate_result_projection(capsule)
 
     def retain_gate_result():
         if execution_stop is not None:
@@ -1256,7 +1257,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         archive_current = retained_archive == {
             "bytes": archive_identity["size_bytes"], "sha256": archive_identity["sha256"],
         }
-        observations = observe_publication("archive_publication")
+        observations = observe_publication("archive_publication", recheck_inputs=True)
         if archive_current and all(check["status"] == "passed" for check in observations):
             return None
         blocked = copy.deepcopy(capsule) if archive_current else gate.fail_evidence_archive(capsule, "verification")
@@ -1306,7 +1307,6 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
                     candidate_head=candidate_head,
                     admission=admission,
                     capsule=capsule,
-                    gate_result=current_gate_result(),
                     final_summary=final_summary if capsule["final_aggregate"].get("result_error") in (
                         None, gate_evidence.SUMMARY_WRITE_FAILED) else None,
                 )

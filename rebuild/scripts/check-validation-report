@@ -1791,11 +1791,7 @@ def self_test() -> int:
             else:
                 raise AssertionError("uncommitted documentation capsule was accepted")
         terminal.write_bytes(gate_evidence.encoded({
-            "kind": "validation_gate_result",
-            "candidate_head": fully_passed["validated_candidate_head"],
-            "status": "passed",
-            "blocking_classification": None,
-            "evidence_archive_status": "verified",
+            **gate_evidence.gate_result_projection(fully_passed),
             "capsule_sha256": gate_evidence.read_artifact(external_capsule).sha256,
         }))
         external_value = copied_capsule(external_capsule)

@@ -20,6 +20,39 @@ SUMMARY_WRITE_FAILED = "summary_write_failed"
 COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
 GATE_DIAGNOSTIC_KIND = "validation_gate_diagnostic_capsule"
 ARCHIVE_VERDICT_DETAILS = ("creation_interruption", "verification_interruption", "publication_status")
+PREFLIGHT_DIRECTORY = "v11-preflight"
+ARCHIVE_TOOL_PATHS = (
+    "rebuild/scripts/validate",
+    "rebuild/scripts/verify-validation-archive",
+    "rebuild/scripts/check-validation-report",
+    "rebuild/validation/end-to-end/multi-repository/evidence_archive.py",
+    "rebuild/validation/end-to-end/multi-repository/gate.py",
+    "rebuild/validation/end-to-end/multi-repository/gate_self_test.py",
+    "rebuild/validation/end-to-end/multi-repository/gate_entrypoint_self_test.py",
+    "rebuild/validation/end-to-end/multi-repository/build_boundary_self_test.py",
+    "rebuild/validation/end-to-end/multi-repository/evidence_archive_self_test.py",
+    "rebuild/validation/end-to-end/multi-repository/final_evidence.py",
+    "rebuild/validation/end-to-end/multi-repository/harness.py",
+    "rebuild/validation/end-to-end/multi-repository/restart_recall.py",
+    "rebuild/validation/end-to-end/multi-repository/multi_work.py",
+    "rebuild/validation/end-to-end/multi-repository/multi_work_self_test.py",
+    "rebuild/validation/end-to-end/multi-repository/result_contract.py",
+    "rebuild/validation/end-to-end/multi-repository/performance.py",
+    "rebuild/validation/end-to-end/multi-repository/performance-budgets.json",
+    "rebuild/scripts/check-fixture-manifest",
+    "rebuild/scripts/check-architecture-contracts",
+    "rebuild/validation/shared/contract-coverage.json",
+    "rebuild/validation/shared/contract_coverage.py",
+    "rebuild/crates/volicord-host/tests/mcp.rs",
+    "rebuild/validation/repository-intelligence/realistic-qualification/assertions.py",
+    "rebuild/validation/dogfood/harness.py",
+    "rebuild/validation/dogfood/qualification_policy.py",
+    "rebuild/validation/dogfood/qualification_self_test.py",
+    "rebuild/validation/dogfood/assertions.py",
+    "rebuild/validation/dogfood/campaign_self_test.py",
+    "rebuild/validation/dogfood/remediation_integration.py",
+    "rebuild/validation/privacy/background-provider-qualification/harness.py",
+)
 STAGE_INVOCATIONS = {
     "live_provider_qualification": ("live-provider-qualification", "--live"),
     "official_v11": ("official-v11-invocation", "run"),
@@ -139,22 +172,52 @@ def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult
     return ArtifactResult(value, digest, None)
 
 
+def required_archive_paths(rehearsal_paths):
+    return tuple(dict.fromkeys((*ARCHIVE_TOOL_PATHS, *rehearsal_paths)))
+
+
+def gate_invocation_counts(capsule):
+    def attempted(name):
+        stage = capsule.get(name)
+        return int(isinstance(stage, dict) and stage.get("status") is not None and stage["status"] != "not_run")
+
+    configuration = capsule.get("gate_configuration")
+    flow = configuration.get("same_session_artifact_flow") if isinstance(configuration, dict) else None
+    return {
+        "final": attempted("final_aggregate"),
+        "dogfood_rehearsal": attempted("dogfood_rehearsal"),
+        "provider_live_qualification": attempted("live_provider_qualification"),
+        "preflight": int(isinstance(flow, dict) and flow.get("v11_preflight_consumed_same_gate_final_artifact") is True),
+        "official_v11": attempted("official_v11"),
+        "credential_audit": attempted("credential_retention_audit"),
+    }
+
+
+def gate_result_projection(capsule):
+    archive = capsule["evidence_archive"]
+    return {
+        "kind": "validation_gate_result",
+        "candidate_head": capsule.get("validated_candidate_head"),
+        "status": "passed" if capsule["phase_8_ready"] else "blocked",
+        "blocking_classification": capsule.get("blocking_classification"),
+        "invocation_counts": gate_invocation_counts(capsule),
+        "evidence_archive_status": archive["status"],
+        **({"execution_stop": capsule["execution_stop"]} if "execution_stop" in capsule else {}),
+        **{key: archive[key] for key in ARCHIVE_VERDICT_DETAILS if key in archive},
+    }
+
+
 def terminal_result_matches(result, capsule, capsule_hash):
     archive = capsule.get("evidence_archive")
     ready = capsule.get("phase_8_ready")
-    return (isinstance(archive, dict) and archive.get("status") in (
-                "not_run", "creation_failed", "verification_failed", "verified")
-            and type(ready) is bool and (not ready or archive["status"] == "verified")
-            and isinstance(capsule_hash, str) and re.fullmatch(r"[0-9a-f]{64}", capsule_hash) is not None
-            and isinstance(result, dict) and result.get("kind") == "validation_gate_result"
-            and result.get("candidate_head") == capsule.get("validated_candidate_head")
-            and result.get("capsule_sha256") == capsule_hash
-            and result.get("status") == ("passed" if capsule.get("phase_8_ready") is True else "blocked")
-            and result.get("evidence_archive_status") == archive["status"]
-            and result.get("blocking_classification") == capsule.get("blocking_classification")
-            and all((key in result) == (key in archive) and result.get(key) == archive.get(key)
-                    for key in ARCHIVE_VERDICT_DETAILS)
-            and "lifecycle_failure" not in result)
+    if (not isinstance(archive, dict) or archive.get("status") not in (
+            "not_run", "creation_failed", "verification_failed", "verified")
+            or type(ready) is not bool or (ready and archive["status"] != "verified")
+            or not isinstance(capsule_hash, str) or re.fullmatch(r"[0-9a-f]{64}", capsule_hash) is None
+            or not isinstance(result, dict)):
+        return False
+    expected = {**gate_result_projection(capsule), "capsule_sha256": capsule_hash}
+    return encoded(result) == encoded(expected)
 
 
 def _integer(value):

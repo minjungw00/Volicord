@@ -62,6 +62,7 @@ def copy_v11_harness(candidate: Path) -> None:
         )),
         *(ROOT / "rebuild/validation/shared" / name for name in (
             "recorded_action_evidence.py", "mcp_frames.py", "process_capture.py", "gate_evidence.py",
+            "candidate_repository.py",
         )),
     ))
 
@@ -367,6 +368,26 @@ def assert_maintained_preflight(parent: Path) -> None:
     commit("later candidate")
     rejected("ancestor-candidate")
     new_head = git(candidate, "rev-parse", "HEAD").stdout.strip()
+
+    import runpy
+    from unittest.mock import patch
+    observe = runpy.run_path(str(harness))["candidate_state"]
+    real_run = subprocess.run
+    assert git(candidate, "checkout", "--detach", candidate_head).returncode == 0
+
+    def observe_during_checkout(arguments, **options):
+        if tuple(arguments) == ("git", "rev-parse", "HEAD"):
+            old_head = real_run(arguments, **options)
+            real_run(("git", "checkout", "--detach", new_head), cwd=candidate, capture_output=True, check=True)
+            return old_head
+        real_run(("git", "checkout", "--detach", new_head), cwd=candidate, capture_output=True, check=True)
+        return real_run(arguments, **options)
+
+    with patch.object(subprocess, "run", side_effect=observe_during_checkout) as commands:
+        switched = observe(candidate_head)
+    assert commands.call_count == 1 and switched["status"] == "failed"
+    assert switched["head"] == new_head and switched["worktree_clean"] is True
+
     rejected("prior-candidate-final", arguments=(str(harness), "preflight", "--validated-head", new_head,
                                                  "--final-artifact", str(final_artifact)))
     output = gate_dir / "forbidden-run-output"

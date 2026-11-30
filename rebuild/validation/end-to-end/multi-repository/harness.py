@@ -33,6 +33,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
+import candidate_repository
 import mcp_frames
 import process_capture
 from process_capture import cleanup_process_group, interrupted_by_signal
@@ -4170,15 +4171,13 @@ def self_check() -> int:
 
 
 def candidate_state(candidate_head: str) -> dict[str, Any]:
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
-                          text=True, capture_output=True, check=False)
-    status = subprocess.run(["git", "status", "--porcelain=v1", "--untracked-files=all"],
-                            cwd=ROOT, text=True, capture_output=True, check=False)
-    observed = head.stdout.strip() if head.returncode == 0 else None
-    clean = status.returncode == 0 and not status.stdout
-    passed = head.returncode == 0 and observed == candidate_head and clean
+    observation = candidate_repository.observe(ROOT)
+    observed = observation.head
+    clean = observation.clean
+    matches = observed is not None and observed == candidate_head
+    passed = matches and clean
     return {"status": "passed" if passed else "failed", "head": observed,
-            "validated_head": candidate_head, "head_matches": observed == candidate_head,
+            "validated_head": candidate_head, "head_matches": matches,
             "worktree_clean": clean}
 
 

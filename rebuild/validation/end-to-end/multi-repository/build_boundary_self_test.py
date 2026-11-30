@@ -154,6 +154,25 @@ path="src/viewer.rs"
     refused('hidden instrumented source')
     source.write_text(original)
     run_checked(['git', 'update-index', '--no-assume-unchanged', str(source.relative_to(candidate))], candidate, env)
+    original_mode = source.stat().st_mode & 0o777
+    source.unlink()
+    os.mkfifo(source)
+    try:
+        result = subprocess.run([sys.executable, '-B', '-c',
+            'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); '
+            'from build_boundary import inputs; inputs(Path.cwd())',
+            str(ROOT / 'rebuild/validation/shared')], cwd=candidate, env=env, capture_output=True,
+            text=True, timeout=5, check=False)
+        assert result.returncode == 1 and 'unsupported build input type' in result.stderr, result
+    finally:
+        source.unlink()
+        source.write_text(original)
+        source.chmod(original_mode)
+    source.chmod(original_mode ^ 0o100)
+    try:
+        refused('changed tracked executable mode')
+    finally:
+        source.chmod(original_mode)
     ignored_source = crate/'src/hidden.rs'
     (candidate/'.git/info/exclude').open('a').write('/rebuild/crates/control/src/hidden.rs\n')
     ignored_source.write_text('diagnostic source\n')

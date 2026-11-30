@@ -139,31 +139,12 @@ def payloads() -> dict[str, object]:
                 },
             },
         },
-        "gate-result.json": {
-            "kind": "validation_gate_result",
-            "candidate_head": HEAD,
-            "status": "blocked",
-            "evidence_archive_status": "pending",
-        },
         "processes.json": {
             "kind": "sanitized_gate_processes",
             "argv_policy": builder.argv_policy(),
             "processes": [],
         },
-        "tracked-files.json": {
-            "kind": "candidate_tracked_file_modes",
-            "candidate_head": HEAD,
-            "files": [
-                {
-                    "path": "rebuild/scripts/validate",
-                    "tracked": True,
-                    "git_mode": "100755",
-                    "executable": True,
-                    "git_object_id": "b" * 40,
-                    "sha256": "c" * 64,
-                }
-            ],
-        },
+        "tracked-files.json": synthetic_tracked_files(ROOT, HEAD),
     }
     with tempfile.TemporaryDirectory(prefix='explicit-fake-archive-') as directory:
         gate = Path(directory)
@@ -171,11 +152,7 @@ def payloads() -> dict[str, object]:
         value['final-summary.json'] = builder.sanitized_final_summary(final, ROOT, gate)
         value['dogfood-rehearsal.json'] = value['capsule.json']['dogfood_rehearsal']['result']
         value['processes.json'] = builder.collected_processes(gate, ROOT)
-    for entry in REHEARSAL['dependencies'](ROOT)['inputs'].values():
-        value['tracked-files.json']['files'].append({'path': entry['path'], 'tracked': True,
-            'git_mode': '100755' if entry['path'].endswith('/rehearsal.py') else '100644',
-            'executable': entry['path'].endswith('/rehearsal.py'), 'git_object_id': 'b' * 40,
-            'sha256': entry['sha256']})
+    value['gate-result.json'] = gate_evidence.gate_result_projection(value['capsule.json'])
     return value
 
 
@@ -199,6 +176,17 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
     capsule['final_summary_sha256'] = builder.sha256_bytes(builder.json_bytes(final))
     REHEARSAL_TEST['attach_stage'](capsule, gate, candidate, capsule['final_summary_sha256'])
     capsule["final_aggregate"] = GATE["final_summary_view"](final)
+    if capsule.get('official_v11', {}).get('status') in ('passed', 'failed'):
+        flow = capsule.setdefault('gate_configuration', {}).setdefault('same_session_artifact_flow', {})
+        flow['v11_preflight_consumed_same_gate_final_artifact'] = True
+        preflight = gate / 'v11-preflight/result.json'
+        preflight.parent.mkdir(parents=True, exist_ok=True)
+        receipt = execution([str(HERE / 'harness.py'), 'preflight', '--validated-head', candidate,
+                             '--final-artifact', str(gate / 'final/summary.json')], ROOT)
+        receipt.update(started_at='2026-08-21T00:01:00.000000+00:00',
+                       ended_at='2026-08-21T00:01:00.001000+00:00',
+                       cleanup={'complete': True, 'signals_sent': [], 'error_kinds': []})
+        preflight.write_text(json.dumps(receipt))
     for stage in gate_evidence.STAGE_INVOCATIONS:
         if capsule.get(stage, {}).get("status") == "passed":
             artifact, receipt = stage_fixture(capsule, stage, gate, candidate)
@@ -258,6 +246,7 @@ def add_successful_provider_evidence(
             "artifact": artifact.relative_to(gate).as_posix(),
             **builder.sanitized_execution(receipt, ROOT, gate),
         })
+    archive_payloads["gate-result.json"] = gate_evidence.gate_result_projection(capsule)
     return archive_payloads
 
 
@@ -811,15 +800,12 @@ def grammar_completeness_archives(root: Path) -> dict[str, object]:
         archive_payloads = payloads()
         admission = archive_payloads["admission.json"]
         capsule = archive_payloads["capsule.json"]
-        gate_result = archive_payloads["gate-result.json"]
         tracked = archive_payloads["tracked-files.json"]
         assert isinstance(admission, dict)
         assert isinstance(capsule, dict)
-        assert isinstance(gate_result, dict)
         assert isinstance(tracked, dict)
         admission["candidate_head"] = head
         capsule["validated_candidate_head"] = head
-        gate_result["candidate_head"] = head
         tracked["candidate_head"] = head
         final_fixture = prepare_rehearsal_fixture(capsule, gate, head, None)
         identity = builder.create_review_archive(
@@ -828,7 +814,6 @@ def grammar_completeness_archives(root: Path) -> dict[str, object]:
             candidate_head=head,
             admission=admission,
             capsule=capsule,
-            gate_result=gate_result,
             final_summary=final_fixture,
         )
         verified = run_verifier(Path(identity["path"]), head)
@@ -1005,13 +990,6 @@ def integration_archive(root: Path) -> tuple[Path, str]:
             "evidence": successful_provider_evidence(head),
         },
     }
-    gate_result = {
-        "kind": "validation_gate_result",
-        "candidate_head": head,
-        "status": "blocked",
-        "blocking_classification": "evidence_archive_pending",
-        "evidence_archive_status": "pending",
-    }
     final['commands'] = [execution(list(argv), ROOT) for argv in
         runpy.run_path(str(ROOT / 'rebuild/scripts/check-validation-report'))['FINAL_COMMANDS']]
     final['command_count'] = 4
@@ -1026,7 +1004,6 @@ def integration_archive(root: Path) -> tuple[Path, str]:
         candidate_head=head,
         admission=admission,
         capsule=capsule,
-        gate_result=gate_result,
         final_summary=final,
     )
     archive = Path(identity["path"])
@@ -1093,7 +1070,6 @@ def integration_archive(root: Path) -> tuple[Path, str]:
             candidate_head=head,
             admission=admission,
             capsule=capsule,
-            gate_result=gate_result,
             final_summary=final,
         )
     except ValueError as error:
@@ -1176,13 +1152,6 @@ def production_scale_archive(root: Path) -> dict[str, int]:
         "evidence_archive": {"status": "pending"},
         "official_v11": {"status": "not_run", "required_by_target": {}},
     }
-    gate_result = {
-        "kind": "validation_gate_result",
-        "candidate_head": head,
-        "status": "blocked",
-        "blocking_classification": "evidence_archive_pending",
-        "evidence_archive_status": "pending",
-    }
     prepare_rehearsal_fixture(capsule, gate, head, None)
     identity = builder.create_review_archive(
         repository_root=ROOT,
@@ -1190,7 +1159,6 @@ def production_scale_archive(root: Path) -> dict[str, int]:
         candidate_head=head,
         admission=admission,
         capsule=capsule,
-        gate_result=gate_result,
         final_summary=None,
     )
     archive = Path(identity["path"])
@@ -1297,8 +1265,10 @@ def rehearsal_archive_controls(root):
     capsule = value['capsule.json']
     capsule.update(blocking_classification='dogfood_rehearsal_failed', authenticated_codex_outcomes=[],
         official_v11={'status': 'not_run', 'required_by_target': {}})
+    capsule['gate_configuration']['same_session_artifact_flow']['v11_preflight_consumed_same_gate_final_artifact'] = False
+    value['gate-result.json'] = gate_evidence.gate_result_projection(capsule)
     value["processes.json"]["processes"] = [p for p in value["processes.json"]["processes"]
-        if p["artifact"] != "official-v11-invocation/result.json"]
+        if p["artifact"] not in {"official-v11-invocation/result.json", "v11-preflight/result.json"}]
     stage = capsule['dogfood_rehearsal']
     stage.update(status='failed', result=None, result_sha256=None)
     del value['dogfood-rehearsal.json']
@@ -1362,6 +1332,20 @@ def main() -> int:
         invalid = run_verifier(invalid_archive)
         assert invalid.returncode == 1 and "invalid tracked/executable file-mode evidence" in invalid.stderr
 
+        for label, expected in (("missing", "required evidence inventory"),
+                                ("duplicate", "invalid tracked/executable file-mode evidence")):
+            malformed = payloads()
+            tracked = malformed["tracked-files.json"]["files"]
+            runner = next(item for item in tracked if item["path"] == "rebuild/scripts/validate")
+            if label == "missing":
+                tracked.remove(runner)
+            else:
+                tracked.append(runner.copy())
+            path = root / f"tracked-tool-{label}.tar.gz"
+            write_fixture_archive(path, candidate_head=HEAD, payloads=malformed, source_final_summary_sha256=None)
+            rejected = run_verifier(path)
+            assert rejected.returncode == 1 and expected in rejected.stderr, rejected.stderr
+
         invalid_candidate = payloads()
         invalid_candidate["gate-result.json"]["candidate_head"] = []
         invalid_archive = root / "invalid-candidate-identity.tar.gz"
@@ -1375,6 +1359,8 @@ def main() -> int:
             ("gate-result.json", "capsule_sha256", "a" * 64),
             ("gate-result.json", "lifecycle_failure", {"reason": "local_io_failed"}),
             ("gate-result.json", "publication_status", "archive_changed_or_unavailable"),
+            ("gate-result.json", "invocation_counts", {}),
+            ("gate-result.json", "blocking_classification", "candidate_changed"),
             ("capsule.json", "lifecycle_failure", {"reason": "local_io_failed"}),
         ):
             invalid_payloads = payloads()
@@ -1385,6 +1371,31 @@ def main() -> int:
             invalid = run_verifier(invalid_archive)
             assert invalid.returncode == 1, (record, field, invalid.stdout)
             assert "truthful pre-verification gate snapshot" in invalid.stderr, invalid.stderr
+
+        missing_receipt = payloads()
+        processes = missing_receipt["processes.json"]["processes"]
+        processes[:] = [process for process in processes if process["artifact"] != "v11-preflight/result.json"]
+        path = root / "missing-preflight-receipt.tar.gz"
+        write_fixture_archive(path, candidate_head=HEAD, payloads=missing_receipt, source_final_summary_sha256=None)
+        rejected = run_verifier(path)
+        assert rejected.returncode == 1 and "preflight invocation count" in rejected.stderr, rejected.stderr
+
+        capsule = missing_receipt["capsule.json"]
+        capsule["gate_configuration"]["same_session_artifact_flow"]["v11_preflight_consumed_same_gate_final_artifact"] = False
+        missing_receipt["gate-result.json"] = gate_evidence.gate_result_projection(capsule)
+        path = root / "v11-with-no-preflight.tar.gz"
+        write_fixture_archive(path, candidate_head=HEAD, payloads=missing_receipt, source_final_summary_sha256=None)
+        rejected = run_verifier(path)
+        assert rejected.returncode == 1 and "successfully completed preflight receipt" in rejected.stderr, rejected.stderr
+
+        failed_receipt = payloads()
+        preflight = next(process for process in failed_receipt["processes.json"]["processes"]
+                         if process["artifact"] == "v11-preflight/result.json")
+        preflight.update(exit_code=1, wrapper_exit_code=1, outcome="failed")
+        path = root / "v11-with-failed-preflight.tar.gz"
+        write_fixture_archive(path, candidate_head=HEAD, payloads=failed_receipt, source_final_summary_sha256=None)
+        rejected = run_verifier(path)
+        assert rejected.returncode == 1 and "successfully completed preflight receipt" in rejected.stderr, rejected.stderr
 
         invalid_payloads = payloads()
         invalid_payloads["capsule.json"]["evidence_archive"]["publication_status"] = "archive_changed_or_unavailable"
@@ -1852,6 +1863,8 @@ def main() -> int:
             "strict_archive_member_json",
             "invalid_tracked_file_entry",
             "invalid_candidate_identity_type",
+            "required_tracked_tool_inventory",
+            "count_requires_preflight_receipt",
             "pending_archive_cannot_claim_terminal_publication",
             "integration_shaped_gate_and_official_v11",
             "logical_official_v11_working_directory",

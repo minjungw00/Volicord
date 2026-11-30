@@ -5,12 +5,14 @@ This is an execution boundary, not a qualification result or a cache cleaner.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -82,8 +84,20 @@ def uninstall_layout_notices(prefix):
         destination.rmdir()
 
 
+@contextmanager
+def open_regular(path):
+    def open_file(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, 'rb', opener=open_file) as stream:
+        mode = os.fstat(stream.fileno()).st_mode
+        if not stat.S_ISREG(mode):
+            raise ValueError(f'unsupported build input type: {path}')
+        yield stream, mode
+
+
 def digest(path):
-    with Path(path).open('rb') as stream:
+    with open_regular(path) as (stream, _):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
@@ -189,14 +203,17 @@ def inputs(root):
         if not (name.startswith('rebuild/') or name in ('Cargo.toml', 'Cargo.lock', '.gitignore') or name.startswith('.cargo/') or name.startswith('rust-toolchain')):
             continue
         path = root / name
-        if stage != '0' or mode not in ('100644', '100755') or path.is_symlink():
+        if stage != '0' or mode not in ('100644', '100755'):
             raise ValueError(f'unsupported build input: {name}')
-        content = path.read_bytes()
+        with open_regular(path) as (source, source_mode):
+            if bool(source_mode & stat.S_IXUSR) != (mode == '100755'):
+                raise ValueError(f'build input executable mode differs from index: {name}')
+            content = source.read()
         # Git's SHA-1 object format is part of the current repository identity.
         actual = hashlib.sha1(b'blob ' + str(len(content)).encode() + b'\0' + content).hexdigest()
         if actual != expected:
             raise ValueError(f'build input differs from index: {name}')
-        files[name] = digest(path)
+        files[name] = hashlib.sha256(content).hexdigest()
     # Ignored Rust/config/build-script inputs are not hidden qualification inputs.
     for path in (root / 'rebuild/crates').rglob('*'):
         if path.is_file() and path.relative_to(root).as_posix() not in files:
@@ -284,9 +301,11 @@ def prepare(root, directory, environment, *, toolchain=None):
 def read_context(env=None):
     env = os.environ if env is None else env
     path = Path(env[CONTEXT])
-    if digest(path) != env.get(CONTEXT_HASH):
+    with open_regular(path) as (stream, _):
+        body = stream.read()
+    if hashlib.sha256(body).hexdigest() != env.get(CONTEXT_HASH):
         raise ValueError('gate build context bytes changed')
-    return json.loads(path.read_text())
+    return json.loads(body)
 
 
 def compiler_environment(env):
@@ -297,6 +316,12 @@ def compiler_environment(env):
                      'LD_PRELOAD', 'LD_LIBRARY_PATH', 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'AR'}}
 
 
+def check_source_inputs(value, env):
+    root = Path(value['root'])
+    if configurations(root, env) != value['configuration'] or inputs(root) != value['source_sha256']:
+        raise ValueError('gate build source/configuration changed')
+
+
 def check(env=None):
     env = os.environ if env is None else env
     value = read_context(env)
@@ -305,9 +330,7 @@ def check(env=None):
             raise ValueError(f'changed gate build setting: {key}')
     if compiler_environment(env) != value['compiler_environment']:
         raise ValueError('gate compiler environment changed')
-    root = Path(value['root'])
-    if configurations(root, env) != value['configuration'] or inputs(root) != value['source_sha256']:
-        raise ValueError('gate build source/configuration changed')
+    check_source_inputs(value, env)
     for name, expected in value['tools'].items():
         if tool(name, env) != expected:
             raise ValueError(f'gate build tool changed: {name}')

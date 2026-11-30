@@ -1390,8 +1390,15 @@ The final gate result is written atomically after the capsule. After syncing a
 passing result and before replacing the pending result, the gate checks for
 interruption and rechecks the verified archive, the candidate, and the bound
 Final artifact. If any changed, the gate retains a blocked verdict and its
-failed continuity observation. Candidate checks read HEAD and worktree state in one Git command.
-The terminal result binds the exact capsule bytes. Technical reuse
+failed continuity observation. The gate and official V11 share a single-command
+observation of HEAD and worktree state. Terminal publication also checks the
+bound build-input bytes, executable modes, and configuration, including changes hidden
+by Git index flags. Only regular files are used for these reads.
+The terminal result binds the exact capsule bytes and mirrors its execution stop
+and stage invocation counts. The independent archive verifier matches the pending
+verdict to the archived capsule, checks the preflight wrapper for an attempted
+preflight, and requires each path in the shared tool and rehearsal inventory exactly once.
+Technical reuse
 requires that result alongside the capsule and the independently verified
 archive. These evidence readers reject duplicate object members and non-finite
 numbers.
