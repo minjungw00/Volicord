@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
 
 def self_check(h):
@@ -51,6 +52,25 @@ def self_check(h):
         linked = h.credential_retention_audit(retained, auth)
         assert linked["status"] == "failed" and linked["credential_content_match_count"] == 0
         (retained / "external-link").unlink()
+
+        nested = retained / "nested"
+        nested.mkdir()
+        (nested / "ordinary.log").write_bytes(b"ordinary retained data")
+        observed = os.fwalk
+        def partially_unreadable(*args, onerror, **kwargs):
+            for row in observed(*args, onerror=onerror, **kwargs):
+                if row[0] == "./nested":
+                    onerror(PermissionError("fixture traversal denied"))
+                    continue
+                yield row
+        assert h.credential_retention_audit(retained, auth)["status"] == "passed"
+        with patch.object(h.os, "fwalk", side_effect=partially_unreadable):
+            unavailable = h.credential_retention_audit(retained, auth)
+        assert unavailable["status"] == "failed" and unavailable["scan_error_count"] == 1
+        root_link = root / "retained-link"
+        root_link.symlink_to(retained, target_is_directory=True)
+        assert h.credential_retention_audit(root_link, auth)["status"] == "failed"
+
         for bad in ("not-json", "[]"):
             auth.write_text(bad)
             result = h.credential_retention_audit(retained, auth)

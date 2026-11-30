@@ -3666,38 +3666,56 @@ def credential_retention_audit(
     scan_errors = material["errors"]
     needles = material["needles"]
     overlap = max((len(needle) for _category, needle in needles), default=1) - 1
-    if not artifact_directory.is_dir() or artifact_directory.is_symlink():
+    def traversal_error(_error: OSError) -> None:
+        nonlocal scan_errors
         scan_errors += 1
+
+    try:
+        root_fd = os.open(artifact_directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        traversal_error(error)
     else:
         try:
-            for path in artifact_directory.rglob("*"):
-                # Never follow retained links into unrelated user files.
-                if path.is_symlink():
-                    scan_errors += 1
-                    continue
-                if not path.is_file():
-                    continue
-                if path.name == "auth.json":
-                    named_files += 1
-                matches = set()
-                try:
-                    with path.open("rb") as stream:
-                        tail = b""
-                        while chunk := stream.read(65536):
-                            content = tail + chunk
-                            for category, needle in needles:
-                                if needle in content:
-                                    matches.add(category)
-                            tail = content[-overlap:] if overlap else b""
-                except OSError:
-                    scan_errors += 1
-                    continue
-                if matches:
-                    content_matches += 1
-                whole_matches += "whole_file" in matches
-                value_matches += "value" in matches
-        except OSError:
-            scan_errors += 1
+            for _, directories, files, directory_fd in os.fwalk(".", dir_fd=root_fd, onerror=traversal_error):
+                for name in directories[:]:
+                    try:
+                        if not stat.S_ISDIR(os.stat(name, dir_fd=directory_fd, follow_symlinks=False).st_mode):
+                            raise OSError("unscannable retained directory")
+                    except OSError as error:
+                        directories.remove(name)
+                        traversal_error(error)
+                for name in files:
+                    matches = set()
+                    try:
+                        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                        if not stat.S_ISREG(info.st_mode):
+                            raise OSError("unscannable retained entry")
+                        if name == "auth.json":
+                            named_files += 1
+                        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                        fd = os.open(name, flags, dir_fd=directory_fd)
+                        with os.fdopen(fd, "rb") as stream:
+                            opened = os.fstat(stream.fileno())
+                            if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                                raise OSError("retained entry changed during inspection")
+                            tail = b""
+                            while chunk := stream.read(65536):
+                                content = tail + chunk
+                                for category, needle in needles:
+                                    if needle in content:
+                                        matches.add(category)
+                                tail = content[-overlap:] if overlap else b""
+                    except OSError as error:
+                        traversal_error(error)
+                        continue
+                    if matches:
+                        content_matches += 1
+                    whole_matches += "whole_file" in matches
+                    value_matches += "value" in matches
+        except (OSError, RecursionError) as error:
+            traversal_error(error)
+        finally:
+            os.close(root_fd)
     passed = named_files == 0 and content_matches == 0 and scan_errors == 0
     return {
         "kind": "v11_credential_retention_audit",
@@ -4272,7 +4290,7 @@ def main() -> int:
     if args.command == "preflight":
         return preflight(args)
     if args.command == "credential-audit":
-        result = credential_retention_audit(Path(args.artifact_dir).resolve())
+        result = credential_retention_audit(Path(args.artifact_dir))
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if result["status"] == "passed" else 1
     return run(args)

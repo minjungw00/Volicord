@@ -1369,7 +1369,9 @@ separate top-level success predicate. The gate validates and hashes the same
 retained result bytes. A missing, unreadable or invalid result produces a failed
 capsule with a bounded diagnostic, any available raw-byte hash and the independent
 credential audit. Step and assessment claims are projected only from a valid
-result. Final success likewise requires each ordered
+result. Credential scanning counts traversal and read failures, rejects linked
+entries, and continues scanning the reachable parts of the retained directory.
+Final success likewise requires each ordered
 exact argv once, numeric exit code 0, succeeded outcome, and no spawn error or
 termination; command/failure counts and aggregate outcome must agree with leaves.
 
