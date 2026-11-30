@@ -1410,9 +1410,12 @@ repository targets still contribute to the aggregate report.
 V11 readiness rechecks the prerequisite process receipts for installation,
 Project binding, restart reads and portable clone operations. Required receipts
 must explicitly confirm cleanup and be free from stop and output errors.
-The authenticated probe also requires a complete process receipt and a matching
-Project binding. Parent SIGINT/SIGTERM unwinds this
-local boundary. Short fake-server/process regressions run within the maintained
+The V11 runner and gate share the expected prerequisite invocations for each
+target. The gate verifies the exact argument vector and working directory
+against the retained operation receipt under its own V11 output directory.
+The authenticated probe also verifies that its retained command targeted the
+same checkout and that its result names the bound Project. Parent SIGINT/SIGTERM
+unwinds this local boundary. Short fake-server/process regressions run within the maintained
 harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`
 to check that a large stderr record retains the final failure cause.
 

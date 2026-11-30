@@ -707,7 +707,7 @@ def final_summary_view(summary: dict[str, Any]) -> dict[str, Any]:
 exact_final_passed = final_evidence.exact_final_passed
 
 
-def v11_passed(result: dict[str, Any] | None) -> bool:
+def v11_passed(result: dict[str, Any] | None, run_root: Path) -> bool:
     if not isinstance(result, dict):
         return False
     spec = importlib.util.spec_from_file_location("gate_v11_validator", HARNESS)
@@ -715,7 +715,7 @@ def v11_passed(result: dict[str, Any] | None) -> bool:
     harness = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(harness)
     try:
-        harness.validate_result(result)
+        harness.validate_result(result, run_root=run_root)
     except (AssertionError, KeyError, TypeError, ValueError, AttributeError):
         return False
     return result["status"] == "passed" and result["phase_8_ready"] is True
@@ -1228,7 +1228,7 @@ def orchestrate(
     v11_hash = sha256(v11_path) if v11_path.is_file() else None
     v11_accepted = (
         v11_execution.get("exit_code", v11_execution.get("wrapper_exit_code")) == 0
-        and v11_passed(v11_result)
+        and v11_passed(v11_result, output_directory)
         and v11_result.get("validated_production_head") == candidate_head
         and v11_result.get("final_gate_artifact") == str(final_path.resolve())
         and v11_result.get("qualification", {}).get("final_sha256") == final_hash

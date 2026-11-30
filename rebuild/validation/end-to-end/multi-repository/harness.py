@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, NamedTuple
 from types import SimpleNamespace
 
 
@@ -334,13 +334,14 @@ def make_v11_result(
     revisit_assessment: dict[str, Any],
     performance: dict[str, Any] | None = None,
     qualification: dict[str, Any] | None = None,
+    run_root: Path | None = None,
 ) -> dict[str, Any]:
     statuses = [
         value["status"]
         for repository in repositories
         for value in repository.get("steps", {}).values()
     ]
-    phase_8_ready = v11_readiness(repositories, revisit_assessment, performance) and qualification_passed(
+    phase_8_ready = v11_readiness(repositories, revisit_assessment, performance, run_root) and qualification_passed(
         qualification, validated_production_head, final_gate_artifact)
     result = {
         "schema_version": result_contract.SCHEMA_VERSION,
@@ -361,7 +362,7 @@ def make_v11_result(
         result["qualification"] = qualification
     if performance is not None:
         result["performance"] = performance
-    validate_result(result)
+    validate_result(result, run_root=run_root)
     return result
 
 
@@ -529,6 +530,12 @@ def cli_json(
     if runtime is not None:
         argv += ["--runtime", str(runtime)]
     result = recorder.run(label, argv + list(args), env, cwd=cwd)
+    return read_cli_output(result, validate)
+
+
+def read_cli_output(
+    result: dict[str, Any], validate: Callable[[dict[str, Any]], str | None] | None = None
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     if not process_succeeded(result):
         return None, result
     try:
@@ -553,6 +560,48 @@ def cli_json(
 
 def analysis_response_error(value: dict[str, Any]) -> str | None:
     return None if isinstance(value.get("state"), str) else "invalid_analysis_state"
+
+
+class RequiredCommand(NamedTuple):
+    argv: list[str]
+    cwd: Path
+
+
+REQUIRED_CLI_EVIDENCE = {
+    "clean_install": {"operation": "install", "repository_activation": "codex-enable"},
+    "project_binding": {"operation": "project-init"},
+    "restart_recall": {"cli_operation": "recall", "cli_full_reading_operation": "restart-full-reading"},
+    "portable_clone": {"export_operation": "bundle-export", "clone_operation": "clone-target",
+                       "import_operation": "bundle-import", "bind_operation": "clone-bind"},
+}
+MAX_OPERATION_RECEIPT_BYTES = 64 * 1024
+
+
+def required_cli_commands(target: str, run_root: Path, project_id: str | None) -> dict[str, RequiredCommand]:
+    target_root = run_root / "work" / target
+    prefix = target_root / "prefix"
+    runtime = target_root / "runtime"
+    repository = target_root / "repository"
+    clone = target_root / "clone"
+    clone_runtime = target_root / "clone-runtime"
+    bundle = target_root / "base.volicord.json"
+    cli = str(prefix / "bin/volicord")
+    cli_json_argv = [cli, "--json"]
+    clone_cli = [*cli_json_argv, "--runtime", str(clone_runtime)]
+    commands = {
+        "install": RequiredCommand([str(INSTALLER), "--prefix", str(prefix), "--runtime-dir", str(runtime)], ROOT),
+        "codex-enable": RequiredCommand([cli, "--repository", str(repository), "codex", "enable"], repository),
+        "project-init": RequiredCommand([*cli_json_argv, "init", f"V11 {target}"], repository),
+        "recall": RequiredCommand([*cli_json_argv, "recall"], repository),
+        "restart-full-reading": RequiredCommand([*cli_json_argv, "status"], repository),
+        "bundle-export": RequiredCommand([*cli_json_argv, "context", "export", "--output", str(bundle)], repository),
+        "clone-target": RequiredCommand(["git", "clone", "--quiet", "--no-hardlinks", str(repository), str(clone)], ROOT),
+        "bundle-import": RequiredCommand([*clone_cli, "context", "import", "--input", str(bundle)], ROOT),
+    }
+    if project_id is not None:
+        commands["clone-bind"] = RequiredCommand(
+            [*clone_cli, "--project", project_id, "--repository", str(clone), "bind"], ROOT)
+    return commands
 
 
 def qualify_candidate_dependency_failures(
@@ -1184,6 +1233,15 @@ def prepare_repository(kind: str, destination: Path, recorder: Recorder, env: di
     return {"revision": git_revision(recorder, destination, env), "content_sha256": tree_hash(destination)}
 
 
+def authenticated_probe_argv(codex: str, model: str, repository: Path, prompt: str) -> list[str]:
+    return [
+        codex, "--dangerously-bypass-hook-trust", "--ask-for-approval", "never", "--config",
+        'mcp_servers.volicord.tools.project_health.approval_mode="approve"',
+        "exec", "--model", model, "--ephemeral", "--json", "--sandbox", "read-only",
+        "--skip-git-repo-check", "-C", str(repository), prompt,
+    ]
+
+
 def authenticated_codex(
     recorder: Recorder,
     codex: str | None,
@@ -1226,12 +1284,7 @@ def authenticated_codex(
         ) as codex_home:
             result = recorder.run(
                 "authenticated-codex",
-                [
-                    codex, "--dangerously-bypass-hook-trust", "--ask-for-approval", "never", "--config",
-                    'mcp_servers.volicord.tools.project_health.approval_mode="approve"',
-                    "exec", "--model", model, "--ephemeral", "--json", "--sandbox", "read-only",
-                    "--skip-git-repo-check", "-C", str(repository), prompt,
-                ],
+                authenticated_probe_argv(codex, model, repository, prompt),
                 env | {"CODEX_HOME": str(codex_home)},
                 timeout=180,
             )
@@ -1517,19 +1570,17 @@ def run_target(
     }
     progress.identity = prepare_repository(target_kind, repository, recorder, env)
     steps = progress.steps
+    commands = required_cli_commands(target_kind, run_root, None)
 
-    install = recorder.run(
-        "install", [str(INSTALLER), "--prefix", str(prefix), "--runtime-dir", str(runtime)], env
-    )
+    def record_required(label):
+        command = commands[label]
+        return recorder.run(label, command.argv, env, cwd=command.cwd)
+
+    install = record_required("install")
     cli = prefix / "bin/volicord"
     mcp_binary = prefix / "bin/volicord-mcp"
     installation_only = process_succeeded(install) and not (codex_home / "config.toml").exists()
-    activation = recorder.run(
-        "codex-enable",
-        [str(cli), "--repository", str(repository), "codex", "enable"],
-        env,
-        cwd=repository,
-    ) if installation_only else {"exit_code": None}
+    activation = record_required("codex-enable") if installation_only else {"exit_code": None}
     codex_home.joinpath("config.toml").write_text(
         f'[projects.{json.dumps(str(repository.resolve()))}]\ntrust_level = "trusted"\n',
         encoding="utf-8",
@@ -1549,9 +1600,7 @@ def run_target(
         return progress.report(blocked_by="clean_install")
 
     progress.begin("project_binding")
-    initialized, init_op = cli_json(
-        recorder, "project-init", cli, env, "init", f"V11 {target_kind}", cwd=repository
-    )
+    initialized, init_op = read_cli_output(record_required("project-init"))
     project_id, binding_error = project_binding(initialized, repository)
     steps["project_binding"] = step(
         "passed" if binding_error is None else "failed",
@@ -1562,6 +1611,7 @@ def run_target(
     if binding_error is not None:
         return progress.report(blocked_by="project_binding")
     progress.project_id = project_id
+    commands = required_cli_commands(target_kind, run_root, project_id)
 
     progress.begin("codex_mcp_connection")
     mcp_evidence: dict[str, Any] = {}
@@ -2725,12 +2775,8 @@ def run_target(
         pre_cleanup = {}
         restart_errors.append(f"pre-restart evidence: {error}")
 
-    recall_before, recall_op = cli_json(
-        recorder, "recall", cli, env, "recall", cwd=repository
-    )
-    restart_cli_reading, restart_cli_reading_op = cli_json(
-        recorder, "restart-full-reading", cli, env, "status", cwd=repository
-    )
+    recall_before, recall_op = read_cli_output(record_required("recall"))
+    restart_cli_reading, restart_cli_reading_op = read_cli_output(record_required("restart-full-reading"))
     resolved_after = recall_after = continued = canonical_after_read = canonical_after_continue = None
     restart_mcp_reading = None
     restart_mcp_reading_ok = False
@@ -2805,19 +2851,12 @@ def run_target(
 
     progress.begin("portable_clone")
     base_bundle = target_root / "base.volicord.json"
-    exported, export_op = cli_json(
-        recorder, "bundle-export", cli, env, "context", "export", "--output", str(base_bundle), cwd=repository
-    )
-    clone_result = recorder.run("clone-target", ["git", "clone", "--quiet", "--no-hardlinks", str(repository), str(clone)], env)
-    imported, import_op = cli_json(
-        recorder, "bundle-import", cli, env, "context", "import", "--input", str(base_bundle), runtime=clone_runtime
-    )
+    exported, export_op = read_cli_output(record_required("bundle-export"))
+    clone_result = record_required("clone-target")
+    imported, import_op = read_cli_output(record_required("bundle-import"))
     bound, bind_op = (None, {"exit_code": None})
     if imported:
-        bound, bind_op = cli_json(
-            recorder, "clone-bind", cli, env, "--project", project_id,
-            "--repository", str(clone), "bind", runtime=clone_runtime
-        )
+        bound, bind_op = read_cli_output(record_required("clone-bind"))
     portability_ok = bool(exported and process_succeeded(clone_result) and imported and bound)
     portability_status = "passed" if portability_ok else (
         "unsupported" if unsupported_cli(export_op, import_op, bind_op) else "failed"
@@ -3223,7 +3262,7 @@ def command_evidence_usable(operation: Any) -> bool:
     return process_succeeded(operation) and "output_error" not in operation
 
 
-def authenticated_target_passed(repository: dict[str, Any]) -> bool:
+def authenticated_target_passed(repository: dict[str, Any], run_root: Path) -> bool:
     """Replay the bounded probe evidence for this repository's exact Project."""
     try:
         project_id = repository["project_id"]
@@ -3234,7 +3273,14 @@ def authenticated_target_passed(repository: dict[str, Any]) -> bool:
             return False
         authenticated = repository["steps"]["codex_mcp_connection"]["evidence"]["authenticated"]
         operation = authenticated["evidence"]["operation"]
-        if authenticated["status"] != "passed" or not command_evidence_usable(operation):
+        if (authenticated["status"] != "passed"
+                or not retained_command_matches(operation, "authenticated-codex", run_root)):
+            return False
+        argv = operation["argv"]
+        checkout = run_root / "work" / repository["class"] / "repository"
+        if (not isinstance(argv, list) or len(argv) != 17 or not all(isinstance(arg, str) for arg in argv)
+                or Path(argv[0]).name != "codex" or not argv[8].strip() or operation["working_directory"] != str(ROOT)
+                or argv != authenticated_probe_argv(argv[0], argv[8], checkout, argv[-1])):
             return False
         proof = validate_codex_probe(decoded(operation), project_id)
         return proof == authenticated["evidence"]["probe"]
@@ -3242,24 +3288,52 @@ def authenticated_target_passed(repository: dict[str, Any]) -> bool:
         return False
 
 
-def required_cli_processes_succeeded(repository: dict[str, Any]) -> bool:
-    # These are the successful prerequisite commands, separate from the
-    # deliberately failing controls retained in other steps.
-    required = {
-        "clean_install": ("operation", "repository_activation"),
-        "project_binding": ("operation",),
-        "restart_recall": ("cli_operation", "cli_full_reading_operation"),
-        "portable_clone": ("export_operation", "clone_operation", "import_operation", "bind_operation"),
-    }
-    return all(
-        command_evidence_usable(repository["steps"][step_name].get("evidence", {}).get(field))
-        for step_name, fields in required.items() for field in fields
-    )
+def retained_command_matches(operation: Any, label: str, run_root: Path) -> bool:
+    if not command_evidence_usable(operation):
+        return False
+    try:
+        stdout = Path(operation["stdout"])
+        directory = stdout.parent
+        stderr = directory / "stderr.log"
+        receipt = directory / "result.json"
+        if (directory.parent != run_root / "operations"
+                or re.fullmatch(r"[0-9]{3,}-" + re.escape(label), directory.name) is None
+                or stdout.name != "stdout.log" or operation["stderr"] != str(stderr)
+                or any(path.resolve() != path or not path.is_file() for path in (stdout, stderr, receipt))):
+            return False
+        with receipt.open("rb") as stream:
+            data = stream.read(MAX_OPERATION_RECEIPT_BYTES + 1)
+        if len(data) > MAX_OPERATION_RECEIPT_BYTES:
+            return False
+        recorded = json.loads(data)
+        return command_evidence_usable(recorded) and recorded == operation
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return False
+
+
+def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path) -> bool:
+    project_id = repository.get("project_id")
+    if not isinstance(project_id, str) or not project_id:
+        return False
+    commands = required_cli_commands(repository["class"], run_root, project_id)
+    for step_name, fields in REQUIRED_CLI_EVIDENCE.items():
+        evidence = repository["steps"][step_name].get("evidence", {})
+        for field, label in fields.items():
+            operation, command = evidence.get(field), commands[label]
+            if (not retained_command_matches(operation, label, run_root)
+                    or operation.get("argv") != command.argv
+                    or operation.get("working_directory") != str(command.cwd)):
+                return False
+    return True
 
 
 def v11_readiness(
-    repositories: list[dict[str, Any]], assessment: dict[str, Any], performance: dict[str, Any] | None
+    repositories: list[dict[str, Any]], assessment: dict[str, Any], performance: dict[str, Any] | None,
+    run_root: Path | None,
 ) -> bool:
+    if run_root is None:
+        return False
+    run_root = run_root.resolve()
     return bool(
         len(repositories) == 3
         and [repository.get("class") for repository in repositories]
@@ -3267,8 +3341,8 @@ def v11_readiness(
         and all(set(repository.get("steps", {})) == set(
             result_contract.required_steps_for_target(repository["class"]))
                 and all(value.get("status") == "passed" for value in repository["steps"].values())
-                and required_cli_processes_succeeded(repository)
-                and authenticated_target_passed(repository) for repository in repositories)
+                and required_cli_processes_succeeded(repository, run_root)
+                and authenticated_target_passed(repository, run_root) for repository in repositories)
         and assessment.get("decision_revisit_trigger_assessment") == OFFICIAL_REVISIT_ASSESSMENT
         and assessment.get("active_decision_revisit_triggers") == []
         and performance_module.accepted(performance)
@@ -3292,7 +3366,7 @@ def qualification_passed(qualification: Any, candidate_head: str, final_artifact
     )
 
 
-def validate_result(result: dict[str, Any]) -> None:
+def validate_result(result: dict[str, Any], *, run_root: Path | None = None) -> None:
     if (result.get("schema_version") != result_contract.SCHEMA_VERSION
         or result.get("technical_contract") != result_contract.TECHNICAL_CONTRACT
         or result.get("workload_identity") != result_contract.WORKLOAD_IDENTITY
@@ -3393,7 +3467,7 @@ def validate_result(result: dict[str, Any]) -> None:
         qualified = performance_module.qualify(performance.get("observed", {}), performance_module.maintained_limits())
         if qualified != performance or (result.get("phase_8_ready") is True and qualified["status"] != "passed"):
             raise AssertionError("V11 performance evidence or readiness is inconsistent")
-    expected_ready = v11_readiness(repositories, result, performance) and qualification_passed(
+    expected_ready = v11_readiness(repositories, result, performance, run_root) and qualification_passed(
         result.get("qualification"), result.get("validated_production_head"), result.get("final_gate_artifact"))
     if (result.get("phase_8_ready") is not expected_ready
         or result.get("status") != ("passed" if expected_ready else "failed")):
@@ -4010,12 +4084,11 @@ def assert_current_materiality_review_contract(source: str) -> None:
 
 def assert_qualification_publication() -> None:
     from unittest.mock import patch
-    from execution_controls_self_test import record_successful_prerequisites
+    from execution_controls_self_test import record_fixture_authenticated, record_successful_prerequisites
 
     with tempfile.TemporaryDirectory(prefix="volicord-v11-publication-self-check-") as directory:
         root = Path(directory)
-        probe = root / "probe.jsonl"
-        probe.write_text((HERE / "fixtures/authenticated-project-health.jsonl").read_text())
+        probe = (HERE / "fixtures/authenticated-project-health.jsonl").read_text()
         performance = performance_module.qualify({
             **{key: 1 for key in performance_module.METRICS}, "mcp_call_count": 1,
             "mcp_sample_count": 1, "sampling_error_count": 0,
@@ -4031,7 +4104,7 @@ def assert_qualification_publication() -> None:
                 if mutation == "final" and mutated:
                     raise ValueError("Final bytes changed during qualification")
                 return binding
-            def target(name, *_args):
+            def target(name, run_root, *_args):
                 nonlocal mutated
                 mutated = True
                 if mutation == "head":
@@ -4053,11 +4126,9 @@ def assert_qualification_publication() -> None:
                     steps["restart_recall"]["evidence"] = restart
                 steps["project_binding"]["evidence"] = {"project_id": "synthetic-project"}
                 steps["codex_mcp_connection"]["evidence"] = {"authenticated": step("passed", "fixture",
-                    operation={"exit_code": 0, "outcome": "succeeded", "spawn_error": None,
-                               "termination": None, "stop_cause": None, "cleanup": {"complete": True},
-                               "stdout": str(probe)},
-                    probe=validate_codex_probe(probe.read_text(), "synthetic-project"))}
-                record_successful_prerequisites(steps)
+                    operation=record_fixture_authenticated(sys.modules[__name__], run_root, name, probe),
+                    probe=validate_codex_probe(probe, "synthetic-project"))}
+                record_successful_prerequisites(sys.modules[__name__], steps, run_root, name, "synthetic-project")
                 return {
                     "class": name, "project_id": "synthetic-project", "steps": steps,
                     **({"multi_work_rehearsal": raw} if name == "volicord" else {}),
@@ -4079,7 +4150,7 @@ def assert_qualification_publication() -> None:
             assert (exit_code == 0) is (mutation is None)
             assert result["phase_8_ready"] is (mutation is None)
             assert result["qualification"]["status"] == ("passed" if mutation is None else "failed")
-            validate_result(result)
+            validate_result(result, run_root=Path(args.output_dir))
 
 
 def self_check() -> int:
@@ -4421,6 +4492,7 @@ def run(args: argparse.Namespace) -> int:
         revisit_assessment=revisit_assessment,
         performance=performance,
         qualification=qualification,
+        run_root=output,
     )
     # Recheck immediately at publication, after result validation and probe replay.
     publication_state, publication_binding = qualification_preflight(args)

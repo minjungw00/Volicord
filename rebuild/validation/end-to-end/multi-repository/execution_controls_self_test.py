@@ -106,16 +106,35 @@ def run_armed(h, recorder, label, argv, env, armed, *,
     return result, armed_state
 
 
-def record_successful_prerequisites(steps):
-    def completed():
-        return {"outcome": "succeeded", "exit_code": 0, "termination": None,
-                "stop_cause": None, "spawn_error": None, "cleanup": {"complete": True}}
+def record_fixture_operation(h, run_root, label, argv, cwd, output="{}\n"):
+    operations = run_root / "operations"
+    operations.mkdir(exist_ok=True)
+    index = len(list(operations.iterdir())) + 1
+    directory = operations / f"{index:03d}-{label}"
+    directory.mkdir()
+    stdout, stderr = directory / "stdout.log", directory / "stderr.log"
+    stdout.write_text(output)
+    stderr.touch()
+    receipt = {"outcome": "succeeded", "exit_code": 0, "termination": None, "argv": argv,
+               "working_directory": str(cwd), "stdout": str(stdout), "stderr": str(stderr),
+               "stop_cause": None, "spawn_error": None, "cleanup": {"complete": True}}
+    h.write_json(directory / "result.json", receipt)
+    return receipt
 
-    steps["clean_install"]["evidence"].update(operation=completed(), repository_activation=completed())
-    steps["project_binding"]["evidence"]["operation"] = completed()
-    steps["restart_recall"]["evidence"].update(cli_operation=completed(), cli_full_reading_operation=completed())
-    steps["portable_clone"]["evidence"].update(export_operation=completed(), clone_operation=completed(),
-                                                import_operation=completed(), bind_operation=completed())
+
+def record_successful_prerequisites(h, steps, run_root, target, project_id):
+    commands = h.required_cli_commands(target, run_root, project_id)
+    for step_name, fields in h.REQUIRED_CLI_EVIDENCE.items():
+        for field, label in fields.items():
+            command = commands[label]
+            steps[step_name]["evidence"][field] = record_fixture_operation(
+                h, run_root, label, command.argv, command.cwd)
+
+
+def record_fixture_authenticated(h, run_root, target, output):
+    repository = run_root / "work" / target / "repository"
+    argv = h.authenticated_probe_argv("codex", "synthetic-model", repository, "authored fixture prompt")
+    return record_fixture_operation(h, run_root, "authenticated-codex", argv, h.ROOT, output)
 
 
 def check_cli_output_attribution(h, root, env):

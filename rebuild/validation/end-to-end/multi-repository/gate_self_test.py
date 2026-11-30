@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import copy
 import shutil
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from typing import Any, Sequence
 
-from execution_controls_self_test import record_successful_prerequisites
+from execution_controls_self_test import record_fixture_authenticated, record_successful_prerequisites
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -182,6 +183,7 @@ class Owners:
         self.final_path: Path | None = None
         self.preflight_path: Path | None = None
         self.v11_result: dict[str, Any] | None = None
+        self.v11_root: Path | None = None
 
     def final(self) -> tuple[dict[str, Any], Path]:
         self.counts["final"] += 1
@@ -291,6 +293,7 @@ class Owners:
         if candidate_head != HEAD or final_path != self.final_path:
             raise AssertionError("V11 did not receive the same-session final artifact")
         output_directory.mkdir()
+        self.v11_root = output_directory
         status = "passed" if self.v11_passes else "failed"
         repositories = []
         for target in ("volicord", "small-python", "polyglot-medium"):
@@ -307,22 +310,20 @@ class Owners:
                     status, "synthetic installed lifecycle", proof=proof,
                     checks=harness.multi_work.verify_rehearsal(
                         lifecycle_raw, restart["expected_state"], lifecycle_raw["portable_status"]))
-            probe_stdout = output_directory / f"{target}-probe.jsonl"
-            probe_stdout.write_text((HERE / "fixtures/authenticated-project-health.jsonl").read_text())
-            operation = {"exit_code": 0, "outcome": "succeeded", "termination": None,
-                         "spawn_error": None, "stop_cause": None, "cleanup": {"complete": True},
-                         "stdout": str(probe_stdout)}
+            probe_stdout = (HERE / "fixtures/authenticated-project-health.jsonl").read_text()
+            operation = record_fixture_authenticated(harness, output_directory, target, probe_stdout)
             authenticated = harness.step(status, "synthetic-secret-must-not-be-copied",
                 operation=operation,
-                probe=harness.validate_codex_probe(probe_stdout.read_text(), "synthetic-project"))
+                probe=harness.validate_codex_probe(probe_stdout, "synthetic-project"))
             steps["codex_mcp_connection"]["evidence"] = {"authenticated": authenticated}
             steps["project_binding"]["evidence"] = {"project_id": "synthetic-project"}
-            record_successful_prerequisites(steps)
+            record_successful_prerequisites(harness, steps, output_directory, target, "synthetic-project")
             repositories.append({
                 "class": target, "project_id": "synthetic-project", "steps": steps,
                 **({"multi_work_rehearsal": lifecycle_raw} if lifecycle_raw is not None else {}),
             })
         result = harness.make_v11_result(
+            run_root=output_directory,
             validated_production_head=candidate_head,
             final_gate_artifact=str(final_path),
             duration_ms=1.0,
@@ -406,6 +407,51 @@ def gate_consumed_result_contract(result: dict[str, Any]) -> dict[str, Any]:
             for repository in result["repositories"]
         ],
     }
+
+
+def assert_command_receipt_bindings(result: dict[str, Any], run_root: Path, scratch: Path) -> None:
+    assert gate.v11_passed(result, run_root)
+    scratch.mkdir()
+    unrelated = harness.Recorder(scratch / "evidence").run(
+        "foreign-command", [sys.executable, "-B", "-c", "print('fixture command')"],
+        os.environ.copy(), cwd=scratch)
+    assert harness.process_succeeded(unrelated)
+    for name, field in (("project_binding", "operation"), ("portable_clone", "bind_operation")):
+        replaced = copy.deepcopy(result)
+        replaced["repositories"][0]["steps"][name]["evidence"][field] = unrelated
+        assert not gate.v11_passed(replaced, run_root), name
+
+    target, second_target = result["repositories"][:2]
+    original = target["steps"]["project_binding"]["evidence"]["operation"]
+    other_repository = second_target["steps"]["project_binding"]["evidence"]["operation"]
+    replaced = copy.deepcopy(result)
+    evidence = replaced["repositories"][0]["steps"]["project_binding"]["evidence"]
+    evidence["operation"] = other_repository
+    assert not gate.v11_passed(replaced, run_root)
+    replaced = copy.deepcopy(result)
+    replaced["repositories"][0]["steps"]["codex_mcp_connection"]["evidence"]["authenticated"] = (
+        second_target["steps"]["codex_mcp_connection"]["evidence"]["authenticated"])
+    assert not gate.v11_passed(replaced, run_root), "authenticated probe belongs to another checkout"
+    replaced = copy.deepcopy(result)
+    evidence = replaced["repositories"][0]["steps"]["project_binding"]["evidence"]
+
+    # Change the invocation and the underlying file together. A matching file
+    # still cannot supply the wrong command or repository to the expected step.
+    directory = run_root / "operations" / "1000-project-init"
+    directory.mkdir()
+    stdout, stderr = directory / "stdout.log", directory / "stderr.log"
+    stdout.touch()
+    stderr.touch()
+    for altered in ({"argv": unrelated["argv"]}, {"working_directory": str(scratch)}):
+        operation = original | {"stdout": str(stdout), "stderr": str(stderr)} | altered
+        harness.write_json(directory / "result.json", operation)
+        evidence["operation"] = operation
+        assert not gate.v11_passed(replaced, run_root), altered
+
+    operation = original | {"stdout": str(stdout), "stderr": str(stderr)}
+    evidence["operation"] = operation
+    assert not gate.v11_passed(replaced, run_root), "embedded and retained receipts differ"
+    assert not gate.v11_passed(result, scratch), "wrong run root"
 
 
 def assert_maintained_contract_admission(root: Path) -> None:
@@ -795,12 +841,12 @@ def main() -> int:
                     mutated["counts"]["passed"] -= 1
                     mutated["counts"][status] += 1
                     try:
-                        harness.validate_result(mutated)
+                        harness.validate_result(mutated, run_root=owners.v11_root)
                     except AssertionError:
                         pass
                     else:
                         accepted_mutations.append(f"{target_index}/{name}/{status}")
-                    assert not gate.v11_passed(mutated)
+                    assert not gate.v11_passed(mutated, owners.v11_root)
         for label, mutate in (
             ("missing-performance", lambda value: value.pop("performance")),
             ("wrong-counts", lambda value: value["counts"].update(passed=53)),
@@ -816,7 +862,7 @@ def main() -> int:
         ):
             mutated = copy.deepcopy(owners.v11_result)
             mutate(mutated)
-            assert not gate.v11_passed(mutated), label
+            assert not gate.v11_passed(mutated, owners.v11_root), label
         no_performance = harness.make_v11_result(
             validated_production_head=HEAD, final_gate_artifact=str(owners.final_path),
             duration_ms=1, repositories=copy.deepcopy(owners.v11_result["repositories"]),
@@ -926,6 +972,7 @@ def main() -> int:
         )
         assert owners.v11_result is not None
         real_builder_result = harness.make_v11_result(
+            run_root=owners.v11_root,
             validated_production_head=HEAD,
             final_gate_artifact=str(owners.final_path),
             duration_ms=2.0,
@@ -937,10 +984,11 @@ def main() -> int:
         assert gate_consumed_result_contract(owners.v11_result) == (
             gate_consumed_result_contract(real_builder_result)
         )
+        assert_command_receipt_bindings(real_builder_result, owners.v11_root, root / "foreign-receipts")
         timed_out = copy.deepcopy(real_builder_result)
         timed_out["repositories"][0]["steps"]["project_binding"]["evidence"]["operation"].update(
             exit_code=0, outcome="terminated", stop_cause={"kind": "timeout"})
-        assert not gate.v11_passed(timed_out)
+        assert not gate.v11_passed(timed_out, owners.v11_root)
         for alteration in ("missing_cleanup", "incomplete_cleanup", "missing_stop_cause",
                            "output_error", "binding_error", "authenticated_probe_cleanup"):
             contradictory = copy.deepcopy(real_builder_result)
@@ -959,7 +1007,7 @@ def main() -> int:
                 binding["binding_error"] = "invalid_clone_binding"
             else:
                 del steps["codex_mcp_connection"]["evidence"]["authenticated"]["evidence"]["operation"]["cleanup"]
-            assert not gate.v11_passed(contradictory), alteration
+            assert not gate.v11_passed(contradictory, owners.v11_root), alteration
         assert gate_consumed_result_contract(owners.v11_result)["result_fields"] == sorted({
             "status", "phase_8_ready", "counts", "repositories",
             "active_decision_revisit_triggers",
