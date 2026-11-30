@@ -324,7 +324,7 @@ def qualification_input_errors(capsule, tracked):
 def valid_mapped_test_coordinates(rows):
     return (isinstance(rows, list) and bool(rows) and all(
         isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
-        and re.fullmatch(r"rebuild/crates/[a-zA-Z0-9_-]+/tests/[a-zA-Z0-9_-]+\.rs", row[0])
+        and re.fullmatch(r"rebuild/crates/(?:[a-zA-Z0-9_-]+/)+tests/[a-zA-Z0-9_-]+\.rs", row[0])
         and isinstance(row[1], str) and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", row[1])
         for row in rows) and rows == [list(row) for row in sorted({tuple(row) for row in rows})])
 
@@ -335,6 +335,30 @@ def mapped_test_coordinates(mapping):
     if not valid_mapped_test_coordinates(rows):
         raise ValueError("invalid mapped test coordinates")
     return rows
+
+
+def validate_workspace_targets(mapping, metadata, root: Path) -> dict[str, list[str]]:
+    members = set(metadata["workspace_members"])
+    targets: dict[Path, list[tuple[str, str]]] = {}
+    for package in metadata["packages"]:
+        if package["id"] not in members:
+            continue
+        for target in package["targets"]:
+            if target["kind"] == ["test"] and target["test"] is True:
+                source = Path(target["src_path"]).resolve()
+                targets.setdefault(source, []).append((package["name"], target["name"]))
+    selected = {}
+    for relative, _ in mapped_test_coordinates(mapping):
+        matches = targets.get((root / relative).resolve(), [])
+        if len(matches) != 1:
+            raise AssertionError(f"mapped source {relative} lacks one exact Final workspace test target")
+        selected[relative] = list(matches[0])
+    return selected
+
+
+def libtest_records(stdout: str) -> list[list[str]]:
+    return [list(match) for match in re.findall(
+        r'^test ([A-Za-z_][A-Za-z_0-9:]*) \.\.\. (ok|ignored|FAILED)(?: [^\n]*)?$', stdout, re.M)]
 
 
 def valid_test_receipt_scope(value):

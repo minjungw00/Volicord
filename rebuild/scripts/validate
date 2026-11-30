@@ -204,14 +204,13 @@ def observe_command(
                 streams[name] = gate_evidence.bytes_identity(body)
                 if name == "stdout" and "test_receipt_scope" in metadata and tuple(argv) == FINAL_COMMANDS[0]:
                     try:
-                        import contract_coverage
                         import candidate_repository
 
                         path = gate_evidence.COVERAGE_MAPPING_PATH
                         context = build_boundary.read_context(effective_env)
                         mapping = candidate_repository.read_blob(
                             REPOSITORY_ROOT, context["candidate_head"], path, gate_evidence.QUALIFICATION_INPUTS[path])
-                        metadata["mapped_test_targets"] = contract_coverage.validate_workspace_targets(
+                        metadata["mapped_test_targets"] = gate_evidence.validate_workspace_targets(
                             gate_evidence.decode_json_object(mapping), gate_evidence.decode_json_object(body),
                             REPOSITORY_ROOT)
                     except (AssertionError, OSError, ValueError, TypeError, KeyError):

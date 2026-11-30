@@ -15,7 +15,7 @@ import re
 import sys
 from typing import Any
 
-from gate_evidence import mapped_test_coordinates
+from gate_evidence import libtest_records, mapped_test_coordinates, validate_workspace_targets
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -76,31 +76,6 @@ def executable_test(source: str, name: str) -> bool:
     prefix = code[:declaration.start()]
     depth = sum(prefix.count(c) for c in '({[') - sum(prefix.count(c) for c in ')}]')
     return depth == 0 and not prefix.rstrip().endswith(']') and attributes == ['test']
-
-
-def validate_workspace_targets(mapping: dict[str, Any], metadata: dict[str, Any],
-                               root: Path = ROOT) -> dict[str, list[str]]:
-    members = set(metadata["workspace_members"])
-    targets: dict[Path, list[tuple[str, str]]] = {}
-    for package in metadata["packages"]:
-        if package["id"] not in members:
-            continue
-        for target in package["targets"]:
-            if target["kind"] == ["test"] and target["test"] is True:
-                source = Path(target["src_path"]).resolve()
-                targets.setdefault(source, []).append((package["name"], target["name"]))
-    selected = {}
-    for relative, _ in mapped_test_coordinates(mapping):
-        matches = targets.get((root / relative).resolve(), [])
-        if len(matches) != 1:
-            raise AssertionError(f"mapped source {relative} lacks one exact Final workspace test target")
-        selected[relative] = list(matches[0])
-    return selected
-
-
-def libtest_records(stdout: str) -> list[list[str]]:
-    return [list(match) for match in re.findall(
-        r'^test ([A-Za-z_][A-Za-z_0-9:]*) \.\.\. (ok|ignored|FAILED)(?: [^\n]*)?$', stdout, re.M)]
 
 
 def validate_execution(mapping: dict[str, Any], metadata: dict[str, Any], receipts: dict[str, Any],
@@ -293,7 +268,8 @@ fn mapped_test() {
 }
 ''')
     (crate / "Cargo.toml").write_text('[package]\nname = "coverage-fixture"\nversion = "0.1.0"\nedition = "2021"\n')
-    (root / "rebuild/Cargo.toml").write_text('[workspace]\nmembers = ["crates/example"]\nresolver = "2"\n')
+    crate_path = crate.relative_to(root / "rebuild").as_posix()
+    (root / "rebuild/Cargo.toml").write_text(f'[workspace]\nmembers = ["{crate_path}"]\nresolver = "2"\n')
     (root / ".gitignore").write_text("/rebuild/.local/\n")
     tools = root / "rebuild/validation/shared"
     tools.mkdir(parents=True)
@@ -391,7 +367,7 @@ def self_test(mapping: dict[str, Any]) -> None:
 
     with tempfile.TemporaryDirectory(prefix="contract-coverage-") as temporary:
         root = Path(temporary)
-        relative = "rebuild/crates/example/tests/evidence.rs"
+        relative = "rebuild/crates/example/nested/tests/evidence.rs"
         path = root / relative
         path.parent.mkdir(parents=True)
         probe = copy.deepcopy(mapping)

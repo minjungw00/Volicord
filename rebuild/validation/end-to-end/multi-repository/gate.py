@@ -686,7 +686,7 @@ def contract_execution_check(summary: dict[str, Any]) -> Check:
             raise ValueError("mapped-test leaves differ from the current build context")
         metadata = gate_evidence.decode_json_object(gate_evidence.read_bound_stream(metadata_leaf, "stdout"))
         gate_evidence.read_bound_stream(test_leaf, "stdout")
-        if metadata_leaf.get("mapped_test_targets") != coverage.validate_workspace_targets(mapping, metadata):
+        if metadata_leaf.get("mapped_test_targets") != gate_evidence.validate_workspace_targets(mapping, metadata, ROOT):
             raise ValueError("retained mapped test targets differ from Final Cargo metadata")
         receipts = {}
         for path in Path(context["receipts"]).glob("*.json"):
@@ -694,7 +694,7 @@ def contract_execution_check(summary: dict[str, Any]) -> Check:
             if artifact.error is not None:
                 raise ValueError("unreadable Final build or execution receipt")
             receipts[path.name] = artifact.value
-        rows = coverage.validate_execution(mapping, metadata, receipts, test_leaf["test_receipt_scope"], context_hash)
+        rows = coverage.validate_execution(mapping, metadata, receipts, test_leaf["test_receipt_scope"], context_hash, ROOT)
         evidence = gate_evidence.coverage_execution_details(
             rows, gate_evidence.bytes_identity(mapping_body)["sha256"], metadata_leaf, test_leaf)
     except (AssertionError, OSError, KeyError, IndexError, TypeError, ValueError) as error:

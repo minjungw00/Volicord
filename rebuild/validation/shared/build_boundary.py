@@ -446,8 +446,7 @@ def execute(argv):
 
 
 def run_final_test_binary(argv):
-    from contract_coverage import libtest_records
-    from gate_evidence import MAX_RESULT_BYTES, bytes_identity
+    from gate_evidence import MAX_RESULT_BYTES, bytes_identity, libtest_records
 
     env = dict(os.environ)
     del env[FINAL_TEST_SCOPE]
