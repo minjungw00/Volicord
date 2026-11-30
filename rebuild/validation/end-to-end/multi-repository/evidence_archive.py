@@ -611,6 +611,7 @@ def sanitized_execution(
         "exit_code": value.get("exit_code"),
         "wrapper_exit_code": value.get("wrapper_exit_code"),
         "termination": value.get("termination"),
+        **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
         "streams": {name: ({"bytes": Path(value[name]).stat().st_size,
             "sha256": sha256_bytes(Path(value[name]).read_bytes())}
             if isinstance(value.get(name), str) and Path(value[name]).is_file() else None)
@@ -644,6 +645,8 @@ def sanitized_final_summary(
         "command_count": summary.get("command_count"),
         "failure_count": summary.get("failure_count"),
         "outcome": summary.get("outcome"),
+        **({"stop_cause": summary["stop_cause"], "unstarted_commands": summary["unstarted_commands"]}
+           if summary.get("outcome") == "interrupted" else {}),
         "commands": [
             sanitized_execution(command, repository_root, gate_directory)
             for command in commands

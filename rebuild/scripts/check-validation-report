@@ -302,6 +302,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     final = mapping(capsule.get("final_aggregate"), "final_aggregate", errors)
     final_status = nonempty_string(final.get("status"), "final_aggregate.status", errors)
     final_started = final_status != "not_run"
+    final_result_error = final.get("result_error")
+    final_interrupt = gate_evidence.interruption_signal(final.get("stop_cause"))
     command_count = final.get("command_count")
     failure_count = final.get("failure_count")
     if not isinstance(command_count, int) or command_count < 0:
@@ -326,11 +328,13 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         outcome = nonempty_string(
             command.get("outcome"), f"final_aggregate.commands[{index}].outcome", errors
         )
-        if outcome not in {"succeeded", "failed", "terminated", "spawn_failed"}:
+        if outcome not in gate_evidence.PROCESS_OUTCOMES:
             errors.append(f"capsule final command outcome is invalid: index {index}")
         if outcome != "succeeded":
             command_failures += 1
         exit_code = command.get("exit_code")
+        wrapper_exit_code = command.get("wrapper_exit_code")
+        stop_signal = gate_evidence.interruption_signal(command.get("stop_cause"))
         termination = command.get("termination")
         spawn_error = command.get("spawn_error")
         cleanup = command.get("cleanup")
@@ -347,16 +351,28 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         )
         if not isinstance(spawn_error, bool):
             errors.append(f"capsule final command spawn_error must be a boolean: index {index}")
-        if outcome == "succeeded" and (type(exit_code) is not int or exit_code != 0 or termination is not None or spawn_error or unclean):
+        if outcome == "succeeded" and (type(exit_code) is not int or exit_code != 0 or termination is not None
+                or spawn_error or unclean or command.get("stop_cause") is not None
+                or ("wrapper_exit_code" in command and (type(wrapper_exit_code) is not int or wrapper_exit_code != 0))):
             errors.append(f"capsule successful final command has inconsistent process state: index {index}")
         if outcome == "failed" and (
             type(exit_code) is not int or (exit_code == 0 and not unclean) or termination is not None or spawn_error
         ):
             errors.append(f"capsule failed final command has inconsistent process state: index {index}")
-        if outcome == "terminated" and (
-            exit_code is not None or not isinstance(termination, dict) or spawn_error
-        ):
-            errors.append(f"capsule terminated final command has inconsistent process state: index {index}")
+        if outcome == "terminated":
+            if stop_signal is None:
+                termination_valid = exit_code is None and isinstance(termination, dict) and not spawn_error
+            else:
+                termination_valid = (final_interrupt == stop_signal and index == len(commands) - 1
+                    and wrapper_exit_code == 128 + stop_signal
+                    and ((exit_code is None and (termination is None or isinstance(termination, dict)))
+                         or (type(exit_code) is int and exit_code >= 0 and termination is None))
+                    and (not spawn_error or (exit_code is None and termination is None)))
+            if not termination_valid:
+                errors.append(f"capsule terminated final command has inconsistent process state: index {index}")
+        if outcome == "build_boundary_refused" and (
+                wrapper_exit_code != 2 or (spawn_error and (exit_code is not None or termination is not None))):
+            errors.append(f"capsule Final build-boundary refusal has inconsistent process state: index {index}")
         if outcome == "spawn_failed" and (
             exit_code is not None or termination is not None or spawn_error is not True
         ):
@@ -366,18 +382,23 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     if final_started:
         if admission_status != "eligible":
             errors.append("capsule final commands cannot run after blocked admission")
-        if final_status not in {"succeeded", "failed"}:
+    if final_started and final_result_error is None:
+        if final_status not in {"succeeded", "failed", "interrupted"}:
             errors.append("capsule started final aggregate status is invalid")
-        if tuple(command_names) != FINAL_COMMAND_LABELS or command_count != len(FINAL_COMMAND_LABELS):
+        if final_status == "interrupted":
+            if (final_interrupt is None or tuple(command_names) != FINAL_COMMAND_LABELS[:len(commands)]
+                    or tuple(command_vectors) != FINAL_COMMANDS[:len(commands)]
+                    or final.get("unstarted_commands") != [list(argv) for argv in FINAL_COMMANDS[len(commands):]]):
+                errors.append("capsule interrupted Final must account for the exact attempted and unstarted commands")
+        elif (tuple(command_names) != FINAL_COMMAND_LABELS or tuple(command_vectors) != FINAL_COMMANDS
+                or "stop_cause" in final or "unstarted_commands" in final):
             errors.append("capsule started final aggregate must contain the exact final command set")
-        if tuple(command_vectors) != FINAL_COMMANDS:
-            errors.append("capsule started final aggregate argv does not match the exact final contract")
         if failure_count != command_failures:
             errors.append("capsule final aggregate failure count does not match command outcomes")
-        if (final_status == "succeeded") != (failure_count == 0):
+        if final_status != "interrupted" and (final_status == "succeeded") != (failure_count == 0):
             errors.append("capsule final aggregate status does not match failure count")
         digest(capsule.get("final_summary_sha256"), "final_summary_sha256", errors)
-    elif command_count != 0 or failure_count != 0 or commands or capsule.get("final_summary_sha256") is not None:
+    elif not final_started and (command_count != 0 or failure_count != 0 or commands or capsule.get("final_summary_sha256") is not None):
         errors.append("capsule final-not-run state contains final execution evidence")
 
     configuration = mapping(capsule.get("gate_configuration"), "gate_configuration", errors)
@@ -702,6 +723,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     expected_flow = (
         (False, False, False)
         if not final_started
+        else (capsule.get("final_summary_sha256") is not None, False, False)
+        if final_result_error is not None
         else (True, False, False)
         if not final_passed
         else (True, False, False)

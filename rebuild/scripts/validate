@@ -113,6 +113,13 @@ def write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+class ValidationInterrupted(SystemExit):
+    def __init__(self, signal_number: int, evidence: dict[str, object], directory: Path):
+        super().__init__(128 + signal_number)
+        self.evidence = evidence
+        self.directory = directory
+
+
 def run_in_directory(
     run_directory: Path, argv: Sequence[str], *, env: dict[str, str] | None = None
 ) -> dict[str, object]:
@@ -213,7 +220,8 @@ def run_in_directory(
         if requested_signal is None and interruption.signal_number is not None:
             record_interrupted_command(result, interruption.signal_number)
             write_json(result_path, result)
-        interruption.check()
+        if interruption.signal_number is not None:
+            raise ValidationInterrupted(interruption.signal_number, result, run_directory)
     return result
 
 
@@ -235,24 +243,39 @@ def run_aggregate(
     started_at = utc_now()
     started = time.monotonic_ns()
     results: list[dict[str, object]] = []
-    for index, command in enumerate(commands, start=1):
-        command_directory = aggregate_directory / f"{index:02d}"
-        result = run_in_directory(command_directory, command)
-        result["artifact_directory"] = str(command_directory)
-        results.append(result)
-    failures = sum(result["wrapper_exit_code"] != 0 for result in results)
-    summary: dict[str, object] = {
-        "schema_version": 1,
-        "working_directory": str(REPOSITORY_ROOT),
-        "started_at": started_at,
-        "ended_at": utc_now(),
-        "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
-        "command_count": len(results),
-        "failure_count": failures,
-        "outcome": "succeeded" if failures == 0 else "failed",
-        "commands": results,
-    }
-    write_json(aggregate_directory / "summary.json", summary)
+    with process_capture.defer_interruptions() as interruption:
+        try:
+            for index, command in enumerate(commands, start=1):
+                interruption.check()
+                command_directory = aggregate_directory / f"{index:02d}"
+                result = run_in_directory(command_directory, command)
+                results.append({**result, "artifact_directory": str(command_directory)})
+        except ValidationInterrupted as error:
+            results.append({**error.evidence, "artifact_directory": str(error.directory)})
+        except (KeyboardInterrupt, SystemExit) as error:
+            if error is not interruption.error:
+                raise
+        failures = sum(result["wrapper_exit_code"] != 0 for result in results)
+        summary: dict[str, object] = {
+            "schema_version": 1,
+            "working_directory": str(REPOSITORY_ROOT),
+            "started_at": started_at,
+            "ended_at": utc_now(),
+            "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+            "command_count": len(results),
+            "failure_count": failures,
+            "outcome": "succeeded" if failures == 0 else "failed",
+            "commands": results,
+        }
+        output = aggregate_directory / "summary.json"
+        if interruption.signal_number is None:
+            write_json(output, summary)
+        if interruption.signal_number is not None:
+            summary.update(outcome="interrupted",
+                           stop_cause={"kind": "interruption", "signal": interruption.signal_number},
+                           unstarted_commands=[list(command) for command in commands[len(results):]])
+            write_json(output, summary)
+            raise ValidationInterrupted(interruption.signal_number, summary, aggregate_directory)
     return summary, aggregate_directory
 
 
@@ -261,9 +284,9 @@ def assert_self_test(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def assert_runner_parent_signal(root: Path, number: signal.Signals) -> None:
-    label = f"{root.name}-{number.name}"
-    ready = root / f"{number.name}.json"
+def assert_runner_parent_signal(root: Path, number: signal.Signals, *, aggregate: bool = False) -> None:
+    label = f"{root.name}-{number.name}" + ("-aggregate" if aggregate else "")
+    ready = root / f"{label}.json"
     program = """import json, os, signal, subprocess, sys
 from pathlib import Path
 
@@ -276,10 +299,20 @@ child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
 Path(sys.argv[1]).write_text(json.dumps(os.getpid()))
 child.wait(timeout=20)
 """
-    wrapper = subprocess.Popen(
-        [str(Path(__file__).resolve()), "focused", label, "--", sys.executable, "-c", program, str(ready)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    runner = str(Path(__file__).resolve())
+    child = [sys.executable, "-c", program, str(ready)]
+    commands = [[sys.executable, "-c", "print('first command completed')"], child,
+                [sys.executable, "-c", "print('unstarted command')"]]
+    if aggregate:
+        entrypoint = """import json, runpy, sys
+runner = runpy.run_path(sys.argv[1])
+runner['process_capture'].install_cli_termination_handler()
+runner['run_aggregate'](sys.argv[2], json.loads(sys.argv[3]))
+"""
+        argv = [sys.executable, "-B", "-c", entrypoint, runner, label, json.dumps(commands)]
+    else:
+        argv = [runner, "focused", label, "--", *child]
+    wrapper = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     group = None
     try:
         deadline = time.monotonic() + 5
@@ -292,15 +325,24 @@ child.wait(timeout=20)
         wrapper.send_signal(number)
         assert_self_test(wrapper.wait(timeout=10) == 128 + number, "wrapper signal exit")
         artifacts, = ARTIFACT_ROOT.glob(f"*-{safe_label(label)}-*")
-        result = json.loads((artifacts / "result.json").read_bytes())
+        leaf = artifacts / "02" if aggregate else artifacts
+        result = json.loads((leaf / "result.json").read_bytes())
         assert_self_test(result["stop_cause"] == {"kind": "interruption", "signal": number}
                          and result["outcome"] == "terminated"
                          and result["exit_code"] == 0 and result["termination"] is None,
                          "parent request is independent from child exit")
         assert_self_test(result["cleanup"]["complete"] and not process_capture.process_group_active(group),
                          "parent signal cleans child and descendant")
-        assert_self_test((artifacts / "stdout.log").read_bytes() == b"child stopped cooperatively\n",
+        assert_self_test((leaf / "stdout.log").read_bytes() == b"child stopped cooperatively\n",
                          "interrupted command stdout is retained")
+        if aggregate:
+            summary = json.loads((artifacts / "summary.json").read_bytes())
+            assert_self_test(summary["outcome"] == "interrupted" and summary["stop_cause"] == result["stop_cause"]
+                             and summary["command_count"] == 2 and summary["failure_count"] == 1
+                             and summary["commands"][0]["outcome"] == "succeeded"
+                             and summary["commands"][1] == {**result, "artifact_directory": str(leaf)}
+                             and summary["unstarted_commands"] == commands[2:] and not (artifacts / "03").exists(),
+                             "interrupted aggregate retains attempted and unstarted commands")
     finally:
         if wrapper.poll() is None:
             wrapper.terminate()
@@ -367,6 +409,7 @@ def self_test() -> int:
         )
         for number in (signal.SIGTERM, signal.SIGINT):
             assert_runner_parent_signal(root, number)
+            assert_runner_parent_signal(root, number, aggregate=True)
 
         orphan = run_in_directory(root / "descendant", (python, "-c",
             "import os,subprocess,sys; "
@@ -419,6 +462,8 @@ def self_test() -> int:
             "termination reporting" if hasattr(signal, "SIGTERM") else "termination reporting skipped",
             "parent SIGTERM and SIGINT retain exit and cleanup evidence" if hasattr(signal, "SIGTERM")
             else "parent interruption skipped",
+            "interrupted aggregate retains partial summary" if hasattr(signal, "SIGTERM")
+            else "aggregate interruption skipped",
             "forced descendant cleanup fails the wrapper" if hasattr(signal, "SIGTERM")
             else "descendant cleanup skipped",
             "exact final command contract",
@@ -554,16 +599,22 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
 
     final_summary: dict[str, object] | None = None
     binding_env: dict[str, str] | None = None
+    interruption_exit_code: int | None = None
 
     def final_owner() -> tuple[dict[str, object], Path]:
-        nonlocal final_summary, binding_env
-        summary, directory = run_aggregate("final", FINAL_COMMANDS)
+        nonlocal final_summary, interruption_exit_code
+        try:
+            summary, directory = run_aggregate("final", FINAL_COMMANDS)
+        except ValidationInterrupted as error:
+            summary, directory = error.evidence, error.directory
+            interruption_exit_code = error.code
         final_summary = summary
-        final_path = directory / "summary.json"
-        if gate.exact_final_passed(summary, FINAL_COMMANDS):
-            binding_env = os.environ.copy() | gate.final_evidence.issue_gate_binding(
-                run_directory, admission["candidate_head"], final_path)
-        return summary, final_path
+        return summary, directory / "summary.json"
+
+    def bind_final(candidate_head: str, final_path: Path, final_hash: str) -> None:
+        nonlocal binding_env
+        binding_env = os.environ.copy() | gate.final_evidence.issue_gate_binding(
+            run_directory, candidate_head, final_path, expected_final_sha256=final_hash)
 
     def bound_v11_runner(directory: Path, argv: Sequence[str]) -> dict[str, object]:
         if binding_env is None:
@@ -640,6 +691,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
         admission=admission,
         final_commands=FINAL_COMMANDS,
         final_owner=final_owner,
+        final_binding_owner=bind_final,
         rehearsal_owner=rehearsal_owner,
         provider_owner=provider_owner,
         preflight_owner=preflight_owner,
@@ -702,7 +754,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
                 admission=admission,
                 capsule=capsule,
                 gate_result=current_gate_result(),
-                final_summary=final_summary,
+                final_summary=None if capsule["final_aggregate"].get("result_error") else final_summary,
             )
         except (OSError, RuntimeError, ValueError):
             capsule = gate.fail_evidence_archive(capsule, "creation")
@@ -755,7 +807,7 @@ def run_isolated_gate(arguments: Sequence[str], run_directory: Path) -> int:
             f"{archive_identity['path']}; sha256={archive_identity['sha256']}",
             file=sys.stderr,
         )
-    return 0 if capsule["phase_8_ready"] else 1
+    return interruption_exit_code or (0 if capsule["phase_8_ready"] else 1)
 
 
 def usage() -> int:

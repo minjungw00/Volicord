@@ -763,6 +763,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     'contract_coverage_execution', 'passed', 'synthetic execution coverage',
                     execution_owner='exact_candidate_final_workspace_tests', mapped_test_count=12))
 
+        final_control = None
+
         def aggregate(label, commands):
             assert label == 'final' and commands == namespace['FINAL_COMMANDS']
             summary, path = owners.final()
@@ -773,7 +775,23 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 for command in summary['commands'])
             for command in summary['commands']:
                 command['working_directory'] = str(candidate)
+            if final_control == 'interrupted':
+                summary.update(outcome='interrupted', command_count=2, failure_count=1,
+                    stop_cause={'kind': 'interruption', 'signal': 15},
+                    unstarted_commands=[list(argv) for argv in commands[2:]])
+                del summary['commands'][2:]
+                summary['commands'][1].update(outcome='terminated', wrapper_exit_code=143,
+                    stop_cause=summary['stop_cause'])
+                runner['write_json'](path, summary)
+                raise runner['ValidationInterrupted'](15, summary, path.parent)
+            if final_control == 'build_boundary_refused':
+                summary.update(outcome='failed', failure_count=1)
+                summary['commands'][0].update(outcome='build_boundary_refused', wrapper_exit_code=2)
             runner['write_json'](path, summary)
+            if final_control == 'missing_result':
+                path.unlink()
+            elif final_control == 'invalid_result':
+                path.write_bytes(b'{"partial":')
             return summary, path.parent
 
         def json_command(command_runner, directory, argv):
@@ -824,6 +842,19 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 invalid_code = runner['run_gate'](arguments)
             assert invalid_code == 1 and owners.counts['audit'] == 2
             damage_v11 = False
+            cls.final_controls = {}
+            for final_control in ('interrupted', 'missing_result', 'invalid_result', 'build_boundary_refused'):
+                result_stdout, result_stderr = io.StringIO(), io.StringIO()
+                prior = owners.counts.copy()
+                with contextlib.redirect_stdout(result_stdout), contextlib.redirect_stderr(result_stderr):
+                    blocked_code = runner['run_gate'](arguments)
+                assert blocked_code == (143 if final_control == 'interrupted' else 1)
+                assert owners.counts == {**prior, 'final': prior['final'] + 1}
+                result_path = Path(next(line.removeprefix('evidence capsule: ')
+                    for line in result_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
+                result_archive = Path(json.loads((result_path.parent / 'evidence-archive.json').read_bytes())['path'])
+                cls.final_controls[final_control] = (result_path, result_archive, json.loads(result_stdout.getvalue()))
+            final_control = None
             owners.final_passes = False
             failed_stdout, failed_stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(failed_stdout), contextlib.redirect_stderr(failed_stderr):
@@ -894,6 +925,23 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         self.assertEqual(self.invalid_capsule['evidence_archive']['verification_status'], 'passed')
         self.assertEqual(policy.verify_technical(self.candidate, self.invalid_path,
             self.invalid_archive)['state'], 'failed')
+
+    def test_failed_and_interrupted_final_keep_verifiable_gate_reports(self):
+        for reason, (path, archive, capsule) in self.final_controls.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(capsule['blocking_classification'], 'final_failed')
+                self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
+                final = capsule['final_aggregate']
+                if reason == 'interrupted':
+                    self.assertEqual(final['status'], 'interrupted')
+                    self.assertEqual([r['outcome'] for r in final['commands']], ['succeeded', 'terminated'])
+                    self.assertEqual(len(final['unstarted_commands']), 2)
+                elif reason == 'build_boundary_refused':
+                    self.assertEqual(final['commands'][0]['outcome'], reason)
+                    self.assertEqual(final['commands'][0]['exit_code'], 0)
+                else:
+                    self.assertEqual(final['result_error'], reason)
+                    self.assertEqual(final['commands'], [])
 
     def test_successful_producer_capsule_is_consumed(self):
         before = self.owners.counts.copy()

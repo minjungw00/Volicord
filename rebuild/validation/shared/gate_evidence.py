@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import NamedTuple
 
 
@@ -100,8 +101,30 @@ def audit_view(value, execution=None):
     return {**receipt, **{key: _integer(value.get(key)) for key in AUDIT_COUNTS}}
 
 
+def final_artifact_errors(stage, digest):
+    if not isinstance(stage, dict) or "result_error" not in stage:
+        return []
+    error = stage["result_error"]
+    without_digest = error in ("missing_result", "unreadable_result")
+    known = without_digest or error in ("invalid_result", "result_mismatch", "binding_failed")
+    digest_valid = (digest is None if without_digest else
+                    isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
+    if (not known or not digest_valid or stage.get("status") != "failed"
+            or any(type(stage.get(key)) is not int or stage[key] != 0 for key in ("command_count", "failure_count"))
+            or stage.get("commands") != [] or "stop_cause" in stage or "unstarted_commands" in stage):
+        return ["unusable Final result has inconsistent failure evidence"]
+    return []
+
+
+def interruption_signal(cause):
+    if (isinstance(cause, dict) and set(cause) == {"kind", "signal"}
+            and cause["kind"] == "interruption" and type(cause["signal"]) is int and cause["signal"] in (2, 15)):
+        return cause["signal"]
+    return None
+
+
 def capsule_stage_errors(capsule):
-    errors = []
+    errors = final_artifact_errors(capsule.get("final_aggregate"), capsule.get("final_summary_sha256"))
     archive = capsule.get("evidence_archive")
     ready = capsule.get("phase_8_ready") is True or (
         isinstance(archive, dict) and archive.get("prerequisites_passed") is True)

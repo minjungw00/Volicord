@@ -1377,9 +1377,14 @@ evidence bytes and compares the command's report with that result. The portable
 capsule verifier recomputes the digest of the canonical Provider evidence.
 Provider, V11 and audit stage records show the reported verdict, bounded process
 observations and the gate's effective verdict.
-Final success likewise requires each ordered
-exact argv once, numeric exit code 0, succeeded outcome, and no spawn error or
-termination; command/failure counts and aggregate outcome must agree with leaves.
+Final success likewise requires each ordered exact argv once, numeric exit code
+0, succeeded outcome, and no spawn error or termination. The gate checks the
+saved summary before issuing the Final binding. Missing, unreadable, invalid,
+or mismatched summaries block later stages and produce a bounded diagnostic.
+A SIGINT or SIGTERM during Final preserves the attempted command receipts,
+the interruption and the ordered commands still unstarted. The gate publishes
+that partial result and exits with the signal's status. Report and archive
+readers preserve the build-boundary refusal separately from the child exit.
 
 The bounded authenticated probe requires one completed successful `volicord` /
 `project_health` call with exact Project arguments in structured Codex CLI events,

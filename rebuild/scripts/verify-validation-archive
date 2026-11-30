@@ -782,9 +782,20 @@ def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
         fail("capsule hash does not match the archive manifest")
     if manifest.get("source_final_summary_sha256") != capsule.get("final_summary_sha256"):
         fail("source final-summary hash does not match the capsule")
-    final_was_run = capsule.get("final_summary_sha256") is not None
-    if final_was_run != ("final-summary.json" in names):
+    final_stage = capsule.get("final_aggregate", {})
+    if not isinstance(final_stage, dict):
+        fail("invalid Final aggregate evidence in the capsule")
+    usable_final = capsule.get("final_summary_sha256") is not None and "result_error" not in final_stage
+    if usable_final != ("final-summary.json" in names):
         fail("sanitized final-summary presence disagrees with the capsule")
+    if final_stage.get("status") == "interrupted":
+        if not usable_final:
+            fail("interrupted Final lacks a retained summary")
+        final = load_json(contents, f"{ROOT}/final-summary.json")
+        if (final.get("outcome") != "interrupted" or gate_evidence.interruption_signal(final.get("stop_cause")) is None
+                or any(final.get(key) != final_stage.get(key) for key in (
+                    "command_count", "failure_count", "stop_cause", "unstarted_commands"))):
+            fail("interrupted Final observations disagree with the capsule")
 
     tracked_files = tracked.get("files")
     if tracked.get("kind") != "candidate_tracked_file_modes" or not isinstance(tracked_files, list):

@@ -9,10 +9,31 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
+from gate_evidence import PROCESS_OUTCOMES, interruption_signal
 from process_capture import cooperative_cleanup
 
 BINDING_PATH_ENV = "VOLICORD_GATE_FINAL_BINDING"
 BINDING_HASH_ENV = "VOLICORD_GATE_FINAL_BINDING_SHA256"
+
+
+def valid_final_progress(summary: Any, final_commands: Sequence[Sequence[str]]) -> bool:
+    if not isinstance(summary, dict) or summary.get("schema_version") != 1:
+        return False
+    commands = summary.get("commands")
+    if (not isinstance(commands, list) or len(commands) > len(final_commands)
+            or type(summary.get("command_count")) is not int or summary["command_count"] != len(commands)
+            or any(not isinstance(command, dict) or command.get("argv") != list(expected)
+                   or command.get("outcome") not in PROCESS_OUTCOMES
+                   for command, expected in zip(commands, final_commands))):
+        return False
+    failures = sum(command["outcome"] != "succeeded" for command in commands)
+    if type(summary.get("failure_count")) is not int or summary["failure_count"] != failures:
+        return False
+    if summary.get("outcome") == "interrupted":
+        return (interruption_signal(summary.get("stop_cause")) is not None
+                and summary.get("unstarted_commands") == [list(argv) for argv in final_commands[len(commands):]])
+    return (len(commands) == len(final_commands) and "unstarted_commands" not in summary
+            and "stop_cause" not in summary and summary.get("outcome") == ("failed" if failures else "succeeded"))
 
 
 def exact_final_passed(summary: dict[str, Any], final_commands: Sequence[Sequence[str]]) -> bool:
@@ -46,7 +67,11 @@ def maintained_final_commands(root: Path) -> tuple[tuple[str, ...], ...]:
     return runner.FINAL_COMMANDS
 
 
-def issue_gate_binding(gate_directory: Path, candidate_head: str, final_path: Path) -> dict[str, str]:
+def issue_gate_binding(gate_directory: Path, candidate_head: str, final_path: Path,
+                       *, expected_final_sha256: str | None = None) -> dict[str, str]:
+    final_sha256 = hashlib.sha256(final_path.read_bytes()).hexdigest()
+    if expected_final_sha256 is not None and expected_final_sha256 != final_sha256:
+        raise ValueError("Final artifact changed before binding")
     binding = {
         "kind": "current_gate_final_binding",
         "gate_invocation": gate_directory.name,
@@ -54,7 +79,7 @@ def issue_gate_binding(gate_directory: Path, candidate_head: str, final_path: Pa
         "parent_pid": os.getpid(),
         "candidate_head": candidate_head,
         "final_artifact": str(final_path.resolve()),
-        "final_sha256": hashlib.sha256(final_path.read_bytes()).hexdigest(),
+        "final_sha256": final_sha256,
     }
     path = gate_directory / "final-binding.json"
     path.write_text(json.dumps(binding, sort_keys=True) + "\n", encoding="utf-8")

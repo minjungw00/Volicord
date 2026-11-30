@@ -684,11 +684,12 @@ def contract_execution_check(summary: dict[str, Any]) -> Check:
     return check(name, "passed", "mapped tests passed in the exact-candidate Final workspace suite", **evidence)
 
 
-def final_summary_view(summary: dict[str, Any]) -> dict[str, Any]:
+def final_summary_view(summary: dict[str, Any], result_error: str | None = None) -> dict[str, Any]:
     commands = summary.get("commands") if isinstance(summary.get("commands"), list) else []
     if not summary:
         return {
-            "status": "not_run",
+            "status": "failed" if result_error else "not_run",
+            **({"result_error": result_error} if result_error else {}),
             "command_count": 0,
             "failure_count": 0,
             "commands": [],
@@ -697,13 +698,17 @@ def final_summary_view(summary: dict[str, Any]) -> dict[str, Any]:
         "status": summary.get("outcome", "invalid"),
         "command_count": summary.get("command_count", 0),
         "failure_count": summary.get("failure_count"),
+        **({"stop_cause": summary["stop_cause"], "unstarted_commands": summary["unstarted_commands"]}
+           if summary.get("outcome") == "interrupted" else {}),
         "commands": [
             {
                 "name": FINAL_COMMAND_LABELS[index] if index < len(FINAL_COMMAND_LABELS) else f"command_{index + 1}",
                 "argv": value.get("argv") if isinstance(value.get("argv"), list) else None,
                 "outcome": value.get("outcome"),
                 "exit_code": value.get("exit_code"),
+                **({"wrapper_exit_code": value["wrapper_exit_code"]} if "wrapper_exit_code" in value else {}),
                 "termination": value.get("termination"),
+                **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
                 **({"cleanup": value["cleanup"]} if value.get("cleanup") is not None else {}),
                 "spawn_error": value.get("spawn_error") is not None,
                 "duration_ms": value.get("duration_ms"),
@@ -861,6 +866,7 @@ def make_capsule(
     blocking_classification: str | None,
     final_summary: dict[str, Any] | None = None,
     final_summary_hash: str | None = None,
+    final_result_error: str | None = None,
     gate_invocation: str | None = None,
     dogfood_rehearsal: dict[str, Any] | None = None,
     provider_stage: dict[str, Any] | None = None,
@@ -875,7 +881,7 @@ def make_capsule(
     preflight_consumed_final_artifact: bool = False,
     official_v11_consumed_final_artifact: bool = False,
 ) -> dict[str, Any]:
-    final_view = final_summary_view(final_summary or {})
+    final_view = final_summary_view(final_summary or {}, final_result_error)
     v11_stage = v11_stage or {"status": "not_run"}
     provider_stage = provider_stage or {"status": "not_run", "evidence": None, "evidence_sha256": None}
     counts = v11_result.get("counts", {}) if v11_result else {}
@@ -1072,6 +1078,7 @@ def orchestrate(
     admission: dict[str, Any],
     final_commands: Sequence[Sequence[str]],
     final_owner: Callable[[], tuple[dict[str, Any], Path]],
+    final_binding_owner: Callable[[str, Path, str], None] | None = None,
     rehearsal_owner: Callable[[str, Path], tuple[dict[str, Any] | None, dict[str, Any], Path]],
     provider_owner: Callable[[str], tuple[dict[str, Any] | None, dict[str, Any], Path]],
     preflight_owner: Callable[[str, Path], tuple[dict[str, Any] | None, dict[str, Any]]],
@@ -1134,8 +1141,18 @@ def orchestrate(
         ), counts
 
     counts["final"] += 1
-    final_summary, final_path = final_owner()
-    final_hash = sha256(final_path)
+    reported_final, final_path = final_owner()
+    final_summary, final_hash, final_error = gate_evidence.read_artifact(final_path)
+    if final_error is None and final_summary != reported_final:
+        final_error = "result_mismatch"
+    elif final_error is None and not final_evidence.valid_final_progress(final_summary, final_commands):
+        final_error = "invalid_result"
+    if final_error is not None:
+        return capsule_with_rehearsal(
+            admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
+            final_summary_hash=final_hash, final_result_error=final_error,
+            pre_final_check=pre_final, final_artifact_produced=final_hash is not None,
+        ), counts
     if not exact_final_passed(final_summary, final_commands):
         return capsule_with_rehearsal(
             admission=admission,
@@ -1160,6 +1177,16 @@ def orchestrate(
             pre_final_check=pre_final, final_artifact_produced=True,
             contract_execution=contract_execution,
         ), counts
+
+    if final_binding_owner is not None:
+        try:
+            final_binding_owner(candidate_head, final_path, final_hash)
+        except (OSError, ValueError):
+            return capsule_with_rehearsal(
+                admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
+                final_summary_hash=final_hash, final_result_error="binding_failed",
+                pre_final_check=pre_final, final_artifact_produced=True,
+            ), counts
 
     counts["dogfood_rehearsal"] += 1
     result, execution, result_path = rehearsal_owner(candidate_head, final_path)
