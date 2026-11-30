@@ -31,10 +31,11 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
-_frames_spec = importlib.util.spec_from_file_location("validation_mcp_frames", ROOT / "rebuild/validation/shared/mcp_frames.py")
-assert _frames_spec is not None and _frames_spec.loader is not None
-mcp_frames = importlib.util.module_from_spec(_frames_spec)
-_frames_spec.loader.exec_module(mcp_frames)
+sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
+import mcp_frames
+import process_capture
+from process_capture import cleanup_process_group, interrupted_by_signal
+
 _restart_spec = importlib.util.spec_from_file_location("v11_restart_recall", HERE / "restart_recall.py")
 assert _restart_spec is not None and _restart_spec.loader is not None
 restart_recall = importlib.util.module_from_spec(_restart_spec)
@@ -364,116 +365,10 @@ def make_v11_result(
     return result
 
 
-def process_group_active(pid: int) -> bool:
-    """Ignore reparented zombies; they cannot execute or keep streams open."""
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdecimal():
-            continue
-        try:
-            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        if int(fields[2]) == pid and fields[0] not in {"Z", "X"}:
-            return True
-    return False
-
-
-def cleanup_process_group(process, grace_seconds=1.0, kill_seconds=1.0):
-    """Bound Linux V11 cleanup, including children whose leader already exited."""
-    sent = []
-    errors = []
-    for number, seconds in ((signal.SIGTERM, grace_seconds), (signal.SIGKILL, kill_seconds)):
-        try:
-            if not process_group_active(process.pid):
-                break
-            os.killpg(process.pid, number)
-            sent.append(int(number))
-        except ProcessLookupError:
-            break
-        except (OSError, ValueError, IndexError) as error:
-            errors.append(type(error).__name__)
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            process.poll()
-            try:
-                if not process_group_active(process.pid):
-                    break
-            except (OSError, ValueError, IndexError) as error:
-                errors.append(type(error).__name__)
-                break
-            time.sleep(min(0.01, max(0, deadline - time.monotonic())))
-    try:
-        process.wait(timeout=kill_seconds)
-        complete = not process_group_active(process.pid)
-    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError) as error:
-        errors.append(type(error).__name__)
-        complete = False
-    return {"complete": complete and not errors, "signals_sent": sent,
-            "error_kinds": errors[:8]}
-
-
-class Recorder:
-    def __init__(self, root: Path):
-        self.root = root
-        self.sequence = 0
-        self.recorded_result: dict[str, Any] | None = None
-
-    def run(
-        self, label: str, argv: list[str], env: dict[str, str], *,
-        cwd: Path = ROOT, timeout: float = 300, cleanup_grace_seconds: float = 1.0,
-    ) -> dict[str, Any]:
-        self.recorded_result = None
-        self.sequence += 1
-        directory = self.root / "operations" / f"{self.sequence:03d}-{label}"
-        directory.mkdir(parents=True)
-        started_at = time.time_ns() // 1_000
-        started = time.monotonic_ns()
-        metadata = {
-            "schema_version": 1, "argv": argv, "command": shlex.join(argv),
-            "working_directory": str(cwd), "started_at_unix_micros": started_at,
-        }
-        write_json(directory / "command.json", metadata)
-        termination = spawn_error = exit_code = stop_cause = cleanup = interrupted = None
-        try:
-            # File sinks preserve complete streams without pipe backpressure or an
-            # unbounded communicate() waiting for an inherited descendant pipe.
-            with (directory / "stdout.log").open("wb") as stdout, (directory / "stderr.log").open("wb") as stderr:
-                process = subprocess.Popen(
-                    argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                    stdout=stdout, stderr=stderr, start_new_session=True,
-                )
-                try:
-                    process.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    stop_cause = {"kind": "timeout", "timeout_seconds": timeout}
-                except BaseException as error:
-                    stop_cause = {"kind": "interruption", "exception_kind": type(error).__name__}
-                    interrupted = error
-                finally:
-                    cleanup = cleanup_process_group(process, cleanup_grace_seconds, cleanup_grace_seconds)
-            if process.returncode is not None and process.returncode >= 0:
-                exit_code = process.returncode
-            elif process.returncode is not None:
-                termination = {"kind": "signal", "number": -process.returncode}
-        except OSError as error:
-            spawn_error = f"{type(error).__name__}: {error}"
-            (directory / "stderr.log").write_text(spawn_error + "\n")
-        result = {
-            **metadata, "ended_at_unix_micros": time.time_ns() // 1_000,
-            "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
-            "exit_code": exit_code, "termination": termination,
-            "stop_cause": stop_cause, "cleanup": cleanup, "spawn_error": spawn_error,
-            "stdout": str(directory / "stdout.log"), "stderr": str(directory / "stderr.log"),
-            "outcome": (
-                "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
-                "failed" if not cleanup or not cleanup["complete"] else
-                "succeeded" if exit_code == 0 else "failed"
-            ),
-        }
-        write_json(directory / "result.json", result)
-        self.recorded_result = result
-        if interrupted is not None:
-            raise interrupted
+class Recorder(process_capture.Recorder):
+    def run(self, label, argv, env, *, cwd=ROOT, timeout=300, cleanup_grace_seconds=1.0):
+        result = super().run(label, argv, env, cwd=cwd, timeout=timeout,
+                             cleanup_grace_seconds=cleanup_grace_seconds)
         PERFORMANCE.snapshots(env)
         return result
 
@@ -4474,10 +4369,6 @@ def main() -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if result["status"] == "passed" else 1
     return run(args)
-
-
-def interrupted_by_signal(number, _frame):
-    raise SystemExit(128 + number)
 
 
 if __name__ == "__main__":

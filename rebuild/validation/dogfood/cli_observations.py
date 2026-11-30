@@ -12,9 +12,13 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+from process_capture import capture_command, defer_interruptions
 
 
 MAX_STREAM_BYTES = 1024 * 1024
@@ -129,33 +133,33 @@ def run_process(binary: Path, runtime: Path, repository: Path, user_argv: list[s
                         for value in user_argv]
     argv = [str(binary), "--runtime", str(runtime), *actual_user_argv]
     started_at, started = utc_now(), time.monotonic_ns()
-    return_code: int | None = None
-    termination: dict[str, Any] | str | None = None
-    with stdout_path.open("xb") as stdout, stderr_path.open("xb") as stderr:
-        try:
-            process = subprocess.Popen(argv, cwd=repository, stdin=subprocess.DEVNULL,
-                stdout=stdout, stderr=stderr, start_new_session=True)
-        except OSError as error:
-            raise ValueError("CLI observation process could not be started") from error
-        try:
-            return_code = process.wait(timeout=COMMAND_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGTERM)
+    with defer_interruptions() as interruption:
+        with stdout_path.open("xb") as stdout, stderr_path.open("xb") as stderr:
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-            termination = {"kind": "timeout", "seconds": COMMAND_TIMEOUT_SECONDS,
-                           "cleanup": "process_group_terminated"}
-    if termination is None:
-        if return_code is not None and return_code >= 0:
-            termination = "exited"
-        else:
-            number = -return_code if return_code is not None else None
-            termination = {"kind": "signal", "number": number,
-                "name": signal.Signals(number).name if number in signal.Signals._value2member_map_ else "UNKNOWN"}
-            return_code = None
+                completion = capture_command(argv, cwd=repository, env=None, stdout=stdout, stderr=stderr,
+                    timeout=COMMAND_TIMEOUT_SECONDS, cleanup_grace_seconds=1.0, interruption=interruption)
+            except OSError as error:
+                raise ValueError("CLI observation process could not be started") from error
+        if completion.interruption is not None:
+            raise completion.interruption
+        interruption.check()
+    require(completion.cleanup["complete"] and completion.returncode is not None,
+            "CLI observation process group cleanup could not be confirmed")
+    return_code = completion.returncode
+    if completion.timed_out:
+        termination = {"kind": "timeout", "seconds": COMMAND_TIMEOUT_SECONDS,
+                       "cleanup": "process_group_terminated"}
+        return_code = None
+    elif return_code < 0:
+        number = -return_code
+        try:
+            name = signal.Signals(number).name
+        except ValueError:
+            name = "UNKNOWN"
+        termination = {"kind": "signal", "number": number, "name": name}
+        return_code = None
+    else:
+        termination = "exited"
     logical_argv = ["volicord", "--runtime", "<isolated-runtime>", *user_argv]
     return {"order": order, "criterion": criterion,
         "command_identity": digest(encoded(logical_argv)), "argv": logical_argv,

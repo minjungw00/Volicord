@@ -15,8 +15,8 @@ import posixpath
 import re
 import secrets
 import shutil
-import signal
 import subprocess
+import sys
 import tempfile
 
 import machine_findings as machine
@@ -25,6 +25,9 @@ from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, inventory_path, load_inventory, read_json_object, register_artifact,
     require_publication_clear, validate_inventory, verify_evidence_set_artifacts, verify_inventory, write_json,
 )
+
+sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
+from process_capture import Recorder, defer_interruptions, install_cli_termination_handler
 
 CONTRACT = "immutable-dogfood-collection-1"
 RUN_SCHEMA_VERSION = 2
@@ -38,14 +41,6 @@ PROCESS_ROOT = ContextVar("collection_process_root", default=None)
 OWNER_FILES = ("rebuild/docs/design/validation-plan.md",
     "rebuild/docs/design/privacy-and-provider-boundary.md",
     "rebuild/docs/design/failure-and-recovery.md")
-
-
-def install_cli_termination_handler():
-    """Let post-session CLI commands unwind their process and publication scopes."""
-    def terminate(number, _frame):
-        raise SystemExit(128 + number)
-
-    signal.signal(signal.SIGTERM, terminate)
 
 
 def runtime_path(path):
@@ -171,10 +166,9 @@ def _retain_local_process(directory, metadata):
 def product_process(label, argv, *, cwd=ROOT, timeout=300, stderr_limit=evidence_paths.MAX_FILE_BYTES,
                     command=None, project=None, document_process_root=None):
     """Run a post-session Product operation and retain its admissible process receipt."""
-    from harness import load_v11
-
-    with tempfile.TemporaryDirectory(prefix="volicord-product-process-") as temporary:
-        recorder = load_v11().Recorder(Path(temporary))
+    with (tempfile.TemporaryDirectory(prefix="volicord-product-process-") as temporary,
+          defer_interruptions() as interruption):
+        recorder = Recorder(Path(temporary))
         metadata = None
         try:
             result = recorder.run(label, argv, os.environ.copy(), cwd=cwd, timeout=timeout)
@@ -195,7 +189,9 @@ def product_process(label, argv, *, cwd=ROOT, timeout=300, stderr_limit=evidence
                 result = _retain_document_process(result, directory, document_process_root, metadata)
             else:
                 record_product_read(metadata, streams)
+            interruption.check()
             yield ProductProcess(result, metadata, failure)
+            interruption.check()
         except BaseException as error:
             recorded = recorder.recorded_result
             stop = (recorded or {}).get("stop_cause") or {}

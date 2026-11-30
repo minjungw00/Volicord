@@ -14,13 +14,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
 
 import campaign as c
 import campaign_self_test as fixtures
+import cli_observations
 import collection_runs as runs
 import first_publications
 from reprocess_collection import reprocess
@@ -419,14 +419,13 @@ time.sleep(30)
         document_path = root / 'documents' / 'guide.md'
         document_path.parent.mkdir()
 
-        class ShortRecorder(harness.load_v11().Recorder):
+        class ShortRecorder(runs.Recorder):
             def run(self, *args, **kwargs):
                 kwargs["timeout"] = 0.6
                 return super().run(*args, **kwargs)
 
         receipts = root / runs.PRODUCT_READS_PATH
-        with runs.runtime_scope({}, receipts), patch.object(harness, 'load_v11',
-                return_value=SimpleNamespace(Recorder=ShortRecorder)):
+        with runs.runtime_scope({}, receipts), patch.object(runs, 'Recorder', ShortRecorder):
             with self.assertRaisesRegex(c.CampaignError, 'context export stopped due to timeout'):
                 c.default_export(self.binary, root, root, bundle_path)
             snapshot = c.generate_viewer_snapshot(self.binary, root, 'fixture-project', snapshot_path, 'en', 'en')
@@ -493,8 +492,7 @@ print('stderr before interruption', file=sys.stderr, flush=True)
 Path(sys.argv[1]).touch()
 time.sleep(30)
 """
-        backend = harness.load_v11()
-        spawn = backend.subprocess.Popen
+        spawn = subprocess.Popen
         interrupted = KeyboardInterrupt("fixture cancellation")
 
         def spawn_child(*args, **kwargs):
@@ -513,8 +511,7 @@ time.sleep(30)
             child.wait = wait_until_observed
             return child
 
-        with patch.object(harness, 'load_v11', return_value=backend), \
-             patch.object(backend.subprocess, 'Popen', side_effect=spawn_child), \
+        with patch.object(subprocess, 'Popen', side_effect=spawn_child), \
              patch.object(runs, 'PROCESS_DIAGNOSTICS', diagnostics), \
              runs.runtime_scope({}, root / runs.PRODUCT_READS_PATH):
             with self.assertRaises(KeyboardInterrupt) as raised:
@@ -1020,23 +1017,33 @@ sys.stderr.buffer.write(b'x' * ((1 << 20) + 1))
 
 class CollectionCommandTests(unittest.TestCase):
     def test_sigterm_keeps_process_receipt_through_both_entrypoints(self):
-        driver = """import runpy, sys
+        driver = """import os, runpy, subprocess, sys, time
 from pathlib import Path
 from unittest.mock import patch
 
 import collection_runs
 
-entry, fixture, ready, diagnostics = sys.argv[1:5]
-sys.argv = [entry, *sys.argv[5:]]
+entry, fixture, ready, diagnostics, phase = sys.argv[1:6]
+sys.argv = [entry, *sys.argv[6:]]
 collection_runs.PROCESS_DIAGNOSTICS = Path(diagnostics)
 
 def run_fixture(*args, **kwargs):
-    with collection_runs.product_process('fixture', [sys.executable, '-B', fixture, ready], timeout=30):
+    with collection_runs.product_process('fixture', [sys.executable, '-B', fixture, ready, phase], timeout=30):
         raise AssertionError('expected interruption')
+
+original_read = os.read
+
+def read_during_spawn(fd, length):
+    if phase == 'spawn' and sys._getframe(1).f_code.co_name == '_execute_child':
+        marker = Path(ready).with_suffix('.spawn')
+        marker.touch()
+        while not marker.with_suffix('.release').exists():
+            time.sleep(.005)
+    return original_read(fd, length)
 
 target = ('reprocess_collection.reprocess' if Path(entry).name == 'campaign.py'
           else 'campaign.read_collected_evidence')
-with patch(target, run_fixture):
+with patch(target, run_fixture), patch.object(subprocess.os, 'read', read_during_spawn):
     runpy.run_path(entry, run_name='__main__')
 """
         child = """import os, signal, sys
@@ -1045,10 +1052,13 @@ from pathlib import Path
 print('stdout before SIGTERM', flush=True)
 print('stderr before SIGTERM', file=sys.stderr, flush=True)
 ready = Path(sys.argv[1])
+if sys.argv[2] == 'cleanup':
+    signal.signal(signal.SIGTERM, lambda *_: ready.with_suffix('.term').touch())
 staged = ready.with_suffix('.tmp')
 staged.write_text(str(os.getpid()))
 staged.replace(ready)
-signal.pause()
+while True:
+    signal.pause()
 """
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1065,23 +1075,34 @@ signal.pause()
                                 '--output', str(root / 'publication')],
                 'first_publications.py': [*campaign_args, '--archive', str(root / 'publications.zip')],
             }
-            for name, command in cases.items():
-                with self.subTest(entrypoint=name):
-                    ready = root / f'{name}.ready'
-                    diagnostics = root / f'{name}.diagnostics'
+            executions = [(name, 'wait') for name in cases]
+            executions.extend(('campaign.py', phase) for phase in ('spawn', 'cleanup'))
+            for name, phase in executions:
+                with self.subTest(entrypoint=name, phase=phase):
+                    ready = root / f'{name}-{phase}.ready'
+                    diagnostics = root / f'{name}-{phase}.diagnostics'
                     source = Path(__file__).resolve().with_name(name)
                     with subprocess.Popen(
                         [sys.executable, '-B', '-c', driver, str(source), str(fixture),
-                         str(ready), str(diagnostics), *command],
+                         str(ready), str(diagnostics), phase, *cases[name]],
                         cwd=source.parent, start_new_session=True,
                     ) as parent:
                         try:
                             deadline = time.monotonic() + 6
-                            while not ready.exists():
+                            while not ready.exists() or (phase == 'spawn' and not ready.with_suffix('.spawn').exists()):
                                 self.assertIsNone(parent.poll(), 'command exited before the Product read')
                                 self.assertLess(time.monotonic(), deadline, 'Product read did not start')
                                 time.sleep(.01)
                             parent.terminate()
+                            if phase == 'spawn':
+                                ready.with_suffix('.release').touch()
+                            if phase == 'cleanup':
+                                deadline = time.monotonic() + 5
+                                while not ready.with_suffix('.term').exists():
+                                    self.assertIsNone(parent.poll(), 'parent exited before cleanup')
+                                    self.assertLess(time.monotonic(), deadline, 'cleanup did not start')
+                                    time.sleep(.005)
+                                parent.terminate()
                             self.assertEqual(parent.wait(timeout=5), 128 + signal.SIGTERM)
                             with self.assertRaises(ProcessLookupError):
                                 os.kill(int(ready.read_text()), 0)
@@ -1097,10 +1118,62 @@ signal.pause()
                     receipt, = diagnostics.glob('*/process.json')
                     metadata = c.read_json(receipt)
                     self.assertEqual(metadata['stop_cause']['kind'], 'interruption')
-                    self.assertEqual(metadata['termination']['number'], signal.SIGTERM)
+                    self.assertEqual(metadata['termination']['number'],
+                                     signal.SIGKILL if phase == 'cleanup' else signal.SIGTERM)
                     self.assertTrue(metadata['cleanup']['complete'])
                     self.assertEqual(receipt.with_name('stdout.log').read_bytes(), b'stdout before SIGTERM\n')
                     self.assertEqual(receipt.with_name('stderr.log').read_bytes(), b'stderr before SIGTERM\n')
+
+    def test_cli_observation_confirms_descendant_cleanup_before_reading_streams(self):
+        source = """import os, signal, sys, time
+from pathlib import Path
+
+ready = Path(__file__).with_suffix('.ready')
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.alarm(12)
+    print('descendant stdout', flush=True)
+    staged = ready.with_suffix('.tmp')
+    staged.write_text(str(os.getpid()))
+    staged.replace(ready)
+    signal.pause()
+    raise SystemExit(0)
+while not ready.exists():
+    time.sleep(.005)
+if sys.argv[-1] == 'timeout':
+    signal.pause()
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for mode in ('exit', 'timeout'):
+                with self.subTest(mode=mode):
+                    binary = root / f'cli-{mode}'
+                    binary.write_text(f'#!{sys.executable}\n' + source)
+                    binary.chmod(0o700)
+                    ready = binary.with_suffix('.ready')
+                    try:
+                        with patch.object(cli_observations, 'COMMAND_TIMEOUT_SECONDS', 1.5):
+                            result = cli_observations.run_process(binary, root, root, [mode], root / mode, 1, None)
+                        self.assertEqual(result['stdout']['text'], 'descendant stdout\n')
+                        if mode == 'timeout':
+                            self.assertEqual(result['termination']['cleanup'], 'process_group_terminated')
+                            self.assertIsNone(result['exit_code'])
+                        else:
+                            self.assertEqual((result['termination'], result['exit_code']), ('exited', 0))
+                        self.assertFalse(self.descendant_running(int(ready.read_text())))
+                    finally:
+                        if ready.exists():
+                            pid = int(ready.read_text())
+                            if self.descendant_running(pid):
+                                os.kill(pid, signal.SIGKILL)
+
+    @staticmethod
+    def descendant_running(pid):
+        try:
+            state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+        except FileNotFoundError:
+            return False
+        return state not in ('Z', 'X')
 
 
 class LineageCaptureBoundsTests(unittest.TestCase):
@@ -1123,6 +1196,7 @@ class LineageCaptureBoundsTests(unittest.TestCase):
 def check_collection_reader_regressions():
     suite = unittest.TestSuite([
         CollectionCommandTests('test_sigterm_keeps_process_receipt_through_both_entrypoints'),
+        CollectionCommandTests('test_cli_observation_confirms_descendant_cleanup_before_reading_streams'),
         CollectionTests('test_first_publication_zip_remains_bound_to_editions_observed_at_collection'),
         CollectionTests('test_first_publication_archive_keeps_verified_batches_and_journeys'),
         CollectionTests('test_interrupted_product_read_receipt_never_seals_fragments'),

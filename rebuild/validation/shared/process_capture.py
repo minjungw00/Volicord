@@ -1,0 +1,201 @@
+"""Own Linux command groups until cleanup and process evidence are complete."""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import threading
+import time
+
+
+def interrupted_by_signal(number, _frame):
+    raise SystemExit(128 + number)
+
+
+def install_cli_termination_handler():
+    signal.signal(signal.SIGTERM, interrupted_by_signal)
+
+
+class Interruption:
+    def __init__(self):
+        self.error = None
+
+    def remember(self, number, _frame):
+        if self.error is None:
+            self.error = KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
+
+    def check(self):
+        if self.error is not None:
+            raise self.error
+
+
+_interruption = ContextVar("validation_process_interruption", default=None)
+
+
+@contextmanager
+def defer_interruptions():
+    """Deliver owned CLI signals after cleanup, without changing child signal masks."""
+    current = _interruption.get()
+    if current is not None:
+        yield current
+        return
+    current = Interruption()
+    token = _interruption.set(current)
+    handlers = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for number in (signal.SIGINT, signal.SIGTERM):
+                handler = signal.getsignal(number)
+                if handler in (signal.default_int_handler, interrupted_by_signal):
+                    handlers[number] = handler
+                    signal.signal(number, current.remember)
+        yield current
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+        _interruption.reset(token)
+
+
+def process_group_active(pid):
+    # Reparented zombies cannot execute or keep streams open.
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if int(fields[2]) == pid and fields[0] not in {"Z", "X"}:
+            return True
+    return False
+
+
+def cleanup_process_group(process, grace_seconds=1.0, kill_seconds=1.0):
+    """Bound TERM, KILL and reaping, including when the group leader has exited."""
+    sent, errors = [], []
+    for number, seconds in ((signal.SIGTERM, grace_seconds), (signal.SIGKILL, kill_seconds)):
+        try:
+            if not process_group_active(process.pid):
+                break
+            os.killpg(process.pid, number)
+            sent.append(int(number))
+        except ProcessLookupError:
+            break
+        except (OSError, ValueError, IndexError) as error:
+            errors.append(type(error).__name__)
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            process.poll()
+            try:
+                if not process_group_active(process.pid):
+                    break
+            except (OSError, ValueError, IndexError) as error:
+                errors.append(type(error).__name__)
+                break
+            time.sleep(min(0.01, max(0, deadline - time.monotonic())))
+    try:
+        process.wait(timeout=kill_seconds)
+        complete = not process_group_active(process.pid)
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError) as error:
+        errors.append(type(error).__name__)
+        complete = False
+    return {"complete": complete and not errors, "signals_sent": sent, "error_kinds": errors[:8]}
+
+
+def wait_for_command(process, timeout, interruption):
+    deadline = time.monotonic() + timeout
+    while True:
+        interruption.check()
+        remaining = deadline - time.monotonic()
+        try:
+            process.wait(timeout=max(0, min(remaining, 0.05)))
+            return
+        except subprocess.TimeoutExpired:
+            if remaining <= 0:
+                raise
+
+
+@dataclass(frozen=True)
+class CommandCompletion:
+    returncode: int | None
+    timed_out: bool
+    interruption: BaseException | None
+    cleanup: dict
+
+
+def capture_command(argv, *, cwd, env, stdout, stderr, timeout, cleanup_grace_seconds, interruption):
+    """Run with caller-owned sinks and return only after group cleanup."""
+    interruption.check()
+    process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                               stdout=stdout, stderr=stderr, start_new_session=True)
+    timed_out, interrupted = False, None
+    try:
+        wait_for_command(process, timeout, interruption)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    except BaseException as error:
+        interrupted = error
+    finally:
+        cleanup = cleanup_process_group(process, cleanup_grace_seconds, cleanup_grace_seconds)
+    return CommandCompletion(process.returncode, timed_out, interrupted or interruption.error, cleanup)
+
+
+class Recorder:
+    def __init__(self, root):
+        self.root = root
+        self.sequence = 0
+        self.recorded_result = None
+
+    def run(self, label, argv, env, *, cwd, timeout=300, cleanup_grace_seconds=1.0):
+        self.recorded_result = None
+        self.sequence += 1
+        directory = self.root / "operations" / f"{self.sequence:03d}-{label}"
+        directory.mkdir(parents=True)
+        metadata = {"schema_version": 1, "argv": argv, "command": shlex.join(argv),
+                    "working_directory": str(cwd), "started_at_unix_micros": time.time_ns() // 1_000}
+        started = time.monotonic_ns()
+        (directory / "command.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+                                                encoding="utf-8")
+        stdout_path, stderr_path = directory / "stdout.log", directory / "stderr.log"
+        completion = spawn_error = None
+        with defer_interruptions() as interruption:
+            with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+                try:
+                    completion = capture_command(argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
+                                                 timeout=timeout, cleanup_grace_seconds=cleanup_grace_seconds,
+                                                 interruption=interruption)
+                except OSError as error:
+                    spawn_error = f"{type(error).__name__}: {error}"
+                    stderr.write((spawn_error + "\n").encode())
+            interrupted = (completion.interruption if completion else None) or interruption.error
+            code = completion.returncode if completion else None
+            exit_code = code if code is not None and code >= 0 else None
+            termination = {"kind": "signal", "number": -code} if code is not None and code < 0 else None
+            cleanup = completion.cleanup if completion else None
+            stop_cause = None
+            if completion and completion.timed_out:
+                stop_cause = {"kind": "timeout", "timeout_seconds": timeout}
+            elif interrupted is not None:
+                stop_cause = {"kind": "interruption", "exception_kind": type(interrupted).__name__}
+            result = {
+                **metadata, "ended_at_unix_micros": time.time_ns() // 1_000,
+                "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
+                "exit_code": exit_code, "termination": termination, "stop_cause": stop_cause,
+                "cleanup": cleanup, "spawn_error": spawn_error, "stdout": str(stdout_path),
+                "stderr": str(stderr_path), "outcome": (
+                    "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
+                    "failed" if not cleanup or not cleanup["complete"] else
+                    "succeeded" if exit_code == 0 else "failed"),
+            }
+            (directory / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n",
+                                                  encoding="utf-8")
+            self.recorded_result = result
+            if interrupted is not None:
+                raise interrupted
+            interruption.check()
+            return result
