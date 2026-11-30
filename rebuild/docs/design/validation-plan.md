@@ -1409,6 +1409,9 @@ error to the active step and marks unstarted dependent steps as skipped. Other
 repository targets still contribute to the aggregate report. Each target closes
 its outstanding MCP sessions before the next one starts and retains cleanup
 outcomes for sessions closed at that boundary.
+The shared Candidate, Inquiry, ordinary Work and Checkpoint session records
+each completed step before proceeding to the next one. A failure during
+ordinary Work or Checkpoint preserves already recorded evidence.
 V11 readiness rechecks the prerequisite process receipts for installation,
 Project binding, restart reads and portable clone operations. Required receipts
 must explicitly confirm cleanup and be free from stop and output errors.

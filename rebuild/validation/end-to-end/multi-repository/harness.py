@@ -1842,19 +1842,12 @@ def run_target(
         "engineering_choice_discovery", "materiality_review", "learning_deliberation",
         "checkpoint_record",
     }
-    candidate_evidence: dict[str, Any] = {}
-    inquiry_evidence: dict[str, Any] = {}
-    candidate_status = "failed"
-    inquiry_status = "failed"
     goal = candidate_analysis = decision_record = None
     decision_id = None
     decision_revision = None
     decision_source_id = None
     ordinary = repository / "v11-ordinary-work.txt"
-    ordinary_evidence: dict[str, Any] = {}
-    ordinary_status = "failed"
     checkpoint_value: dict[str, Any] | None = None
-    checkpoint_evidence: dict[str, Any] = {}
     checkpoint_status = "failed"
     checkpoint_next_step = f"Resume the {target_kind} V11 journey in a new session"
     checkpoint_target = "next Codex session"
@@ -1864,9 +1857,11 @@ def run_target(
         catalog_names = {tool["name"] for tool in catalog}
         missing_candidate_tools = sorted(candidate_tools - catalog_names)
         if missing_candidate_tools:
-            candidate_status = inquiry_status = "unsupported"
-            candidate_evidence = {"missing_public_tools": missing_candidate_tools}
-            inquiry_evidence = {"missing_public_tools": missing_candidate_tools}
+            for name in ("candidate_boundary", "inquiry_decision"):
+                steps[name] = step("unsupported", "required public MCP tools are unavailable",
+                                   missing_public_tools=missing_candidate_tools)
+            for name in ("ordinary_work", "checkpoint"):
+                steps[name] = step("skipped", "prerequisite candidate and inquiry tools are unavailable")
         else:
             canonical_before, canonical_before_ok = host.tool("canonical_inspect", {"project_id": project_id})
             purpose, purpose_ok = host.tool("context_record", {
@@ -2194,6 +2189,95 @@ def run_target(
                 ),
                 None,
             )
+            submitted_candidate = next(
+                (item for item in (after_submission or {}).get("candidates", []) if item.get("identity") == candidate_id),
+                None,
+            )
+            ready_candidate = next(
+                (item for item in (ready_inspection or {}).get("candidates", []) if item.get("identity") == candidate_id),
+                None,
+            )
+            candidate_ok = all([
+                canonical_before_ok,
+                purpose_ok,
+                goal_ok,
+                goal,
+                not learning_active
+                or (
+                    learning_context_ok
+                    and learning_context
+                    and learning_context.get("context_item_id")
+                    in behavioral_context_ids
+                ),
+                (goal or {}).get("workflow", {}).get("stage")
+                == "repository_baseline",
+                candidate_analysis_ok,
+                source_id,
+                all(decomposition_rejections.values()),
+                discovery_ok,
+                discovery_id,
+                discovery
+                and discovery.get("workflow", {}).get("stage")
+                == "materiality_review",
+                review_ok,
+                review,
+                review_readiness_ok,
+                review_readiness,
+                (review_readiness or {}).get("workflow", {}).get("stage")
+                == "question_candidate",
+                (review_readiness or {}).get("workflow", {}).get("required_next_action")
+                == {
+                    "tool": "candidate_manage",
+                    "action": "submit_question_from_materiality",
+                },
+                candidate_research_analysis_ok,
+                research_source_id,
+                submitted_ok,
+                submitted and submitted.get("research_state") == "research_required",
+                submitted and submitted.get("review_candidate_id") == review_candidate_id,
+                submitted and submitted.get("dimension_id") == materiality_dimension_id,
+                after_submission_ok, submitted_candidate and submitted_candidate.get("research_state") == "research_required",
+                frontier_before_ok, not (frontier_before or {}).get("questions"),
+                insufficient_ok,
+                insufficient and insufficient.get("research_state") == "research_required",
+                not premature_ready_ok, sufficient_ok,
+                sufficient and sufficient.get("research_state") == "research_required",
+                ready_ok, ready and ready.get("research_state") == "ready_to_ask",
+                ready_inspection_ok, ready_candidate and ready_candidate.get("research_state") == "ready_to_ask",
+                promoted_ok, question_id,
+                promoted_inspection_ok,
+                promoted_candidate and promoted_candidate.get("disposition", {}).get("state") == "promoted",
+                promoted_candidate and promoted_candidate.get("promotion_target") == question_id,
+            ])
+            candidate_evidence = {
+                "repository_analysis": candidate_analysis,
+                "repository_source_id": source_id,
+                "engineering_choice_discovery": discovery,
+                "material_decomposition_rejections": decomposition_rejections,
+                "candidate_research_analysis": candidate_research_analysis,
+                "candidate_research_source_id": research_source_id,
+                "goal": goal,
+                "project_purpose": purpose,
+                "learning_context": learning_context,
+                "materiality_review": review,
+                "materiality_review_readiness": review_readiness,
+                "submission": submitted,
+                "inspection_after_submission": submitted_candidate,
+                "frontier_after_submission": frontier_before,
+                "insufficient_research": insufficient,
+                "premature_ready_transition": premature_ready,
+                "sufficient_research": sufficient,
+                "ready_transition": ready,
+                "ready_inspection": ready_candidate,
+                "promotion": promoted,
+                "promoted_disposition": promoted_candidate,
+            }
+            steps["candidate_boundary"] = step(
+                "passed" if candidate_ok else "failed",
+                "research-required Candidate stayed off the frontier until source-grounded research, readiness, inspection, and explicit promotion completed",
+                **candidate_evidence,
+            )
+            progress.begin("inquiry_decision")
             frontier, frontier_ok = host.tool("inquiry_frontier", {"project_id": project_id})
             questions = frontier.get("questions", []) if frontier_ok and frontier else []
             displayed = next((question for question in questions if question.get("identity") == question_id), None)
@@ -2384,6 +2468,40 @@ def run_target(
             learning_evidence["canonical_decision_count"] = len(
                 decision_records_after_learning
             )
+            inquiry_ok = all([
+                frontier_ok, displayed, decision_ok, decision and decision.get("all_succeeded") is True,
+                canonical_after_ok, decision_id, decision_revision, decision_source_id,
+                resolved_review_ok,
+                resolved_review,
+                resolved_review_readiness_ok,
+                resolved_review_readiness,
+                (resolved_review_readiness or {}).get("workflow", {}).get("stage")
+                == ("learning_deliberation" if learning_active else "ready_for_work"),
+                (not learning_active or learning_evidence.get("ordered") is True),
+                work_ready_review_ok,
+                work_ready_review,
+                (work_ready_review or {}).get("workflow", {}).get("stage")
+                == "ready_for_work",
+                canonical_after_learning_ok,
+                len(decision_records_after_learning) == 1,
+            ])
+            inquiry_evidence = {
+                "materiality_semantics": materiality_semantics,
+                "frontier": frontier,
+                "displayed_question": displayed,
+                "decision": decision,
+                "canonical_decision": decision_record,
+                "resolved_materiality_review": resolved_review,
+                "resolved_materiality_review_readiness": resolved_review_readiness,
+                "learning_deliberation": learning_evidence,
+                "canonical_after_learning": canonical_after_learning,
+            }
+            steps["inquiry_decision"] = step(
+                "passed" if inquiry_ok and materiality_semantics["status"] == "passed" else "failed",
+                "the promoted frontier Question received one explicit current-host response and produced an inspectable Decision",
+                **inquiry_evidence,
+            )
+            progress.begin("ordinary_work")
             guarded_before = sha256(runtime / "guarded.sqlite3")
             if (
                 work_ready_review_ok
@@ -2408,6 +2526,12 @@ def run_target(
                 "resolved_materiality_review_readiness": resolved_review_readiness,
                 "learning_deliberation": learning_evidence,
             }
+            steps["ordinary_work"] = step(
+                ordinary_status,
+                "ordinary repository work completed without Guarded ceremony",
+                **ordinary_evidence,
+            )
+            progress.begin("checkpoint")
             preservation_rejected, preservation_accepted = host.tool("checkpoint_record", {
                 "project_id": project_id,
                 "goal_context_id": (goal or {}).get("context_item_id"),
@@ -2471,140 +2595,15 @@ def run_target(
                 "mcp_call_succeeded": checkpoint_ok,
                 "untested_preservation_rejected": preservation_rejection_ok,
             }
-            submitted_candidate = next(
-                (item for item in (after_submission or {}).get("candidates", []) if item.get("identity") == candidate_id),
-                None,
+            steps["checkpoint"] = step(
+                checkpoint_status,
+                "the exact Goal, pre-work Analysis Snapshot, resolved Materiality Review, and explicit Decision grounded a Handoff Checkpoint",
+                **checkpoint_evidence,
             )
-            ready_candidate = next(
-                (item for item in (ready_inspection or {}).get("candidates", []) if item.get("identity") == candidate_id),
-                None,
-            )
-            candidate_ok = all([
-                canonical_before_ok,
-                purpose_ok,
-                goal_ok,
-                goal,
-                not learning_active
-                or (
-                    learning_context_ok
-                    and learning_context
-                    and learning_context.get("context_item_id")
-                    in behavioral_context_ids
-                ),
-                (goal or {}).get("workflow", {}).get("stage")
-                == "repository_baseline",
-                candidate_analysis_ok,
-                source_id,
-                all(decomposition_rejections.values()),
-                discovery_ok,
-                discovery_id,
-                discovery
-                and discovery.get("workflow", {}).get("stage")
-                == "materiality_review",
-                review_ok,
-                review,
-                review_readiness_ok,
-                review_readiness,
-                (review_readiness or {}).get("workflow", {}).get("stage")
-                == "question_candidate",
-                (review_readiness or {}).get("workflow", {}).get("required_next_action")
-                == {
-                    "tool": "candidate_manage",
-                    "action": "submit_question_from_materiality",
-                },
-                candidate_research_analysis_ok,
-                research_source_id,
-                submitted_ok,
-                submitted and submitted.get("research_state") == "research_required",
-                submitted and submitted.get("review_candidate_id") == review_candidate_id,
-                submitted and submitted.get("dimension_id") == materiality_dimension_id,
-                after_submission_ok, submitted_candidate and submitted_candidate.get("research_state") == "research_required",
-                frontier_before_ok, not (frontier_before or {}).get("questions"),
-                insufficient_ok,
-                insufficient and insufficient.get("research_state") == "research_required",
-                not premature_ready_ok, sufficient_ok,
-                sufficient and sufficient.get("research_state") == "research_required",
-                ready_ok, ready and ready.get("research_state") == "ready_to_ask",
-                ready_inspection_ok, ready_candidate and ready_candidate.get("research_state") == "ready_to_ask",
-                promoted_ok, question_id,
-                promoted_inspection_ok,
-                promoted_candidate and promoted_candidate.get("disposition", {}).get("state") == "promoted",
-                promoted_candidate and promoted_candidate.get("promotion_target") == question_id,
-            ])
-            inquiry_ok = all([
-                frontier_ok, displayed, decision_ok, decision and decision.get("all_succeeded") is True,
-                canonical_after_ok, decision_id, decision_revision, decision_source_id,
-                resolved_review_ok,
-                resolved_review,
-                resolved_review_readiness_ok,
-                resolved_review_readiness,
-                (resolved_review_readiness or {}).get("workflow", {}).get("stage")
-                == ("learning_deliberation" if learning_active else "ready_for_work"),
-                (not learning_active or learning_evidence.get("ordered") is True),
-                work_ready_review_ok,
-                work_ready_review,
-                (work_ready_review or {}).get("workflow", {}).get("stage")
-                == "ready_for_work",
-                canonical_after_learning_ok,
-                len(decision_records_after_learning) == 1,
-            ])
-            candidate_status = "passed" if candidate_ok else "failed"
-            inquiry_status = "passed" if inquiry_ok and materiality_semantics["status"] == "passed" else "failed"
-            candidate_evidence = {
-                "repository_analysis": candidate_analysis,
-                "repository_source_id": source_id,
-                "engineering_choice_discovery": discovery,
-                "material_decomposition_rejections": decomposition_rejections,
-                "candidate_research_analysis": candidate_research_analysis,
-                "candidate_research_source_id": research_source_id,
-                "goal": goal,
-                "project_purpose": purpose,
-                "learning_context": learning_context,
-                "materiality_review": review,
-                "materiality_review_readiness": review_readiness,
-                "submission": submitted,
-                "inspection_after_submission": submitted_candidate,
-                "frontier_after_submission": frontier_before,
-                "insufficient_research": insufficient,
-                "premature_ready_transition": premature_ready,
-                "sufficient_research": sufficient,
-                "ready_transition": ready,
-                "ready_inspection": ready_candidate,
-                "promotion": promoted,
-                "promoted_disposition": promoted_candidate,
-            }
-            inquiry_evidence = {
-                "materiality_semantics": materiality_semantics,
-                "frontier": frontier,
-                "displayed_question": displayed,
-                "decision": decision,
-                "canonical_decision": decision_record,
-                "resolved_materiality_review": resolved_review,
-                "resolved_materiality_review_readiness": resolved_review_readiness,
-                "learning_deliberation": learning_evidence,
-                "canonical_after_learning": canonical_after_learning,
-            }
-        candidate_cleanup = host.close()
-        candidate_evidence["cleanup"] = candidate_cleanup
-    except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-        candidate_evidence = {"error": str(error), **candidate_evidence}
-        inquiry_evidence = {"error": str(error), **inquiry_evidence}
-    steps["candidate_boundary"] = step(
-        candidate_status,
-        "research-required Candidate stayed off the frontier until source-grounded research, readiness, inspection, and explicit promotion completed",
-        **candidate_evidence,
-    )
-    steps["inquiry_decision"] = step(
-        inquiry_status,
-        "the promoted frontier Question received one explicit current-host response and produced an inspectable Decision",
-        **inquiry_evidence,
-    )
-
-    steps["ordinary_work"] = step(
-        ordinary_status,
-        "ordinary repository work completed without Guarded ceremony",
-        **ordinary_evidence,
-    )
+        cleanup = host.close()
+        steps["candidate_boundary"]["evidence"]["cleanup"] = cleanup
+    except (OSError, RuntimeError, ValueError) as error:
+        return progress.failed(error)
 
     progress.begin("guarded_boundary")
     provider_source_path = PROVIDER_SOURCE_PATHS[target_kind]
@@ -2782,11 +2781,6 @@ def run_target(
         **guarded_evidence,
     )
 
-    steps["checkpoint"] = step(
-        checkpoint_status,
-        "the exact Goal, pre-work Analysis Snapshot, resolved Materiality Review, and explicit Decision grounded a Handoff Checkpoint",
-        **checkpoint_evidence,
-    )
     progress.begin("restart_recall")
     pre_restart_resolution = pre_restart_canonical = None
     expected = None
