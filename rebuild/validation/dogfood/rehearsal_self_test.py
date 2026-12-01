@@ -168,6 +168,101 @@ class ProductProcessTests(unittest.TestCase):
             self.assertIn('MCP did not tear down normally',
                 (output / 'processes/teardown-failures-private.txt').read_text())
 
+    def test_repeated_signal_during_owned_cleanup_preserves_result(self):
+        import os
+        import signal
+        import subprocess
+        import sys
+        import tempfile
+        import time
+
+        worker = """#!/usr/bin/python3
+import json, os, signal, sys
+from pathlib import Path
+root = Path.cwd()
+signal.signal(signal.SIGTERM, lambda *_: (root / "term").touch())
+if len(sys.argv) == 1:
+    request = json.loads(sys.stdin.readline())
+    print(json.dumps({"id": request["id"], "result": {}}), flush=True)
+(root / "pid").write_text(str(os.getpid()) + "\\n")
+while True:
+    signal.pause()
+"""
+        driver = """
+from pathlib import Path
+import signal
+import sys
+sys.path.insert(0, sys.argv[1])
+import rehearsal
+root, mode = Path(sys.argv[2]), sys.argv[3]
+def pipeline(_output, _candidate, binary, logs):
+    if mode == "command":
+        logs.run([sys.executable, str(root / "volicord-mcp"), "command"], cwd=root)
+    else:
+        client = rehearsal.Product(binary.with_name("volicord-mcp"), root / "runtime", root, logs,
+                                  close_timeout=0.02)
+        with rehearsal.product_session(client):
+            (root / "armed").touch()
+            signal.pause()
+rehearsal.pipeline = pipeline
+rehearsal.c.require_current_candidate = lambda _head: None
+sys.argv = ["rehearsal.py", "--candidate-head", "a" * 40, "--bin-dir", str(root),
+            "--output", str(root / "rehearsal")]
+raise SystemExit(rehearsal.main())
+"""
+
+        def wait_file(path, parent, *, content=False):
+            deadline = time.monotonic() + 10
+            while not path.is_file() or (content and not path.read_text().endswith("\n")):
+                self.assertIsNone(parent.poll())
+                self.assertLess(time.monotonic(), deadline, path.name)
+                time.sleep(0.005)
+
+        for mode, followup in (('command', signal.SIGTERM), ('command', signal.SIGALRM),
+                               ('mcp', signal.SIGINT)):
+            with self.subTest(mode=mode, followup=followup), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                binary = root / 'volicord-mcp'
+                binary.write_text(worker)
+                binary.chmod(0o700)
+                (root / 'volicord').touch()
+                (root / 'volicord-viewer').touch()
+                argv = [sys.executable, '-B', '-c', driver, str(Path(__file__).resolve().parent), str(root), mode]
+                with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
+                    pid = None
+                    try:
+                        wait_file(root / 'pid', parent, content=True)
+                        pid = int((root / 'pid').read_text())
+                        if mode == 'mcp':
+                            wait_file(root / 'armed', parent)
+                        parent.send_signal(signal.SIGTERM)
+                        wait_file(root / 'term', parent)
+                        parent.send_signal(followup)
+                        _, stderr = parent.communicate(timeout=8)
+                        self.assertEqual(parent.returncode, 1, stderr.decode())
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
+                        pid = None
+                    finally:
+                        if parent.poll() is None:
+                            parent.kill()
+                        if pid is not None:
+                            try:
+                                os.killpg(pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                output = root / 'rehearsal'
+                result = json.loads((output / 'result.json').read_bytes())
+                retained = json.loads((output / 'processes/manifest.json').read_bytes())
+                contract.validate_processes(retained)
+                self.assertEqual(result['processes'], retained)
+                self.assertEqual(result['status'], 'failed')
+                self.assertEqual(result['failure_kind'], 'TerminationSignal')
+                self.assertEqual(result['teardown'], 'failed' if mode == 'mcp' else 'completed')
+                receipt, = retained
+                self.assertEqual((receipt['termination'], receipt['outcome']), ('interrupted', 'terminated'))
+                self.assertEqual(receipt['cleanup'], {'complete': True, 'signals_sent': [15, 9], 'error_kinds': []})
+
 
 class ObservationFailureTests(unittest.TestCase):
     def test_rejected_observation_is_retained_before_teardown_and_stops_the_session(self):

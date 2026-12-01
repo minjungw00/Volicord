@@ -43,7 +43,8 @@ import review_operations as review
 
 from rehearsal_contract import CONTRACT, FIXTURE, identities, validate_result
 from execution_evidence import command_outcome
-from process_capture import capture_command, cleanup_process_group, defer_interruptions, relay_stdout_until_exit
+from process_capture import (TerminationSignal, capture_command, cleanup_process_group,
+                             defer_interruptions, interrupted_by_signal, relay_stdout_until_exit)
 
 
 def require(value, message):
@@ -355,10 +356,16 @@ class Product:
         self.started = time.monotonic_ns()
         self.label = "mcp-" + secrets.token_hex(8)
         self.stderr = (logs.root / (self.label + ".stderr-private")).open("w+b")
-        self.process = subprocess.Popen([str(binary)], cwd=repository,
-            env=os.environ | {"VOLICORD_RUNTIME_DIR": str(runtime)},
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, start_new_session=True)
-        self.active.add(self)
+        with defer_interruptions() as interruption:
+            try:
+                interruption.check()
+                self.process = subprocess.Popen([str(binary)], cwd=repository,
+                    env=os.environ | {"VOLICORD_RUNTIME_DIR": str(runtime)},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, start_new_session=True)
+            except BaseException:
+                self.stderr.close()
+                raise
+            self.active.add(self)
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "self-authored-evidence-rehearsal", "version": "1"}})
 
@@ -449,7 +456,11 @@ class Product:
             try:
                 if self.process.stdin is not None:
                     self.process.stdin.close()
-                relay_stdout_until_exit(self.process, tail.extend, timeout=self.close_timeout)
+                relay_stdout_until_exit(self.process, tail.extend, timeout=self.close_timeout,
+                                        interruption=interruption)
+            except (KeyboardInterrupt, TerminationSignal) as error:
+                if error is not interruption.error:
+                    raise
             except (OSError, subprocess.TimeoutExpired) as error:
                 stop = "timeout" if isinstance(error, subprocess.TimeoutExpired) else "io_failure"
             finally:
@@ -471,9 +482,12 @@ class Product:
 
 def retain_teardown_failure(client, error):
     client.logs.teardown_errors.append(client.label)
-    with (client.logs.root / "teardown-failures-private.txt").open("a") as output:
-        output.write(client.label + "\n")
-        output.write("".join(traceback.format_exception(error, chain=False)))
+    try:
+        with (client.logs.root / "teardown-failures-private.txt").open("a") as output:
+            output.write(client.label + "\n")
+            output.write("".join(traceback.format_exception(error, chain=False)))
+    except OSError:
+        client.logs.teardown_errors.append(client.label + ":teardown_diagnostic_unavailable")
 
 
 @contextmanager
@@ -484,13 +498,13 @@ def product_session(client):
     except BaseException:
         try:
             client.close()
-        except Exception as error:
+        except BaseException as error:
             retain_teardown_failure(client, error)
         raise
     else:
         try:
             client.close()
-        except Exception as error:
+        except BaseException as error:
             retain_teardown_failure(client, error)
             raise
 
@@ -987,12 +1001,18 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--bin-dir", type=Path)
     args = parser.parse_args()
-    def interrupted(signum, frame):
-        raise InterruptedError("rehearsal interrupted")
-    signal.signal(signal.SIGTERM, interrupted)
-    signal.signal(signal.SIGINT, interrupted)
-    signal.signal(signal.SIGALRM, interrupted)
+    previous_handlers = {number: signal.signal(number, interrupted_by_signal)
+                         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM)}
     signal.alarm(1800)
+    try:
+        return run_rehearsal(args)
+    finally:
+        signal.alarm(0)
+        for number, handler in previous_handlers.items():
+            signal.signal(number, handler)
+
+
+def run_rehearsal(args):
     output = args.output.resolve()
     c.require_current_candidate(args.candidate_head)
     output.mkdir(parents=True, mode=0o700, exist_ok=False)
@@ -1028,19 +1048,24 @@ def main():
         result["status"], result["failure_kind"] = "failed", type(error).__name__
         (output / "failure.txt").write_text("".join(traceback.format_exception(error)))
     finally:
-        teardown = "failed" if logs.teardown_errors else "completed"
-        for client in list(Product.active):
-            try:
-                client.close()
-            except Exception as error:
-                retain_teardown_failure(client, error)
-                teardown = "failed"
-                result["status"] = "failed"
-                result.setdefault("failure_kind", "ProcessTeardownError")
         signal.alarm(0)
+        try:
+            with defer_interruptions():
+                for client in list(Product.active):
+                    try:
+                        client.close()
+                    except BaseException as error:
+                        retain_teardown_failure(client, error)
+        except (KeyboardInterrupt, TerminationSignal) as error:
+            result["status"] = "failed"
+            result.setdefault("failure_kind", type(error).__name__)
+        teardown_failed = logs.teardown_errors or any(not record["cleanup"]["complete"] for record in logs.records)
+        if teardown_failed:
+            result["status"] = "failed"
+            result.setdefault("failure_kind", "ProcessTeardownError")
         # Canonical/analysis/source copies stay private; no processes survive into V11.
         result["processes"] = logs.records
-        result["teardown"] = teardown
+        result["teardown"] = "failed" if teardown_failed else "completed"
         result["result_id"] = machine_findings.digest(result)
         if result["status"] == "passed":
             try:

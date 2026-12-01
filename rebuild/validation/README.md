@@ -1446,7 +1446,8 @@ EOF cleanup drains stdout while waiting, then kills/reaps a child that exceeds t
 unchanged five-second cleanup bound. A cleanup failure cannot replace the primary
 failure or become success. The response deadline remains sixty seconds.
 Real subprocess controls cover timeout plus forced termination, nonzero exit with
-and without a primary failure, and EOF output larger than the pipe capacity.
+and without a primary failure, EOF output larger than the pipe capacity, and a
+second interrupt while the rehearsal is reaping an owned command or MCP process.
 
 Run large clone/build campaigns in a clean checkout outside an editor's watched
 workspace when generated Python files trigger repeated whole-workspace searches.

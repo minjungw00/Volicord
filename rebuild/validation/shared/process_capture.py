@@ -72,7 +72,7 @@ def defer_interruptions():
     handlers = {}
     try:
         if threading.current_thread() is threading.main_thread():
-            for number in (signal.SIGINT, signal.SIGTERM):
+            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGALRM):
                 handler = signal.getsignal(number)
                 if handler in (signal.default_int_handler, interrupted_by_signal):
                     handlers[number] = handler
@@ -197,7 +197,7 @@ def wait_for_command(process, timeout, interruption):
                 raise
 
 
-def relay_stdout_until_exit(process, forward, *, timeout=None):
+def relay_stdout_until_exit(process, forward, *, timeout=None, interruption=None):
     """Relay a child's pipe without letting an inherited writer hold up cleanup."""
     if process.stdout is None:
         raise ValueError("stdout relay requires a pipe")
@@ -206,12 +206,17 @@ def relay_stdout_until_exit(process, forward, *, timeout=None):
     with selectors.DefaultSelector() as selector:
         selector.register(descriptor, selectors.EVENT_READ)
         while process.poll() is None:
+            if interruption is not None:
+                interruption.check()
             remaining = deadline - time.monotonic() if deadline is not None else 0.05
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(process.args, timeout)
             if selector.select(timeout=min(0.05, remaining)):
                 chunk = os.read(descriptor, 64 * 1024)
                 if not chunk:
+                    if interruption is not None:
+                        wait_for_command(process, remaining if deadline is not None else None, interruption)
+                        return process.returncode
                     return process.wait(timeout=remaining if deadline is not None else None)
                 forward(chunk)
 
