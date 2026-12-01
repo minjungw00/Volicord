@@ -1134,11 +1134,12 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         lifecycle.final_view = gate.final_summary_view(summary)
         return summary, directory / "summary.json"
 
-    def bind_final(candidate_head: str, final_path: Path, final_hash: str) -> None:
+    def bind_final(candidate_head: str, final_path: Path, final_hash: str) -> str:
         nonlocal binding_env, bound_final_path
         binding_env = os.environ.copy() | gate.final_evidence.issue_gate_binding(
             run_directory, candidate_head, final_path, expected_final_sha256=final_hash)
         bound_final_path = final_path
+        return binding_env[gate.final_evidence.BINDING_HASH_ENV]
 
     def bound_v11_runner(stage, directory: Path, argv: Sequence[str]) -> dict[str, object]:
         if binding_env is None:

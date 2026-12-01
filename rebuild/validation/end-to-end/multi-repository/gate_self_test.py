@@ -239,7 +239,7 @@ class Owners:
     def rehearsal(self, candidate_head, final_path, invocation):
         self.counts['rehearsal'] += 1
         _, execution, path = REHEARSAL_TEST.fake_owner(self.root / 'dogfood-rehearsal', candidate_head,
-            gate.sha256(final_path), invocation)
+            gate.sha256(final_path), invocation, REHEARSAL_TEST.FIXTURE_PARENT_BINDING_SHA256)
         return execution, path
 
     def preflight(self, candidate_head: str, final_path: Path, invocation: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -412,6 +412,7 @@ def run_orchestration(root: Path, admitted: dict[str, Any], owners: Owners, cand
         final_commands=FINAL_COMMANDS,
         final_owner=owners.final,
         verify_final_owner=verify_fixture_final,
+        final_binding_owner=lambda head, final, digest: REHEARSAL_TEST.FIXTURE_PARENT_BINDING_SHA256,
         rehearsal_owner=lambda head, final: owners.rehearsal(head, final, root.name),
         contract_execution_owner=execution_checker or (lambda summary: REHEARSAL_TEST.fake_contract_evidence(
             summary["commands"], gate_evidence.qualification_input(admitted, gate_evidence.COVERAGE_MAPPING_PATH))),
@@ -954,7 +955,7 @@ def assert_rehearsal_controls(root):
     admitted = admission(root / 'admission', authorization=gate.AUTHORIZATION_ASSERTION,
         provider_authorization=gate.PROVIDER_AUTHORIZATION_ASSERTION, provider_model='synthetic-model')
     mutations = ('failure', 'tooling', 'timeout', 'signal', 'missing', 'candidate', 'binary',
-        'fixture', 'producer', 'binding', 'duplicate_process', 'teardown', 'inner', 'zero_samples',
+        'fixture', 'producer', 'binding', 'binding_digest', 'duplicate_process', 'teardown', 'inner', 'zero_samples',
         'missing_stream', 'bool_exit', 'forced_cleanup', 'stop', 'outcome')
     for mutation in mutations:
         case = root / mutation
@@ -980,6 +981,7 @@ def assert_rehearsal_controls(root):
             elif mutation == 'fixture': value['fixture_sha256'] = '0' * 64
             elif mutation == 'producer': value['producer_sha256']['rehearsal.py'] = '0' * 64
             elif mutation == 'binding': value['gate_binding']['final_sha256'] = '0' * 64
+            elif mutation == 'binding_digest': value['gate_binding']['binding_sha256'] = '0' * 64
             elif mutation == 'duplicate_process': value['processes'].append(value['processes'][0])
             elif mutation == 'teardown': value['teardown'] = 'failed'
             elif mutation == 'inner': value['pipeline']['expected_inner_verdict'] = 'qualified'
@@ -997,7 +999,7 @@ def assert_rehearsal_controls(root):
         assert capsule['blocking_classification'] == ('dogfood_rehearsal_environment_blocked' if mutation == 'tooling' else 'dogfood_rehearsal_failed')
         if mutation == 'missing_stream':
             assert capsule['dogfood_rehearsal']['execution']['stdout'] is None
-        if mutation in ('tooling', 'missing', 'binding'):
+        if mutation in ('tooling', 'missing', 'binding', 'binding_digest'):
             assert capsule['dogfood_rehearsal']['result'] is None
             assert capsule['dogfood_rehearsal']['result_sha256'] is None
         assert gate.REHEARSAL['validate_stage'](capsule) is False

@@ -551,7 +551,7 @@ def validate_retained_result(value, candidate, expected):
     return value
 
 
-def validate_gate_result(value, candidate, expected, invocation, final_hash):
+def validate_gate_result(value, candidate, expected, invocation, final_hash, parent_binding_sha256):
     validate_retained_result(value, candidate, expected)
     binding = value['gate_binding']
     if binding is None:
@@ -562,6 +562,8 @@ def validate_gate_result(value, candidate, expected, invocation, final_hash):
     else:
         require(binding['gate_invocation'] == invocation and binding['final_sha256'] == final_hash,
             'rehearsal gate-parent binding disagrees with this gate invocation or Final')
+        require(binding['binding_sha256'] == parent_binding_sha256,
+            'rehearsal binding digest differs from the gate-issued digest')
     return value
 
 
@@ -594,7 +596,7 @@ def expected_from_dependencies(value):
 
 def not_run_stage():
     return {'contract': CONTRACT, 'status': 'not_run', 'invocation_count': 0,
-        'result_sha256': None, 'result': None, 'execution': None}
+        'parent_binding_sha256': None, 'result_sha256': None, 'result': None, 'execution': None}
 
 
 EXECUTION_TIMES = ('duration_ms', *gate_evidence.EXECUTION_TIMES)
@@ -607,9 +609,10 @@ def bounded_execution(value):
         **gate_evidence.captured_streams(value)}
 
 
-def stage_evidence(execution, path, candidate, final_hash, invocation, dependency):
+def stage_evidence(execution, path, candidate, final_hash, invocation, dependency, *, parent_binding_sha256):
     evidence = not_run_stage()
-    evidence.update(status='failed', invocation_count=1, execution=bounded_execution(execution))
+    evidence.update(status='failed', invocation_count=1, execution=bounded_execution(execution),
+        parent_binding_sha256=parent_binding_sha256)
     if evidence['execution']['process']['spawn_failed']:
         evidence['status'] = 'environment_blocked'
         return evidence
@@ -617,7 +620,7 @@ def stage_evidence(execution, path, candidate, final_hash, invocation, dependenc
     try:
         if artifact.value is not None and gate_evidence.evidence_sha256(artifact.value) == artifact.sha256:
             retained = validate_gate_result(artifact.value, candidate, expected_from_dependencies(dependency),
-                invocation, final_hash)
+                invocation, final_hash, parent_binding_sha256)
             evidence.update(result=retained, result_sha256=artifact.sha256)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
@@ -651,6 +654,8 @@ def validate_stage(capsule):
         return False
     require(type(stage['invocation_count']) is int and stage['invocation_count'] == 1,
         'rehearsal must execute exactly once')
+    require(gate_evidence.valid_digest(stage['parent_binding_sha256']),
+        'rehearsal evidence lacks the gate-issued binding digest')
     execution = stage['execution']
     require(isinstance(execution, dict) and set(execution) == {'process', *EXECUTION_TIMES, *EXECUTION_STREAMS}
         and gate_evidence.valid_process_view(execution['process']),
@@ -676,7 +681,7 @@ def validate_stage(capsule):
     if result is not None:
         require(not process['spawn_failed'], 'rehearsal spawn failure cannot have a result')
         validate_gate_result(result, capsule['validated_candidate_head'], expected,
-            capsule['gate_invocation'], capsule.get('final_summary_sha256'))
+            capsule['gate_invocation'], capsule.get('final_summary_sha256'), stage['parent_binding_sha256'])
         require(result_sha256 == gate_evidence.evidence_sha256(result), 'retained rehearsal result hash changed')
     if status != 'passed':
         require((status == 'environment_blocked') is process['spawn_failed'], 'rehearsal failure classification changed')

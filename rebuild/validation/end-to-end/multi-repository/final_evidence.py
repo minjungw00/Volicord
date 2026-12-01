@@ -40,9 +40,10 @@ def issue_gate_binding(gate_directory: Path, candidate_head: str, final_path: Pa
         "final_sha256": final_sha256,
     }
     path = gate_directory / "final-binding.json"
-    path.write_text(json.dumps(binding, sort_keys=True) + "\n", encoding="utf-8")
+    body = (json.dumps(binding, sort_keys=True) + "\n").encode("utf-8")
+    path.write_bytes(body)
     return {BINDING_PATH_ENV: str(path.resolve()),
-            BINDING_HASH_ENV: hashlib.sha256(path.read_bytes()).hexdigest()}
+            BINDING_HASH_ENV: hashlib.sha256(body).hexdigest()}
 
 
 def read_gate_final(root: Path, candidate_head: str, final_path: Path, *,

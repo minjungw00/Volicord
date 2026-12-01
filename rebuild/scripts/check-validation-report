@@ -601,9 +601,10 @@ def self_test_capsule() -> dict[str, Any]:
         final_commands, qualification_inputs[gate_evidence.COVERAGE_MAPPING_PATH])
     with tempfile.TemporaryDirectory(prefix="explicit-fake-rehearsal-") as directory:
         _, execution, path = fake["fake_owner"](Path(directory) / "dogfood-rehearsal", head,
-            capsule["final_summary_sha256"], "fixture-gate")
+            capsule["final_summary_sha256"], "fixture-gate", fake["FIXTURE_PARENT_BINDING_SHA256"])
         capsule["dogfood_rehearsal"] = REHEARSAL["stage_evidence"](execution, path, head,
-            capsule["final_summary_sha256"], "fixture-gate", capsule["dependency_snapshot"]["dogfood_rehearsal"])
+            capsule["final_summary_sha256"], "fixture-gate", capsule["dependency_snapshot"]["dogfood_rehearsal"],
+            parent_binding_sha256=fake["FIXTURE_PARENT_BINDING_SHA256"])
     return capsule
 
 

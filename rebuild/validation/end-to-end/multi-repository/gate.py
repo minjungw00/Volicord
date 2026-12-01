@@ -909,7 +909,7 @@ def orchestrate(
     final_commands: Sequence[Sequence[str]],
     final_owner: Callable[[], tuple[dict[str, Any], Path]],
     verify_final_owner: Callable[[Path, str], None],
-    final_binding_owner: Callable[[str, Path, str], None] | None = None,
+    final_binding_owner: Callable[[str, Path, str], str],
     rehearsal_owner: Callable[[str, Path], tuple[dict[str, Any], Path]],
     provider_owner: Callable[[str], tuple[dict[str, Any] | None, dict[str, Any], Path]],
     preflight_owner: Callable[[str, Path], tuple[dict[str, Any] | None, dict[str, Any]]],
@@ -1036,8 +1036,9 @@ def orchestrate(
 
     try:
         verify_final_owner(final_path, final_hash)
-        if final_binding_owner is not None:
-            final_binding_owner(candidate_head, final_path, final_hash)
+        binding_hash = final_binding_owner(candidate_head, final_path, final_hash)
+        if not gate_evidence.valid_digest(binding_hash):
+            raise ValueError("Final binding issuer did not supply a valid digest")
     except (OSError, ValueError):
         return capsule_with_rehearsal(
             admission=admission, candidate_head=candidate_head, blocking_classification="final_failed",
@@ -1049,7 +1050,8 @@ def orchestrate(
     execution, result_path = rehearsal_owner(candidate_head, final_path)
     enter("rehearsal_assessment")
     rehearsal = REHEARSAL["stage_evidence"](execution, result_path, candidate_head,
-        final_hash, gate_directory.name, admission["dependency_snapshot"]["dogfood_rehearsal"])
+        final_hash, gate_directory.name, admission["dependency_snapshot"]["dogfood_rehearsal"],
+        parent_binding_sha256=binding_hash)
     if rehearsal["status"] != "passed":
         return capsule_with_rehearsal(admission=admission, candidate_head=candidate_head,
             blocking_classification="dogfood_rehearsal_" + rehearsal["status"],

@@ -1306,7 +1306,8 @@ def rewrite_archive(
 
 def rehearsal_archive_controls(root):
     names = ('missing', 'execution', 'order', 'nonzero', 'candidate', 'binary', 'fixture',
-        'producer', 'inner', 'summary', 'streams', 'duplicate', 'teardown', 'dependency', 'private',
+        'producer', 'inner', 'summary', 'parent_digest_missing', 'binding_digest',
+        'streams', 'duplicate', 'teardown', 'dependency', 'private',
         'forced_cleanup', 'stop', 'outcome', 'inner_missing_cleanup', 'inner_forced_cleanup', 'inner_timeout')
     for name in names:
         value = payloads()
@@ -1328,6 +1329,8 @@ def rehearsal_archive_controls(root):
         elif name == 'producer': result['producer_sha256']['rehearsal.py'] = '0' * 64
         elif name == 'inner': result['pipeline']['expected_inner_verdict'] = 'qualified'
         elif name == 'summary': stage['result_sha256'] = '0' * 64
+        elif name == 'parent_digest_missing': stage['parent_binding_sha256'] = None
+        elif name == 'binding_digest': result['gate_binding']['binding_sha256'] = '0' * 64
         elif name == 'streams': process['streams']['stdout']['sha256'] = '0' * 64
         elif name == 'forced_cleanup': process['cleanup']['signals_sent'] = [15]
         elif name == 'stop': process['stop_cause'] = {'kind': 'wait_failure'}
@@ -1345,6 +1348,8 @@ def rehearsal_archive_controls(root):
         write_fixture_archive(archive, candidate_head=HEAD, payloads=value, source_final_summary_sha256=None)
         verified = run_verifier(archive)
         assert verified.returncode == 1, ('rehash contradiction accepted', name, verified.stdout)
+        if name in ('parent_digest_missing', 'binding_digest'):
+            assert 'gate-issued' in verified.stderr, verified.stderr
         if name in ('forced_cleanup', 'stop', 'outcome'):
             assert 'rehearsal execution is inconsistent' in verified.stderr, verified.stderr
         if name.startswith('inner_'):

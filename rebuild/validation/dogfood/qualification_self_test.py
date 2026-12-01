@@ -759,7 +759,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
 
         interrupt_rehearsal_publication = False
 
-        def capture_rehearsal(directory, argv):
+        def capture_rehearsal(directory, argv, env):
             import rehearsal as rehearsal_runner
 
             owners.counts['rehearsal'] += 1
@@ -767,7 +767,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             final = Path(argv[argv.index('--final-artifact') + 1])
             output = Path(argv[argv.index('--output') + 1])
             value, execution, path = rehearsal_fixtures['fake_owner'](
-                output, head, gate.sha256(final), directory.parent.name)
+                output, head, gate.sha256(final), directory.parent.name, env[gate.final_evidence.BINDING_HASH_ENV])
             value.update(gate.REHEARSAL['expected_from_dependencies'](admitted['dependency_snapshot']['dogfood_rehearsal']))
             # Bind the authored result to the executables used by the actual preparation consumer.
             hashes = {name: binding['sha256'] for name, binding in cls.artifacts.items()}
@@ -896,7 +896,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     'import os, signal, sys, time; os.kill(os.getppid(), int(sys.argv[1])); time.sleep(30)',
                     str(verification_signal)), env=env)
             if argv[0] == str(gate.DOGFOOD_REHEARSAL):
-                return capture_rehearsal(directory, argv)
+                return capture_rehearsal(directory, argv, env)
             if argv[:2] == (str(gate.HARNESS), 'run'):
                 value, execution = owners.v11(cls.candidate, owners.final_path,
                     Path(argv[argv.index('--output-dir') + 1]))
@@ -1790,6 +1790,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         self.assertEqual(raw.value['failure_kind'], 'TerminationSignal')
         self.assertEqual(raw.value['teardown'], 'completed')
         self.assertEqual((raw.sha256, raw.value), (stage['result_sha256'], stage['result']))
+        self.assertEqual(stage['parent_binding_sha256'], self.gate.sha256(path.parent / 'final-binding.json'))
         self.assertEqual(capsule['blocking_classification'], 'dogfood_rehearsal_failed')
         archive = path.parent / capsule['evidence_archive']['filename']
         verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
@@ -1836,6 +1837,9 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     {'gate_invocation': 'foreign-' + completed['gate_invocation']}}, disagreement),
                 ('other-final', original | {'gate_binding': original_binding |
                     {'final_sha256': rehearsal_contract.digest(completed['final_summary_sha256'])}}, disagreement),
+                ('other-parent-digest', original | {'gate_binding': original_binding |
+                    {'binding_sha256': rehearsal_contract.digest(original_binding['binding_sha256'])}},
+                    'binding digest differs from the gate-issued digest'),
                 ('missing-after-work', original | {'gate_binding': None}, 'result has no gate-parent binding'),
                 ('non-string-binding-hash', original | {'gate_binding': original_binding |
                     {'binding_sha256': int('1' * 64)}}, 'invalid bounded gate binding'),
@@ -1856,7 +1860,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     pending = copy.deepcopy(archive_payloads['capsule.json'])
                     stage = rehearsal_contract.stage_evidence(execution, raw_path, self.candidate,
                         pending['final_summary_sha256'], pending['gate_invocation'],
-                        pending['dependency_snapshot']['dogfood_rehearsal'])
+                        pending['dependency_snapshot']['dogfood_rehearsal'],
+                        parent_binding_sha256=pending['dogfood_rehearsal']['parent_binding_sha256'])
                     self.assertEqual(stage['status'], 'failed')
                     self.assertEqual(stage['execution'], pending['dogfood_rehearsal']['execution'])
                     retained = None if diagnostic else result

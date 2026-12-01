@@ -206,12 +206,15 @@ def passed_result(candidate="a" * 40):
 
 
 
-def fake_owner(root, candidate, final_hash, invocation):
+FIXTURE_PARENT_BINDING_SHA256 = '9' * 64
+
+
+def fake_owner(root, candidate, final_hash, invocation, binding_hash):
     """Produce test-only wrapper files as well as an independently consumed result."""
     root.mkdir(parents=True, exist_ok=True)
     result = passed_result(candidate)
     result['gate_binding'] = {'gate_invocation': invocation, 'final_sha256': final_hash,
-        'binding_sha256': '9' * 64}
+        'binding_sha256': binding_hash}
     result['result_id'] = contract.digest({k: v for k, v in result.items() if k != 'result_id'})
     path = root / 'result.json'
     path.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
@@ -237,9 +240,11 @@ def fake_owner(root, candidate, final_hash, invocation):
 def attach_stage(capsule, gate_dir, candidate, final_hash):
     capsule['gate_invocation'] = gate_dir.name
     capsule.setdefault('dependency_snapshot', {})['dogfood_rehearsal'] = contract.dependencies(ROOT)
-    _, execution, path = fake_owner(gate_dir / 'dogfood-rehearsal', candidate, final_hash, gate_dir.name)
+    _, execution, path = fake_owner(gate_dir / 'dogfood-rehearsal', candidate,
+        final_hash, gate_dir.name, FIXTURE_PARENT_BINDING_SHA256)
     capsule['final_aggregate'] = {'status': 'succeeded'}
     capsule['contract_coverage_execution'] = {'status': 'passed'}
     capsule['dogfood_rehearsal'] = contract.stage_evidence(execution, path, candidate,
-        final_hash, gate_dir.name, capsule['dependency_snapshot']['dogfood_rehearsal'])
+        final_hash, gate_dir.name, capsule['dependency_snapshot']['dogfood_rehearsal'],
+        parent_binding_sha256=FIXTURE_PARENT_BINDING_SHA256)
     return capsule['dogfood_rehearsal']
