@@ -1684,6 +1684,65 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, stage):
                         policy.verify_technical(self.candidate, self.path, target)
 
+    def test_reuse_keeps_incomplete_cleanup_a_failed_rehearsal(self):
+        import runpy
+        shared = self.gate.gate_evidence
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        report = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        payloads = self.archive_payloads(self.archive)
+        capsule = payloads['capsule.json']
+        stage = capsule['dogfood_rehearsal']
+        result = stage['result']
+        result.pop('pipeline')
+        result.update(status='failed', teardown='failed', failure_kind='ProcessTeardownError')
+        process = result['processes'][0]
+        process['cleanup'].update(complete=False, error_kinds=['TimeoutExpired'])
+        process['outcome'] = 'failed'
+        stage['status'] = 'failed'
+        stage['execution']['process'].update(outcome='failed', exit_code=1, wrapper_exit_code=1)
+        capsule.update(blocking_classification='dogfood_rehearsal_failed',
+            authenticated_codex_outcomes=[], decision_revisit_trigger_assessment='not_run',
+            active_decision_revisit_triggers=None, decision_revisit_trigger_source=None)
+        capsule['evidence_archive']['prerequisites_passed'] = False
+        directories = {directory for directory, _ in shared.STAGE_INVOCATIONS.values()}
+        for name in shared.STAGE_INVOCATIONS:
+            capsule[name] = {'status': 'not_run'}
+        capsule['official_v11'].update(required_step_count=0, status_counts={}, phase_8_ready=False)
+        capsule['credential_retention_audit'].update(dict.fromkeys(shared.AUDIT_COUNTS, 0))
+        capsule['gate_configuration']['same_session_artifact_flow'] = shared.same_session_artifact_flow(capsule)
+        processes = payloads['processes.json']['processes']
+        processes[:] = [p for p in processes if p['artifact'].split('/')[0] not in directories]
+        wrapper = next(p for p in processes if p['artifact'] == 'dogfood-rehearsal-invocation/result.json')
+        wrapper.update(outcome='failed', exit_code=1, wrapper_exit_code=1)
+        for label, teardown, cleanup_claim, diagnostic in (
+                ('truthful', 'failed', False, None),
+                ('false-teardown', 'completed', False, 'completed teardown has incomplete'),
+                ('false-cleanup', 'completed', True, 'invalid rehearsal process observation')):
+            with self.subTest(label=label):
+                process['cleanup']['complete'] = cleanup_claim
+                result['teardown'] = teardown
+                result['result_id'] = rehearsal_contract.digest({k: v for k, v in result.items() if k != 'result_id'})
+                stage['result_sha256'] = shared.evidence_sha256(result)
+                payloads['dogfood-rehearsal.json'] = result
+                payloads['gate-result.json'] = shared.gate_result_projection(capsule)
+                archive_path = self.path.parent / ('incomplete-cleanup-' + label) / self.archive.name
+                identity = self.write_archive(archive_path, payloads)
+                if diagnostic:
+                    self.assertTrue(any(diagnostic in error for error in report['capsule_contract_errors'](capsule)))
+                    for reader in (lambda: verifier['verify_snapshot'](archive_path, self.candidate),
+                                   lambda: policy.verify_technical(self.candidate, self.path, archive_path)):
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            reader()
+                    continue
+                self.assertEqual(report['capsule_contract_errors'](capsule), [])
+                verified, prior = verifier['verify_snapshot'](archive_path, self.candidate)
+                terminal = self.gate.complete_evidence_archive(prior, identity, verified)
+                capsule_path = archive_path.with_name('capsule.json')
+                capsule_path.write_bytes(shared.encoded(terminal))
+                capsule_path.with_name('gate-result.json').write_bytes(shared.encoded({
+                    **shared.gate_result_projection(terminal), 'capsule_sha256': shared.read_artifact(capsule_path).sha256}))
+                self.assertEqual(policy.verify_technical(self.candidate, capsule_path, archive_path)['state'], 'failed')
+
     def test_malformed_capsule_types_are_rejected_by_report_archive_and_reuse(self):
         import runpy
         import subprocess

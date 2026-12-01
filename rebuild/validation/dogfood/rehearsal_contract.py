@@ -185,6 +185,10 @@ def validate_processes(records, *, require_success=False):
                 and gate_evidence.valid_digest(stream['sha256']), 'invalid rehearsal process stream')
 
 
+def process_cleanup_completed(records):
+    return all(record['cleanup']['complete'] for record in records)
+
+
 def validate_collection_support(value, processes):
     require(isinstance(value, dict) and set(value) == {'process_identity', 'result'}, 'missing collection support execution')
     result = value['result']
@@ -529,6 +533,8 @@ def validate_retained_result(value, candidate, expected):
         'invalid failed rehearsal receipt')
     validate_binding(value['gate_binding'])
     validate_processes(value['processes'])
+    require(value['teardown'] == 'failed' or process_cleanup_completed(value['processes']),
+        'rehearsal completed teardown has incomplete process cleanup')
     if 'executables' in value:
         require(set(value['executables']) == {'volicord', 'volicord-mcp', 'volicord-viewer'}
             and all(re.fullmatch(r'[0-9a-f]{64}', str(v)) for v in value['executables'].values()),

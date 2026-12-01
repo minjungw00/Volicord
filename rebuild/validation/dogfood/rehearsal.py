@@ -41,7 +41,7 @@ import launch_boundary_support
 import review_captures
 import review_operations as review
 
-from rehearsal_contract import CONTRACT, FIXTURE, identities, validate_result
+from rehearsal_contract import CONTRACT, FIXTURE, identities, process_cleanup_completed, validate_result
 from execution_evidence import command_outcome
 from process_capture import (TerminationSignal, capture_command, cleanup_process_group,
                              defer_interruptions, interrupted_by_signal, relay_stdout_until_exit)
@@ -1059,7 +1059,7 @@ def run_rehearsal(args):
         except (KeyboardInterrupt, TerminationSignal) as error:
             result["status"] = "failed"
             result.setdefault("failure_kind", type(error).__name__)
-        teardown_failed = logs.teardown_errors or any(not record["cleanup"]["complete"] for record in logs.records)
+        teardown_failed = bool(logs.teardown_errors) or not process_cleanup_completed(logs.records)
         if teardown_failed:
             result["status"] = "failed"
             result.setdefault("failure_kind", "ProcessTeardownError")

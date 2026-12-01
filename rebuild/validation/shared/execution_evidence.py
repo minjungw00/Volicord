@@ -9,6 +9,7 @@ def valid_cleanup(cleanup):
             and isinstance(cleanup["signals_sent"], list)
             and all(type(number) is int and number in (9, 15) for number in cleanup["signals_sent"])
             and isinstance(cleanup["error_kinds"], list)
+            and (not cleanup["complete"] or not cleanup["error_kinds"])
             and all(isinstance(kind, str) and kind.isidentifier() for kind in cleanup["error_kinds"]))
 
 
