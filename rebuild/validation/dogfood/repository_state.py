@@ -365,15 +365,16 @@ def observe(repository: Path, *, publication_stage: Path | None = None):
     patches = worktree_patches(repository, head)
 
     # Porcelain can stay identical while an already dirty file changes.
-    # Bracket the patch reads with byte and mode comparisons of the same leaves.
+    # First recheck the captured leaves, then confirm the scope they describe.
+    # A new path has no leaf to read in the captured scope.
     try:
         unchanged = (worktree_patches(repository, head) == patches
+                     and worktree_files(repository, **leaf_scope) == files
                      and git(repository, "rev-parse", "HEAD").decode().strip() == head
                      and git(repository, *STATUS_ARGS) == status_raw
                      and git(repository, *INDEX_ARGS) == index_data
                      and hidden_index_flags(repository) == flags
-                     and untracked_worktree_names(repository, staged_path) == untracked_names
-                     and worktree_files(repository, **leaf_scope) == files)
+                     and untracked_worktree_names(repository, staged_path) == untracked_names)
     except (OSError, StateError) as error:
         raise StateError("repository changed during attestation") from error
     if not unchanged:

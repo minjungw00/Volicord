@@ -1217,7 +1217,8 @@ bytes without requiring the original workspace. This does not establish actor at
 verification success. The Product candidate workspace remains strictly clean and exact-HEAD-bound.
 The live observer compares file bytes, types and modes around two patch reads, so
 an edit to an already dirty or untracked file can invalidate capture even when its
-Git status code stays the same. Rehearsal preparation and qualification preserve
+Git status code stays the same. The observer rechecks the Git scope and path
+inventory after the last file read. Rehearsal preparation and qualification preserve
 the exact Git origin, including trailing whitespace.
 Assume-unchanged and skip-worktree entries are checked read-only against indexed
 blobs. Qualification and collection observe the physical file type and Git's
@@ -1228,7 +1229,8 @@ unknown cleanliness when Git may normalize the bytes or a comparison is unavaila
 For independent checkout reconstruction, `repository_replay.py --attestation DIR
 --repository DIR --output ZIP` creates a private package from the verified staged and
 unstaged patches and repository-state attestation. Use `--include-untracked RELATIVE_PATH`
-for each approved non-ignored untracked file. Exact inventory, modes and hashes are
+for each approved non-ignored untracked regular file. The exporter reports
+untracked symbolic links as unsupported. Exact inventory, modes and hashes are
 checked against the current repository and frozen evidence. Export applies both
 patches to a disposable index at the attested commit and verifies the staged and
 reconstructed states. The ZIP is published to a new destination only after the

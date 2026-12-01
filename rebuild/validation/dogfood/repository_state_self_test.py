@@ -893,6 +893,68 @@ class RepositoryStateTests(unittest.TestCase):
         with zipfile.ZipFile(output) as archive:
             self.assertEqual(archive.read("untracked/" + notes.name), b"original\n")
 
+    def test_replay_rechecks_paths_after_final_leaf_scan(self):
+        from repository_replay import export
+
+        notes = self.repo / "notes.txt"
+        added = self.repo / "new.txt"
+        notes.write_bytes(b"original\n")
+        captured, patches = state.observe(self.repo)
+        retained, _ = self.replay_inputs(captured, patches)
+        output = self.repo / "replay.zip"
+        real_files = state.worktree_files
+
+        for change in ("addition", "removal"):
+            with self.subTest(change=change):
+                reads_while_staged = 0
+
+                def mutate(repository, **scope):
+                    nonlocal reads_while_staged
+                    files = real_files(repository, **scope)
+                    if scope["staged_path"] is not None:
+                        reads_while_staged += 1
+                        if reads_while_staged == 2:
+                            if change == "addition":
+                                added.write_bytes(b"new member\n")
+                            else:
+                                notes.unlink()
+                    return files
+
+                with mock.patch.object(state, "worktree_files", side_effect=mutate):
+                    with self.assertRaisesRegex(state.StateError, "changed during attestation"):
+                        export(retained, self.repo, output, [notes.name])
+                self.assertEqual(reads_while_staged, 2)
+                self.assertFalse(output.exists())
+                self.assertEqual(list(self.repo.glob(".publication-*")), [])
+                added.unlink(missing_ok=True)
+                notes.write_bytes(b"original\n")
+
+        export(retained, self.repo, output, [notes.name])
+        with zipfile.ZipFile(output) as archive:
+            evidence = json.loads(archive.read("repository-state.json"))
+            self.assertEqual(evidence, captured)
+            self.assertEqual(archive.read("untracked/" + notes.name), b"original\n")
+
+    def test_replay_distinguishes_unchanged_untracked_link_from_changed_file(self):
+        from repository_replay import export
+
+        link = self.repo / "internal-link"
+        link.symlink_to("tracked.txt")
+        captured, patches = state.observe(self.repo)
+        self.assertEqual(captured["untracked"][0]["state"], "symlink")
+        state.verify_retained(captured, patches)
+        retained, output = self.replay_inputs(captured, patches)
+        with self.assertRaisesRegex(ValueError, r"unsupported untracked file type for replay: internal-link \(symlink\)"):
+            export(retained, self.repo, output, [link.name])
+        self.assertFalse(output.exists())
+        self.assertEqual(state.observe(self.repo), (captured, patches))
+
+        link.unlink()
+        link.write_bytes(b"replacement\n")
+        with self.assertRaisesRegex(state.StateError, "changed before publication"):
+            export(retained, self.repo, output, [link.name])
+        self.assertFalse(output.exists())
+
     def test_hidden_path_with_conversion_is_unverified_without_invoking_filter(self):
         source = self.repo / "tracked.txt"
         (self.repo / ".gitattributes").write_text("tracked.txt text eol=crlf filter=fixture\n")

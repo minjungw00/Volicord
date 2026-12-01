@@ -14,6 +14,9 @@ from publication import publish_file
 import repository_state
 
 
+UNTRACKED_MODES = {"file": 0o644, "executable": 0o755}
+
+
 def reconstructed_files(repository, state, patches):
     """Apply both patches to a disposable index and hash its reconstructed blobs."""
     object_format = repository_state.git(repository, 'rev-parse', '--show-object-format').decode().strip()
@@ -104,14 +107,17 @@ def export(attestation, repository, output, included):
     for name in included:
         record = files[name]
         path = repository / name
+        mode = UNTRACKED_MODES.get(record['state'])
+        if mode is None:
+            raise ValueError(f"unsupported untracked file type for replay: {name} ({record['state']})")
         # Use the same path safety and file-type rules as the attestation.
-        if record['state'] not in {'file', 'executable'} or repository_state.file_state(repository, name) != record:
+        if repository_state.file_state(repository, name) != record:
             raise ValueError(f'untracked file changed: {name}')
         with path.open('rb') as stream:
             content = stream.read(record['bytes'] + 1)
         if len(content) != record['bytes'] or sha256(content).hexdigest() != record['sha256']:
-            raise ValueError(f'unsupported or changed untracked file: {name}')
-        extras[name] = (content, 0o755 if record['state'] == 'executable' else 0o644)
+            raise ValueError(f'untracked file changed: {name}')
+        extras[name] = (content, mode)
     members = {'repository-state.json': (state_bytes, None),
                **{name + '.patch': (patch, None) for name, patch in patches.items()},
                **{'untracked/' + name: item for name, item in sorted(extras.items())}}

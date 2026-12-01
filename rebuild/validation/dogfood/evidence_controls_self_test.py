@@ -130,9 +130,6 @@ class EvidenceControlTests(unittest.TestCase):
             "status", {"path": "tracked.txt", "index": " ", "worktree": "M"})
 
     def assert_observation_survives_collection(self, field, expected):
-        import qualification_policy
-        import result_lineage
-
         original_index = (self.repository / ".git/index").read_bytes()
         self.assertEqual(self.collect()["collection_state"], "collected")
         manifest = c.load_evidence_set(self.root)
@@ -151,12 +148,18 @@ class EvidenceControlTests(unittest.TestCase):
         else:
             self.assertEqual(observation[field], state[field])
 
+        self.assert_copied_lineage_survives_withdrawn_checkout(manifest)
+
+    def assert_copied_lineage_survives_withdrawn_checkout(self, manifest):
+        import qualification_policy
+        import result_lineage
+
         evaluation = Path(c.evaluate_campaign(self.root, self.parent / "evaluation")["evaluation"])
         qualification = self.parent / "qualification"
         qualification_policy.qualify(self.root, evaluation, qualification, candidate=manifest["candidate_head"])
         copied = self.parent / "copied-lineage"
         result_lineage.publish(self.root, evaluation, [], qualification / "qualification.json", output=copied)
-        (self.repository / "tracked.txt").unlink()
+        self.repository.rename(self.parent / "withdrawn-checkout")
         self.assertEqual(c.load_evidence_set(self.root), manifest)
         self.assertEqual(result_lineage.verify(copied)["state"], "verified")
 
@@ -304,6 +307,38 @@ class EvidenceControlTests(unittest.TestCase):
         record, = final["repository_revision_lineage"]["repository_state"]["untracked"]
         self.assertEqual(record["path"], path.name)
         self.assertEqual(record["sha256"], repository_state.digest(path.read_bytes()))
+
+    def test_new_path_during_last_leaf_scan_rolls_back_and_retry_attests_it(self):
+        path = self.repository / "new-during-scan.txt"
+        contents = b"added during final scan\n"
+        before = self.snapshot_campaign()
+        real_files = repository_state.worktree_files
+        reads_while_publishing = 0
+
+        def add_path(repository, **scope):
+            nonlocal reads_while_publishing
+            if repository == self.repository and (self.root / "batch-publication.json").is_file():
+                reads_while_publishing += 1
+                if reads_while_publishing == 2:
+                    self.assertTrue((self.root / "evidence-set.json").is_file())
+                    path.write_bytes(contents)
+            return real_files(repository, **scope)
+
+        with patch.object(repository_state, "worktree_files", side_effect=add_path):
+            with self.assertRaisesRegex(c.IntegrityError, "changed during attestation"):
+                self.collect()
+        self.assertEqual(reads_while_publishing, 2)
+        self.assertEqual(self.snapshot_campaign(), before)
+        self.assertFalse((self.root / "evidence-set.json").exists())
+        self.assertFalse((self.root / "batch-publication.json").exists())
+        self.collect()
+        manifest = c.load_evidence_set(self.root)
+        final = next(item for item in manifest["journey_final_evidence"]
+            if item["journey_id"] == "journey-small-python")
+        record, = final["repository_revision_lineage"]["repository_state"]["untracked"]
+        self.assertEqual(record, {"path": path.name, "state": "file",
+            "bytes": len(contents), "sha256": repository_state.digest(contents)})
+        self.assert_copied_lineage_survives_withdrawn_checkout(manifest)
 
     def test_second_batch_publisher_cannot_overwrite_a_newer_baseline(self):
         with tempfile.TemporaryDirectory() as temporary:

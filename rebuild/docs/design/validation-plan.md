@@ -2084,8 +2084,9 @@ preserve their original Git status basis.
 
 Collection and live publication verification bracket two patch reads with
 byte, type, and mode observations of the tracked and attested untracked
-paths. They also recheck HEAD, status, index, flags, and the untracked
-inventory. A missing or different observation fails the capture even when
+paths. After rereading the files, they recheck HEAD, status, index, flags,
+and the untracked inventory. This catches a new path created during that
+read. A missing or different observation fails the capture even when
 Git's status code is unchanged. These checks observe changes across reads
 without locking other writers. Rehearsal input generation and repository
 qualification read the same exact Git origin value, including trailing
@@ -2095,6 +2096,9 @@ Private reconstruction applies the staged and unstaged patches to a disposable
 Git index. It compares the staged index and the final tracked paths, modes and
 blob hashes with the retained evidence before publishing. Files whose worktree
 representation cannot be reconstructed from these patches block the ZIP.
+Approved untracked additions to the ZIP must be regular files. An unchanged
+untracked symbolic link retains its observed type in campaign evidence and
+receives an unsupported-type error from the private exporter.
 The prepared ZIP must contain every expected member with the verified bytes and
 applicable file mode, and pass ZIP integrity checks.
 When requested inside the checkout, the pre-publication recheck omits only the
