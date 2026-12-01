@@ -3371,7 +3371,11 @@ rehearsal teardown. Failure/tool blockage prevents later stages. Invalid or priv
 result bodies stay private and are never copied into the portable capsule; raw logs,
 source copies and screenshots remain separately retained. Existing 256 KiB member and
 512 KiB compressed bounds remain enforced. Report, archive completion and technical
-qualification consumers require the same current stage. Missing historical stages
+qualification consumers require the same current stage. A retained success or failure
+with a parent binding must match this gate invocation and its Final digest. The
+only retained result without that binding is a pre-binding failure with no process,
+executable or pipeline evidence. If the wrapper cannot spawn the rehearsal, it retains
+its execution observation without an inner result. Missing historical stages
 are not upgraded into current readiness; old archives remain immutable. The verifier
 inspects retained evidence rather than rerunning Product or authenticating a human.
 

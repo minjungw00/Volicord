@@ -997,6 +997,9 @@ def assert_rehearsal_controls(root):
         assert capsule['blocking_classification'] == ('dogfood_rehearsal_environment_blocked' if mutation == 'tooling' else 'dogfood_rehearsal_failed')
         if mutation == 'missing_stream':
             assert capsule['dogfood_rehearsal']['execution']['stdout'] is None
+        if mutation in ('tooling', 'missing', 'binding'):
+            assert capsule['dogfood_rehearsal']['result'] is None
+            assert capsule['dogfood_rehearsal']['result_sha256'] is None
         assert gate.REHEARSAL['validate_stage'](capsule) is False
     passed_owners = Owners(root / 'passed-owners')
     capsule, counts = run_orchestration(root / 'passed-gate', admitted, passed_owners)

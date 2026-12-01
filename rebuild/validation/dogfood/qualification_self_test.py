@@ -1794,7 +1794,102 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         archive = path.parent / capsule['evidence_archive']['filename']
         verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
         self.assertEqual(verifier['verify_snapshot'](archive, self.candidate)[0]['status'], 'passed')
-        self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
+        observation = policy.verify_technical(self.candidate, path, archive)
+        self.assertEqual(observation['state'], 'failed')
+        self.assertEqual(observation['rehearsal']['result_sha256'], raw.sha256)
+
+    def test_failed_rehearsal_binding_survives_storage_and_reuse(self):
+        import contextlib
+        import io
+        import runpy
+        import rehearsal
+        shared = self.gate.gate_evidence
+        path = self.interrupted_rehearsal_publication_path
+        completed = shared.read_artifact(path).value
+        original = shared.read_artifact(path.parent / shared.REHEARSAL_OUTPUT / 'result.json').value
+        original_archive = path.parent / completed['evidence_archive']['filename']
+        wrapper_directory = shared.QUALIFICATION_WRAPPER_DIRECTORIES['dogfood_rehearsal']
+        execution = shared.read_artifact(path.parent / wrapper_directory / 'result.json').value
+        report = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+
+        with tempfile.TemporaryDirectory(prefix='volicord-rehearsal-bindings-') as directory:
+            root = Path(directory)
+            early_output = root / 'early'
+            args = SimpleNamespace(output=early_output, candidate_head=self.candidate, bin_dir=None,
+                final_artifact=root / 'final.json')
+            # This invokes the real rehearsal before any install/process work, with no parent binding.
+            with patch.object(rehearsal.c, 'require_current_candidate'), patch.dict(os.environ, {}, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rehearsal.run_rehearsal(args), 1)
+            early = shared.read_artifact(early_output / 'result.json').value
+            self.assertIsNone(early['gate_binding'])
+            self.assertEqual(early['processes'], [])
+            self.assertEqual(early['failure_kind'], 'ValueError')
+            original_binding = original['gate_binding']
+            partial = {key: value for key, value in original.items() if key != 'pipeline'}
+            disagreement = 'binding disagrees with this gate invocation or Final'
+            cases = (
+                ('before-binding', early, None),
+                ('missing-result', None, None),
+                ('other-invocation', original | {'gate_binding': original_binding |
+                    {'gate_invocation': 'foreign-' + completed['gate_invocation']}}, disagreement),
+                ('other-final', original | {'gate_binding': original_binding |
+                    {'final_sha256': rehearsal_contract.digest(completed['final_summary_sha256'])}}, disagreement),
+                ('missing-after-work', original | {'gate_binding': None}, 'result has no gate-parent binding'),
+                ('non-string-binding-hash', original | {'gate_binding': original_binding |
+                    {'binding_sha256': int('1' * 64)}}, 'invalid bounded gate binding'),
+                ('null-failure-kind', early | {'failure_kind': None}, 'invalid failed rehearsal receipt'),
+                ('non-string-executable-hash', partial | {'executables': partial['executables'] |
+                    {'volicord': int('1' * 64)}}, 'invalid rehearsal executable identities'),
+            )
+            archive_payloads = self.archive_payloads(original_archive)
+            for label, result, diagnostic in cases:
+                with self.subTest(label=label):
+                    case = root / label
+                    case.mkdir()
+                    raw_path = case / 'result.json'
+                    if result is not None:
+                        result['result_id'] = rehearsal_contract.digest(
+                            {key: value for key, value in result.items() if key != 'result_id'})
+                        raw_path.write_bytes(shared.encoded(result))
+                    pending = copy.deepcopy(archive_payloads['capsule.json'])
+                    stage = rehearsal_contract.stage_evidence(execution, raw_path, self.candidate,
+                        pending['final_summary_sha256'], pending['gate_invocation'],
+                        pending['dependency_snapshot']['dogfood_rehearsal'])
+                    self.assertEqual(stage['status'], 'failed')
+                    self.assertEqual(stage['execution'], pending['dogfood_rehearsal']['execution'])
+                    retained = None if diagnostic else result
+                    retained_hash = None if retained is None else shared.evidence_sha256(retained)
+                    self.assertEqual((stage['result'], stage['result_sha256']), (retained, retained_hash))
+                    pending['dogfood_rehearsal'] = stage
+                    self.assertEqual(report['capsule_contract_errors'](pending), [])
+                    payloads = archive_payloads | {'capsule.json': pending}
+                    payloads.pop('dogfood-rehearsal.json')
+                    if diagnostic:
+                        # Bypass the producer and coherently rehash a foreign receipt for the independent readers.
+                        stage.update(result=result, result_sha256=shared.evidence_sha256(result))
+                        self.assertTrue(any(diagnostic in error for error in report['capsule_contract_errors'](pending)))
+                    if stage['result'] is not None:
+                        payloads['dogfood-rehearsal.json'] = stage['result']
+                    payloads['gate-result.json'] = shared.gate_result_projection(pending)
+                    archive = case / original_archive.name
+                    identity = self.write_archive(archive, payloads)
+                    if diagnostic:
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            verifier['verify_snapshot'](archive, self.candidate)
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            policy.verify_technical(self.candidate, path, archive)
+                        continue
+                    verified, prior = verifier['verify_snapshot'](archive, self.candidate)
+                    terminal = self.gate.complete_evidence_archive(prior, identity, verified)
+                    capsule_path = case / 'capsule.json'
+                    capsule_path.write_bytes(shared.encoded(terminal))
+                    capsule_path.with_name('gate-result.json').write_bytes(shared.encoded({
+                        **shared.gate_result_projection(terminal), 'capsule_sha256': shared.read_artifact(capsule_path).sha256}))
+                    observation = policy.verify_technical(self.candidate, capsule_path, archive)
+                    self.assertEqual(observation['state'], 'failed')
+                    self.assertEqual(observation['rehearsal']['result_sha256'], retained_hash)
 
     def test_malformed_capsule_types_are_rejected_by_report_archive_and_reuse(self):
         import runpy

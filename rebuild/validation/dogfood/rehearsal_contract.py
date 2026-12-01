@@ -116,14 +116,19 @@ def identities():
             for name in PRODUCER_FILES}}
 
 
+def validate_executable_identities(value):
+    require(isinstance(value, dict) and set(value) == {'volicord', 'volicord-mcp', 'volicord-viewer'}
+        and all(gate_evidence.valid_digest(digest) for digest in value.values()),
+        'invalid rehearsal executable identities')
+
+
 def validate_result(value, candidate, *, expected_identities=None):
     """Same predicate for gate consumption and independent bounded verification."""
     expected = expected_identities or identities()
     require(set(value) == {"kind", "candidate_head", "evidence_purpose", "contract", "fixture_sha256",
         "producer_sha256", "status", "teardown", "external_transmission", "operator_approval",
         "executables", "pipeline", "processes", "result_id", "gate_binding"}, "unexpected retained rehearsal content")
-    require(set(value["executables"]) == {"volicord", "volicord-mcp", "volicord-viewer"}
-        and all(re.fullmatch(r"[0-9a-f]{64}", v) for v in value["executables"].values()), "invalid executable identities")
+    validate_executable_identities(value["executables"])
     require(value.get("kind") == "dogfood_evidence_rehearsal"
         and value.get("candidate_head") == candidate and value.get("evidence_purpose") == "dogfood_rehearsal"
         and all(value.get(k) == v for k, v in expected.items())
@@ -511,8 +516,8 @@ def validate_binding(value):
     if value is None:
         return
     require(isinstance(value, dict) and set(value) == {'gate_invocation', 'final_sha256', 'binding_sha256'}
-        and re.fullmatch(r'[A-Za-z0-9_.-]{1,160}', str(value['gate_invocation']))
-        and all(re.fullmatch(r'[0-9a-f]{64}', str(value[k])) for k in ('final_sha256', 'binding_sha256')),
+        and isinstance(value['gate_invocation'], str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,160}', value['gate_invocation'])
+        and all(gate_evidence.valid_digest(value[k]) for k in ('final_sha256', 'binding_sha256')),
         'invalid bounded gate binding')
 
 
@@ -528,7 +533,7 @@ def validate_retained_result(value, candidate, expected):
         and value['evidence_purpose'] == 'dogfood_rehearsal' and value['status'] == 'failed'
         and value['teardown'] in {'completed', 'failed'} and value['external_transmission'] == 'none'
         and value['operator_approval'] == 'not_provided' and all(value[k] == v for k, v in expected.items())
-        and re.fullmatch(r'[A-Za-z]{1,80}', str(value['failure_kind']))
+        and isinstance(value['failure_kind'], str) and re.fullmatch(r'[A-Za-z]{1,80}', value['failure_kind'])
         and value['result_id'] == digest({k: v for k, v in value.items() if k != 'result_id'}),
         'invalid failed rehearsal receipt')
     validate_binding(value['gate_binding'])
@@ -536,15 +541,27 @@ def validate_retained_result(value, candidate, expected):
     require(value['teardown'] == 'failed' or process_cleanup_completed(value['processes']),
         'rehearsal completed teardown has incomplete process cleanup')
     if 'executables' in value:
-        require(set(value['executables']) == {'volicord', 'volicord-mcp', 'volicord-viewer'}
-            and all(re.fullmatch(r'[0-9a-f]{64}', str(v)) for v in value['executables'].values()),
-            'invalid failed executable identity')
+        validate_executable_identities(value['executables'])
     if 'pipeline' in value:
         # Only an already completed pipeline can precede a later continuity failure.
         positive = {k: v for k, v in value.items() if k != 'failure_kind'}
         positive.update(status='passed', teardown='completed')
         positive['result_id'] = digest({k: v for k, v in positive.items() if k != 'result_id'})
         validate_result(positive, candidate, expected_identities=expected)
+    return value
+
+
+def validate_gate_result(value, candidate, expected, invocation, final_hash):
+    validate_retained_result(value, candidate, expected)
+    binding = value['gate_binding']
+    if binding is None:
+        # The runner binds Final before it attempts any installation or pipeline work.
+        require(value['status'] == 'failed' and not value['processes']
+            and 'executables' not in value and 'pipeline' not in value,
+            'rehearsal result has no gate-parent binding')
+    else:
+        require(binding['gate_invocation'] == invocation and binding['final_sha256'] == final_hash,
+            'rehearsal gate-parent binding disagrees with this gate invocation or Final')
     return value
 
 
@@ -591,26 +608,23 @@ def bounded_execution(value):
 
 
 def stage_evidence(execution, path, candidate, final_hash, invocation, dependency):
-    artifact = gate_evidence.read_artifact(path)
-    retained = None
-    try:
-        if artifact.value is not None and gate_evidence.evidence_sha256(artifact.value) == artifact.sha256:
-            retained = validate_retained_result(artifact.value, candidate, expected_from_dependencies(dependency))
-    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-        pass
-    evidence = {'contract': CONTRACT, 'status': 'failed', 'invocation_count': 1,
-        'result_sha256': artifact.sha256 if retained is not None else None,
-        'result': retained, 'execution': bounded_execution(execution)}
-    process = evidence['execution']['process']
-    if process['spawn_failed']:
+    evidence = not_run_stage()
+    evidence.update(status='failed', invocation_count=1, execution=bounded_execution(execution))
+    if evidence['execution']['process']['spawn_failed']:
         evidence['status'] = 'environment_blocked'
         return evidence
+    artifact = gate_evidence.read_artifact(path)
     try:
-        require(gate_evidence.command_passed(execution), 'rehearsal process failed')
-        require(retained is not None and retained['status'] == 'passed', 'rehearsal result did not pass')
-        binding = retained['gate_binding']
-        require(binding['gate_invocation'] == invocation and binding['final_sha256'] == final_hash,
-            'rehearsal is not bound to this gate Final')
+        if artifact.value is not None and gate_evidence.evidence_sha256(artifact.value) == artifact.sha256:
+            retained = validate_gate_result(artifact.value, candidate, expected_from_dependencies(dependency),
+                invocation, final_hash)
+            evidence.update(result=retained, result_sha256=artifact.sha256)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
+    try:
+        result = evidence['result']
+        if not gate_evidence.command_passed(execution) or result is None or result['status'] != 'passed':
+            return evidence
         evidence['status'] = 'passed'
         validate_stage({'dogfood_rehearsal': evidence, 'validated_candidate_head': candidate,
             'gate_invocation': invocation, 'final_summary_sha256': final_hash,
@@ -641,6 +655,7 @@ def validate_stage(capsule):
     require(isinstance(execution, dict) and set(execution) == {'process', *EXECUTION_TIMES, *EXECUTION_STREAMS}
         and gate_evidence.valid_process_view(execution['process']),
         'rehearsal execution evidence is missing')
+    process = execution['process']
     require(capsule.get('final_aggregate', {}).get('status') == 'succeeded'
         and capsule.get('contract_coverage_execution', {}).get('status') == 'passed',
         'rehearsal ran before passed Final/mapped tests')
@@ -649,34 +664,26 @@ def validate_stage(capsule):
     gate_evidence.execution_interval(execution, 'rehearsal')
     for name in EXECUTION_STREAMS:
         stream = execution[name]
-        if stream is None and status != 'passed' and execution['process']['outcome'] != 'succeeded':
+        if stream is None and status != 'passed' and process['outcome'] != 'succeeded':
             continue
         require(isinstance(stream, dict) and set(stream) == {'bytes', 'sha256'}
             and type(stream['bytes']) is int and stream['bytes'] >= 0
             and isinstance(stream['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', stream['sha256']),
             'missing rehearsal execution stream identity')
+    result = stage['result']
+    result_sha256 = stage['result_sha256']
+    require((result is None) == (result_sha256 is None), 'rehearsal result presence changed')
+    if result is not None:
+        require(not process['spawn_failed'], 'rehearsal spawn failure cannot have a result')
+        validate_gate_result(result, capsule['validated_candidate_head'], expected,
+            capsule['gate_invocation'], capsule.get('final_summary_sha256'))
+        require(result_sha256 == gate_evidence.evidence_sha256(result), 'retained rehearsal result hash changed')
     if status != 'passed':
-        require((status == 'environment_blocked') is execution['process']['spawn_failed'], 'rehearsal failure classification changed')
+        require((status == 'environment_blocked') is process['spawn_failed'], 'rehearsal failure classification changed')
         require(not later and capsule.get('phase_8_ready') is not True
             and capsule.get('blocking_classification') in {'dogfood_rehearsal_failed', 'dogfood_rehearsal_environment_blocked'},
             'failed rehearsal cannot permit external stages/readiness')
-        require((stage['result'] is None) == (stage['result_sha256'] is None), 'failed result presence changed')
-        if stage['result'] is not None:
-            validate_retained_result(stage['result'], capsule['validated_candidate_head'], expected)
-            require(stage['result_sha256'] == hashlib.sha256((json.dumps(stage['result'], indent=2, sort_keys=True) + '\n').encode()).hexdigest(), 'failed result hash changed')
-        require(stage['result_sha256'] is None or re.fullmatch(r'[0-9a-f]{64}', str(stage['result_sha256'])),
-            'invalid failed rehearsal result identity')
         return False
-    require(gate_evidence.process_passed(execution['process']),
-        'passed rehearsal has unsuccessful execution')
-    result = stage['result']
-    validate_result(result, capsule['validated_candidate_head'], expected_identities=expected)
-    require(stage['result_sha256'] == hashlib.sha256((json.dumps(result, indent=2, sort_keys=True) + '\n').encode()).hexdigest(),
-        'retained rehearsal result hash changed')
-    binding = result['gate_binding']
-    require(isinstance(binding, dict) and set(binding) == {'gate_invocation', 'final_sha256', 'binding_sha256'}
-        and isinstance(binding['gate_invocation'], str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,160}', binding['gate_invocation'])
-        and binding['gate_invocation'] == capsule['gate_invocation']
-        and binding['final_sha256'] == capsule.get('final_summary_sha256')
-        and re.fullmatch(r'[0-9a-f]{64}', str(binding['binding_sha256'])), 'rehearsal gate-parent binding missing')
+    require(gate_evidence.process_passed(process), 'passed rehearsal has unsuccessful execution')
+    require(result is not None and result['status'] == 'passed', 'passed rehearsal has no successful result')
     return True
