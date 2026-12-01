@@ -11,7 +11,7 @@ import re
 import stat
 from typing import Any, NamedTuple
 
-from execution_evidence import (PROCESS_OUTCOMES, command_passed,
+from execution_evidence import (PROCESS_OUTCOMES,
                                 nonnegative_integer, portable_process_view, process_passed,
                                 process_view, valid_cleanup, valid_process_view)
 
@@ -220,6 +220,16 @@ def valid_streams(value, *, complete):
                     for identity in value.values()))
 
 
+def successful_execution(execution, *, spawn_failed):
+    return ("termination" in execution
+            and process_passed(process_view(execution, spawn_failed=spawn_failed))
+            and valid_streams(execution.get("streams"), complete=True))
+
+
+def command_passed(execution):
+    return successful_execution(execution, spawn_failed=execution.get("spawn_error") is not None)
+
+
 def read_bound_stream(execution, name):
     streams = execution.get("streams")
     expected = streams.get(name) if isinstance(streams, dict) else None
@@ -246,6 +256,11 @@ def execution_streams(execution):
     if "streams" in execution:
         return deepcopy(execution["streams"])
     return {name: stream_identity(execution.get(name)) for name in STREAM_NAMES}
+
+
+def captured_streams(execution):
+    streams = execution.get("streams")
+    return deepcopy(streams) if valid_streams(streams, complete=False) else dict.fromkeys(STREAM_NAMES)
 
 
 def read_artifact(path: Path, maximum: int = MAX_RESULT_BYTES) -> ArtifactResult:
@@ -776,9 +791,8 @@ def terminal_result_matches(result, capsule, capsule_hash):
 def final_command_errors(command, *, spawn_failed):
     if "cleanup" in command and not valid_cleanup(command["cleanup"]) and command["cleanup"] is not None:
         return ["Final command cleanup receipt is invalid"]
-    if command.get("outcome") == "succeeded" and (
-            "termination" not in command or not process_passed(process_view(command, spawn_failed=spawn_failed))):
-        return ["successful Final command lacks successful process evidence and cooperative cleanup"]
+    if command.get("outcome") == "succeeded" and not successful_execution(command, spawn_failed=spawn_failed):
+        return ["successful Final command lacks successful process evidence, cooperative cleanup or captured streams"]
     return []
 
 
@@ -800,7 +814,7 @@ def final_capsule_process_errors(final):
 
 def stage_view(accepted, reported_status, execution):
     return {"status": "passed" if accepted else "failed", "reported_status": reported_status,
-            "execution": process_view(execution)}
+            "execution": process_view(execution), "streams": captured_streams(execution)}
 
 
 def provider_qualification_passed(evidence, candidate_head, expected_model, source_identity):
@@ -1168,7 +1182,8 @@ def capsule_stage_errors(capsule):
         reported = preflight.get("reported_status")
         stdout = preflight.get("stdout_identity")
         if ((reported is None and (stdout is not None or preflight.get("final_use") is not None))
-                or (reported is not None and not valid_stream_identity(stdout))):
+                or (reported is not None and (not valid_stream_identity(stdout)
+                    or stdout != captured_streams(preflight)["stdout"]))):
             errors.append("preflight response or Final use lacks capture-time stdout evidence")
         provider = capsule.get("live_provider_qualification")
         final = capsule.get("final_aggregate")
@@ -1186,11 +1201,13 @@ def capsule_stage_errors(capsule):
         if not isinstance(stage, dict):
             continue
         status = stage.get("status")
-        if status in ("passed", "failed") or "execution" in stage or "reported_status" in stage:
+        if status in ("passed", "failed") or any(key in stage for key in ("execution", "reported_status", "streams")):
             execution = stage.get("execution")
             if (status not in ("passed", "failed") or "reported_status" not in stage
                     or stage["reported_status"] not in (None, "passed", "failed")
-                    or not valid_process_view(execution)):
+                    or not valid_process_view(execution)
+                    or not valid_streams(stage.get("streams"),
+                        complete=isinstance(execution, dict) and execution.get("outcome") == "succeeded")):
                 errors.append(f"invalid {name} execution receipt")
             elif status == "passed" and (stage["reported_status"] != "passed" or not process_passed(execution)):
                 errors.append(f"{name} passed without successful execution and reported evidence")
@@ -1223,12 +1240,13 @@ def retained_stage_errors(capsule, processes):
         elif attempted:
             process = matches[0]
             observed = portable_process_view(process)
-            if process["argv"][:2] != ["harness.py", subcommand] or observed != stage.get("execution"):
+            if (process["argv"][:2] != ["harness.py", subcommand] or "termination" not in process
+                    or observed != stage.get("execution")):
                 errors.append(f"{name} disagrees with its retained wrapper")
-            if name == "preflight" and stage.get("stdout_identity") is not None:
-                streams = process.get("streams")
-                if not isinstance(streams, dict) or streams.get("stdout") != stage["stdout_identity"]:
-                    errors.append("preflight response disagrees with its retained stdout")
+            streams = process.get("streams")
+            if (not valid_streams(streams, complete=process.get("outcome") == "succeeded")
+                    or streams != stage.get("streams")):
+                errors.append(f"{name} disagrees with its retained wrapper streams")
     return errors
 
 

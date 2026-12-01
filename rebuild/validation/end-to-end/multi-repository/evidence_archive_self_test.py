@@ -292,11 +292,11 @@ def stage_fixture(capsule, name, gate, candidate):
     passed = capsule[name]["status"] == "passed"
     if not passed:
         receipt.update(outcome="failed", exit_code=1, wrapper_exit_code=1)
-    capsule[name].update(gate_evidence.stage_view(passed, "passed" if passed else "failed", receipt))
     if name == "preflight":
         receipt["streams"] = {"stdout": gate_evidence.bytes_identity(b"fixture preflight response"),
                               "stderr": gate_evidence.bytes_identity(b"")}
         capsule[name]["stdout_identity"] = receipt["streams"]["stdout"]
+    capsule[name].update(gate_evidence.stage_view(passed, "passed" if passed else "failed", receipt))
     return gate / directory / "result.json", receipt
 
 
@@ -362,6 +362,7 @@ def execution(argv: list[str], cwd: Path) -> dict[str, object]:
         "termination": None,
         "spawn_error": None,
         "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+        "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
     }
 
 
@@ -1526,8 +1527,8 @@ def main() -> int:
             ("reversed-preflight-order", "successful preflight must complete"),
             ("different-final-path", "must identify the retained Final artifact"),
             ("both-use-a-different-final", "must identify the retained Final artifact"),
-            ("different-preflight-stdout", "preflight response disagrees with its retained stdout"),
-            ("missing-final-stream", "Final stream evidence"),
+            ("different-preflight-stdout", "preflight disagrees with its retained wrapper streams"),
+            ("missing-final-stream", "captured streams"),
             ("different-final-stream", "Final capsule command disagrees"),
         ):
             values = payloads()

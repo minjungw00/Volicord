@@ -227,7 +227,9 @@ def fake_owner(root, candidate, final_hash, invocation):
         'started_monotonic_ns': 2_000_000_000, 'ended_monotonic_ns': 2_001_000_000,
         'outcome': 'succeeded', 'exit_code': 0, 'wrapper_exit_code': 0,
         'cleanup': {'complete': True, 'signals_sent': [], 'error_kinds': []},
-        'termination': None, 'spawn_error': None, 'stdout': str(stdout), 'stderr': str(stderr)}
+        'termination': None, 'spawn_error': None, 'stdout': str(stdout), 'stderr': str(stderr),
+        'streams': {'stdout': gate_evidence.bytes_identity(stdout.read_bytes()),
+                    'stderr': gate_evidence.bytes_identity(stderr.read_bytes())}}
     (invocation_dir / 'result.json').write_text(json.dumps(execution))
     return result, execution, path
 

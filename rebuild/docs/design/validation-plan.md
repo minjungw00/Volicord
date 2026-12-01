@@ -417,8 +417,12 @@ child exit, process-group cleanup, stop and stream binding. The gate runner,
 collection recorder, CLI observations and rehearsal share that rule. The Final
 command inventory has one owner. Archive verification independently reads the
 retained receipts and applies the same capsule contract as terminal reuse and
-report checking. The report checks its own rendered assertions against the
-capsule. Campaign qualification reads the independently verified snapshot and
+report checking. An attempted qualification stage retains both capture-time
+stream identities alongside its process observation. The archived wrapper
+must retain the explicit termination field and agree with both identities.
+Successful execution requires both complete identities. Missing capture-time
+identities cannot be reconstructed from a later read. The report checks its own
+rendered assertions against the capsule. Campaign qualification reads the independently verified snapshot and
 compares its published terminal record without loading the live gate runner.
 The authored roundtrip control runs real child processes to confirm clean and
 nonzero exits, forced cleanup, timeout and lost or contradictory receipts. This
@@ -3451,6 +3455,9 @@ exclude request arguments. Cleanup drains complete stdout concurrently with EOF
 termination, retaining the existing 60-second response and 5-second cleanup bounds.
 Real child-process controls cover primary plus cleanup failure, healthy EOF with
 output exceeding pipe capacity, and nonzero termination without a primary error.
+The rehearsal uses the shared signal deferral during command and MCP cleanup.
+Repeated interruption leaves the first failure and the cleanup observation
+intact. Completion requires a confirmed process-group cleanup.
 Editor-triggered searches over generated clones/builds are an environment cause to
 diagnose with CPU execution/run-queue observations and same-binary fresh-clone
 controls. A clean checkout outside the watched workspace may run the unchanged

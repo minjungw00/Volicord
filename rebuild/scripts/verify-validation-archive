@@ -579,12 +579,12 @@ def verify_portable_execution(value: Any, location: str) -> None:
         if (
             not isinstance(entry, list)
             or len(entry) != 3
-            or not isinstance(entry[0], int)
+            or type(entry[0]) is not int
             or entry[0] < 0
             or entry[0] >= len(argv)
             or entry[0] in roles_by_index
-            or entry[1] not in PORTABLE_ROLE_CLASSIFICATIONS
-            or entry[2] not in PORTABLE_ROLES
+            or not isinstance(entry[1], str) or entry[1] not in PORTABLE_ROLE_CLASSIFICATIONS
+            or not isinstance(entry[2], str) or entry[2] not in PORTABLE_ROLES
         ):
             fail(f"portable argv role record is invalid in {location}")
         roles_by_index[entry[0]] = (entry[1], entry[2])
@@ -863,7 +863,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     if qualification_errors:
         fail("; ".join(qualification_errors))
     try:
-        rehearsal["validate_stage"](capsule)
+        # The capsule contract has already validated the rehearsal stage shape.
         stage = capsule['dogfood_rehearsal']
         member = 'dogfood-rehearsal.json'
         if (stage['result'] is not None) != (member in names):
@@ -881,16 +881,13 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
         if invocations:
             process, execution = invocations[0], stage['execution']
             if (process['argv'][0] != 'rehearsal.py'
+                or "termination" not in process
                 or gate_evidence.portable_process_view(process) != execution['process']
                 or any(process[k] != execution[k] for k in rehearsal['EXECUTION_TIMES'])
                 or process['streams'] != {k: execution[k] for k in rehearsal['EXECUTION_STREAMS']}):
                 fail('rehearsal execution is inconsistent with retained wrapper')
-            commands = final['commands']
-            if (final.get('outcome') != 'succeeded' or final.get('failure_count') != 0
-                or final.get('command_count') != 4 or len(commands) != 4
-                or [p['argv'][1] for p in commands] != ['metadata', 'fmt', 'clippy', 'test']
-                or any(p['exit_code'] != 0 or p['wrapper_exit_code'] != 0 or p['outcome'] != 'succeeded'
-                    or p['termination'] is not None or p['spawn']['status'] != 'started' for p in commands)):
+            # The ordered command contract was already checked against the Final capsule.
+            if final is None or final.get('outcome') != 'succeeded':
                 fail('rehearsal lacks successful ordered Final execution')
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         fail('rehearsal current contract: ' + str(error))

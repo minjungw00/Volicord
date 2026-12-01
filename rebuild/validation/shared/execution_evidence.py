@@ -74,7 +74,3 @@ def process_passed(observed):
 
 def portable_process_view(execution):
     return process_view(execution, spawn_failed=execution["spawn"]["status"] == "failed")
-
-
-def command_passed(execution):
-    return process_passed(process_view(execution))

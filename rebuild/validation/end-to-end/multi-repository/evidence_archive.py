@@ -559,7 +559,7 @@ def sanitized_argv(
 
 
 def sanitized_execution(
-    value: dict[str, Any], repository_root: Path, gate_directory: Path
+    value: dict[str, Any], repository_root: Path, gate_directory: Path, *, capture_only: bool = False,
 ) -> dict[str, Any]:
     argv = value.get("argv")
     if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
@@ -580,12 +580,13 @@ def sanitized_execution(
         "outcome": value.get("outcome"),
         "exit_code": value.get("exit_code"),
         "wrapper_exit_code": value.get("wrapper_exit_code"),
-        "termination": value.get("termination"),
+        **({"termination": value.get("termination")} if "termination" in value or not capture_only else {}),
         **({"stop_cause": value["stop_cause"]} if value.get("stop_cause") is not None else {}),
         **({"cleanup": value["cleanup"]} if gate_evidence.valid_cleanup(value.get("cleanup")) else {}),
         **({"test_receipt_scope": value["test_receipt_scope"]} if "test_receipt_scope" in value else {}),
         **({"mapped_test_targets": value["mapped_test_targets"]} if "mapped_test_targets" in value else {}),
-        "streams": gate_evidence.execution_streams(value),
+        "streams": (gate_evidence.captured_streams(value) if capture_only
+                    else gate_evidence.execution_streams(value)),
         "spawn": {
             "status": "failed" if spawn_error is not None else "started",
             "error_type": (
@@ -619,7 +620,7 @@ def sanitized_final_summary(
         **({"stop_cause": summary["stop_cause"], "unstarted_commands": summary["unstarted_commands"]}
            if summary.get("outcome") == "interrupted" else {}),
         "commands": [
-            sanitized_execution(command, repository_root, gate_directory)
+            sanitized_execution(command, repository_root, gate_directory, capture_only=True)
             for command in commands
         ],
     }
@@ -651,6 +652,8 @@ def sanitized_admission(value: dict[str, Any]) -> dict[str, Any]:
 
 def collected_processes(gate_directory: Path, repository_root: Path) -> dict[str, Any]:
     processes: list[dict[str, Any]] = []
+    capture_only_directories = {"dogfood-rehearsal-invocation",
+        *(directory for directory, _ in gate_evidence.STAGE_INVOCATIONS.values())}
     for path in sorted(gate_directory.rglob("result.json")):
         relative = path.relative_to(gate_directory)
         # The official result is a stage payload, and rehearsal internals stay private.
@@ -662,7 +665,8 @@ def collected_processes(gate_directory: Path, repository_root: Path) -> dict[str
         processes.append(
             {
                 "artifact": relative.as_posix(),
-                **sanitized_execution(value, repository_root, gate_directory),
+                **sanitized_execution(value, repository_root, gate_directory,
+                    capture_only=len(relative.parts) == 2 and relative.parts[0] in capture_only_directories),
             }
         )
     return {

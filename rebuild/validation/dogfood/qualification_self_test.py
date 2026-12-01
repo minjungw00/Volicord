@@ -1609,9 +1609,52 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         return self.archive_builder.write_archive(target, candidate_head=self.candidate, payloads=payloads,
             source_final_summary_sha256=payloads['capsule.json']['final_summary_sha256'])
 
+    def test_captured_wrapper_streams_reach_campaign_reuse(self):
+        import runpy
+        root = self.path.parent / 'captured-wrapper'
+        shared = self.gate.gate_evidence
+        runner = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/validate'))
+        raw = runner['run_in_directory'](root / 'capture', (
+            sys.executable, '-c', 'import sys; print("stdout"); print("stderr", file=sys.stderr)'))
+        stored = json.loads((root / 'capture/result.json').read_bytes())
+        self.assertEqual(raw, stored)
+        self.assertTrue(shared.command_passed(stored))
+        self.assertEqual(shared.read_bound_stream(stored, 'stdout'), b'stdout\n')
+        self.assertEqual(shared.read_bound_stream(stored, 'stderr'), b'stderr\n')
+        for field in ('termination', 'streams'):
+            damaged = copy.deepcopy(stored)
+            del damaged[field]
+            self.assertFalse(shared.command_passed(damaged))
+            portable = self.archive_builder.sanitized_execution(
+                damaged, self.collector_repository, self.path.parent, capture_only=True)
+            if field == 'streams':
+                self.assertEqual(portable['streams'], {'stdout': None, 'stderr': None})
+            else:
+                self.assertNotIn('termination', portable)
+
+        payloads = self.archive_payloads(self.archive)
+        prior = payloads['capsule.json']
+        prior['official_v11']['streams'] = shared.stage_view(True, 'passed', stored)['streams']
+        wrapper = next(p for p in payloads['processes.json']['processes']
+                       if p['artifact'] == 'official-v11-invocation/result.json')
+        wrapper['streams'] = stored['streams']
+        archive_path = root / self.archive.name
+        identity = self.write_archive(archive_path, payloads)
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        verified, prior = verifier['verify_snapshot'](archive_path, self.candidate)
+        capsule = self.gate.complete_evidence_archive(prior, identity, verified)
+        capsule['candidate_continuity_checks'].append({'boundary': shared.TERMINAL_CONTINUITY_BOUNDARY,
+            **shared.candidate_continuity_check(self.candidate, self.candidate, 0, [])})
+        capsule_path = root / 'capsule.json'
+        capsule_path.write_bytes(shared.encoded(capsule))
+        capsule_path.with_name('gate-result.json').write_bytes(shared.encoded({
+            **shared.gate_result_projection(capsule), 'capsule_sha256': shared.read_artifact(capsule_path).sha256}))
+        self.assertEqual(policy.verify_technical(self.candidate, capsule_path, archive_path)['state'], 'passed')
+
     def test_reuse_rejects_contradictory_stage_wrappers(self):
         for stage, (directory, _) in self.gate.gate_evidence.STAGE_INVOCATIONS.items():
-            for mutation in ('exit', 'cleanup', 'spawn', 'stop', 'missing', 'duplicate'):
+            for mutation in ('exit', 'cleanup', 'spawn', 'stop', 'missing', 'duplicate',
+                             'missing-termination', 'missing-streams', 'missing-stdout', 'changed-stderr'):
                 with self.subTest(stage=stage, mutation=mutation):
                     payloads = self.archive_payloads(self.archive)
                     processes = payloads['processes.json']['processes']
@@ -1626,12 +1669,71 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                         receipt['stop_cause'] = {'kind': 'wait_failure'}
                     elif mutation == 'missing':
                         processes.remove(receipt)
+                    elif mutation == 'missing-termination':
+                        del receipt['termination']
+                    elif mutation == 'missing-streams':
+                        del receipt['streams']
+                    elif mutation == 'missing-stdout':
+                        receipt['streams']['stdout'] = None
+                    elif mutation == 'changed-stderr':
+                        receipt['streams']['stderr']['sha256'] = '0' * 64
                     else:
                         processes.append(receipt)
                     target = self.path.parent / f'{stage}-{mutation}.tar.gz'
                     self.write_archive(target, payloads)
                     with self.assertRaisesRegex(ValueError, stage):
                         policy.verify_technical(self.candidate, self.path, target)
+
+    def test_malformed_capsule_types_are_rejected_by_report_archive_and_reuse(self):
+        import runpy
+        import subprocess
+        shared = self.gate.gate_evidence
+        report_script = self.collector_repository / 'rebuild/scripts/check-validation-report'
+        make_report = runpy.run_path(str(report_script))['self_test_report']
+        archive_script = self.collector_repository / 'rebuild/scripts/verify-validation-archive'
+        mutations = (
+            (('official_v11', 'required_step_count'), '55', 'required_step_count'),
+            (('official_v11', 'status_counts', 'passed'), '55', 'status_counts'),
+            (('official_v11', 'required_step_count'), True, 'required_step_count'),
+            (('execution_environment', 'tools', 'git', 'status'), [], 'probe status'),
+            (('dependency_snapshot', 'cargo_lock', 'status'), {}, 'identity status'),
+            (('gate_configuration', 'argv_status'), [], 'argv_status'),
+            (('gate_configuration', 'external_transmission', 'scope'), [[]], 'target scope'),
+            (('official_v11', 'performance', 'observed', 'analysis_snapshot_count'), [], 'performance evidence'),
+            (('official_v11', 'performance', 'observed', 'analysis_graph_item_count'), '1', 'performance evidence'),
+        )
+        directory = tempfile.TemporaryDirectory(prefix='volicord-copied-capsule-types-')
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        report_path = root / 'report.md'
+        report_path.write_text(make_report(self.capsule))
+        capsule_path = root / 'capsule.json'
+        archive = root / self.archive.name
+        report_command = [sys.executable, report_script, report_path, '--capsule', capsule_path]
+        archive_command = [sys.executable, archive_script, archive, '--expected-candidate', self.candidate]
+        for fields, replacement, diagnostic in mutations:
+            with self.subTest(fields=fields):
+                payload = self.archive_payloads(self.archive)
+                terminal = copy.deepcopy(self.capsule)
+                for record in (payload['capsule.json'], terminal):
+                    for key in fields[:-1]:
+                        record = record[key]
+                    record[fields[-1]] = replacement
+                identity = self.write_archive(archive, payload)
+                terminal['evidence_archive'].update(
+                    {key: identity[key] for key in ('sha256', 'size_bytes', 'member_count')})
+                body = shared.encoded(terminal)
+                capsule_path.write_bytes(body)
+                capsule_path.with_name('gate-result.json').write_bytes(shared.encoded({
+                    **shared.gate_result_projection(terminal), 'capsule_sha256': shared.bytes_identity(body)['sha256']}))
+                for argv in (report_command, archive_command):
+                    observed = subprocess.run(argv, capture_output=True, text=True)
+                    self.assertEqual(observed.returncode, 1, observed.stderr)
+                    self.assertIn(diagnostic, observed.stderr)
+                    self.assertNotIn('Traceback', observed.stderr)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    policy.verify_technical(self.candidate, capsule_path, archive)
+                archive.unlink()
 
     def test_reuse_rejects_conflicting_interrupted_final_leaves(self):
         path, archive, _ = self.final_controls['interrupted']

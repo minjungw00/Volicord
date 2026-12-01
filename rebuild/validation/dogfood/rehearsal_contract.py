@@ -581,7 +581,7 @@ EXECUTION_STREAMS = gate_evidence.STREAM_NAMES
 def bounded_execution(value):
     return {'process': gate_evidence.process_view(value),
         **{key: value.get(key) for key in EXECUTION_TIMES},
-        **gate_evidence.execution_streams(value)}
+        **gate_evidence.captured_streams(value)}
 
 
 def stage_evidence(execution, path, candidate, final_hash, invocation, dependency):
@@ -600,7 +600,7 @@ def stage_evidence(execution, path, candidate, final_hash, invocation, dependenc
         evidence['status'] = 'environment_blocked'
         return evidence
     try:
-        require(gate_evidence.process_passed(process), 'rehearsal process failed')
+        require(gate_evidence.command_passed(execution), 'rehearsal process failed')
         require(retained is not None and retained['status'] == 'passed', 'rehearsal result did not pass')
         binding = retained['gate_binding']
         require(binding['gate_invocation'] == invocation and binding['final_sha256'] == final_hash,
@@ -643,7 +643,7 @@ def validate_stage(capsule):
     gate_evidence.execution_interval(execution, 'rehearsal')
     for name in EXECUTION_STREAMS:
         stream = execution[name]
-        if stream is None and status != 'passed':
+        if stream is None and status != 'passed' and execution['process']['outcome'] != 'succeeded':
             continue
         require(isinstance(stream, dict) and set(stream) == {'bytes', 'sha256'}
             and type(stream['bytes']) is int and stream['bytes'] >= 0

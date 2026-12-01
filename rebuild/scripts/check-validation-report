@@ -288,8 +288,9 @@ def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
                    provider_transmission["scope"], errors)
     audit = capsule["credential_retention_audit"]
     if audit["status"] != "not_run":
-        for key, value in audit.items():
-            require(privacy, "Privacy and external transmission", f"credential_retention_audit.{key}", value, errors)
+        for key in ("status", "reported_status", "execution", *gate_evidence.AUDIT_COUNTS):
+            if key in audit:
+                require(privacy, "Privacy and external transmission", f"credential_retention_audit.{key}", audit[key], errors)
 
     official = capsule["official_v11"]
     def projection_fields(value, prefix):
@@ -588,6 +589,8 @@ def self_test_capsule() -> dict[str, Any]:
         capsule[stage].update(gate_evidence.stage_view(True, "passed", {
             "exit_code": 0, "wrapper_exit_code": 0, "outcome": "succeeded",
             "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+            "streams": {"stdout": capsule[stage].get("stdout_identity", gate_evidence.bytes_identity(b"")),
+                        "stderr": gate_evidence.bytes_identity(b"")},
         }))
     capsule["candidate_continuity_checks"] = fake["fake_candidate_observations"](head, terminal=True)
     capsule["pre_final_candidate_check"]["details"] = dict(capsule["candidate_continuity_checks"][0]["details"])
@@ -682,7 +685,7 @@ def self_test_report(capsule: dict[str, Any]) -> str:
         content["Observed results"] = "\n".join(flat_lines(observed_values))
     audit_lines = (
         flat_lines({"credential_retention_audit": {
-            key: value for key, value in capsule["credential_retention_audit"].items() if key != "execution"
+            key: value for key, value in capsule["credential_retention_audit"].items() if key not in ("execution", "streams")
         }}) + ([f"credential_retention_audit.execution = {scalar_text(capsule['credential_retention_audit']['execution'])}"]
                 if "execution" in capsule["credential_retention_audit"] else [])
         if capsule["credential_retention_audit"]["status"] != "not_run"

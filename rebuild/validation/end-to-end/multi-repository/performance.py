@@ -57,16 +57,20 @@ def parse_linux_process_memory(status: str) -> dict[str, int]:
 
 
 def qualify(observed: dict, limits: dict) -> dict:
+    def nonnegative_measurement(value):
+        return ((type(value) is int or (type(value) is float and math.isfinite(value)))
+                and value >= 0)
+
     valid = set(limits) == METRICS and all(
         type(limits[key]) is int and limits[key] > 0
-        and type(observed.get(key)) in (int, float)
-        and math.isfinite(observed[key]) and observed[key] >= 0
+        and nonnegative_measurement(observed.get(key))
         for key in METRICS
     )
     measured = valid and all(type(observed.get(key)) is int and observed[key] > 0
-                            for key in ("mcp_sample_count", "mcp_call_count"))
-    measured = measured and observed.get("sampling_error_count") == 0 and observed.get("max_snapshot_bytes", 0) > 0
-    measured = measured and observed.get("analysis_snapshot_count", 0) > 0 and observed.get("analysis_graph_item_count", 0) > 0
+                            for key in ("mcp_sample_count", "mcp_call_count",
+                                        "analysis_snapshot_count", "analysis_graph_item_count"))
+    measured = (measured and type(observed.get("sampling_error_count")) is int
+                and observed["sampling_error_count"] == 0 and observed["max_snapshot_bytes"] > 0)
     exceeded = sorted(key for key in METRICS if valid and observed[key] > limits[key])
     return {"status": "passed" if measured and not exceeded else "failed",
             "limits": limits, "observed": observed, "exceeded": exceeded,

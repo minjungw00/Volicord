@@ -175,7 +175,8 @@ def successful_cleanup():
 def stage_execution(passed):
     code = 0 if passed else 1
     return {"exit_code": code, "wrapper_exit_code": code,
-            "outcome": "succeeded" if passed else "failed", "cleanup": successful_cleanup()}
+            "termination": None, "outcome": "succeeded" if passed else "failed", "cleanup": successful_cleanup(),
+            "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES}}
 
 
 class Owners:
@@ -737,6 +738,7 @@ def assert_maintained_contract_admission(root: Path) -> None:
                 "outcome": "failed" if name == failed_check else "succeeded",
                 "termination": None,
                 "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+                "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
             }
 
         rejected = gate.evaluate_admission(
@@ -919,10 +921,10 @@ def assert_support_scheduling(root: Path) -> None:
         index = len(invoked)
         invoked.append(tuple(argv))
         assert directory.name == names[index].replace('_', '-')
-        return {'wrapper_exit_code': 37 if index in (0, 2) else 0,
-                'exit_code': 37 if index in (0, 2) else 0,
-                'cleanup': successful_cleanup(),
-                'outcome': 'failed' if index in (0, 2) else 'succeeded'}
+        execution = stage_execution(index not in (0, 2))
+        if index in (0, 2):
+            execution.update(exit_code=37, wrapper_exit_code=37)
+        return execution
     rejected = gate.evaluate_admission(**options, command_runner=runner)
     assert invoked == [argv for _, argv in commands]  # non-fail-fast, each owner once
     assert rejected['support_command_count'] == len(commands)
@@ -961,7 +963,9 @@ def assert_rehearsal_controls(root):
         def rehearsal(head, final, invocation):
             execution, path = original(head, final, invocation)
             value = json.loads(path.read_bytes())
-            if mutation == 'missing_stream': execution['stdout'] = None
+            if mutation == 'missing_stream':
+                execution['streams']['stdout'] = None
+                execution.update(outcome='failed', wrapper_exit_code=1)
             elif mutation == 'bool_exit': execution['exit_code'] = False
             elif mutation == 'forced_cleanup': execution['cleanup']['signals_sent'] = [15]
             elif mutation == 'stop': execution['stop_cause'] = {'kind': 'wait_failure'}

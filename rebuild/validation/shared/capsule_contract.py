@@ -115,7 +115,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         if not argv or not all(isinstance(value, str) and value for value in argv):
             errors.append(f"capsule tool probe argv is incomplete: {name}")
         status = tool.get("status")
-        if status not in {"available", "unavailable", "error"}:
+        if status not in ("available", "unavailable", "error"):
             errors.append(f"capsule tool probe status is invalid: {name}")
         if status == "available":
             nonempty_string(tool.get("version"), f"execution_environment.tools.{name}.version", errors)
@@ -132,7 +132,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         identity = mapping(dependencies.get(name), f"dependency_snapshot.{name}", errors)
         nonempty_string(identity.get("path"), f"dependency_snapshot.{name}.path", errors)
         identity_status = identity.get("status")
-        if identity_status not in {"available", "unavailable", "error"}:
+        if identity_status not in ("available", "unavailable", "error"):
             errors.append(f"capsule dependency identity status is invalid: {name}")
         if identity_status == "available":
             digest(identity.get("sha256"), f"dependency_snapshot.{name}.sha256", errors)
@@ -154,9 +154,9 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     final_interrupt = gate_evidence.interruption_signal(final.get("stop_cause"))
     command_count = final.get("command_count")
     failure_count = final.get("failure_count")
-    if not isinstance(command_count, int) or command_count < 0:
+    if type(command_count) is not int or command_count < 0:
         errors.append("capsule final_aggregate.command_count must be a nonnegative integer")
-    if not isinstance(failure_count, int) or failure_count < 0:
+    if type(failure_count) is not int or failure_count < 0:
         errors.append("capsule final_aggregate.failure_count must be an integer")
     commands = sequence(final.get("commands"), "final_aggregate.commands", errors)
     if len(commands) != command_count:
@@ -248,7 +248,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     if not gate_argv or not all(isinstance(value, str) and value for value in gate_argv):
         errors.append("capsule gate_configuration.argv is incomplete")
     argv_status = configuration.get("argv_status")
-    if argv_status not in {"complete", "unrecognized_authorization_assertion_not_retained"}:
+    if argv_status not in ("complete", "unrecognized_authorization_assertion_not_retained"):
         errors.append("capsule gate_configuration.argv_status is invalid")
     if admission_status == "eligible" and argv_status != "complete":
         errors.append("capsule eligible admission requires complete gate argv")
@@ -284,7 +284,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     for key in ("destination", "purpose", "source_scope", "authorization_assertion"):
         nonempty_string(transmission.get(key), f"gate_configuration.external_transmission.{key}", errors)
     scopes = sequence(transmission.get("scope"), "gate_configuration.external_transmission.scope", errors)
-    if not scopes or not all(isinstance(value, str) and value for value in scopes):
+    scopes_valid = bool(scopes) and all(isinstance(value, str) and value for value in scopes)
+    if not scopes_valid:
         errors.append("capsule external transmission target scope is incomplete")
     provider_transmission = mapping(
         configuration.get("provider_external_transmission"),
@@ -341,13 +342,15 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     official_started = official_status != "not_run"
     official_result_error = official.get("result_error")
     required_step_count = official.get("required_step_count")
-    if not isinstance(required_step_count, int) or required_step_count < 0:
+    valid_required_count = type(required_step_count) is int and required_step_count >= 0
+    if not valid_required_count:
         errors.append("capsule official_v11.required_step_count must be a nonnegative integer")
     counts = mapping(official.get("status_counts"), "official_v11.status_counts", errors)
-    if not all(
-        isinstance(key, str) and key and isinstance(value, int) and value >= 0
+    valid_counts = all(
+        isinstance(key, str) and key and type(value) is int and value >= 0
         for key, value in counts.items()
-    ):
+    )
+    if not valid_counts:
         errors.append("capsule official_v11.status_counts is incomplete")
     official_ready = official.get("phase_8_ready")
     if not isinstance(official_ready, bool):
@@ -359,7 +362,8 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         if official_status not in {"passed", "failed"}:
             errors.append("capsule started official V11 status is invalid")
         digest(official.get("result_sha256"), "official_v11.result_sha256", errors)
-        if not counts or required_step_count <= 0 or required_step_count != sum(counts.values()):
+        if (valid_required_count and valid_counts and
+                (not counts or required_step_count <= 0 or required_step_count != sum(counts.values()))):
             errors.append("capsule official V11 step count does not match status counts")
         if set(counts) != {
             "passed", "partial", "unsupported", "failed", "environment_blocked", "skipped"
@@ -454,7 +458,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
             errors.append("capsule evidence archive filename must be portable")
         digest(evidence_archive.get("sha256"), "evidence_archive.sha256", errors)
         for key in ("size_bytes", "member_count"):
-            if not isinstance(evidence_archive.get(key), int) or evidence_archive.get(key, 0) <= 0:
+            if type(evidence_archive.get(key)) is not int or evidence_archive[key] <= 0:
                 errors.append(f"capsule evidence_archive.{key} must be a positive integer")
         if evidence_archive.get("verification_status") != "passed":
             errors.append("capsule verified evidence archive requires independent verification")
@@ -522,7 +526,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
     if not final_started and admission_status == "eligible":
         if not isinstance(pre_final, dict) or pre_final.get("status") == "passed":
             errors.append("capsule eligible admission without final requires a failed pre-final check")
-        if blocking not in {"candidate_changed", "candidate_worktree_dirty", "candidate_state_unavailable"}:
+        if blocking not in ("candidate_changed", "candidate_worktree_dirty", "candidate_state_unavailable"):
             errors.append("capsule pre-final blocker classification is invalid")
         details = mapping(
             pre_final.get("details") if isinstance(pre_final, dict) else None,
@@ -538,7 +542,7 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
             errors.append("capsule dirty-worktree blocker lacks supporting pre-final evidence")
 
     if official_status == "passed" and (
-        set(outcome_targets) != set(scopes) or any(
+        not scopes_valid or set(outcome_targets) != set(scopes) or any(
             value.get("status") != "passed" or value.get("classification") != "passed"
             for value in outcomes if isinstance(value, dict)
         )

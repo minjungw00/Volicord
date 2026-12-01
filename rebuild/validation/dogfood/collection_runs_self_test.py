@@ -1232,7 +1232,7 @@ if mode.startswith('timeout'):
         import runpy
         import rehearsal
         from rehearsal_contract import validate_processes
-        from execution_evidence import command_passed
+        from gate_evidence import command_passed
 
         validator = runpy.run_path(str(c.ROOT / 'rebuild/scripts/validate'))
         with tempfile.TemporaryDirectory() as temporary:

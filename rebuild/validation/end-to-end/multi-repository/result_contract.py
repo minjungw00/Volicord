@@ -494,7 +494,8 @@ def capsule_technical_errors(official: Any, outcomes: Any = None) -> list[str]:
             errors.append("passed V11 leaf statuses contradict coverage")
     if outcomes is not None and proof is not None:
         if (not isinstance(outcomes, list)
-                or [item.get("target") for item in outcomes if isinstance(item, dict)] != list(TARGETS)
+                or any(not isinstance(item, dict) for item in outcomes)
+                or [item.get("target") for item in outcomes] != list(TARGETS)
                 or any(not _id(item.get("project_id")) for item in outcomes)
                 or not isinstance(proof, dict)
                 or outcomes[0].get("project_id") != proof.get("project_id")):
