@@ -1161,8 +1161,8 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
             license_name = spec.get("license_file")
             license_path = PurePosixPath(license_name) if isinstance(license_name, str) else None
             if license_path is not None and license_path in files:
-                body = repository_state.git(path, "--no-replace-objects", "cat-file", "blob", files[license_path])
-                license_identity.update(file=license_path.as_posix(), sha256=digest(body))
+                license_identity.update(file=license_path.as_posix(),
+                    sha256=repository_state.blob_sha256(path, files[license_path]))
         except repository_state.StateError:
             blockers.append("source repository commit contents are unavailable")
     languages = sorted({OFFICIAL_SUFFIXES[item.suffix.lower()] for item in files if item.suffix.lower() in OFFICIAL_SUFFIXES})

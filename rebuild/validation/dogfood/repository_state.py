@@ -42,6 +42,20 @@ def git(repository, *arguments, allowed_returncodes=(0,)):
     return result.stdout
 
 
+def blob_sha256(repository, object_id):
+    """Hash the exact Git blob without materializing its contents in memory."""
+    with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "blob", object_id],
+            cwd=repository, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            identity = hashlib.file_digest(process.stdout, "sha256").hexdigest()
+        except BaseException:
+            process.kill()
+            raise
+        if process.wait() != 0:
+            raise StateError("cannot attest Git blob contents")
+    return identity
+
+
 def path_text(raw):
     # Surrogate escaping preserves non-UTF8 Git filenames in deterministic JSON.
     value = os.fsdecode(raw)

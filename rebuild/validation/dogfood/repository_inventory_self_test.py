@@ -43,6 +43,8 @@ class RepositoryInventoryTests(unittest.TestCase):
             names = {"LICENSE", "README.md", ".visible/config.json", "src/a.rs", "src/a.py",
                 "src/a.js", "src/a.ts", "src/a.java", "src/a.c", "src/a.cpp", "src/name with space.txt"}
             spec = make_repository(root, "volicord", names | {"vendor/ignored.rs"}, ignore="local-generated/\n")
+            committed_license = b"committed license\n"
+            (root / "LICENSE").write_bytes(committed_license)
             (root / "link.py").symlink_to("src/a.py")
             commit(root)
             spec["revision"] = harness.git_head(root)
@@ -58,8 +60,14 @@ class RepositoryInventoryTests(unittest.TestCase):
                     ["C", "C++", "Java", "JavaScript", "Python", "Rust", "TypeScript"])
                 (root / "LICENSE").write_text("working tree replacement")
                 dirty = harness.repository_identity("volicord", spec, harness.load_definition())
-            self.assertEqual(dirty["license"]["sha256"], hashlib.sha256(b"fixture\n").hexdigest())
+                license_blob = files[PurePosixPath("LICENSE")]
+                object_path = root / ".git/objects" / license_blob[:2] / license_blob[2:]
+                object_path.unlink()
+                missing = harness.repository_identity("volicord", spec, harness.load_definition())
+            self.assertEqual(dirty["license"]["sha256"], hashlib.sha256(committed_license).hexdigest())
             self.assertEqual(dirty["status"], "environment_blocked")
+            self.assertEqual(missing["status"], "environment_blocked")
+            self.assertIn("source repository commit contents are unavailable", missing["blockers"])
 
     def test_preparation_and_activation_share_the_pinned_repository_identity(self):
         import campaign_self_test as fixtures
