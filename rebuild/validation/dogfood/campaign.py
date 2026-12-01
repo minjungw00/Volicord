@@ -48,7 +48,7 @@ from repository_state import journey_git_projection, verify_final_repository_sta
 import resource_observer
 import collection_runs
 import reading_surfaces
-from publication import PublicationDurabilityError, publish_directory, serialized_mutation, sync_directory
+from publication import PublicationDurabilityError, publish_directory, publish_file, serialized_mutation, sync_directory
 from codex_events import EvidenceError, command_is_repository_inspection, load_codex_capture
 
 
@@ -952,7 +952,7 @@ def verify_qualified_checkout(repository: Path, spec: dict, identity: dict, defi
     # A local clone's origin is the selected source path. The saved identity
     # also retains the upstream origin observed at that source.
     local = dict(spec, path=str(repository), origin=spec["path"])
-    observed = harness.repository_identity(spec["class"], local, definition)
+    observed = harness.repository_identity(spec["class"], local, definition, require_materialized=True)
     if (observed["status"] != "passed"
             or json_bytes(dict(observed, origin=spec.get("origin"))) != json_bytes(identity)):
         raise CampaignError("disposable repository differs from qualified repository identity")
@@ -3240,19 +3240,27 @@ def finalize_manifest(root: Path, output: Path | None = None) -> Path:
             "revision": campaign["candidate_head"] if kind == "volicord" else spec["revision"],
             "real_session_evidence": real,
         })
-    destination = output.resolve() if output else root / "repositories.json"
+    destination = output.parent.resolve() / output.name if output else root / "repositories.json"
     if destination.parent != root:
         raise CampaignError("repository manifest must remain at the campaign root")
-    if destination.exists():
-        if read_json(destination) != {"repositories": repositories}:
-            raise CampaignError("repository manifest is immutable")
-        return destination
-    write_json(destination, {"repositories": repositories})
-    register_artifact(
-        root,
-        destination,
-        replace=relative(root, destination) in load_inventory(root)["artifacts"],
-    )
+    if destination.is_symlink():
+        raise CampaignError("repository manifest must be a regular file")
+    name = destination.name
+    body = json_bytes({"repositories": repositories})
+    binding = {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    artifacts = inventory["artifacts"]
+    if name not in artifacts:
+        if not destination.exists():
+            with publish_file(destination) as staged:
+                staged.write_bytes(body)
+        # A stopped attempt may have installed the exact file before sealing it.
+        # Validate those bytes against the reconstructed output before adopting it.
+        read_evidence_set_artifact(root, {"artifacts": {name: binding}}, name)
+        artifacts[name] = binding
+        atomic_write_bytes(inventory_path(root), json_bytes(inventory))
+    read_evidence_set_artifact(root, load_inventory(root), name,
+        expected_sha256=binding["sha256"], expected_size=binding["bytes"])
+    sync_directory(root)
     return destination
 
 

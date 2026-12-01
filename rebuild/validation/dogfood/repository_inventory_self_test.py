@@ -141,6 +141,15 @@ class RepositoryInventoryTests(unittest.TestCase):
                     prepare("wrong-clone", cloner=wrong_clone)
                 self.assertFalse((root / "wrong-clone/preparation.json").exists())
 
+                def sparse_clone(source, destination, revision):
+                    campaign.clone_repository(source, destination, revision)
+                    if source == Path(admitted["path"]):
+                        git(destination, "sparse-checkout", "set", "--cone", "tests")
+
+                with self.assertRaisesRegex(campaign.CampaignError, "differs from qualified"):
+                    prepare("sparse-clone", cloner=sparse_clone)
+                self.assertFalse((root / "sparse-clone/preparation.json").exists())
+
                 def interrupted_clone(*args):
                     campaign.clone_repository(*args)
                     raise KeyboardInterrupt
@@ -174,6 +183,11 @@ class RepositoryInventoryTests(unittest.TestCase):
                 dotgit.rename(repository / ".git-withheld")
                 fail_activation(target, "differs from qualified")
                 (repository / ".git-withheld").rename(dotgit)
+                git(repository, "sparse-checkout", "set", "--cone", "tests")
+                self.assertTrue(harness.git_clean(repository))
+                self.assertFalse((repository / "src/app/a.py").exists())
+                fail_activation(target, "differs from qualified")
+                git(repository, "sparse-checkout", "disable")
                 git(repository, "remote", "set-url", "origin", sparse["path"])
                 fail_activation(target, "differs from qualified")
                 git(repository, "remote", "set-url", "origin", admitted["path"])
@@ -200,6 +214,24 @@ class RepositoryInventoryTests(unittest.TestCase):
                 self.assertEqual(recorded["revision"], source["revision"])
                 self.assertEqual(recorded["path"], source["path"])
             self.assertEqual(campaign.finalize_manifest(root), finalized)
+
+            interrupted = root / "interrupted-repositories.json"
+            with patch.object(campaign, "atomic_write_bytes", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    campaign.finalize_manifest(root, interrupted)
+            self.assertNotIn(interrupted.name, campaign.load_inventory(root)["artifacts"])
+            original = interrupted.read_bytes()
+            interrupted.write_bytes(original + b"\n")
+            with self.assertRaisesRegex(campaign.CampaignError, "immutable evidence-set artifact"):
+                campaign.finalize_manifest(root, interrupted)
+            interrupted.write_bytes(original)
+            self.assertEqual(campaign.finalize_manifest(root, interrupted), interrupted)
+            binding = campaign.load_inventory(root)["artifacts"][interrupted.name]
+            self.assertEqual(binding, {"bytes": len(original), "sha256": hashlib.sha256(original).hexdigest()})
+            self.assertEqual(campaign.finalize_manifest(root, interrupted), interrupted)
+            interrupted.unlink()
+            with self.assertRaisesRegex(campaign.CampaignError, "evidence hash mismatch"):
+                campaign.finalize_manifest(root, interrupted)
 
 
 def run_contract_tests():

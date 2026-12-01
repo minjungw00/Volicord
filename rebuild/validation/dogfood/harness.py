@@ -1142,7 +1142,26 @@ def repository_files(path: Path, revision: str) -> dict[PurePosixPath, str]:
     return files
 
 
-def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, Any]) -> dict[str, Any]:
+def checkout_has_regular_files(root: Path, files) -> bool:
+    checked_directories = {root}
+    try:
+        for name in files:
+            parent = root
+            for component in name.parts[:-1]:
+                parent /= component
+                if parent not in checked_directories:
+                    if not stat.S_ISDIR(parent.lstat().st_mode):
+                        return False
+                    checked_directories.add(parent)
+            if not stat.S_ISREG((parent / name.name).lstat().st_mode):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, Any],
+                        *, require_materialized=False) -> dict[str, Any]:
     path = Path(spec["path"]).resolve()
     top = command_output(path, "git", "rev-parse", "--show-toplevel") if path.is_dir() else None
     is_root = top is not None and Path(top).resolve() == path
@@ -1171,6 +1190,8 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
         blockers.append("configured origin does not match the source repository")
     if is_root and not git_clean(path):
         blockers.append("source repository is not clean")
+    if require_materialized and not checkout_has_regular_files(path, files):
+        blockers.append("qualified Git files are missing from the working tree")
     if head is not None and git_head(path) != head:
         blockers.append("source repository HEAD changed during qualification")
     if license_identity["file"] is None and kind != "volicord":

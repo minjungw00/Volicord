@@ -1929,8 +1929,14 @@ selected commit. Working-tree-only files, symlinks, gitlinks, and the establishe
 excluded paths do not supply eligibility. Preparation checks each clean clone
 against the recorded origin, revision and commit facts before publishing the
 preparation. First activation checks the sealed manifest and preparation and
-verifies the clone again. Finalization and CLI observation read the sealed
-repository input. Successful batch publication records the completed evidence
+verifies that the qualified regular files are present in the clone's working
+tree. Finalization and CLI observation read the sealed repository input.
+CLI collection and reuse derive the evidence-set digest from the validated
+bytes. Collection verifies the output and its source snapshot before publication.
+Finalization publishes the exact manifest file before sealing its hash in the
+inventory. A retry seals an existing unregistered file only after checking its
+bytes against the manifest reconstructed from the same evidence.
+Successful batch publication records the completed evidence
 state for all five Works, including Works with a start session only.
 Preparation assigns no expected semantic behavior, evaluator-private profile,
 materiality quota, Learning obligation, provisional review, or semantic seal.

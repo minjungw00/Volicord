@@ -1726,6 +1726,50 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "receipt"):
             cli_obs.load(self.root, observation_root)
 
+    def test_cli_observation_binds_the_verified_evidence_bytes_before_publication(self):
+        evidence_path = self.root / "evidence-set.json"
+        original = evidence_path.read_bytes()
+        digest = harness.sha256
+
+        def reject_late_hash(path):
+            if path == evidence_path:
+                raise AssertionError("CLI observation rehashed the evidence path outside its verified snapshot")
+            return digest(path)
+
+        output = self.target()
+        with patch.object(harness, "sha256", side_effect=reject_late_hash):
+            collect_cli_fixture(self.root, output)
+            observed, _, _ = cli_obs.load(self.root, output)
+        self.assertEqual(observed["evidence_set_sha256"], cli_obs.digest(original))
+
+        real_validate = cli_obs.validate_publication
+        mode = evidence_path.stat().st_mode & 0o777
+        for condition in ("changed", "missing", "interrupted"):
+            with self.subTest(condition=condition):
+                target = output.with_name(output.name + "-" + condition)
+
+                def disturb(*args):
+                    value = real_validate(*args)
+                    if condition == "interrupted":
+                        raise KeyboardInterrupt
+                    if condition == "missing":
+                        evidence_path.unlink()
+                    else:
+                        evidence_path.chmod(0o600)
+                        evidence_path.write_bytes(original + b"\n")
+                    return value
+
+                try:
+                    with patch.object(cli_obs, "validate_publication", side_effect=disturb):
+                        with self.assertRaises(KeyboardInterrupt if condition == "interrupted" else ValueError):
+                            collect_cli_fixture(self.root, target)
+                    self.assertFalse(target.exists())
+                finally:
+                    if evidence_path.exists():
+                        evidence_path.chmod(0o600)
+                    evidence_path.write_bytes(original)
+                    evidence_path.chmod(mode)
+
     def test_cli_stdout_and_stderr_private_paths_do_not_enter_review_evidence(self):
         observation_root = self.parent / (self._testMethodName + "-observations")
         emitted_private_paths = []

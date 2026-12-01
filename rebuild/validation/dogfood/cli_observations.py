@@ -285,35 +285,44 @@ def validate_value(value: Any, *, candidate_head: str, evidence_sha256: str,
     return value
 
 
-def load(campaign_root: Path, observation_root: Path) -> tuple[dict[str, Any], bytes, bytes]:
-    c = campaign_api()
-    manifest = c.load_evidence_set(campaign_root)
-    campaign = c.load_campaign(campaign_root)
-    repository_input = c.read_prepared_repository_input(campaign_root, manifest)
-    bound = manifest["candidate_artifacts"]["volicord"]
-    candidate_executable = {"name": "volicord", "sha256": bound["sha256"],
-        "path_sha256": path_fingerprint(Path(bound["path"]))}
-    evidence_sha256 = c.harness.sha256(campaign_root / "evidence-set.json")
-    observation_root = observation_root.resolve()
-    require(not observation_root.is_relative_to(campaign_root.resolve()), "CLI observations must remain outside the campaign")
-    data = bounded_artifact_bytes(observation_root / "observations.json", MAX_ARTIFACT_BYTES)
-    receipt_data = bounded_artifact_bytes(observation_root / "receipt.json", MAX_ARTIFACT_BYTES)
-    receipt = decode_json_object(receipt_data)
-    value = decode_json_object(data)
+def pinned_revisions(manifest):
     revisions = {}
-    for kind in c.CLASSES:
+    for kind in campaign_api().CLASSES:
         found = {state["repository_revision"] for state in manifest["works"].values()
                  if state["repository_class"] == kind}
         require(len(found) == 1, "campaign repository class has inconsistent pinned revisions")
         revisions[kind] = found.pop()
+    return revisions
+
+
+def validate_publication(campaign_root, observation_root, collected, repository_input, data, receipt_data):
+    value = decode_json_object(data)
+    receipt = decode_json_object(receipt_data)
+    manifest = collected.manifest
+    bound = manifest["candidate_artifacts"]["volicord"]
+    executable = {"name": "volicord", "sha256": bound["sha256"],
+        "path_sha256": path_fingerprint(Path(bound["path"]))}
+    evidence_sha256 = digest(collected.data)
     validate_value(value, candidate_head=manifest["candidate_head"], evidence_sha256=evidence_sha256,
-                   revisions=revisions, candidate_executable=candidate_executable)
+                   revisions=pinned_revisions(manifest), candidate_executable=executable)
     require_reviewer_streams_path_safe(value,
-        retained_private_paths(campaign_root, observation_root, campaign, repository_input))
+        retained_private_paths(campaign_root, observation_root, collected.campaign, repository_input))
     require(receipt == {"kind": "phase8_cli_observation_receipt", "schema_version": OBSERVATION_SCHEMA_VERSION,
         "observation_run_id": value["observation_run_id"], "candidate_head": value["candidate_head"],
         "evidence_set_sha256": evidence_sha256, "observations_sha256": digest(data)},
         "CLI observation bytes/hash receipt mismatch")
+    return value
+
+
+def load(campaign_root: Path, observation_root: Path) -> tuple[dict[str, Any], bytes, bytes]:
+    c = campaign_api()
+    collected = c.read_collected_evidence(campaign_root)
+    repository_input = c.read_prepared_repository_input(campaign_root, collected.manifest)
+    observation_root = observation_root.resolve()
+    require(not observation_root.is_relative_to(campaign_root.resolve()), "CLI observations must remain outside the campaign")
+    data = bounded_artifact_bytes(observation_root / "observations.json", MAX_ARTIFACT_BYTES)
+    receipt_data = bounded_artifact_bytes(observation_root / "receipt.json", MAX_ARTIFACT_BYTES)
+    value = validate_publication(campaign_root, observation_root, collected, repository_input, data, receipt_data)
     return value, data, receipt_data
 
 
@@ -326,9 +335,11 @@ def collect(campaign_root: Path, output: Path, *,
     c = campaign_api()
     campaign_root, output = campaign_root.resolve(), output.absolute()
     require(not output.resolve().is_relative_to(campaign_root), "CLI observation output must remain outside the campaign")
-    manifest = c.load_evidence_set(campaign_root)
-    before = {name: (campaign_root / name).read_bytes() for name in ("campaign.json", "evidence-set.json", "evidence-inventory.json")}
-    campaign = c.load_campaign(campaign_root)
+    before = {name: (campaign_root / name).read_bytes() for name in ("campaign.json", "evidence-inventory.json")}
+    collected = c.read_collected_evidence(campaign_root)
+    manifest, campaign = collected.manifest, collected.campaign
+    evidence_sha256 = digest(collected.data)
+    revisions = pinned_revisions(manifest)
     binary = Path(campaign["candidate_binary"]).resolve()
     c.verify_candidate_artifacts(campaign, ("volicord",))
     bound = campaign["candidate_artifacts"]["volicord"]
@@ -347,10 +358,7 @@ def collect(campaign_root: Path, output: Path, *,
         for kind in c.CLASSES:
             source = Path(specs[kind]["path"]).resolve()
             require(not source.is_relative_to(campaign_root), "measured campaign workspaces cannot be CLI observation sources")
-            revisions = {state["repository_revision"] for state in manifest["works"].values()
-                         if state["repository_class"] == kind}
-            require(len(revisions) == 1, "campaign repository class has inconsistent pinned revisions")
-            revision = revisions.pop()
+            revision = revisions[kind]
             repository = execution_root / "workspaces" / kind / "repository"
             runtime = execution_root / "runtimes" / kind
             runtime.mkdir(parents=True)
@@ -388,27 +396,23 @@ def collect(campaign_root: Path, output: Path, *,
                 "repository_clean_after": clean_reader(repository), "invocations": invocations})
         value = {"kind": "phase8_cli_observation_set", "schema_version": OBSERVATION_SCHEMA_VERSION,
             "observation_run_id": observation_run_id, "candidate_head": manifest["candidate_head"],
-            "evidence_set_sha256": c.harness.sha256(campaign_root / "evidence-set.json"),
+            "evidence_set_sha256": evidence_sha256,
             "candidate_executable": candidate_executable, "execution_root_identity": secrets.token_hex(16),
             "created_at": utc_now(), "repository_observations": observations,
             "naturalistic_campaign_mutated": False}
-        revisions = {item["repository_class"]: item["repository_revision"] for item in observations}
-        validate_value(value, candidate_head=manifest["candidate_head"],
-            evidence_sha256=value["evidence_set_sha256"], revisions=revisions,
-            candidate_executable=candidate_executable)
-        require_reviewer_streams_path_safe(value,
-            retained_private_paths(campaign_root, output, campaign, repository_input))
         data = encoded(value)
         require(len(data) <= MAX_ARTIFACT_BYTES, "CLI observation artifact exceeds its bound")
         receipt = {"kind": "phase8_cli_observation_receipt", "schema_version": OBSERVATION_SCHEMA_VERSION,
             "observation_run_id": observation_run_id, "candidate_head": manifest["candidate_head"],
             "evidence_set_sha256": value["evidence_set_sha256"], "observations_sha256": digest(data)}
+        receipt_data = encoded(receipt)
+        validate_publication(campaign_root, output, collected, repository_input, data, receipt_data)
+        require(c.read_collected_evidence(campaign_root) == collected, "CLI observation campaign evidence changed")
+        c.read_prepared_repository_input(campaign_root, manifest)
         for name, original in before.items():
             require((campaign_root / name).read_bytes() == original, "CLI observation mutated immutable campaign state")
-        c.read_prepared_repository_input(campaign_root, manifest)
         from publication import publish_directory
-        publish_directory(output, {"observations.json": data, "receipt.json": encoded(receipt)})
-        load(campaign_root, output)
+        publish_directory(output, {"observations.json": data, "receipt.json": receipt_data})
         return {"state": "collected", "observation_root": str(output),
             "observation_run_id": observation_run_id, "candidate_head": manifest["candidate_head"],
             "repository_classes": list(c.CLASSES), "criterion_count": len(c.CLASSES) * len(CRITERION_COMMANDS),
