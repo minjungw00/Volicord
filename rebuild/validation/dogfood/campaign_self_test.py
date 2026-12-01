@@ -98,7 +98,25 @@ def write_static_integration(repository: Path, runtime: Path, binary: Path) -> d
         "runtime": str(runtime),
         "session_start_matcher": "^(startup|resume|clear|compact)$",
         "project_trust": "user_controlled",
+        "recovered": False,
     }
+
+
+def assert_activation_recovery_receipt(parent: Path, binary: Path) -> None:
+    repository, runtime = parent / "activation-recovery-repository", parent / "activation-recovery-runtime"
+    result = write_static_integration(repository, runtime, binary)
+    for recovered in (False, True):
+        observed = campaign.verify_static_codex_integration(repository, runtime, binary, result | {"recovered": recovered})
+        assert observed["status"] == "passed"
+    missing = {key: value for key, value in result.items() if key != "recovered"}
+    for candidate in (missing, result | {"recovered": 1}, result | {"recovered": "false"},
+                      result | {"mcp_executable": "foreign"}):
+        try:
+            campaign.verify_static_codex_integration(repository, runtime, binary, candidate)
+        except campaign.CampaignError as error:
+            assert "enable result" in str(error)
+        else:
+            raise AssertionError("invalid activation receipt was accepted")
 
 
 def fake_enable_command(argv: list[str]) -> dict[str, object]:
@@ -1027,6 +1045,7 @@ def main() -> int:
             parent = Path(temporary)
             binary = parent / "candidate/bin/volicord"
             write_fake_binary(binary)
+            assert_activation_recovery_receipt(parent, binary)
             assert_inventory_diagnostic(parent, binary)
             assert_current_campaign_contract(parent, binary)
             assert_checkpoint_free_completed_resume_collects(parent, binary)
@@ -1035,6 +1054,7 @@ def main() -> int:
     print(json.dumps({"status": "passed", "checks": [
         "three_journeys_five_works_three_resumes_eight_frozen_tasks",
         "activation_requires_complete_preparation",
+        "activation_receipt_binds_boolean_recovery_and_owned_static_fields",
         "candidate_task_session_project_work_and_raw_identity",
         "current_prepare_activate_collect_evaluate_without_semantic_profile",
         "document_realization_resume_and_repository_state_support",

@@ -2202,9 +2202,9 @@ remains unresolved. Copied result lineage also retains collection provenance.
 
 The mandatory local rehearsal contract is now
 `product-backed-dogfood-evidence-rehearsal-3`. A process-bound authored support
-receipt executes twenty-four finite controls: repeated same-Work and conflicting
-Recall, bounded direct shell parsing, unsupported execution reaching review and
-never certifying success, old-candidate/new-collector publication, source/raw
+receipt executes the collection contract's finite controls, including repeated
+same-Work and conflicting Recall, bounded direct shell parsing, unsupported
+execution reaching review without certifying success, old-candidate/new-collector publication, source/raw
 mutation, candidate/binary/collector mismatch, historical rejection preservation,
 and prerequisite-dependent stopping. Counts/statuses and exact test identities
 must agree with the actual child output. Missing/labels-only/rehashed control

@@ -808,8 +808,10 @@ def verify_static_codex_integration(
     }
     if not binary.is_file() or not os.access(binary, os.X_OK) or not mcp.is_file() or not os.access(mcp, os.X_OK):
         raise CampaignError("Codex owned static integration is not bound to candidate-local executables")
-    if result is not None and result != expected_result:
-        raise CampaignError("Codex enable result does not match the owned static integration contract")
+    if result is not None:
+        recovered = result.get("recovered")
+        if type(recovered) is not bool or result != (expected_result | {"recovered": recovered}):
+            raise CampaignError("Codex enable result does not match the owned static integration contract")
     try:
         manifest = read_json(manifest_path)
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
