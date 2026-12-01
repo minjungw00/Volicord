@@ -667,7 +667,9 @@ value reconstruction은 packed input과 complete-base scratch를 JSON/typed grap
 파일에서 manifest를 읽고, 별도 blob에 저장된 그래프의 content identity를 확인한다. 원래 JSON
 token stream을 복원한 뒤 exact current Analysis Snapshot schema를 검사한다.
 Blob 재사용도 열린 일반 파일에서 확인한다. Shape는 32 KiB 조각과 해당 저장 헤더 크기로
-제한한다. 큰 value와 metadata는 고정 크기 버퍼로 해시를 검사한 뒤 검증된 내용을 해석한다.
+제한한다. 64 MiB 이하의 packed value와 metadata는 한 번 읽어 실제 바이트를 해시로
+검증한다. 더 큰 blob은 고정 크기 버퍼로 해시를 선검증한 뒤 읽기에 사용한 바이트의
+해시를 다시 확인한다.
 Git 상태 명령을 실행하기 전에 설정, 인덱스, HEAD 및 참조 파일의 유형을 검사한다.
 필요한 파일을 읽을 수 없거나 Git 상태 명령이 유효한 결과를 내지 못하면 작업 트리 상태를
 unavailable로 기록하고 파일 분석을 계속한다. 이 상태는 관측 동등성이나 변경 귀속을

@@ -27,6 +27,7 @@ const BLOB_ZSTD_MAGIC: &[u8] = b"VOLICORD-BLOB-ZSTD1\0";
 const ANALYSIS_CACHE_MAGIC: &[u8] = b"VOLICORD-ANALYSIS-CACHE1\0";
 const ANALYSIS_CACHE_EXTENSION: &str = "snapshot";
 pub(crate) const ANALYSIS_MANIFEST_BYTE_LIMIT: u64 = 16 << 20;
+const SINGLE_PASS_BLOB_BYTE_LIMIT: u64 = 64 << 20;
 const CHUNK_MIN_BYTES: usize = 8 * 1024;
 const CHUNK_MAX_BYTES: usize = 32 * 1024;
 const CHUNK_WINDOW_BYTES: usize = 63;
@@ -748,15 +749,25 @@ fn read_verified_blob(path: &Path, expected: &str) -> Result<Vec<u8>, Error> {
     use std::io::Seek;
     let mut file = open_blob(path)?;
     let size = file.metadata().map_err(blob_read_error)?.len();
-    if size > 1 << 20 {
+    let read_limit = size.saturating_add(1);
+    let mut bytes = Vec::new();
+    if size > SINGLE_PASS_BLOB_BYTE_LIMIT {
+        // Fail before a large allocation when the file does not match the manifest.
         require_blob_digest(
-            digest_reader((&mut file).take(size.saturating_add(1))).map_err(blob_read_error)?,
+            digest_reader((&mut file).take(read_limit)).map_err(blob_read_error)?,
             expected,
         )?;
         file.rewind().map_err(blob_read_error)?;
+    } else {
+        // The extra byte lets a concurrent extension fail the digest check as well.
+        bytes
+            .try_reserve_exact(read_limit as usize)
+            .map_err(|error| {
+                Error::with_source("cannot allocate bounded Analysis blob", error)
+                    .with_analysis_storage_unavailable()
+            })?;
     }
-    let mut bytes = Vec::new();
-    file.take(size.saturating_add(1))
+    file.take(read_limit)
         .read_to_end(&mut bytes)
         .map_err(blob_read_error)?;
     require_blob_digest(digest(&bytes), expected)?;
@@ -1868,6 +1879,27 @@ mod tests {
     use serde_json::json;
     use std::{cell::Cell, rc::Rc};
 
+    #[test]
+    fn bounded_blob_read_verifies_the_exact_bytes_and_rejects_larger_mismatches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("analysis.values");
+        let mut bytes = vec![b'v'; 2 << 20];
+        std::fs::write(&path, &bytes)?;
+        let expected = digest(&bytes);
+        assert_eq!(read_verified_blob(&path, &expected)?, bytes);
+
+        bytes[0] = b'x';
+        std::fs::write(&path, &bytes)?;
+        assert!(read_verified_blob(&path, &expected).is_err());
+
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_len(SINGLE_PASS_BLOB_BYTE_LIMIT + 1)?;
+        assert!(read_verified_blob(&path, &expected).is_err());
+        Ok(())
+    }
     #[test]
     fn shape_reuse_requires_exact_current_bytes_and_packed_identity() -> Result<(), Error> {
         let chunk = br#"[{"field":$},{"other":[$,$]}]"#.repeat(512);
