@@ -264,10 +264,10 @@ def append_boundary_check(path, revision):
     path.write_text("\n".join(json.dumps(event, separators=(",", ":")) for event in events) + "\n")
 
 
-def observe_fixture_repository(repository):
+def observe_fixture_repository(repository, *, publication_stage=None):
     revision = FIXTURE_REPOSITORY_REVISIONS.get(repository.resolve())
     if revision is None or (repository / ".git").exists():
-        return REAL_OBSERVE(repository)
+        return REAL_OBSERVE(repository, publication_stage=publication_stage)
     patches = {"staged": b"", "unstaged": b""}
     state = {"kind": "dogfood_journey_repository_state", "schema_version": 1,
              "final_head": FIXTURE_COMMIT_LINES[repository.resolve()][-1],

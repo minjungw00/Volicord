@@ -17,7 +17,8 @@ import repository_state
 def reconstructed_files(repository, state, patches):
     """Apply both patches to a disposable index and hash its reconstructed blobs."""
     object_format = repository_state.git(repository, 'rev-parse', '--show-object-format').decode().strip()
-    objects = repository_state.git(repository, 'rev-parse', '--path-format=absolute', '--git-path', 'objects')
+    objects = repository_state.git_absolute_path(
+        repository, 'rev-parse', '--path-format=absolute', '--git-path', 'objects')
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS='1')
 
@@ -32,7 +33,7 @@ def reconstructed_files(repository, state, patches):
             return result.stdout
 
         git('init', '--quiet', '--bare', '--template=', f'--object-format={object_format}')
-        (scratch / 'objects/source-objects').symlink_to(os.fsdecode(objects.removesuffix(b'\n')), target_is_directory=True)
+        (scratch / 'objects/source-objects').symlink_to(objects, target_is_directory=True)
         (scratch / 'objects/info/alternates').write_text('source-objects\n')
         git('read-tree', state['final_head'])
         for name in ('staged', 'unstaged'):
@@ -116,7 +117,7 @@ def export(attestation, repository, output, included):
                **{'untracked/' + name: item for name, item in sorted(extras.items())}}
     with publish_file(output) as staged:
         write_verified_archive(staged, members)
-        repository_state.verify(repository, state)
+        repository_state.verify(repository, state, publication_stage=staged)
     return {'head': state['final_head'], 'fingerprint': state['fingerprint'], 'untracked': sorted(extras)}
 
 

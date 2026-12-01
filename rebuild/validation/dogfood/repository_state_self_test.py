@@ -774,6 +774,34 @@ class RepositoryStateTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.read("unstaged.patch"), patches["unstaged"])
 
+    def test_replay_inside_worktree_excludes_only_its_staged_zip(self):
+        from repository_replay import export
+
+        captured, patches = state.observe(self.repo)
+        retained, _ = self.replay_inputs(captured, patches)
+        output = self.repo / "inside.zip"
+        write = zipfile.ZipFile.writestr
+        sibling = None
+
+        def add_other_file(archive, name, *args, **kwargs):
+            nonlocal sibling
+            if name == "unstaged.patch":
+                sibling = Path(archive.filename).parent / "unrelated.txt"
+                sibling.write_bytes(b"not created by the archive writer")
+            return write(archive, name, *args, **kwargs)
+
+        with mock.patch.object(zipfile.ZipFile, "writestr", add_other_file):
+            with self.assertRaisesRegex(state.StateError, "changed before publication"):
+                export(retained, self.repo, output, [])
+        self.assertFalse(output.exists())
+        self.assertIsNotNone(sibling)
+        self.assertEqual(state.observe(self.repo), (captured, patches))
+        export(retained, self.repo, output, [])
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(json.loads(archive.read("repository-state.json")), captured)
+            self.assertIsNone(archive.testzip())
+        self.assertEqual([item["path"] for item in state.observe(self.repo)[0]["untracked"]], [output.name])
+
     def test_hidden_path_with_conversion_is_unverified_without_invoking_filter(self):
         source = self.repo / "tracked.txt"
         (self.repo / ".gitattributes").write_text("tracked.txt text eol=crlf filter=fixture\n")

@@ -1228,7 +1228,9 @@ for each approved non-ignored untracked file. Exact inventory, modes and hashes 
 checked against the current repository and frozen evidence. Export applies both
 patches to a disposable index at the attested commit and verifies the staged and
 reconstructed states. The ZIP is published to a new destination only after the
-complete archive and repository recheck succeed. Keep replay packages outside
+complete archive and repository recheck succeed. A destination inside the
+checkout is supported. Only the publisher's own untracked staging member is
+omitted from the pre-publication recheck. Keep replay packages outside
 the Viewer distribution.
 
 Journey-final `git-observations.json` is inventory/hash-bound and selected as a

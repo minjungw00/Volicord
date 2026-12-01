@@ -43,6 +43,20 @@ def git(repository, *arguments, allowed_returncodes=(0,)):
     return result.stdout
 
 
+def git_line(repository, *arguments):
+    raw = git(repository, *arguments)
+    if not raw.endswith(b"\n") or b"\0" in raw:
+        raise StateError("unverifiable Git line output")
+    return os.fsdecode(raw[:-1])
+
+
+def git_absolute_path(repository, *arguments):
+    path = Path(git_line(repository, *arguments))
+    if not path.is_absolute():
+        raise StateError("Git did not return an absolute path")
+    return path
+
+
 def blob_sha256(repository, object_id):
     """Hash the exact Git blob without materializing its contents in memory."""
     with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "blob", object_id],
@@ -273,13 +287,18 @@ def file_state(repository, name, *, missing_allowed=False, replacement_leaves=()
     return {"path": name, "state": kind, "bytes": len(content), "sha256": digest(content)}
 
 
-def observe(repository: Path):
+def observe(repository: Path, *, publication_stage: Path | None = None):
     if repository.is_symlink() or any(parent.is_symlink() for parent in repository.parents):
         raise StateError("unexpected repository root path escape")
     repository = repository.resolve(strict=True)
-    top = Path(os.fsdecode(git(repository, "rev-parse", "--show-toplevel")).strip()).resolve(strict=True)
+    top = git_absolute_path(repository, "rev-parse", "--show-toplevel").resolve(strict=True)
     if top != repository:
         raise StateError("wrong repository identity: journey root is not the Git worktree root")
+    staged_path = None
+    if publication_stage is not None:
+        staged = publication_stage.resolve(strict=True)
+        if staged.is_relative_to(repository):
+            staged_path = path_text(os.fsencode(staged.relative_to(repository)))
     head = git(repository, "rev-parse", "HEAD").decode().strip()
     status_raw = git(repository, *STATUS_ARGS)
     status = []
@@ -288,7 +307,9 @@ def observe(repository: Path):
             continue
         if len(record) < 4 or record[2:3] != b" ":
             raise StateError("unverifiable Git status")
-        status.append({"path": path_text(record[3:]), "index": chr(record[0]), "worktree": chr(record[1])})
+        path = path_text(record[3:])
+        if record[:2] != b"??" or path != staged_path:
+            status.append({"path": path, "index": chr(record[0]), "worktree": chr(record[1])})
     status.sort(key=lambda item: item["path"])
     index_data = git(repository, *INDEX_ARGS)
     index = read_index(index_data)
@@ -305,12 +326,15 @@ def observe(repository: Path):
     deleted_index = {item["path"] for item in status if item["worktree"] == "D"} & index_names
     deleted = deleted_head | deleted_index
     untracked_names = [path_text(name) for name in sorted(git(repository, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) if name]
+    if staged_path in untracked_names:
+        untracked_names.remove(staged_path)
     # Attest current leaves first. HEAD-only staged deletions and index leaves
     # deleted in the worktree are historical paths, not current filesystem leaves.
     current = {name: hidden_worktree_file(repository, name) if name in flags else file_state(repository, name)
         for name in sorted((index_names - deleted_index) | set(untracked_names))}
+    replacement_leaves = current.keys() | ({staged_path} if staged_path is not None else set())
     tracked = [current[name] if name in current else file_state(repository, name,
-        missing_allowed=name in deleted, replacement_leaves=current, git_deleted=name in deleted)
+        missing_allowed=name in deleted, replacement_leaves=replacement_leaves, git_deleted=name in deleted)
         for name in sorted(head_names | index_names)]
     untracked = [current[name] for name in untracked_names]
     tracked_by_name = {item["path"]: item for item in tracked}
@@ -339,8 +363,8 @@ def observe(repository: Path):
     return value, patches
 
 
-def verify(repository, expected):
-    observed, _ = observe(repository)
+def verify(repository, expected, *, publication_stage=None):
+    observed, _ = observe(repository, publication_stage=publication_stage)
     if observed != expected:
         raise StateError("attested repository state changed before publication")
 

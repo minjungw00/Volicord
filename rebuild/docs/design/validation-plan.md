@@ -2088,6 +2088,10 @@ blob hashes with the retained evidence before publishing. Files whose worktree
 representation cannot be reconstructed from these patches block the ZIP.
 The prepared ZIP must contain every expected member with the verified bytes and
 applicable file mode, and pass ZIP integrity checks.
+When requested inside the checkout, the pre-publication recheck omits only the
+publisher's exact untracked staging member. Other changes to the frozen checkout
+remain visible to that recheck. Git's output path terminator is removed without
+stripping bytes from the path itself.
 An interruption or mismatch before publication leaves the destination available
 for retry, and the final publication cannot overwrite a competing result.
 

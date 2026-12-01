@@ -37,6 +37,31 @@ def commit(root):
 
 
 class RepositoryInventoryTests(unittest.TestCase):
+    def test_git_path_round_trips_whitespace_through_qualification_and_replay(self):
+        import repository_replay
+        import repository_state
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = {"LICENSE", "README.md", "pyproject.toml", "src/app/a.py", "src/app/b.py",
+                "src/app/c.py", "tests/test_a.py", "tests/test_b.py"}
+            for label, name in (("space", "repo "), ("newline", "repo\n")):
+                with self.subTest(name=label):
+                    checkout = root / name
+                    spec = make_repository(checkout, "small-python", names)
+                    qualified = harness.repository_identity(
+                        "small-python", spec, harness.load_definition(), require_materialized=True)
+                    self.assertEqual(qualified["status"], "passed", qualified)
+                    observed, patches = repository_state.observe(checkout)
+                    self.assertTrue(observed["workspace_clean"])
+                    retained = root / (label + "-attestation")
+                    retained.mkdir()
+                    (retained / "repository-state.json").write_bytes(repository_state.encoded(observed))
+                    for key, patch in patches.items():
+                        (retained / (key + ".patch")).write_bytes(patch)
+                    result = repository_replay.export(retained, checkout, root / (label + ".zip"), [])
+                    self.assertEqual(result["head"], qualified["revision"])
+
     def test_pinned_regular_files_and_license_are_read_from_git(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "target"

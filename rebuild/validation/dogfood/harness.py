@@ -1165,10 +1165,15 @@ def checkout_has_regular_files(root: Path, files) -> bool:
 def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, Any],
                         *, require_materialized=False) -> dict[str, Any]:
     path = Path(spec["path"]).resolve()
-    top = command_output(path, "git", "rev-parse", "--show-toplevel") if path.is_dir() else None
-    is_root = top is not None and Path(top).resolve() == path
+    try:
+        is_root = repository_state.git_absolute_path(path, "rev-parse", "--show-toplevel").resolve(strict=True) == path
+    except (OSError, repository_state.StateError):
+        is_root = False
     head = git_head(path) if is_root else None
-    origin = command_output(path, "git", "remote", "get-url", "origin") if is_root else None
+    try:
+        origin = repository_state.git_line(path, "remote", "get-url", "origin") if is_root else None
+    except (OSError, repository_state.StateError):
+        origin = None
     files = {}
     license_identity = {"spdx": spec.get("license_spdx"), "file": None, "sha256": None}
     blockers: list[str] = []
