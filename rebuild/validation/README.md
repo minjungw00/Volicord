@@ -2428,6 +2428,9 @@ repeated manifest references; every referenced blob must be a directly observed,
 regular, nonempty file with its canonical content-addressed name. A symlinked blob
 directory does not establish completed warmup outside the accounted tree. Unrelated
 or incomplete files still contribute their full logical and allocated bytes.
+The observer groups directly observed digests by blob kind and checks each
+manifest's shape references against that observation. Malformed references and
+digests observed under another blob kind cannot establish completed warmup.
 Resource clocks, RSS sampling, call/observation counts, warmup rules, metric formulas
 and ceilings remain unchanged. `harness.py self-check` includes repeated-reference,
 freshness, missing/empty/symlink and post-warmup growth counterexamples.

@@ -155,24 +155,30 @@ class Collector:
         shapes = value.get("shape_blobs")
         if not isinstance(shapes, list) or not shapes or "values_base_blob" not in value:
             return None
-        references = [(item, "shape") for item in shapes] + [(value.get("values_blob"), "values"),
-                      (value.get("metadata_blob"), "metadata")]
-        if value.get("values_base_blob") is not None:
-            references.append((value["values_base_blob"], "values"))
-        for digest, extension in references:
-            if not isinstance(digest, str) or (digest, extension) not in valid_blobs:
+        try:
+            if not valid_blobs["shape"].issuperset(shapes):
                 return None
+        except TypeError:
+            # A nested JSON object or array is never a valid blob reference.
+            return None
+        values = value.get("values_blob")
+        base = value["values_base_blob"]
+        if (not isinstance(values, str) or values not in valid_blobs["values"]
+                or (base is not None and (not isinstance(base, str) or base not in valid_blobs["values"]))
+                or value["metadata_blob"] not in valid_blobs["metadata"]):
+            return None
         return sum(value[key] for key in count_keys)
 
     @staticmethod
     def project_files(project):
         """Fresh complete tree accounting; no metadata survives this call."""
         logical = physical = 0
-        valid_blobs = set()
+        valid_blobs = {"shape": set(), "values": set(), "metadata": set()}
         blobs = project / "blobs"
         stack = [project]
         while stack:
             directory = stack.pop()
+            direct_blobs = directory == blobs
             with os.scandir(directory) as entries:
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False):
@@ -186,10 +192,11 @@ class Collector:
                     info = entry.stat()
                     logical += info.st_size
                     physical += getattr(info, "st_blocks", 0) * 512
-                    if directory == blobs and not entry.is_symlink() and info.st_size > 0:
+                    if direct_blobs and not entry.is_symlink() and info.st_size > 0:
                         match = ANALYSIS_BLOB_NAME.fullmatch(entry.name)
                         if match:
-                            valid_blobs.add(match.groups())
+                            digest, extension = match.groups()
+                            valid_blobs[extension].add(digest)
         return logical, physical, valid_blobs
 
     def snapshots(self, env):
@@ -455,7 +462,8 @@ def storage_self_check():
         for field, invalid in (("format_kind", "volicord.analysis_snapshot"),
                                ("inventory_entry_count", -1), ("entity_count", True),
                                ("relation_count", "3"), ("metadata_blob", "../escape"),
-                               ("shape_blobs", []), ("values_blob", "../escape"),
+                               ("shape_blobs", []), ("shape_blobs", [{}]), ("shape_blobs", ["b" * 64]),
+                               ("values_blob", "../escape"),
                                ("values_base_blob", "d" * 64), ("format_version", 99)):
             (project / "first.json").write_text(json.dumps({**first, field: invalid}))
             storage.snapshots(env)
@@ -468,7 +476,7 @@ def storage_self_check():
             (blob.parent / filename).write_bytes(b"still counted in storage")
         logical, _, valid_blobs = storage.project_files(project)
         assert logical == sum(path.stat().st_size for path in project.rglob("*") if path.is_file())
-        assert valid_blobs == {("a" * 64, "shape"), ("c" * 64, "metadata")}
+        assert valid_blobs == {"shape": {"a" * 64}, "values": set(), "metadata": {"c" * 64}}
         storage.snapshots(env)
         assert storage.project_warmup_bytes == {}
         blob.write_bytes(b"")
