@@ -1684,8 +1684,10 @@ manifest들이 나타내는 inventory/entity/relation item 합계로 나눈 뒤 
 설정된 baseline 이후 growth에는 포함하며 완성 snapshot/item evidence를 대신하지 않는다.
 Raw per-call 수치는 ignored evidence에, bounded aggregate/ceiling/verdict는 gate capsule과
 sanitized archive에 보존한다. RPC argument/response나 Source body는 성능 기록에 넣지
-않는다. Self-check는 초과값, NaN, 측정 누락/오류의 거부와 실제 local process 관측을
-검사한다. Storage fixture의 pre-fix 두 snapshot 1,656,908 bytes/unchanged delta 828,454
+않는다. 로컬 호출 기록에는 RPC 구간과 호출 후 스냅샷 관측 시간도 각각 기록한다.
+전체 스냅샷 관측 합계에는 CLI 뒤의 관측도 포함한다. 기존 합격 판정은 전체 여정과
+기존 호출 측정 구간을 사용한다. Self-check는 초과값, NaN, 측정 누락/오류의 거부와
+실제 local process 관측을 검사한다. Storage fixture의 pre-fix 두 snapshot 1,656,908 bytes/unchanged delta 828,454
 bytes와 post-fix 691,245 bytes/delta 332,517 bytes, 그리고 prior Volicord campaign의 최대
 25,179,035,785-byte cycle을 threshold basis로 보존한다. Functional coverage, provenance,
 freshness를 줄여서 이 상한을 만족시키지 않는다.

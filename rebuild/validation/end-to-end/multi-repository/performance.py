@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import runpy
 import threading
 import time
@@ -12,6 +13,7 @@ import tempfile
 
 ANALYSIS_FORMAT_KIND = "volicord.repository_analysis"
 ANALYSIS_FORMAT_VERSION = 5
+ANALYSIS_BLOB_NAME = re.compile(r"([0-9a-f]{64})\.(shape|values|metadata)")
 
 METRICS = {
     "mcp_peak_rss_bytes", "max_snapshot_bytes", "v11_duration_ms", "max_mcp_call_ms",
@@ -112,6 +114,8 @@ class Collector:
         self.project_warmup_bytes = {}
         self.post_warmup_analysis_growth_bytes = 0
         self.snapshot_errors = 0
+        self.snapshot_observation_count = 0
+        self.snapshot_observation_ns = 0
         self.status_reader = status_reader or self._read_status
         self.sampling_interval_seconds = sampling_interval_seconds
         self.processes = []
@@ -183,18 +187,17 @@ class Collector:
                     logical += info.st_size
                     physical += getattr(info, "st_blocks", 0) * 512
                     if directory == blobs and not entry.is_symlink() and info.st_size > 0:
-                        digest, separator, extension = entry.name.rpartition(".")
-                        if (separator and extension in {"shape", "values", "metadata"}
-                                and len(digest) == 64
-                                and all(char in "0123456789abcdef" for char in digest)):
-                            valid_blobs.add((digest, extension))
+                        match = ANALYSIS_BLOB_NAME.fullmatch(entry.name)
+                        if match:
+                            valid_blobs.add(match.groups())
         return logical, physical, valid_blobs
 
     def snapshots(self, env):
         if not self.enabled:
-            return
+            return 0
         runtime = env.get("VOLICORD_RUNTIME_DIR")
         if runtime:
+            started = time.monotonic_ns()
             try:
                 analysis_root = Path(runtime) / "derived/analysis"
                 project_totals = {}
@@ -239,6 +242,11 @@ class Collector:
                             self.post_warmup_analysis_growth_bytes, max(0, total - baseline))
             except OSError:
                 self.snapshot_errors += 1
+            elapsed = time.monotonic_ns() - started
+            self.snapshot_observation_count += 1
+            self.snapshot_observation_ns += elapsed
+            return elapsed
+        return 0
 
     def measurement(self, process, operation, env):
         if isinstance(process, int):
@@ -284,6 +292,10 @@ class Collector:
                 for process in self.processes
             ],
             "first_band_crossings": self.first_band_crossings,
+            "snapshot_observations": {
+                "count": self.snapshot_observation_count,
+                "total_duration_ms": round(self.snapshot_observation_ns / 1_000_000, 3),
+            },
             "calls": self.calls,
         }
 
@@ -355,15 +367,17 @@ class Measurement:
             if self.collector.sampling_interval_seconds is not None:
                 self.thread = threading.Thread(target=self.monitor, daemon=True)
                 self.thread.start()
+        self.rpc_started = time.monotonic_ns()
         return self
 
     def __exit__(self, *_):
+        rpc_duration_ns = time.monotonic_ns() - self.rpc_started
         if self.collector.enabled:
             self.stop.set()
             if self.collector.sampling_interval_seconds is not None:
                 self.thread.join()
             self.after = self.sample("after")
-            self.collector.snapshots(self.env)
+            observation_duration_ns = self.collector.snapshots(self.env)
             before_hwm = (
                 self.before["high_water_rss_bytes"] if self.before else None
             )
@@ -373,6 +387,8 @@ class Measurement:
                 "call_ordinal": self.call_ordinal,
                 "operation": self.operation,
                 "duration_ms": round((time.monotonic_ns() - self.started) / 1_000_000, 3),
+                "rpc_duration_ms": round(rpc_duration_ns / 1_000_000, 3),
+                "snapshot_observation_ms": round(observation_duration_ns / 1_000_000, 3),
                 "current_rss_before_bytes": (
                     self.before["current_rss_bytes"] if self.before else None
                 ),
@@ -447,6 +463,12 @@ def storage_self_check():
         (project / "first.json").write_text(json.dumps(first))
         blob = project / "blobs" / ("b" * 64 + ".values")
         blob.unlink()
+        for filename in ("B" * 64 + ".values", "b" * 63 + ".values", "b" * 64 + ".values\n",
+                         "b" * 64 + ".values.old", "b" * 64 + ".unknown"):
+            (blob.parent / filename).write_bytes(b"still counted in storage")
+        logical, _, valid_blobs = storage.project_files(project)
+        assert logical == sum(path.stat().st_size for path in project.rglob("*") if path.is_file())
+        assert valid_blobs == {("a" * 64, "shape"), ("c" * 64, "metadata")}
         storage.snapshots(env)
         assert storage.project_warmup_bytes == {}
         blob.write_bytes(b"")
@@ -544,6 +566,12 @@ def storage_self_check():
         storage.snapshots(env)
         with storage.measurement(os.getpid(), "storage_counterexample", env):
             pass
+        diagnostic = storage.diagnostics()
+        call = diagnostic["calls"][0]
+        assert 0 <= call["rpc_duration_ms"] <= call["duration_ms"]
+        assert 0 < call["snapshot_observation_ms"] <= call["duration_ms"]
+        assert diagnostic["snapshot_observations"]["count"] == 3
+        assert diagnostic["snapshot_observations"]["total_duration_ms"] >= call["snapshot_observation_ms"]
         report = storage.report(1)
         assert report["measurement_complete"] and report["status"] == "failed"
         assert report["observed"]["analysis_storage_bytes_per_graph_item"] == early_ratio
