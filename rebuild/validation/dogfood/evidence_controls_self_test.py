@@ -198,6 +198,33 @@ class EvidenceControlTests(unittest.TestCase):
         self.assertEqual(self.snapshot_campaign(), original)
         self.assertFalse((self.root / "evidence-set.json").exists())
 
+    def test_cyclic_symlink_is_classified_and_same_campaign_can_retry(self):
+        first = self.repository / "local-link"
+        second = self.repository / "other-link"
+        first.symlink_to(second.name)
+        second.symlink_to(first.name)
+        before = self.snapshot_campaign()
+
+        with self.assertRaisesRegex(c.IntegrityError, "cannot resolve repository symlink 'local-link'") as failure:
+            self.collect()
+        diagnostic = failure.exception.diagnostic
+        self.assertEqual(diagnostic["kind"], "dogfood_integrity_rejection")
+        self.assertEqual(diagnostic["collection_state"], "rejected")
+        self.assertEqual(diagnostic["finding"]["check"], "project_binding")
+        self.assertEqual(diagnostic["finding"]["basis"]["error_kind"], "StateError")
+        self.assertEqual(self.snapshot_campaign(), before)
+
+        second.unlink()
+        # A dangling, in-scope target preserves the original link text.
+        self.assertEqual(self.collect()["collection_state"], "collected")
+        manifest = c.load_evidence_set(self.root)
+        final = next(item for item in manifest["journey_final_evidence"]
+            if item["journey_id"] == "journey-small-python")
+        record, = final["repository_revision_lineage"]["repository_state"]["untracked"]
+        self.assertEqual(record, {"path": first.name, "state": "symlink",
+            "bytes": len(second.name), "sha256": repository_state.digest(os.fsencode(second.name))})
+        self.assert_copied_lineage_survives_withdrawn_checkout(manifest)
+
     def test_multi_commit_work_retains_history_without_terminal_check(self):
         for content in (b"first\n", b"second\n"):
             (self.repository / "tracked.txt").write_bytes(content)
@@ -340,15 +367,15 @@ class EvidenceControlTests(unittest.TestCase):
         note.write_bytes(contents)
         note.chmod(0o644)
         before = self.snapshot_campaign()
-        read = repository_state.regular_file_bytes
+        read = repository_state.regular_file_record
 
         for interrupted in (False, True):
             with self.subTest(interrupted=interrupted):
                 fired = False
 
-                def after_read(directory, leaf, observed, name, content_limit):
+                def after_read(directory, leaf, observed, name, **options):
                     nonlocal fired
-                    result = read(directory, leaf, observed, name, content_limit)
+                    result = read(directory, leaf, observed, name, **options)
                     if name == note.name and (self.root / "batch-publication.json").is_file():
                         fired = True
                         if interrupted:
@@ -358,7 +385,7 @@ class EvidenceControlTests(unittest.TestCase):
 
                 error = KeyboardInterrupt if interrupted else c.IntegrityError
                 try:
-                    with patch.object(repository_state, "regular_file_bytes", side_effect=after_read):
+                    with patch.object(repository_state, "regular_file_record", side_effect=after_read):
                         with self.assertRaises(error) as failure:
                             self.collect()
                     self.assertTrue(fired)

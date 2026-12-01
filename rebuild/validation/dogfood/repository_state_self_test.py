@@ -1,6 +1,7 @@
 """Deterministic real-Git collection regressions, never naturalistic evidence."""
 import copy
 from dataclasses import replace
+from hashlib import file_digest
 import json
 import os
 import socket
@@ -44,7 +45,7 @@ class RepositoryStateTests(unittest.TestCase):
 
     def file_state(self, name, **options):
         with state.worktree_directory(self.repo) as root_fd:
-            return state.read_worktree_entry(self.repo, name, root_fd, **options)[0]
+            return state.read_worktree_entry(self.repo, name, root_fd, **options)
 
     def mapping(self):
         journeys, mapped = {}, {}
@@ -66,12 +67,12 @@ class RepositoryStateTests(unittest.TestCase):
         index_before = (self.repo / ".git/index").read_bytes()
         status_before = self.git("status", "--porcelain=v1", "-z", "--untracked-files=all")
         files_before = self.worktree_bytes()
-        read_bytes = state.regular_file_bytes
-        def boundary_read(directory, leaf, observed, name, content_limit):
+        read = state.regular_file_record
+        def boundary_read(directory, leaf, observed, name, **options):
             self.assertNotIn(name, excluded,
                 "ignored replacement bytes must not be read by attestation")
-            return read_bytes(directory, leaf, observed, name, content_limit)
-        with mock.patch.object(state, "regular_file_bytes", side_effect=boundary_read):
+            return read(directory, leaf, observed, name, **options)
+        with mock.patch.object(state, "regular_file_record", side_effect=boundary_read):
             captured, patches = state.observe(self.repo)
             state.verify(self.repo, captured)
         tracked = {item["path"]: item for item in captured["tracked"]}
@@ -282,14 +283,14 @@ class RepositoryStateTests(unittest.TestCase):
             "HEAD_index_tracked_and_nonignored_untracked; ignored_content_excluded")
         self.assertIn(b"deleted file mode 100644", patches["staged"])
         self.assertEqual(patches["unstaged"], b"")
-        read_bytes, digest = state.regular_file_bytes, state.digest
-        def boundary_read(directory, leaf, observed, name, content_limit):
+        read, digest = state.regular_file_record, state.digest
+        def boundary_read(directory, leaf, observed, name, **options):
             self.assertNotIn(name, ("tracked.txt", *targets))
-            return read_bytes(directory, leaf, observed, name, content_limit)
+            return read(directory, leaf, observed, name, **options)
         def boundary_digest(content):
             self.assertNotIn(content, [os.fsencode(target) for target in targets] + [b"excluded target content\n"])
             return digest(content)
-        with mock.patch.object(state, "regular_file_bytes", side_effect=boundary_read), \
+        with mock.patch.object(state, "regular_file_record", side_effect=boundary_read), \
                 mock.patch.object(state, "digest", side_effect=boundary_digest):
             self.assertEqual(state.observe(self.repo), (captured, patches))
             state.verify(self.repo, captured)
@@ -742,6 +743,10 @@ class RepositoryStateTests(unittest.TestCase):
             (retained / (name + ".patch")).write_bytes(data)
         return retained, self.root / "replay.zip"
 
+    def replay_cli(self, retained, output):
+        return ["-B", str(Path(__file__).with_name("repository_replay.py")),
+            "--attestation", str(retained), "--repository", str(self.repo), "--output", str(output)]
+
     def test_replay_recovers_hidden_executable_change_and_both_patch_stages(self):
         from repository_replay import export
 
@@ -916,8 +921,7 @@ class RepositoryStateTests(unittest.TestCase):
         note.chmod(0o755)
         captured, patches = state.observe(self.repo)
         retained, output = self.replay_inputs(captured, patches)
-        command = [sys.executable, "-B", str(Path(__file__).with_name("repository_replay.py")),
-            "--attestation", str(retained), "--repository", str(self.repo), "--output", str(output)]
+        command = [sys.executable, *self.replay_cli(retained, output)]
         missing = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(missing.returncode, 1)
         self.assertIn("requires explicit inclusion", missing.stderr)
@@ -934,6 +938,86 @@ class RepositoryStateTests(unittest.TestCase):
             state.verify_retained(json.loads(archive.read("repository-state.json")),
                 {name: archive.read(f"{name}.patch") for name in patches})
 
+    def test_replay_cli_streams_large_files_under_fixed_memory_limit(self):
+        sizes_mib = [24, 24, 24, 24, 104]
+        included = []
+        for index, size in enumerate(sizes_mib):
+            name = f"payload-{index}.bin"
+            with (self.repo / name).open("wb") as payload:
+                payload.truncate(size * 1024 * 1024)
+            included.extend(["--include-untracked", name])
+        captured, patches = state.observe(self.repo)
+        retained, output = self.replay_inputs(captured, patches)
+        bounded = """import os, resource, sys
+bound = 96 * 1024 * 1024
+resource.setrlimit(resource.RLIMIT_AS, (bound, bound))
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])"""
+        result = subprocess.run([sys.executable, "-B", "-c", bounded, *self.replay_cli(retained, output),
+            *included], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["fingerprint"], captured["fingerprint"])
+        with zipfile.ZipFile(output) as archive:
+            for entry in captured["untracked"]:
+                member = archive.getinfo(f"untracked/{entry['path']}")
+                self.assertEqual(member.file_size, entry["bytes"])
+                with archive.open(member) as content:
+                    self.assertEqual(file_digest(content, "sha256").hexdigest(), entry["sha256"])
+
+    def test_replay_refuses_interruption_truncation_and_wrong_archived_bytes(self):
+        from repository_replay import export
+
+        note = self.repo / "notes.txt"
+        original = b"x" * (2 * state.FILE_CHUNK_BYTES)
+        note.write_bytes(original)
+        captured, patches = state.observe(self.repo)
+        retained, output = self.replay_inputs(captured, patches)
+        read = state.regular_file_record
+
+        def interruption(stream, chunk):
+            stream.write(chunk)
+            raise KeyboardInterrupt
+
+        def truncate(stream, chunk):
+            stream.write(chunk)
+            note.write_bytes(chunk)
+
+        def wrong_bytes(stream, chunk):
+            stream.write(bytes(len(chunk)))
+
+        for fault, error, message in (
+            (interruption, KeyboardInterrupt, ""),
+            (truncate, state.StateError, "entry changed during attestation"),
+            (wrong_bytes, ValueError, "ZIP member bytes changed"),
+        ):
+            with self.subTest(fault=fault.__name__):
+                writes = 0
+
+                def read_file(directory, leaf, observed, name, *, output, expected_size):
+                    def write_chunk(chunk):
+                        nonlocal writes
+                        writes += 1
+                        if writes == 1:
+                            fault(output, chunk)
+                        else:
+                            output.write(chunk)
+
+                    destination = output if output is None else SimpleNamespace(write=write_chunk)
+                    return read(directory, leaf, observed, name, output=destination, expected_size=expected_size)
+
+                try:
+                    with mock.patch.object(state, "regular_file_record", side_effect=read_file):
+                        with self.assertRaisesRegex(error, message):
+                            export(retained, self.repo, output, [note.name])
+                    self.assertGreaterEqual(writes, 1)
+                    self.assertFalse(output.exists())
+                    self.assertEqual(list(self.root.glob(".publication-*")), [])
+                finally:
+                    note.write_bytes(original)
+
+        export(retained, self.repo, output, [note.name])
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(archive.read(f"untracked/{note.name}"), original)
+
     def test_replay_checks_exact_bytes_of_included_file_after_live_verification(self):
         from repository_replay import export
 
@@ -946,7 +1030,7 @@ class RepositoryStateTests(unittest.TestCase):
 
         def read_included_file(repository, name, root_fd, **options):
             nonlocal included_reads
-            if name == note.name and options.get("content_limit") is not None:
+            if name == note.name and options.get("output") is not None:
                 included_reads += 1
                 note.write_bytes(b"modified\n")
             return read(repository, name, root_fd, **options)

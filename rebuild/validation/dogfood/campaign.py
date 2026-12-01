@@ -434,7 +434,7 @@ def collect_journey_git_evidence(
         repository = Path(journey["repository_path"])
         baseline = journey["repository_revision"]
         ordered_slots = [slot for slot in harness.current_session_slots() if slot[0] == kind]
-        attestation, _patches = repository_state.observe(repository)
+        attestation, _patches = integrity_check("project_binding", repository_state.observe, repository)
         final_revision = attestation["final_head"]
         # Known revisions must still belong to the pinned repository history.
         # Their chronological order and intervals are observations, not Work policy.
@@ -2666,7 +2666,7 @@ def normalize_batch(
     revision_evidence = collect_journey_git_evidence(campaign, mapped)
     for identity, lineage in revision_evidence.items():
         repository = Path(campaign["journeys"][identity]["repository_path"])
-        observed, patches = repository_state.observe(repository)
+        observed, patches = integrity_check("project_binding", repository_state.observe, repository)
         if observed != lineage["repository_state"]:
             raise IntegrityError("project_binding", CampaignError("journey changed during collection"))
         directory = root / "journeys" / identity / "evidence"

@@ -110,45 +110,51 @@ def export(attestation, repository, output, included):
         except UnicodeEncodeError:
             raise ValueError(f'untracked path cannot be represented in the replay ZIP as UTF-8: {name!r}') from None
     reconstructed_files(repository, state, patches)
-    extras = {}
-    if included:
-        with repository_state.worktree_directory(repository) as root_fd:
-            for name in included:
-                record = files[name]
-                observed, content = repository_state.read_worktree_entry(
-                    repository, name, root_fd, content_limit=record['bytes'])
+    evidence = {'repository-state.json': state_bytes,
+                **{name + '.patch': patch for name, patch in patches.items()}}
+    with publish_file(output) as staged:
+        write_verified_archive(staged, evidence, repository, files)
+        repository_state.verify(repository, state, publication_stage=staged)
+    return {'head': state['final_head'], 'fingerprint': state['fingerprint'], 'untracked': sorted(files)}
+
+
+def write_untracked_files(archive, repository, files):
+    expected = {}
+    with repository_state.worktree_directory(repository) as root_fd:
+        for name, record in sorted(files.items()):
+            mode = stat.S_IFREG | UNTRACKED_MODES[record['state']]
+            member = f'untracked/{name}'
+            info = zipfile.ZipInfo(member)
+            info.create_system = 3
+            info.external_attr = mode << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.file_size = record['bytes']
+            with archive.open(info, 'w') as output:
+                observed = repository_state.read_worktree_entry(repository, name, root_fd,
+                    output=output, expected_size=record['bytes'])
                 if observed != record:
                     raise ValueError(f'untracked file changed: {name!r}')
-                extras[name] = (content, UNTRACKED_MODES[record['state']])
-    members = {'repository-state.json': (state_bytes, None),
-               **{name + '.patch': (patch, None) for name, patch in patches.items()},
-               **{'untracked/' + name: item for name, item in sorted(extras.items())}}
-    with publish_file(output) as staged:
-        write_verified_archive(staged, members)
-        repository_state.verify(repository, state, publication_stage=staged)
-    return {'head': state['final_head'], 'fingerprint': state['fingerprint'], 'untracked': sorted(extras)}
+            expected[member] = (record['bytes'], record['sha256'], mode)
+    return expected
 
 
-def write_verified_archive(path, members):
+def write_verified_archive(path, evidence, repository, files):
+    expected = {}
     with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, (content, mode) in members.items():
-            if mode is None:
-                archive.writestr(name, content)
-            else:
-                info = zipfile.ZipInfo(name)
-                info.create_system = 3
-                info.external_attr = (stat.S_IFREG | mode) << 16
-                archive.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
+        for name, content in evidence.items():
+            archive.writestr(name, content)
+            expected[name] = (len(content), sha256(content).hexdigest(), None)
+        if files:
+            expected.update(write_untracked_files(archive, repository, files))
     with zipfile.ZipFile(path) as archive:
-        if sorted(archive.namelist()) != sorted(members):
+        if sorted(archive.namelist()) != sorted(expected):
             raise ValueError('reconstruction ZIP is missing or has unexpected members')
         for info in archive.infolist():
-            content, mode = members[info.filename]
-            if (info.file_size != len(content)
-                    or (mode is not None and (info.external_attr >> 16) != (stat.S_IFREG | mode))):
+            size, digest, mode = expected[info.filename]
+            if info.file_size != size or (mode is not None and info.external_attr >> 16 != mode):
                 raise ValueError(f'reconstruction ZIP member metadata changed: {info.filename}')
             with archive.open(info) as saved:
-                if file_digest(saved, 'sha256').digest() != sha256(content).digest():
+                if file_digest(saved, 'sha256').hexdigest() != digest:
                     raise ValueError(f'reconstruction ZIP member bytes changed: {info.filename}')
 
 

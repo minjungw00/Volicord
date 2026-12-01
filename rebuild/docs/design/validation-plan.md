@@ -2086,7 +2086,10 @@ Collection and live publication verification bracket two patch reads with
 byte, type, and mode observations of the tracked and attested untracked
 paths. They open repository directories without following symlinks. Each
 regular file's type, executable mode, and bytes come from the same open
-descriptor, and changes detected while reading invalidate the observation.
+descriptor. The reader hashes the bytes in bounded chunks and rejects changes
+detected during the read. A cyclic symbolic link is classified as a repository
+integrity rejection at collection and publication. A dangling in-scope link
+can be recorded by its link text.
 After rereading the files, they recheck HEAD, status, index, flags,
 and the untracked inventory. This catches a new path created during that
 read. A missing or different observation fails the capture even when
@@ -2105,8 +2108,9 @@ receives an unsupported-type error from the private exporter.
 The exporter checks each included name for UTF-8 representation before preparing
 the ZIP and reports an unrepresentable path. The original Git filename bytes
 remain recoverable from retained evidence, including evaluation and portable
-result lineage. The exporter uses the same
-descriptor-based read as collection for the bytes it places in the ZIP.
+result lineage. The exporter streams each verified untracked file from the same
+descriptor-based reader directly into the staged ZIP. Regular file contents
+are processed in bounded chunks in collection, ZIP writing and ZIP verification.
 The prepared ZIP must contain every expected member with the verified bytes and
 applicable file mode, and pass ZIP integrity checks.
 When requested inside the checkout, the pre-publication recheck omits only the
