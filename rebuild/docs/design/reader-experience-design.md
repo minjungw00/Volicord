@@ -1170,6 +1170,9 @@ report remains in history and can update recency without changing that state.
 Projection owns exact query/admission/order/refresh semantics. Overview cards share their bottom-right reading action treatment.
 Catalogue rows distinguish Work state, recorded article availability and the
 request-local repository comparison with equally sized, visibly labelled icons.
+Comparison badges on the Overview, catalogue and article identify the
+explanation's snapshot as the comparison basis. Different publications can
+compare differently in the same read.
 When snapshots differ, the badge describes the snapshot comparison. The detail
 names observed files, directories and Git metadata as comparison inputs. Code
 changes and semantic effects need independent evidence.
@@ -1817,8 +1820,10 @@ failure may expose a short intact original outcome before inspection; it remains
 an attributed quotation and does not change retest or warning state.
 
 Generated narrative units may mix prose and explicitly fenced code examples or
-pipe comparison tables (header, separator, consistent columns) on blank-line
-boundaries. Viewer presents the blocks as escaped non-executable code or accessible
+pipe comparison tables (header, separator, consistent columns). Examples and
+tables begin on a blank-line boundary or at the start of the unit. A standalone
+closing fence ends an example even when prose starts on the next line.
+Viewer presents the blocks as escaped non-executable code or accessible
 horizontally scrollable tables. Matched backticks mark literal inline code.
 Single-line complete JSON objects and arrays receive display-only indentation in
 fenced JSON examples. Keys, duplicate keys, string escapes, numeric spellings,

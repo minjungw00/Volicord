@@ -4422,8 +4422,10 @@ examples, field/alternative tables and all relevant measured modes belong to
 grounded units, with illustrative and observed values distinguished. This is an
 authoring obligation, not a keyword/length oracle or an admission quality claim.
 
-Viewer may present fenced examples and consistent pipe tables on blank-line
-boundaries inside generated prose, and matched backticks as inline code. Raw
+Viewer may present fenced examples and consistent pipe tables starting on
+blank-line boundaries or at the start of generated prose, and matched backticks
+as inline code. A standalone closing fence ends an example before any following
+prose. Raw
 strings and all sealed offsets/citations remain
 unchanged; other readers retain the same authored text. Neither a code example nor
 a table cell becomes a Source quotation or observed run. Malformed block syntax

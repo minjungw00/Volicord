@@ -22,7 +22,7 @@ pub(super) fn render_publication_metadata(
         text(r.locale, "Explanation and repository status", "설명과 저장소 상태"),
         text(r.locale, "Explanation state", "설명 상태"),
         publication_state_label(r.locale, answers.explanation_state),
-        text(r.locale, "Repository comparison", "저장소 비교"),
+        text(r.locale, "Compared with the local repository", "로컬 저장소와 비교"),
         repository_comparison_label(r.locale, answers.applicability.repository_comparison)
     ));
     render_applicability(html, r, answers, snapshot, false);
@@ -95,18 +95,18 @@ pub(super) fn comparison_label(
     match (snapshot, state) {
         (true, C::VerifiedAtRead) => text(
             locale,
-            "Local repository matched at the recorded comparison time below; this file performs no current or remote check.",
-            "아래 기록된 비교 시각에 로컬 저장소가 일치했습니다. 이 파일은 현재 상태나 원격 최신성을 검사하지 않습니다.",
+            "This explanation’s snapshot matched the local repository at the recorded comparison time below. This file performs no current or remote check.",
+            "아래 기록된 비교 시각에 이 설명의 스냅샷이 로컬 저장소와 일치했습니다. 이 파일은 현재 상태나 원격 최신성을 검사하지 않습니다.",
         ),
         (false, C::VerifiedAtRead) => text(
             locale,
-            "Explained snapshot matched the local repository at this read. Remote freshness was not checked.",
-            "설명한 스냅샷이 이번 읽기에서 로컬 저장소와 일치했습니다. 원격 최신성은 확인하지 않았습니다.",
+            "This explanation’s snapshot matched the local repository at this read. Remote freshness was not checked.",
+            "이번 읽기에서 이 설명의 스냅샷이 로컬 저장소와 일치했습니다. 원격 최신성은 확인하지 않았습니다.",
         ),
         (_, C::Changed) => text(
             locale,
-            "The observed snapshot differs from the explanation’s original snapshot. The comparison includes files, directory boundaries and Git metadata. Code change and semantic impact are undetermined.",
-            "관찰한 스냅샷이 설명의 작성 당시 스냅샷과 다릅니다. 파일·디렉터리 범위와 Git 정보가 비교에 포함됩니다. 코드 변경 여부와 설명에 미친 영향은 확인이 필요합니다.",
+            "The local repository differs from this explanation’s snapshot. The comparison includes files, directory boundaries and Git metadata. Code change and semantic impact are undetermined.",
+            "로컬 저장소가 이 설명의 스냅샷과 다릅니다. 파일·디렉터리 범위와 Git 정보가 비교에 포함됩니다. 코드 변경 여부와 설명에 미친 영향은 확인이 필요합니다.",
         ),
         (_, C::Unavailable) => text(
             locale,
@@ -127,10 +127,26 @@ pub(in crate::render) fn repository_comparison_label(
 ) -> &'static str {
     use volicord_projections::RepositoryComparisonState as C;
     match state {
-        C::VerifiedAtRead => text(locale, "Repository matched", "저장소 일치"),
-        C::Changed => text(locale, "Snapshot differs", "스냅샷 다름"),
-        C::Unavailable => text(locale, "Comparison unavailable", "저장소 비교 불가"),
-        C::NotChecked => text(locale, "Repository not compared", "저장소 미비교"),
+        C::VerifiedAtRead => text(
+            locale,
+            "Explanation snapshot matches",
+            "이 설명의 스냅샷 일치",
+        ),
+        C::Changed => text(
+            locale,
+            "Explanation snapshot differs",
+            "이 설명의 스냅샷 다름",
+        ),
+        C::Unavailable => text(
+            locale,
+            "Explanation snapshot comparison unavailable",
+            "이 설명의 스냅샷 비교 불가",
+        ),
+        C::NotChecked => text(
+            locale,
+            "Explanation snapshot unchecked",
+            "이 설명의 스냅샷 미비교",
+        ),
     }
 }
 

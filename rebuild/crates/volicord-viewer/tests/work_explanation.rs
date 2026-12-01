@@ -2006,7 +2006,11 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
         ),
         (
             ExplanationQuestion::Narrative,
-            "The following comparison preserves reported conditions separately from conclusions.",
+            concat!(
+                "The following comparison preserves reported conditions separately from conclusions.\n\n",
+                "```sh\nprintf '%s\\n' observed\n```\n",
+                "Read the result before comparing conditions."
+            ),
         ),
         (
             ExplanationQuestion::SectionHeading,
@@ -2082,6 +2086,9 @@ fn authored_sections_and_comparisons_reach_live_and_offline_without_enum_titles(
             .ok_or("records")?
             .0;
         assert!(!body.contains("data-question=\"Verification\""));
+        assert!(body.contains(
+            "data-example-language=\"sh\">printf &#39;%s\\n&#39; observed</code></pre><p>Read the result before comparing conditions.</p>"
+        ));
         assert!(body.contains("What to inspect next"));
         assert_eq!(checks.matches("data-question=\"Verification\"").count(), 1);
         assert!(checks.contains("Results of the recorded checks</h3>"));

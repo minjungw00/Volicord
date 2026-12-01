@@ -118,8 +118,9 @@ pub(crate) fn evidence_label(claim: &str, locator: &str, start: usize, end: usiz
     }
 }
 
-/// Complete examples and tables may be separated from adjoining prose by blank
-/// lines. Rendering never splits the underlying unit or changes claim offsets.
+/// Examples and tables start at a paragraph boundary. A closing fence ends
+/// an example even when prose follows it on the next line.
+/// Rendering never splits the underlying unit or changes claim offsets.
 #[cfg(test)]
 fn block(text: &str, korean: bool) -> Option<String> {
     formatted(text, None, korean, &[], None)
@@ -201,15 +202,8 @@ fn formatted(
                 )
             })
             .collect::<Vec<_>>();
-        // Require the same explicit block boundary after a closing fence as
-        // before it. An adjacent nonblank line keeps the notation literal.
-        let boundary = remaining
-            .lines()
-            .next()
-            .is_none_or(|line| line.trim().is_empty());
-        if let Some(rendered) = boundary
-            .then(|| block_selection(part, local_selection, korean, &local_actions, references))
-            .flatten()
+        if let Some(rendered) =
+            block_selection(part, local_selection, korean, &local_actions, references)
         {
             has_block = true;
             output.push_str(&rendered);
@@ -670,6 +664,19 @@ mod tests {
         assert!(!output.contains("<img"));
     }
     #[test]
+    fn closing_example_fence_separates_following_prose_without_a_blank_line() {
+        for (korean, prose) in [(false, "Read the result."), (true, "결과를 확인합니다.")] {
+            let input = format!(
+                "Example\n\n```sh\nsed -n '<literal>' input | jq '.'\n```\n{prose}\n\n```json\n{{\"ok\":true}}\n```"
+            );
+            let output = block(&input, korean).expect("two examples");
+            assert!(output.contains("data-example-language=\"sh\">sed -n &#39;&lt;literal&gt;&#39; input | jq &#39;.&#39;</code></pre>"));
+            assert!(output.contains(&format!("<p>{prose}</p>")));
+            assert!(output.contains("data-example-language=\"json\""));
+            assert!(!output.contains("```"));
+        }
+    }
+    #[test]
     fn incomplete_or_mixed_formats_fall_back_without_losing_text() {
         for input in [
             "plain prose",
@@ -677,7 +684,7 @@ mod tests {
             "```<script>\na\n```",
             "| a | b |\n| --- | --- |\n| missing |",
             "Prose\n| a | b |\n| --- | --- |\n| c | d |",
-            "```\na\n```\nother\n```",
+            "```\na\n``` other",
         ] {
             assert!(block(input, false).is_none(), "{input}");
         }

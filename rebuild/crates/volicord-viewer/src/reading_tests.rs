@@ -55,11 +55,22 @@ fn publication_metadata_keeps_comparison_states_and_calendar_dates_distinct() {
                 assert!(html.contains("class=\"comparison-icon\""));
                 assert!(html.contains(comparison_label(locale, snapshot, state)));
                 if state == C::Changed {
-                    assert!(html.contains(text(locale, "Snapshot differs", "스냅샷 다름")));
+                    assert!(summary.contains(text(
+                        locale,
+                        "Explanation snapshot differs",
+                        "이 설명의 스냅샷 다름"
+                    )));
                     assert!(html.contains(text(
                         locale,
                         "directory boundaries and Git metadata",
                         "디렉터리 범위와 Git 정보"
+                    )));
+                }
+                if state == C::VerifiedAtRead {
+                    assert!(summary.contains(text(
+                        locale,
+                        "Explanation snapshot matches",
+                        "이 설명의 스냅샷 일치"
                     )));
                 }
             }
