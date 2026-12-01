@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::{error::Error as StdError, fs, path::Path};
+use std::{error::Error as StdError, fs, path::Path, process::Command};
 use tempfile::tempdir;
 use volicord_context::{
     AgentRecommendation, ApplicabilityScope, Availability, BundleConflictClass, DecisionChoice,
@@ -7,7 +7,119 @@ use volicord_context::{
     OperationId, Principal, PrincipalKind, QuestionAlternative, QuestionDraft,
     QuestionResponseDraft, SourceDraft, SourcePayload, Store, UserTurnSource,
 };
-use volicord_operations::{run_cli, CliExit, LocalOperations, RuntimeLayout};
+use volicord_operations::{CliExit, LocalOperations, RuntimeLayout};
+
+#[test]
+fn cli_import_preserves_divergence_and_recovers_through_compare_and_merge(
+) -> Result<(), Box<dyn StdError>> {
+    let root = tempdir()?;
+    let mut origin = Store::open(root.path().join("origin.sqlite3"))?;
+    let base = create_base(&mut origin)?;
+    let base_bundle = root.path().join("base.json");
+    origin.export_bundle(base.project_id, &base_bundle)?;
+    let origin_revision = origin.get_project(base.project_id)?.revision;
+    let addition = origin
+        .record_source(
+            operation(10),
+            base.project_id,
+            SourceDraft {
+                expected_project_revision: origin_revision,
+                payload: SourcePayload::RepositorySnapshot {
+                    revision: "independent-incoming-source".into(),
+                },
+                actor: Principal {
+                    kind: PrincipalKind::Repository,
+                    identity: "fixture".into(),
+                },
+                observer: None,
+                availability: Availability::Available,
+            },
+        )?
+        .value;
+    let incoming_bundle = root.path().join("incoming.json");
+    origin.export_bundle(base.project_id, &incoming_bundle)?;
+    let base_path = base_bundle.to_str().ok_or("base path")?;
+    let incoming_path = incoming_bundle.to_str().ok_or("incoming path")?;
+    let runtime = root.path().join("runtime");
+    let operations = LocalOperations::new(RuntimeLayout::new(&runtime)?);
+    assert_eq!(
+        cli(&runtime, &["context", "import", "--input", base_path])?["status"],
+        "imported"
+    );
+    let before = operations.canonical_basis(base.project_id)?;
+
+    let missing = root.path().join("missing.json");
+    let corrupt = root.path().join("corrupt.json");
+    fs::write(&corrupt, b"\"incomplete bundle\"")?;
+    for invalid in [&missing, &corrupt] {
+        let detail = rejected_import(&runtime, invalid)?;
+        assert!(detail.contains("portable import failed"));
+        assert!(!detail.contains("context compare"));
+    }
+    let divergent = rejected_import(&runtime, &incoming_bundle)?;
+    assert!(divergent.contains("bundle would merge divergent canonical state"));
+    assert!(divergent.contains("context compare --input BUNDLE"));
+    assert!(divergent.contains("context merge"));
+    assert_eq!(before, operations.canonical_basis(base.project_id)?);
+
+    let compare = cli(
+        &runtime,
+        &[
+            "context",
+            "compare",
+            "--input",
+            incoming_path,
+            "--base",
+            base_path,
+        ],
+    )?;
+    assert_eq!(compare["requires_user_resolution"], false);
+    let merge = cli(
+        &runtime,
+        &[
+            "context",
+            "merge",
+            "--input",
+            incoming_path,
+            "--base",
+            base_path,
+        ],
+    )?;
+    assert_eq!(merge["status"], "merged_automatically");
+    assert_eq!(
+        cli(&runtime, &["context", "import", "--input", incoming_path])?["status"],
+        "alreadypresent"
+    );
+    let local = Store::open(runtime.join("canonical.sqlite3"))?;
+    assert_eq!(
+        local.get_source(base.project_id, addition.id)?,
+        volicord_context::Source {
+            availability: Availability::Unavailable,
+            ..addition
+        }
+    );
+
+    let conflicted_runtime = root.path().join("conflicted-runtime");
+    cli(
+        &conflicted_runtime,
+        &["context", "import", "--input", base_path],
+    )?;
+    let mut store = Store::open(conflicted_runtime.join("canonical.sqlite3"))?;
+    store.rename_project(
+        operation(12),
+        base.project_id,
+        origin_revision,
+        "Local name",
+    )?;
+    let conflict = rejected_import(&conflicted_runtime, &incoming_bundle)?;
+    assert!(conflict.contains("bundle conflicts with local projects identity"));
+    assert!(conflict.contains("context compare"));
+    assert_eq!(
+        store.get_project(base.project_id)?.display_name,
+        "Local name"
+    );
+    Ok(())
+}
 
 #[test]
 fn public_portable_flow_preserves_conflict_revision_source_and_all_resolution_modes(
@@ -150,24 +262,32 @@ fn public_portable_flow_preserves_conflict_revision_source_and_all_resolution_mo
 }
 
 fn cli(runtime: &Path, args: &[&str]) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut command = vec![
-        "--runtime",
-        runtime.to_str().ok_or("runtime path")?,
-        "--json",
-    ];
-    command.extend_from_slice(args);
-    let mut output = Vec::new();
-    let mut error = Vec::new();
-    let exit = run_cli(command, &mut output, &mut error);
-    if exit != CliExit::SUCCESS {
+    let result = cli_command(runtime).args(args).output()?;
+    if !result.status.success() {
         return Err(format!(
             "portable CLI failed with {}: {}",
-            exit.code(),
-            String::from_utf8_lossy(&error)
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
         )
         .into());
     }
-    Ok(serde_json::from_slice(&output)?)
+    Ok(serde_json::from_slice(&result.stdout)?)
+}
+
+fn rejected_import(runtime: &Path, input: &Path) -> Result<String, Box<dyn StdError>> {
+    let result = cli_command(runtime)
+        .args(["context", "import", "--input"])
+        .arg(input)
+        .output()?;
+    assert_eq!(result.status.code(), Some(CliExit::FAILURE.code()));
+    assert!(result.stdout.is_empty());
+    Ok(String::from_utf8(result.stderr)?)
+}
+
+fn cli_command(runtime: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_volicord"));
+    command.arg("--runtime").arg(runtime).arg("--json");
+    command
 }
 
 struct Base {

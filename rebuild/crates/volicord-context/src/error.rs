@@ -31,6 +31,7 @@ pub struct CheckpointDecisionWorkMismatch {
 pub struct Error {
     checkpoint_decision_work_mismatch: Option<CheckpointDecisionWorkMismatch>,
     scoped_check_failure: Option<Box<crate::ScopedCheckFailure>>,
+    divergent_bundle_import: bool,
     kind: ErrorKind,
     message: String,
     source: Option<Box<dyn StdError + Send + Sync>>,
@@ -41,6 +42,7 @@ impl Error {
         Self {
             checkpoint_decision_work_mismatch: None,
             scoped_check_failure: None,
+            divergent_bundle_import: false,
             kind,
             message: message.into(),
             source: None,
@@ -55,6 +57,7 @@ impl Error {
         Self {
             checkpoint_decision_work_mismatch: None,
             scoped_check_failure: None,
+            divergent_bundle_import: false,
             kind,
             message: message.into(),
             source: Some(Box::new(source)),
@@ -101,6 +104,17 @@ impl Error {
 
     pub fn scoped_check_failure(&self) -> Option<&crate::ScopedCheckFailure> {
         self.scoped_check_failure.as_deref()
+    }
+
+    pub(crate) fn divergent_bundle_import(message: impl Into<String>) -> Self {
+        let mut error = Self::new(ErrorKind::DomainConflict, message);
+        error.divergent_bundle_import = true;
+        error
+    }
+
+    /// The bundle validated, but applying it requires an explicit comparison or merge.
+    pub fn is_divergent_bundle_import(&self) -> bool {
+        self.divergent_bundle_import
     }
 
     pub fn kind(&self) -> ErrorKind {

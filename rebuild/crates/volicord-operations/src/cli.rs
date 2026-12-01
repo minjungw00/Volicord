@@ -2222,7 +2222,19 @@ fn portable(
         }
         "import" => {
             let source = absolute_path(required_path(args, "input")?)?;
-            let result = operations.import_bundle(&source)?;
+            let result = operations.import_bundle(&source).map_err(|error| {
+                match error.canonical_cause() {
+                    Some(cause) if cause.is_divergent_bundle_import() => Error::with_source(
+                        format!(
+                            "{cause}. Run 'volicord context compare --input BUNDLE' to inspect the differences. \
+                             Supply '--base BASE' if you have the common base. \
+                             Use 'volicord context merge --input BUNDLE' for conflict-free differences."
+                        ),
+                        error,
+                    ),
+                    _ => error,
+                }
+            })?;
             Ok(
                 json!({"operation":"portable_import","project_id":result.project_id.to_string(),"checksum":result.checksum,"history_basis":result.history_basis,"status":debug_name(result.status)}),
             )

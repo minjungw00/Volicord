@@ -564,18 +564,17 @@ impl Store {
                     RowState::Absent => missing.push((spec, row)),
                     RowState::Equal => {}
                     RowState::Different => {
-                        return Err(Error::new(
-                            ErrorKind::DomainConflict,
-                            format!("bundle conflicts with local {} identity", spec.name),
-                        ))
+                        return Err(Error::divergent_bundle_import(format!(
+                            "bundle conflicts with local {} identity",
+                            spec.name
+                        )))
                     }
                 }
             }
         }
         if project_exists && !missing.is_empty() {
-            return Err(Error::new(
-                ErrorKind::DomainConflict,
-                "bundle would merge divergent canonical state; merge is not implemented",
+            return Err(Error::divergent_bundle_import(
+                "bundle would merge divergent canonical state",
             ));
         }
         let status = if missing.is_empty() {

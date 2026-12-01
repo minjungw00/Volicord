@@ -140,6 +140,10 @@ corrupt 또는 unsupported input의 일부를 canonical success로 남기지 않
 bundle의 반복 import는 duplicate identity를 만들지 않으며 결과가 already present인지,
 conflict인지 또는 mutation이 필요한지 명시한다.
 
+유효한 bundle이 로컬 canonical state와 분기된 경우 import는 분기 원인을 전달한다.
+CLI에서 `context compare`로 차이를 검사하고 공통 기준이 있으면 `--base`로 제공할 수
+있다. 충돌이 없는 차이는 명시적 `context merge`로 적용한다.
+
 구체적인 serialization, checksum, signature, compression, atomic publication과 storage
 transaction technology는 이 문서가 선택하지 않는다.
 
