@@ -1,7 +1,7 @@
 """Export a private reconstruction package using an exact untracked-file allowlist."""
 
 import argparse
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -42,7 +42,9 @@ def reconstructed_files(repository, state, patches):
             if name == 'staged' and index != {item['path']: item for item in state['index']}:
                 raise ValueError('recorded patches do not attest the captured staging index')
 
-        expected = {item['path']: item for item in state['tracked'] if item['state'] != 'deleted'}
+        untracked = {item['path'] for item in state['untracked']}
+        expected = {item['path']: item for item in state['tracked']
+                    if item['state'] != 'deleted' and item['path'] not in untracked}
         if set(index) != set(expected):
             raise ValueError('recorded patches do not attest the tracked file inventory')
         identities = blob_identities(scratch, env, {item['object_id'] for item in index.values()})
@@ -109,23 +111,36 @@ def export(attestation, repository, output, included):
         if len(content) != record['bytes'] or sha256(content).hexdigest() != record['sha256']:
             raise ValueError(f'unsupported or changed untracked file: {name}')
         extras[name] = (content, 0o755 if record['state'] == 'executable' else 0o644)
+    members = {'repository-state.json': (state_bytes, None),
+               **{name + '.patch': (patch, None) for name, patch in patches.items()},
+               **{'untracked/' + name: item for name, item in sorted(extras.items())}}
     with publish_file(output) as staged:
-        with zipfile.ZipFile(staged, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr('repository-state.json', state_bytes)
-            for name, patch in patches.items():
-                archive.writestr(name + '.patch', patch)
-            for name, (content, mode) in sorted(extras.items()):
-                info = zipfile.ZipInfo('untracked/' + name)
+        write_verified_archive(staged, members)
+        repository_state.verify(repository, state)
+    return {'head': state['final_head'], 'fingerprint': state['fingerprint'], 'untracked': sorted(extras)}
+
+
+def write_verified_archive(path, members):
+    with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, (content, mode) in members.items():
+            if mode is None:
+                archive.writestr(name, content)
+            else:
+                info = zipfile.ZipInfo(name)
                 info.create_system = 3
                 info.external_attr = (stat.S_IFREG | mode) << 16
                 archive.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
-        expected = {'repository-state.json', 'staged.patch', 'unstaged.patch'}
-        expected.update('untracked/' + name for name in extras)
-        with zipfile.ZipFile(staged) as archive:
-            if sorted(archive.namelist()) != sorted(expected) or archive.testzip() is not None:
-                raise ValueError('reconstruction ZIP is incomplete or corrupt')
-        repository_state.verify(repository, state)
-    return {'head': state['final_head'], 'fingerprint': state['fingerprint'], 'untracked': sorted(extras)}
+    with zipfile.ZipFile(path) as archive:
+        if sorted(archive.namelist()) != sorted(members):
+            raise ValueError('reconstruction ZIP is missing or has unexpected members')
+        for info in archive.infolist():
+            content, mode = members[info.filename]
+            if (info.file_size != len(content)
+                    or (mode is not None and (info.external_attr >> 16) != (stat.S_IFREG | mode))):
+                raise ValueError(f'reconstruction ZIP member metadata changed: {info.filename}')
+            with archive.open(info) as saved:
+                if file_digest(saved, 'sha256').digest() != sha256(content).digest():
+                    raise ValueError(f'reconstruction ZIP member bytes changed: {info.filename}')
 
 
 def main():

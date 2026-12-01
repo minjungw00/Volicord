@@ -95,6 +95,7 @@ impl LocalOperations {
         };
         let mut dirty_paths = observation.dirty_paths().to_vec();
         let mut checked = Vec::with_capacity(flagged.len());
+        let mut checked_normalization = Vec::new();
         let mut remaining = FLAGGED_BYTE_LIMIT;
         let mut additional = Sha256::new();
         let mut has_additional = false;
@@ -126,8 +127,11 @@ impl LocalOperations {
                 if object == entry.object.as_bytes() {
                     continue;
                 }
-                if leaf.mode != "120000" && self.git_may_normalize(root, entry.path)? {
-                    return Ok(None);
+                if leaf.mode != "120000" {
+                    if self.git_may_normalize(root, entry.path)? {
+                        return Ok(None);
+                    }
+                    checked_normalization.push(entry.path);
                 }
             }
 
@@ -154,6 +158,11 @@ impl LocalOperations {
                 };
                 remaining -= leaf.bytes.len() as u64;
                 if leaf.mode != mode || Sha256::digest(&leaf.bytes) != digest {
+                    return Ok(None);
+                }
+            }
+            for path in checked_normalization {
+                if self.git_may_normalize(root, path)? {
                     return Ok(None);
                 }
             }
@@ -381,6 +390,37 @@ mod tests {
             RepositoryWorktreeObservation::Unavailable
         );
         assert!(equivalence.is_none());
+
+        git(
+            &repository,
+            &["update-index", "--no-assume-unchanged", "--", "tracked.py"],
+        )?;
+        fs::write(&tracked, b"value = 1\n")?;
+        git(&repository, &["config", "core.autocrlf", "false"])?;
+        let link = repository.join("alias.py");
+        std::os::unix::fs::symlink("tracked.py", &link)?;
+        git(&repository, &["add", "alias.py"])?;
+        git(
+            &repository,
+            &[
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "user.name=Fixture",
+                "commit",
+                "-qm",
+                "link",
+            ],
+        )?;
+        git(
+            &repository,
+            &["update-index", "--assume-unchanged", "--", "alias.py"],
+        )?;
+        assert!(analyze()?.0.repository_worktree.dirty_paths().is_empty());
+        fs::remove_file(&link)?;
+        std::os::unix::fs::symlink("unavailable.py", &link)?;
+        assert!(raw_status()?.is_empty());
+        assert_eq!(analyze()?.0.repository_worktree.dirty_paths(), ["alias.py"]);
         Ok(())
     }
 }

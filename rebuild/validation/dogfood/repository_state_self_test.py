@@ -687,7 +687,22 @@ class RepositoryStateTests(unittest.TestCase):
             export(retained, self.repo, output, [])
         self.assertFalse(output.exists())
 
+    def test_replay_preserves_staged_deletion_with_an_untracked_replacement(self):
+        from repository_replay import export
+
+        self.git("rm", "--cached", "tracked.txt")
+        (self.repo / "tracked.txt").write_bytes(b"untracked replacement\n")
+        captured, patches = state.observe(self.repo)
+        retained, output = self.replay_inputs(captured, patches)
+        self.assertNotIn("tracked.txt", {item["path"] for item in captured["index"]})
+        self.assertEqual(captured["untracked"][0]["path"], "tracked.txt")
+        export(retained, self.repo, output, ["tracked.txt"])
+        with zipfile.ZipFile(output) as archive:
+            self.assertIn(b"deleted file mode", archive.read("staged.patch"))
+            self.assertEqual(archive.read("untracked/tracked.txt"), b"untracked replacement\n")
+
     def test_replay_publishes_only_complete_stable_zip_and_allows_retry(self):
+        import publication
         from repository_replay import export
 
         tracked = self.repo / "tracked.txt"
@@ -705,12 +720,17 @@ class RepositoryStateTests(unittest.TestCase):
             if name != "unstaged.patch":
                 return write(archive, name, *args, **kwargs)
 
+        def wrong(archive, name, content, **kwargs):
+            if name == "unstaged.patch":
+                content = bytes(len(content))
+            return write(archive, name, content, **kwargs)
+
         def changed(archive, name, *args, **kwargs):
             if name == "unstaged.patch":
                 tracked.write_bytes(b"changed during publication\n")
             return write(archive, name, *args, **kwargs)
 
-        for fault, error in ((unfinished, KeyboardInterrupt), (missing, ValueError),
+        for fault, error in ((unfinished, KeyboardInterrupt), (missing, ValueError), (wrong, ValueError),
                 (changed, state.StateError)):
             with self.subTest(fault=fault.__name__), mock.patch.object(zipfile.ZipFile, "writestr", fault):
                 with self.assertRaises(error):
@@ -723,6 +743,14 @@ class RepositoryStateTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             export(retained, self.repo, output, [])
         self.assertEqual(output.read_bytes(), original)
+        output.unlink()
+        with mock.patch.object(publication, "_confirm_publication_directory", side_effect=OSError):
+            with self.assertRaises(publication.PublicationDurabilityError) as failure:
+                export(retained, self.repo, output, [])
+        self.assertEqual(failure.exception.publication["effect"], "published")
+        with zipfile.ZipFile(output) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read("unstaged.patch"), patches["unstaged"])
 
     def test_hidden_path_with_conversion_is_unverified_without_invoking_filter(self):
         source = self.repo / "tracked.txt"

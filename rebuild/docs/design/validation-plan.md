@@ -2086,7 +2086,8 @@ Private reconstruction applies the staged and unstaged patches to a disposable
 Git index. It compares the staged index and the final tracked paths, modes and
 blob hashes with the retained evidence before publishing. Files whose worktree
 representation cannot be reconstructed from these patches block the ZIP.
-The prepared ZIP must have every expected member and pass ZIP integrity checks.
+The prepared ZIP must contain every expected member with the verified bytes and
+applicable file mode, and pass ZIP integrity checks.
 An interruption or mismatch before publication leaves the destination available
 for retry, and the final publication cannot overwrite a competing result.
 
