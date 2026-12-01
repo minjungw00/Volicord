@@ -106,6 +106,7 @@ VOLICORD_SHAPES = (
     (("bind",), 1, {}, set()),
     (("status",), 1, {}, set()),
     (("analyze",), 1, {}, set()),
+    (("analyze",), 2, {1: "--summary"}, set()),
     (("advanced", "records", "source"), 9, {3: "--host", 5: "--session", 7: "--text"}, set()),
     (("privacy", "enable"), 8, {4: "--source", 6: "--scope"}, set()),
     (("advanced", "checkpoint"), 11, {3: "--source", 5: "--goal", 7: "--next-step", 9: "--handoff-to"}, set()),
@@ -405,18 +406,15 @@ def semantic_argument_roles(argv: list[str]) -> list[dict[str, str]]:
                 break
         arguments = argv[offset:]
         for prefix, expected_length, fixed, path_indexes in VOLICORD_SHAPES:
-            if len(arguments) != expected_length or tuple(arguments[: len(prefix)]) != prefix:
+            if (len(arguments) != expected_length or tuple(arguments[: len(prefix)]) != prefix
+                    or any(arguments[relative] != expected for relative, expected in fixed.items())):
                 continue
             for relative in range(len(prefix)):
                 structural(offset + relative, "subcommand" if relative else "command")
-            fixed_match = all(
-                arguments[relative] == expected for relative, expected in fixed.items()
-            )
-            if fixed_match:
-                for relative in fixed:
-                    structural(offset + relative, "flag")
-                for relative in path_indexes:
-                    path(offset + relative)
+            for relative in fixed:
+                structural(offset + relative, "flag")
+            for relative in path_indexes:
+                path(offset + relative)
             for relative in range(len(prefix), len(arguments)):
                 absolute = offset + relative
                 if roles[absolute]["classification"] == "redacted":

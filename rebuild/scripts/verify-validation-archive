@@ -134,6 +134,7 @@ VOLICORD_SHAPES = (
     ("bind",),
     ("status",),
     ("analyze",),
+    ("analyze", "--summary"),
     (
         "advanced", "records", "source", "--host",
         ("redacted", "sensitive_operand"), "--session",

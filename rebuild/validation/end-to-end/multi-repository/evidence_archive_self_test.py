@@ -628,6 +628,7 @@ def command_grammar_cases(root: Path, gate: Path) -> list[tuple[str, list[str], 
         ("volicord_bind", ["bind"]),
         ("volicord_status", ["status"]),
         ("volicord_analyze", ["analyze"]),
+        ("volicord_analyze_summary", ["analyze", "--summary"]),
         (
             "volicord_advanced_records_source",
             [
@@ -1845,22 +1846,33 @@ def main() -> int:
         assert unknown_subcommand_result.returncode == 1
         assert "volicord command-family grammar" in unknown_subcommand_result.stderr
 
-        invalid_position_payloads = payloads()
-        invalid_position = builder.sanitized_execution(
-            execution(["volicord", "doctor", "check"], ROOT), ROOT, root
+        invalid_commands = (
+            (["doctor", "check"], ["doctor", "context"]),
+            (["status", "--summary"], ["status", "--summary"]),
+            (["analyze", "--private-value"], ["analyze", "--private-value"]),
         )
-        invalid_position["argv"][2] = "context"
-        invalid_position_payloads["processes.json"]["processes"] = [invalid_position]
-        invalid_position_archive = root / "valid-token-invalid-position.tar.gz"
-        write_fixture_archive(
-            invalid_position_archive,
-            candidate_head=HEAD,
-            payloads=invalid_position_payloads,
-            source_final_summary_sha256=None,
-        )
-        invalid_position_result = run_verifier(invalid_position_archive)
-        assert invalid_position_result.returncode == 1
-        assert "volicord command-family grammar" in invalid_position_result.stderr
+        for index, (arguments, forged) in enumerate(invalid_commands):
+            invalid_position_payloads = payloads()
+            invalid_position = builder.sanitized_execution(
+                execution(["volicord", *arguments], ROOT), ROOT, root
+            )
+            if arguments == forged:
+                assert invalid_position["argv"][1:] == ["<redacted:unknown-operand>"] * 2
+            invalid_position["argv"][1:] = forged
+            invalid_position["non_structural_argument_roles"] = [
+                role for role in invalid_position["non_structural_argument_roles"] if role[0] == 0
+            ]
+            invalid_position_payloads["processes.json"]["processes"] = [invalid_position]
+            invalid_position_archive = root / f"invalid-volicord-command-{index}.tar.gz"
+            write_fixture_archive(
+                invalid_position_archive,
+                candidate_head=HEAD,
+                payloads=invalid_position_payloads,
+                source_final_summary_sha256=None,
+            )
+            invalid_position_result = run_verifier(invalid_position_archive)
+            assert invalid_position_result.returncode == 1
+            assert "volicord command-family grammar" in invalid_position_result.stderr
 
         sensitive_structural_payloads = payloads()
         sensitive_structural = builder.sanitized_execution(
