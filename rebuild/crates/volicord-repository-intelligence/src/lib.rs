@@ -31,10 +31,10 @@ pub use identity::{AnalysisSnapshotId, RepositorySnapshotId};
 pub use inventory::{inventory_repository, InventoryError, InventoryRequest};
 pub use model::{
     canonical_json, AdapterIdentity, AgentInterpretation, AnalysisDiagnostic, AnalysisMetadata,
-    AnalysisProvenance, AnalysisSnapshot, AnalyzerIdentity, AreaId, AreaKind, CandidateKind,
-    CanonicalCheckpointRef, CanonicalContextItemRef, CanonicalDecisionRef, CanonicalProjectRef,
-    CanonicalReference, CanonicalSourceBasis, CanonicalSourceRef, Capability, CapabilityReport,
-    CapabilityState, CodeEntity, CodeEntityKind, CoordinateConvention, Coverage,
+    AnalysisProvenance, AnalysisSnapshot, AnalysisSnapshotAudit, AnalyzerIdentity, AreaId,
+    AreaKind, CandidateKind, CanonicalCheckpointRef, CanonicalContextItemRef, CanonicalDecisionRef,
+    CanonicalProjectRef, CanonicalReference, CanonicalSourceBasis, CanonicalSourceRef, Capability,
+    CapabilityReport, CapabilityState, CodeEntity, CodeEntityKind, CoordinateConvention, Coverage,
     DiagnosticSeverity, Ecosystem, EcosystemObservation, EcosystemObservationKind, EntryKind,
     EvidenceCandidate, ExtensionValue, FileAnalysisBasis, FreshnessBasis, FreshnessState,
     GitObservation, GroundedExplanationBasis, GroundingEvidence, GroundingGap,

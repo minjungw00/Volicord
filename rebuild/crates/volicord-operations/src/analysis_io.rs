@@ -14,8 +14,9 @@ use std::{
 };
 use volicord_context::ProjectId;
 use volicord_repository_intelligence::{
-    AnalysisMetadata, AnalysisSnapshot, AnalysisSnapshotId, CanonicalProjectRef,
-    RepositoryChangeBasis, ANALYSIS_SNAPSHOT_FORMAT_VERSION, ANALYSIS_SNAPSHOT_KIND,
+    AnalysisMetadata, AnalysisSnapshot, AnalysisSnapshotAudit, AnalysisSnapshotId,
+    CanonicalProjectRef, RepositoryChangeBasis, ANALYSIS_SNAPSHOT_FORMAT_VERSION,
+    ANALYSIS_SNAPSHOT_KIND,
 };
 
 const STORAGE_FORMAT: &str = "volicord.normalized_analysis.v2";
@@ -108,6 +109,21 @@ impl AnalysisManifest {
             )));
         }
         Ok(manifest)
+    }
+
+    fn verify_payload_binding(
+        &self,
+        identity: AnalysisSnapshotId,
+        project: CanonicalProjectRef,
+        generated_at_unix_micros: i64,
+    ) -> Result<(), Error> {
+        if identity != self.identity
+            || project != self.project
+            || generated_at_unix_micros != self.generated_at_unix_micros
+        {
+            return Err(Error::new("Analysis manifest and payload bindings differ"));
+        }
+        Ok(())
     }
 }
 
@@ -303,14 +319,12 @@ fn pack_analysis_values(
         trace_analysis_memory("delta_packed");
         // The full decoded base is scratch for the delta. Release it before
         // allocating the competing complete representation.
-        let complete_values = pack_blob(current)?;
         // The base is already retained. Publish the smaller incremental
         // representation; requiring a 50% saving needlessly retains another
         // complete base even when a delta saves tens of megabytes.
-        if delta.len() < complete_values.len() {
-            (delta, Some(base_hash))
-        } else {
-            (complete_values, None)
+        match pack_blob_at_most(current, delta.len())? {
+            Some(complete_values) => (complete_values, None),
+            None => (delta, Some(base_hash)),
         }
     } else {
         (pack_blob(current)?, None)
@@ -469,13 +483,24 @@ pub(crate) fn read_analysis_from_manifest(
     manifest: &AnalysisManifest,
 ) -> Result<AnalysisSnapshot, Error> {
     let snapshot: AnalysisSnapshot = read_projection_payload(path, manifest)?;
-    if snapshot.identity != manifest.identity
-        || snapshot.project != manifest.project
-        || snapshot.generated_at_unix_micros != manifest.generated_at_unix_micros
-    {
-        return Err(Error::new("Analysis manifest and payload bindings differ"));
-    }
+    manifest.verify_payload_binding(
+        snapshot.identity,
+        snapshot.project,
+        snapshot.generated_at_unix_micros,
+    )?;
     Ok(snapshot)
+}
+
+pub(crate) fn audit_analysis_from_manifest(
+    path: &Path,
+    manifest: &AnalysisManifest,
+) -> Result<(), Error> {
+    let audit: AnalysisSnapshotAudit = read_projection_payload(path, manifest)?;
+    manifest.verify_payload_binding(
+        audit.identity,
+        audit.project,
+        audit.generated_at_unix_micros,
+    )
 }
 
 /// Read the exact change-attribution fields, retaining blob integrity checks but
@@ -926,6 +951,51 @@ fn pack_blob_at_level(input: &[u8], level: i32) -> Result<Vec<u8>, Error> {
     Ok(wrap_blob(input, compressed))
 }
 
+/// Compare a complete value stream with the packed delta. Stop the losing
+/// compression as soon as it cannot win. An equal complete stream wins ties.
+fn pack_blob_at_most(input: &[u8], limit: usize) -> Result<Option<Vec<u8>>, Error> {
+    struct BoundedOutput {
+        bytes: Vec<u8>,
+        limit: usize,
+        exceeded: bool,
+    }
+
+    impl Write for BoundedOutput {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.limit - self.bytes.len() {
+                self.exceeded = true;
+                return Err(std::io::Error::other(
+                    "candidate Analysis blob exceeded its limit",
+                ));
+            }
+            self.bytes.write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let raw_size = BLOB_RAW_MAGIC.len().saturating_add(input.len());
+    let compressed_header = BLOB_ZSTD_MAGIC.len() + 8;
+    let compressed_limit = limit.min(raw_size - 1).checked_sub(compressed_header);
+    if let Some(compressed_limit) = compressed_limit {
+        let mut output = BoundedOutput {
+            bytes: Vec::new(),
+            limit: compressed_limit,
+            exceeded: false,
+        };
+        match zstd::stream::copy_encode(input, &mut output, 1) {
+            Ok(()) => return Ok(Some(wrap_blob(input, output.bytes))),
+            Err(error) if !output.exceeded => {
+                return Err(Error::with_source("cannot compress Analysis blob", error));
+            }
+            Err(_) => {}
+        }
+    }
+    Ok((raw_size <= limit).then(|| raw_blob(input)))
+}
+
 fn pack_metadata(input: &[u8]) -> Result<Vec<u8>, Error> {
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)
         .map_err(|error| Error::with_source("cannot create Analysis metadata encoder", error))?;
@@ -955,6 +1025,10 @@ fn wrap_blob(input: &[u8], compressed: Vec<u8>) -> Vec<u8> {
     // Large value streams normally compress. Do not allocate their full raw
     // copy merely to compare lengths; release the rejected representation first.
     drop(compressed);
+    raw_blob(input)
+}
+
+fn raw_blob(input: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity(BLOB_RAW_MAGIC.len() + input.len());
     raw.extend_from_slice(BLOB_RAW_MAGIC);
     raw.extend_from_slice(input);
@@ -1081,8 +1155,10 @@ fn visit_base_chunks(
     expected: usize,
     mut visit: impl FnMut(usize, &[u8]),
 ) -> Result<(), Error> {
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut window = [0_u8; CHUNK_WINDOW_BYTES];
+    let mut buffer = [0_u8; 64 * 1024 + CHUNK_WINDOW_BYTES];
+    // Carry the last window into the next read so outgoing bytes can be
+    // indexed directly. Only a chunk split across reads needs a scratch copy.
+    let mut prefix = 0;
     let mut chunk = Vec::with_capacity(CHUNK_MAX_BYTES);
     let mut rolling = 0_u64;
     let mut total = 0_usize;
@@ -1090,9 +1166,9 @@ fn visit_base_chunks(
         let limit = expected
             .saturating_sub(total)
             .saturating_add(1)
-            .min(buffer.len());
+            .min(buffer.len() - prefix);
         let count = input
-            .read(&mut buffer[..limit])
+            .read(&mut buffer[prefix..prefix + limit])
             .map_err(|error| Error::with_source("cannot decompress Analysis base", error))?;
         if count == 0 {
             break;
@@ -1100,22 +1176,32 @@ fn visit_base_chunks(
         if count > expected.saturating_sub(total) {
             return Err(Error::new("Analysis packed blob length is corrupt"));
         }
-        for &byte in &buffer[..count] {
-            let slot = total % CHUNK_WINDOW_BYTES;
-            rolling = rolling.rotate_left(1) ^ chunk_byte_hash(byte);
-            if total >= CHUNK_WINDOW_BYTES {
-                rolling ^= chunk_byte_hash(window[slot]).rotate_left(CHUNK_WINDOW_BYTES as u32);
+        let end = prefix + count;
+        let mut start = prefix;
+        for at in prefix..end {
+            rolling = rolling.rotate_left(1) ^ chunk_byte_hash(buffer[at]);
+            if at >= CHUNK_WINDOW_BYTES {
+                rolling ^= chunk_byte_hash(buffer[at - CHUNK_WINDOW_BYTES])
+                    .rotate_left(CHUNK_WINDOW_BYTES as u32);
             }
-            window[slot] = byte;
-            chunk.push(byte);
-            total += 1;
-            if chunk.len() >= CHUNK_MIN_BYTES
-                && (rolling & 0x1fff == 0 || chunk.len() >= CHUNK_MAX_BYTES)
-            {
-                visit(total - chunk.len(), &chunk);
-                chunk.clear();
+            let length = chunk.len() + at + 1 - start;
+            if length >= CHUNK_MIN_BYTES && (rolling & 0x1fff == 0 || length >= CHUNK_MAX_BYTES) {
+                let offset = total + at + 1 - prefix - length;
+                let tail = &buffer[start..=at];
+                if chunk.is_empty() {
+                    visit(offset, tail);
+                } else {
+                    chunk.extend_from_slice(tail);
+                    visit(offset, &chunk);
+                    chunk.clear();
+                }
+                start = at + 1;
             }
         }
+        chunk.extend_from_slice(&buffer[start..end]);
+        total += count;
+        prefix = CHUNK_WINDOW_BYTES.min(end);
+        buffer.copy_within(end - prefix..end, 0);
     }
     if total != expected {
         return Err(Error::new("Analysis packed blob length is corrupt"));
@@ -1878,6 +1964,100 @@ mod tests {
     use serde::ser::SerializeSeq;
     use serde_json::json;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn durable_audit_consumes_graph_tail_with_the_full_reader_schema(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        fn decode<T: serde::de::DeserializeOwned>(input: &serde_json::Value) -> Result<T, Error> {
+            let mut writer = NormalizingWriter::default();
+            serde_json::to_writer(&mut writer, input)
+                .map_err(|error| Error::with_source("cannot encode fixture", error))?;
+            let Normalized {
+                shape,
+                values,
+                scalar_count,
+                logical_bytes,
+            } = writer.finish()?;
+            normalized::decode(
+                DenormalizingReader::new(shape, values, scalar_count)?,
+                logical_bytes,
+            )
+        }
+
+        let directory = tempfile::tempdir()?;
+        let repository = directory.path().join("repo");
+        std::fs::create_dir(&repository)?;
+        std::fs::write(
+            repository.join("fixture.py"),
+            "def answer():\n    return 42\n",
+        )?;
+        let operations = crate::LocalOperations::new(crate::RuntimeLayout::new(
+            directory.path().join("runtime"),
+        )?);
+        let project = operations
+            .initialize_project("Audit fixture", Some(&repository))?
+            .project
+            .id;
+        let analysis = operations
+            .analyze(project, vec![])?
+            .value
+            .ok_or("fixture snapshot")?;
+        let source = serde_json::to_value(&analysis.analysis)?;
+        let audit = decode::<AnalysisSnapshotAudit>(&source)?;
+        let full = decode::<AnalysisSnapshot>(&source)?;
+        assert_eq!(audit.identity, full.identity);
+        assert_eq!(audit.project, full.project);
+        assert_eq!(
+            audit.generated_at_unix_micros,
+            full.generated_at_unix_micros
+        );
+        assert!(!full.structural_facts.is_empty());
+
+        for field in ["structural_facts", "semantic_results"] {
+            let mut invalid = source.clone();
+            invalid[field]
+                .as_array_mut()
+                .ok_or("fixture graph sequence")?
+                .push(serde_json::Value::Null);
+            assert!(decode::<AnalysisSnapshotAudit>(&invalid).is_err());
+            assert!(decode::<AnalysisSnapshot>(&invalid).is_err());
+        }
+        let mut missing = source.clone();
+        missing
+            .as_object_mut()
+            .ok_or("fixture snapshot object")?
+            .remove("structural_facts");
+        assert!(decode::<AnalysisSnapshotAudit>(&missing).is_err());
+        assert!(decode::<AnalysisSnapshot>(&missing).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_complete_compression_matches_the_original_envelope_at_each_limit(
+    ) -> Result<(), Error> {
+        let mut seed = 7_u32;
+        let incompressible = (0..256 * 1024)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect::<Vec<_>>();
+        for input in [
+            Vec::new(),
+            vec![0; 3],
+            vec![b'v'; 256 * 1024],
+            incompressible,
+        ] {
+            let complete = pack_blob(&input)?;
+            for limit in [0, complete.len() - 1, complete.len(), complete.len() + 1] {
+                assert_eq!(
+                    pack_blob_at_most(&input, limit)?,
+                    (complete.len() <= limit).then(|| complete.clone())
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn bounded_blob_read_verifies_the_exact_bytes_and_rejects_larger_mismatches(

@@ -1,6 +1,6 @@
 use crate::analysis_io::{
-    analysis_cache_path, analysis_manifest_name, analysis_manifest_paths, digest_file,
-    digest_reader, encode_analysis, read_analysis, read_analysis_from_manifest,
+    analysis_cache_path, analysis_manifest_name, analysis_manifest_paths,
+    audit_analysis_from_manifest, digest_file, digest_reader, encode_analysis, read_analysis,
     read_analysis_with_cache, read_project_manifest, write_analysis_cache, AnalysisHeader,
 };
 #[cfg(test)]
@@ -4797,7 +4797,7 @@ fn validate_analysis(
     project: ProjectId,
 ) -> Result<AnalysisValidationReceipt, AnalysisValidationFailure> {
     AnalysisValidationReceipt::read(path, project, |manifest| {
-        read_analysis_from_manifest(path, manifest)
+        audit_analysis_from_manifest(path, manifest)
     })
     .map(|(_, receipt)| receipt)
 }

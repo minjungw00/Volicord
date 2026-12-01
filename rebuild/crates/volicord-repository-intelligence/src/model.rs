@@ -4,6 +4,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::marker::PhantomData;
 use volicord_context::{CheckpointId, ContextItemId, DecisionId, ProjectId, SourceId};
 
 pub const ANALYSIS_SNAPSHOT_KIND: &str = "volicord.repository_analysis";
@@ -489,7 +490,7 @@ impl RepositoryChangeView for AnalysisSnapshot {
 }
 
 #[derive(Deserialize)]
-struct AnalysisSnapshotWire {
+struct AnalysisSnapshotWire<Facts = Vec<StructuralFact>, Results = Vec<SemanticAnalysisResult>> {
     format_kind: String,
     format_version: u32,
     identity: AnalysisSnapshotId,
@@ -500,8 +501,8 @@ struct AnalysisSnapshotWire {
     inventory: InventorySnapshot,
     capabilities: Vec<CapabilityReport>,
     diagnostics: Vec<AnalysisDiagnostic>,
-    structural_facts: Vec<StructuralFact>,
-    semantic_results: Vec<SemanticAnalysisResult>,
+    structural_facts: Facts,
+    semantic_results: Results,
     semantic_annotations: Vec<SemanticAnnotation>,
     agent_interpretations: Vec<AgentInterpretation>,
     structural_bases: Vec<FileAnalysisBasis>,
@@ -513,26 +514,31 @@ struct AnalysisSnapshotWire {
     freshness: FreshnessBasis,
 }
 
+impl<Facts, Results> AnalysisSnapshotWire<Facts, Results> {
+    fn validate<E: serde::de::Error>(&self) -> Result<(), E> {
+        if self.format_kind != ANALYSIS_SNAPSHOT_KIND {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported Analysis Snapshot format kind: {}",
+                self.format_kind
+            )));
+        }
+        if self.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported Analysis Snapshot format version: {}; current version is {}",
+                self.format_version, ANALYSIS_SNAPSHOT_FORMAT_VERSION
+            )));
+        }
+        validate_repository_worktree(&self.repository_worktree).map_err(serde::de::Error::custom)
+    }
+}
+
 impl<'de> Deserialize<'de> for AnalysisSnapshot {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         let wire = AnalysisSnapshotWire::deserialize(deserializer)?;
-        if wire.format_kind != ANALYSIS_SNAPSHOT_KIND {
-            return Err(serde::de::Error::custom(format!(
-                "unsupported Analysis Snapshot format kind: {}",
-                wire.format_kind
-            )));
-        }
-        if wire.format_version != ANALYSIS_SNAPSHOT_FORMAT_VERSION {
-            return Err(serde::de::Error::custom(format!(
-                "unsupported Analysis Snapshot format version: {}; current version is {}",
-                wire.format_version, ANALYSIS_SNAPSHOT_FORMAT_VERSION
-            )));
-        }
-        validate_repository_worktree(&wire.repository_worktree)
-            .map_err(serde::de::Error::custom)?;
+        wire.validate()?;
         Ok(Self {
             format_kind: wire.format_kind,
             format_version: wire.format_version,
@@ -556,6 +562,50 @@ impl<'de> Deserialize<'de> for AnalysisSnapshot {
             generated_at_unix_micros: wire.generated_at_unix_micros,
             freshness: wire.freshness,
         })
+    }
+}
+
+/// Binding returned by a complete typed read for storage diagnosis. Graph
+/// elements still run their ordinary decoders and are released one at a time.
+pub struct AnalysisSnapshotAudit {
+    pub identity: AnalysisSnapshotId,
+    pub project: CanonicalProjectRef,
+    pub generated_at_unix_micros: i64,
+}
+
+impl<'de> Deserialize<'de> for AnalysisSnapshotAudit {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = AnalysisSnapshotWire::<
+            AuditSequence<StructuralFact>,
+            AuditSequence<SemanticAnalysisResult>,
+        >::deserialize(deserializer)?;
+        wire.validate()?;
+        Ok(Self {
+            identity: wire.identity,
+            project: wire.project,
+            generated_at_unix_micros: wire.generated_at_unix_micros,
+        })
+    }
+}
+
+struct AuditSequence<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for AuditSequence<T> {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a sequence of Analysis Snapshot graph elements")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut elements: A) -> Result<Self, A::Error> {
+        while elements.next_element::<T>()?.is_some() {}
+        Ok(self)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for AuditSequence<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_seq(Self(PhantomData))
     }
 }
 

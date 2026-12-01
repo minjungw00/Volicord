@@ -640,6 +640,8 @@ length/EOF, 모든 scalar reference, container depth, blob identity와 typed pay
 binding은 계속 검사한다. Health/repair는 historical snapshot도 하나씩 완전히 decode하며
 Derived read cache로 durable validation을 대체하지 않는다. Wire format, schema와
 complete graph는 그대로이며 historical compatibility 경로가 아니다.
+진단은 일반 읽기와 같은 wire schema와 graph element decoder를 사용한다. 진단에 필요한
+binding을 반환할 때 structural fact와 semantic result는 항목별로 검증한 뒤 해제한다.
 읽기에 성공했을 때와 실패했을 때 모두 관찰한 파일을 다시 확인한다. Repair는 새
 분석을 게시한 뒤에도 동일한 저장소 관찰이 유효할 때만 손상되거나 지원되지 않는
 매니페스트를 분리한다. 확인된 디렉터리에서 참조 파일이 계속 누락된 경우도 여기에
@@ -737,6 +739,10 @@ canonical context는 blob 생존에 의존하지 않으며 orphan Derived blob�
 대한 delta는 complete representation보다 작으면 선택한다. 추가 절반 절감 조건으로 더
 큰 complete base를 게시하지 않으며 모든 retained history의 content root를 보존한다.
 Delta 계산용 decoded base는 competing complete 표현의 압축 전에 해제한다.
+전체 표현의 압축 결과가 이미 계산한 delta보다 커지는 시점에 비교를 끝낸다. 전체
+표현이 더 작거나 같은 경우의 선택과 envelope 바이트는 기존과 동일하다. Streaming
+base 순회는 이전 읽기의 rolling window를 이어 붙이며, 읽기 경계를 넘는 청크만
+scratch에 복사한다. 입력 길이, EOF, 청크 경계와 후보 바이트 비교는 그대로 검증한다.
 정규화 중 scalar 참조는 요청 소유의 압축된 메모리 scratch에 기록하고, writer buffer는
 64 KiB로 제한한다. Shape를 먼저 같은 chunk/blob으로 압축하고 raw shape를 해제한 뒤
 symbol prefix와 전체 little-endian 참조를 최종 value stream으로 복원한다. 최종 크기는
