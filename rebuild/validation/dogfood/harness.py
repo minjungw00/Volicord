@@ -13,7 +13,7 @@ from html.parser import HTMLParser
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import socket
@@ -38,6 +38,7 @@ from work_scope import (
 from support_evidence import journey_projection_valid, runtime_activation_valid
 import qualitative_review
 import answer_observations
+import repository_state
 
 from verification_reconciliation import (
     execution_attribution_gap,
@@ -1126,43 +1127,52 @@ def load_definition() -> dict[str, Any]:
     return value
 
 
-def repository_files(path: Path) -> list[Path]:
-    files = []
-    for directory, directories, names in os.walk(path, followlinks=False):
-        # Filter before descent: ignored caches and preserved attempts can be
-        # much larger than the repository that this inventory describes.
-        directories[:] = [name for name in directories if name not in IGNORED_PARTS]
-        for name in names:
-            if name not in IGNORED_PARTS:
-                item = Path(directory) / name
-                if item.is_file():
-                    files.append(item)
+def repository_files(path: Path, revision: str) -> dict[PurePosixPath, str]:
+    """Inventory regular blobs in the pinned commit without reading the worktree."""
+    files = {}
+    for record in repository_state.git(path, "--no-replace-objects",
+            "ls-tree", "-rz", "--full-tree", revision, "--").split(b"\0"):
+        if not record:
+            continue
+        metadata, raw_name = record.split(b"\t", 1)
+        mode, kind, object_id = metadata.decode("ascii").split()
+        name = PurePosixPath(repository_state.path_text(raw_name))
+        if kind == "blob" and mode in {"100644", "100755"} and IGNORED_PARTS.isdisjoint(name.parts):
+            files[name] = object_id
     return files
 
 
 def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, Any]) -> dict[str, Any]:
     path = Path(spec["path"]).resolve()
-    head = git_head(path)
-    origin = command_output(path, "git", "remote", "get-url", "origin")
-    files = repository_files(path) if path.is_dir() else []
+    top = command_output(path, "git", "rev-parse", "--show-toplevel") if path.is_dir() else None
+    is_root = top is not None and Path(top).resolve() == path
+    head = git_head(path) if is_root else None
+    origin = command_output(path, "git", "remote", "get-url", "origin") if is_root else None
+    files = {}
+    license_identity = {"spdx": spec.get("license_spdx"), "file": None, "sha256": None}
+    blockers: list[str] = []
+    if head is None:
+        blockers.append("source repository or revision is unavailable")
+    elif head != spec.get("revision"):
+        blockers.append("configured revision does not match the source repository HEAD")
+    else:
+        try:
+            files = repository_files(path, head)
+            license_name = spec.get("license_file")
+            license_path = PurePosixPath(license_name) if isinstance(license_name, str) else None
+            if license_path is not None and license_path in files:
+                body = repository_state.git(path, "--no-replace-objects", "cat-file", "blob", files[license_path])
+                license_identity.update(file=license_path.as_posix(), sha256=digest(body))
+        except repository_state.StateError:
+            blockers.append("source repository commit contents are unavailable")
     languages = sorted({OFFICIAL_SUFFIXES[item.suffix.lower()] for item in files if item.suffix.lower() in OFFICIAL_SUFFIXES})
     documents = sum(item.suffix.lower() in DOCUMENT_SUFFIXES for item in files)
-    license_path = path / spec.get("license_file", "") if spec.get("license_file") else None
-    license_identity = {
-        "spdx": spec.get("license_spdx"),
-        "file": license_path.relative_to(path).as_posix() if license_path and license_path.is_file() else None,
-        "sha256": sha256(license_path) if license_path and license_path.is_file() else None,
-    }
-    status = "passed"
-    blockers: list[str] = []
-    if not path.is_dir() or head is None:
-        blockers.append("source repository or revision is unavailable")
-    if head != spec.get("revision"):
-        blockers.append("configured revision does not match the source repository HEAD")
     if origin != spec.get("origin"):
         blockers.append("configured origin does not match the source repository")
-    if not git_clean(path):
+    if is_root and not git_clean(path):
         blockers.append("source repository is not clean")
+    if head is not None and git_head(path) != head:
+        blockers.append("source repository HEAD changed during qualification")
     if license_identity["file"] is None and kind != "volicord":
         blockers.append("external repository license file is unavailable")
     fixture_root = (ROOT / "rebuild/validation").resolve()
@@ -1176,7 +1186,7 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
         test_files = [
             item
             for item in python_files
-            if item.name.startswith("test_") or "tests" in item.relative_to(path).parts
+            if item.name.startswith("test_") or "tests" in item.parts
         ]
         production_files = [item for item in python_files if item not in test_files]
         configuration_files = [
@@ -1204,9 +1214,7 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
             blockers.append("small Python application lacks multiple focused test files")
         if not configuration_files:
             blockers.append("small Python application lacks maintained configuration")
-        if not any(
-            len(item.relative_to(path).parts) > 1 for item in production_files
-        ):
+        if not any(len(item.parts) > 1 for item in production_files):
             blockers.append("small Python application lacks a package or application boundary")
     if kind == "polyglot-medium":
         if len(files) < rules["minimum_files"]:
@@ -1230,11 +1238,9 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
         ]
         if len(manifests) < 2:
             blockers.append("polyglot repository lacks a genuine multi-component build boundary")
-    if blockers:
-        status = "environment_blocked"
     return {
         "class": kind,
-        "status": status,
+        "status": "environment_blocked" if blockers else "passed",
         "origin": origin,
         "revision": head,
         "license": license_identity,
@@ -1243,20 +1249,6 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
         "official_structural_languages": languages,
         "blockers": blockers,
     }
-
-
-def load_repository_specs(path: Path, candidate_head: str, definition: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    value = decode_json_object(bounded_read(path), path)
-    repositories = value.get("repositories")
-    if not isinstance(repositories, list):
-        raise ValueError("repository manifest requires a repositories list")
-    by_class = {item.get("class"): item for item in repositories if isinstance(item, dict)}
-    if tuple(item.get("class") for item in repositories) != CLASSES or set(by_class) != set(CLASSES):
-        raise ValueError("repository manifest must contain the three ordered Phase 8 classes")
-    by_class["volicord"]["revision"] = candidate_head
-    identities = [repository_identity(kind, by_class[kind], definition) for kind in CLASSES]
-    return by_class, identities
-
 
 def load_real_session_cycle(reference: Any, manifest_directory: Path) -> dict[str, Any] | None:
     if not nonempty_string(reference):

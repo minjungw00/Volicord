@@ -1,71 +1,205 @@
-"""Repository inventory must prune excluded trees without narrowing admitted files."""
-import os
-from pathlib import Path
+"""Exercise campaign eligibility against the actual Git objects and clones."""
+import hashlib
+from pathlib import Path, PurePosixPath
 import tempfile
 import unittest
 from unittest.mock import patch
+
+import campaign
 import harness
+from repository_state import git
+
+
+def write_files(root, names):
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture\n")
+
+
+def make_repository(root, kind, names, *, ignore=None):
+    root.mkdir()
+    git(root, "init", "-q")
+    origin = "file:///nonexistent-repository-fixture/" + root.name
+    git(root, "remote", "add", "origin", origin)
+    write_files(root, names)
+    if ignore:
+        (root / ".gitignore").write_text(ignore)
+    commit(root)
+    return {"class": kind, "path": str(root), "origin": origin,
+        "revision": harness.git_head(root), "license_file": "LICENSE", "license_spdx": "MIT"}
+
+
+def commit(root):
+    git(root, "add", ".")
+    git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "repository fixture")
 
 
 class RepositoryInventoryTests(unittest.TestCase):
-    def fixture(self, root):
-        names = ['README.md', '.visible/config.json', 'src/a.rs', 'src/a.py', 'src/a.js',
-            'src/a.ts', 'src/a.java', 'src/a.c', 'src/a.cpp', 'src/name with space.txt']
-        for name in names:
-            p = root / name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('fixture')
-        for name in sorted(harness.IGNORED_PARTS):
-            p = root / name / 'nested/hidden.py'; p.parent.mkdir(parents=True); p.write_text('excluded')
-            p = root / 'src/nested' / name / 'hidden.rs'; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('excluded')
-        # The old policy also excludes files with an ignored basename, not only directories.
-        (root / 'src/build').write_text('excluded file')
-        (root / 'link.py').symlink_to(root / 'src/a.py')
-        (root / 'dangling.rs').symlink_to(root / 'missing')
-        (root / 'directory-link').symlink_to(root / 'src', target_is_directory=True)
-        return set(names) | {'link.py'}
-
-    def test_complete_file_membership_preserves_symlinks_and_all_language_roles(self):
+    def test_pinned_regular_files_and_license_are_read_from_git(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); expected = self.fixture(root)
-            self.assertEqual({p.relative_to(root).as_posix() for p in harness.repository_files(root)}, expected)
+            root = Path(directory) / "target"
+            names = {"LICENSE", "README.md", ".visible/config.json", "src/a.rs", "src/a.py",
+                "src/a.js", "src/a.ts", "src/a.java", "src/a.c", "src/a.cpp", "src/name with space.txt"}
+            spec = make_repository(root, "volicord", names | {"vendor/ignored.rs"}, ignore="local-generated/\n")
+            (root / "link.py").symlink_to("src/a.py")
+            commit(root)
+            spec["revision"] = harness.git_head(root)
+            write_files(root, {"local-generated/cache.py", "local-generated/cache.md"})
+            self.assertTrue(harness.git_clean(root))
+            with patch.object(harness, "ROOT", root):
+                identity = harness.repository_identity("volicord", spec, harness.load_definition())
+                files = harness.repository_files(root, spec["revision"])
+                self.assertEqual(set(files), {PurePosixPath(name) for name in names | {".gitignore"}})
+                self.assertEqual(identity["status"], "passed")
+                self.assertEqual(identity["documentation_file_count"], 1)
+                self.assertEqual(identity["official_structural_languages"],
+                    ["C", "C++", "Java", "JavaScript", "Python", "Rust", "TypeScript"])
+                (root / "LICENSE").write_text("working tree replacement")
+                dirty = harness.repository_identity("volicord", spec, harness.load_definition())
+            self.assertEqual(dirty["license"]["sha256"], hashlib.sha256(b"fixture\n").hexdigest())
+            self.assertEqual(dirty["status"], "environment_blocked")
 
-    def test_ignored_trees_are_never_entered_or_statted(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); expected = self.fixture(root); visited = []
-            scandir, stat = os.scandir, Path.stat
-            def allowed(path):
-                relative = Path(path).relative_to(root)
-                self.assertFalse(set(relative.parts) & harness.IGNORED_PARTS,
-                    'attempted access inside an excluded subtree: ' + str(relative))
-            def scan(path):
-                allowed(path); visited.append(Path(path).relative_to(root).as_posix()); return scandir(path)
-            def metadata(path, *args, **kwargs):
-                allowed(path); return stat(path, *args, **kwargs)
-            with patch('os.scandir', side_effect=scan), patch.object(Path, 'stat', metadata):
-                self.assertEqual({p.relative_to(root).as_posix() for p in harness.repository_files(root)}, expected)
-            self.assertIn('src/nested', visited)
+    def test_preparation_and_activation_share_the_pinned_repository_identity(self):
+        import campaign_self_test as fixtures
 
-    def test_root_name_is_not_an_exclusion_and_identity_keeps_polyglot_counts(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / 'target'; root.mkdir(); expected = self.fixture(root)
-            with patch.object(harness, 'git_head', return_value='a' * 40), \
-                    patch.object(harness, 'git_clean', return_value=True), \
-                    patch.object(harness, 'command_output', return_value='fixture://source'):
-                identity = harness.repository_identity('volicord',
-                    {'path': str(root), 'origin': 'fixture://source', 'revision': 'a' * 40},
-                    {'repository_classes': {'volicord': {}}})
-            self.assertEqual(identity['status'], 'passed')
-            self.assertEqual(identity['file_count'], len(expected))
-            self.assertEqual(identity['documentation_file_count'], 1)
-            self.assertEqual(identity['official_structural_languages'],
-                ['C', 'C++', 'Java', 'JavaScript', 'Python', 'Rust', 'TypeScript'])
+            root = Path(directory)
+            binary = root / "bin/volicord"
+            fixtures.write_fake_binary(binary)
+            fixtures.prepare(root / "tasks-source", root / "fixture-sources", binary)
+            tasks = root / "tasks-source-tasks.json"
+            app_files = {"README.md", "pyproject.toml", "src/app/a.py", "src/app/b.py", "src/app/c.py",
+                "tests/test_a.py", "tests/test_b.py"}
+            volicord = make_repository(root / "volicord", "volicord", {"README.md", "LICENSE"})
+            admitted = make_repository(root / "python", "small-python", app_files | {"LICENSE"})
+            sparse = make_repository(root / "sparse", "small-python",
+                {"README.md", "LICENSE", "entry.py"}, ignore="local-generated/\n")
+            write_files(root / "sparse/local-generated", app_files)
+            unlicensed = make_repository(root / "unlicensed", "small-python", app_files, ignore="LICENSE\n")
+            write_files(root / "unlicensed", {"LICENSE"})
+            polyglot = make_repository(root / "polyglot", "polyglot-medium",
+                {"LICENSE", "README.md", "Cargo.toml", "package.json", "src/a.rs", "src/b.js"}
+                | {f"src/module_{index}.py" for index in range(100)})
+            input_path = root / "repository-input.json"
+            candidate = volicord["revision"]
+
+            def select(spec):
+                campaign.write_json(input_path, {"repositories": [volicord, spec, polyglot]})
+
+            def prepare(name, **kwargs):
+                return campaign.prepare_campaign(root / name, name, candidate, input_path, tasks,
+                    candidate_binary=binary, **kwargs)
+
+            def fail_activation(target, diagnostic):
+                with patch.object(campaign, "run_checked", side_effect=AssertionError("started activation")):
+                    with self.assertRaisesRegex(campaign.CampaignError, diagnostic):
+                        campaign.activate_all(target)
+
+            with patch.object(campaign, "ROOT", root / "volicord"), patch.object(harness, "ROOT", root / "volicord"):
+                frozen_tasks = campaign.frozen_tasks
+
+                def replace_input(path):
+                    select(sparse)
+                    return frozen_tasks(path)
+
+                select(admitted)
+                with patch.object(campaign, "frozen_tasks", side_effect=replace_input):
+                    prepared = prepare("snapshot-campaign")
+                target = root / "snapshot-campaign"
+                retained = campaign.read_prepared_repository_input(target, campaign.load_inventory(target))
+                self.assertEqual(retained["repositories"][1], admitted)
+                self.assertEqual(prepared["repository_identities"][1]["revision"], admitted["revision"])
+                repository = target / "journeys/journey-small-python/repository"
+                self.assertEqual(harness.git_head(repository), admitted["revision"])
+
+                for name, rejected in (("ignored-files", sparse), ("ignored-license", unlicensed)):
+                    with self.subTest(name=name):
+                        self.assertTrue(harness.git_clean(Path(rejected["path"])))
+                        select(rejected)
+                        with self.assertRaisesRegex(campaign.CampaignError, "do not qualify"):
+                            prepare(name)
+                        self.assertFalse((root / name).exists())
+
+                select(admitted)
+
+                def wrong_clone(source, destination, revision):
+                    if source == Path(admitted["path"]):
+                        source, revision = Path(sparse["path"]), sparse["revision"]
+                    campaign.clone_repository(source, destination, revision)
+
+                with self.assertRaisesRegex(campaign.CampaignError, "differs from qualified"):
+                    prepare("wrong-clone", cloner=wrong_clone)
+                self.assertFalse((root / "wrong-clone/preparation.json").exists())
+
+                def interrupted_clone(*args):
+                    campaign.clone_repository(*args)
+                    raise KeyboardInterrupt
+
+                with self.assertRaises(KeyboardInterrupt):
+                    prepare("interrupted", cloner=interrupted_clone)
+                self.assertFalse((root / "interrupted/campaign.json").exists())
+                self.assertFalse((root / "interrupted/preparation.json").exists())
+
+                preparation = target / "preparation.json"
+                value = campaign.read_json(preparation)
+                value["repository_identities"][1]["license"]["sha256"] = "a" * 64
+                campaign.write_json(preparation, value)
+                campaign.register_artifact(target, preparation, replace=True)
+                fail_activation(target, "differs from qualified")
+                campaign.write_json(preparation, prepared)
+                campaign.register_artifact(target, preparation, replace=True)
+
+                retained_path = target / "repository-input.json"
+                original_verify = campaign.verify_inventory
+
+                def replace_after_verification(*args, **kwargs):
+                    original_verify(*args, **kwargs)
+                    campaign.write_json(retained_path, {"repositories": [volicord, sparse, polyglot]})
+
+                with patch.object(campaign, "verify_inventory", side_effect=replace_after_verification):
+                    fail_activation(target, "immutable evidence-set artifact changed")
+                campaign.write_json(retained_path, retained)
+
+                dotgit = repository / ".git"
+                dotgit.rename(repository / ".git-withheld")
+                fail_activation(target, "differs from qualified")
+                (repository / ".git-withheld").rename(dotgit)
+                git(repository, "remote", "set-url", "origin", sparse["path"])
+                fail_activation(target, "differs from qualified")
+                git(repository, "remote", "set-url", "origin", admitted["path"])
+                with patch.object(campaign, "run_checked", side_effect=fixtures.fake_enable_command):
+                    self.assertEqual(campaign.activate_all(target)["journey_count"], 3)
+
+    def test_finalization_uses_the_sealed_repository_selection(self):
+        import campaign_self_test as fixtures
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(harness, "git_clean", return_value=True):
+            parent = Path(directory)
+            binary = parent / "bin/volicord"
+            fixtures.write_fake_binary(binary)
+            root, raw, bundles = fixtures.prepared_batch(parent, "finalized-campaign", binary)
+            collected = campaign.collect_batch(root, raw, exporter=fixtures.batch_exporter(bundles),
+                documenter=fixtures.documenter, snapshotter=fixtures.snapshotter)
+            self.assertEqual(collected["outcome"], "evidence_collected")
+            self.assertEqual({work["state"] for work in campaign.load_campaign(root)["works"].values()},
+                {"evidence_collected"})
+            finalized = campaign.finalize_manifest(root)
+            inventory = campaign.load_inventory(root)
+            expected = campaign.read_prepared_repository_input(root, inventory)["repositories"]
+            for source, recorded in zip(expected, campaign.read_json(finalized)["repositories"], strict=True):
+                self.assertEqual(recorded["revision"], source["revision"])
+                self.assertEqual(recorded["path"], source["path"])
+            self.assertEqual(campaign.finalize_manifest(root), finalized)
 
 
 def run_contract_tests():
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(RepositoryInventoryTests))
     if not result.wasSuccessful():
-        raise AssertionError('repository inventory pruning controls failed')
-    return {'tests_run': result.testsRun, 'status': 'passed'}
+        raise AssertionError("pinned repository eligibility controls failed")
+    return {"tests_run": result.testsRun, "status": "passed"}
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     run_contract_tests()

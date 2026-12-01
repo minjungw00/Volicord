@@ -32,10 +32,11 @@ from typing import Any, BinaryIO, Callable
 import harness
 from campaign_artifacts import (
     CampaignError, ROOT, copy_exact, inventory_path, json_bytes, load_inventory,
-    publication_repair_required, read_json, read_json_object, register_artifact, relative,
+    publication_repair_required, read_evidence_set_artifact, read_json, read_json_object, register_artifact, relative,
     require_publication_clear, verify_evidence_set_artifacts, verify_inventory, write_json,
 )
 import evidence_purpose
+from evidence_paths import decode_json_object
 import workload_intents
 import interaction_diagnostics
 import cli_observations
@@ -893,9 +894,15 @@ def install_candidate(root: Path) -> Path:
 
 def repository_spec_map(value: Any) -> dict[str, dict[str, Any]]:
     repositories = value.get("repositories") if isinstance(value, dict) else None
-    if not isinstance(repositories, list) or tuple(item.get("class") for item in repositories) != CLASSES:
+    if (not isinstance(repositories, list) or not all(isinstance(item, dict) for item in repositories)
+            or tuple(item.get("class") for item in repositories) != CLASSES):
         raise CampaignError("repository input must contain the three ordered maintained classes")
     return {item["class"]: dict(item) for item in repositories}
+
+
+def read_prepared_repository_input(root: Path, bindings: dict[str, Any]) -> dict[str, Any]:
+    name = "repository-input.json"
+    return decode_json_object(read_evidence_set_artifact(root, bindings, name), root / name)
 
 
 def require_private_campaign_root(root: Path) -> None:
@@ -939,6 +946,16 @@ def clone_repository(source: Path, destination: Path, revision: str) -> None:
         or not harness.git_clean(destination)
     ):
         raise CampaignError("disposable work repository revision could not be pinned cleanly")
+
+
+def verify_qualified_checkout(repository: Path, spec: dict, identity: dict, definition: dict) -> None:
+    # A local clone's origin is the selected source path. The saved identity
+    # also retains the upstream origin observed at that source.
+    local = dict(spec, path=str(repository), origin=spec["path"])
+    observed = harness.repository_identity(spec["class"], local, definition)
+    if (observed["status"] != "passed"
+            or json_bytes(dict(observed, origin=spec.get("origin"))) != json_bytes(identity)):
+        raise CampaignError("disposable repository differs from qualified repository identity")
 
 
 def load_frozen_descriptor(
@@ -1035,25 +1052,38 @@ def load_frozen_descriptor(
 
 def verify_frozen_campaign(root: Path, campaign: dict[str, Any], *, verify_executables: bool = True) -> None:
     """Verify the complete deterministic run sheet before any activation."""
-    verify_inventory(root)
+    inventory = load_inventory(root)
+    verify_inventory(root, inventory)
     if verify_executables:
         verify_candidate_artifacts(campaign)
     expected_works = {work_key(kind, label) for kind in CLASSES for label in work_labels(kind)}
     expected_journeys = {journey_id(kind) for kind in CLASSES}
     if set(campaign.get("works", {})) != expected_works or set(campaign.get("journeys", {})) != expected_journeys:
         raise CampaignError("campaign is missing a maintained journey or Work")
-    preparation = read_json(root / "preparation.json")
+    preparation = decode_json_object(read_evidence_set_artifact(root, inventory, "preparation.json"),
+        root / "preparation.json")
     if preparation.get("candidate_head") != campaign["candidate_head"] or preparation.get("session_count") != BATCH_CAPTURE_COUNT:
         raise CampaignError("campaign preparation candidate or topology changed")
     task_hashes = preparation.get("task_sha256_by_session_slot")
     if not isinstance(task_hashes, dict) or len(task_hashes) != BATCH_CAPTURE_COUNT:
         raise CampaignError("campaign preparation lacks eight frozen tasks")
-    specs = repository_spec_map(read_json(root / "repository-input.json"))
+    specs = repository_spec_map(read_prepared_repository_input(root, inventory))
+    specs["volicord"]["revision"] = campaign["candidate_head"]
+    identities = preparation.get("repository_identities")
+    if not isinstance(identities, list) or len(identities) != len(CLASSES):
+        raise CampaignError("campaign preparation lacks qualified repository identities")
+    definition = harness.load_definition()
     slot_ids = []
     paths, runtimes = [], []
-    for kind in CLASSES:
+    for kind, identity in zip(CLASSES, identities):
+        spec = specs[kind]
+        expected_revision = spec.get("revision")
+        if (not isinstance(expected_revision, str) or not isinstance(spec.get("path"), str)
+                or not isinstance(identity, dict) or identity.get("status") != "passed"
+                or identity.get("class") != kind or identity.get("revision") != expected_revision
+                or identity.get("origin") != spec.get("origin") or identity.get("blockers") != []):
+            raise CampaignError("frozen repository input differs from preparation identity")
         journey = campaign["journeys"][journey_id(kind)]
-        expected_revision = campaign["candidate_head"] if kind == "volicord" else specs[kind]["revision"]
         repository = root / "journeys" / journey_id(kind) / "repository"
         runtime = root / "journeys" / journey_id(kind) / "runtime"
         if (journey.get("repository_path") != str(repository.resolve())
@@ -1061,9 +1091,8 @@ def verify_frozen_campaign(root: Path, campaign: dict[str, Any], *, verify_execu
                 or journey.get("repository_revision") != expected_revision
                 or journey.get("work_slot_ids") != [work_key(kind, label) for label in work_labels(kind)]):
             raise CampaignError("journey workspace, Runtime Home or revision binding changed")
-        if (repository / ".git").exists() and not journey.get("codex_enabled"):
-            if harness.git_head(repository) != expected_revision or not harness.git_clean(repository):
-                raise CampaignError("unactivated journey repository no longer matches its pinned revision")
+        if not journey.get("codex_enabled"):
+            verify_qualified_checkout(repository, spec, identity, definition)
         paths.append(journey["repository_path"])
         runtimes.append(journey["runtime_home"])
         for label in work_labels(kind):
@@ -1204,6 +1233,11 @@ def prepare_campaign(
     definition = harness.load_definition()
     raw_input = read_json(repository_input)
     specs = repository_spec_map(raw_input)
+    specs["volicord"]["revision"] = candidate_head
+    for spec in specs.values():
+        if not isinstance(spec.get("path"), str) or not spec["path"].strip():
+            raise CampaignError("repository input requires a source path for each class")
+        spec["path"] = str(Path(spec["path"]).resolve())
     tasks, selection = frozen_tasks(task_manifest)
     document_language = raw_input.get("document_language", "en")
     if not isinstance(document_language, str) or not document_language.strip() or document_language != document_language.strip() or len(document_language.encode("utf-8")) > 128:
@@ -1213,7 +1247,7 @@ def prepare_campaign(
         raise CampaignError("campaign Viewer locale must be en or ko")
     reader_languages = reading_surfaces.languages(document_language, raw_input.get('reader_languages'),
         definition['qualitative_review_contract']['reader_languages'])
-    _, identities = harness.load_repository_specs(repository_input, candidate_head, definition)
+    identities = [harness.repository_identity(kind, specs[kind], definition) for kind in CLASSES]
     if any(item["status"] != "passed" for item in identities):
         raise CampaignError("one or more source repository identities do not qualify")
     root.mkdir(parents=True, exist_ok=True)
@@ -1226,7 +1260,7 @@ def prepare_campaign(
     journeys = {}
     for kind in CLASSES:
         spec = specs[kind]
-        revision = candidate_head if kind == "volicord" else spec["revision"]
+        revision = spec["revision"]
         identity = journey_id(kind)
         journey_root = root / "journeys" / identity
         journeys[identity] = {
@@ -1238,7 +1272,10 @@ def prepare_campaign(
             "project_id": None, "codex_enabled": False,
         }
         (journey_root / "runtime").mkdir(parents=True)
-        cloner(Path(spec["path"]).resolve(), Path(journeys[identity]["repository_path"]), revision)
+        cloner(Path(spec["path"]), Path(journeys[identity]["repository_path"]), revision)
+    for kind, identity in zip(CLASSES, identities):
+        repository = Path(journeys[journey_id(kind)]["repository_path"])
+        verify_qualified_checkout(repository, specs[kind], identity, definition)
     works = {}
     for kind, label in [(kind, label) for kind in CLASSES for label in work_labels(kind)]:
         slot = work_key(kind, label)
@@ -1294,7 +1331,7 @@ def prepare_campaign(
         "evaluation_state": "not_run", "qualification_state": "not_run",
         "evidence_set": None, "journeys": journeys, "works": works,
     }
-    write_json(root / "repository-input.json", raw_input)
+    write_json(root / "repository-input.json", {**raw_input, "repositories": list(specs.values())})
     save_campaign(root, campaign)
     write_json(inventory_path(root), load_inventory(root))
     preparation = {
@@ -2663,8 +2700,6 @@ def normalize_batch(
                     work_root(root, kind, work_label) / "evidence/resume.rollout.jsonl",
                     exporter=exporter, documenter=documenter, snapshotter=snapshotter,
                     integrity_only=True, final_state="evidence_collected")
-            campaign = load_campaign(root)
-            campaign["works"][key]["state"] = "evidence_collected"
             if work_label == "A":
                 descriptor = read_json(frozen_descriptor_path(root, kind, work_label))
                 bundle_binding = descriptor.get("evidence", {}).get("canonical_bundle")
@@ -2754,6 +2789,8 @@ def normalize_batch(
                     "task_transport_equivalence": mapped[(kind, work_label, role)].task_transport.bounded_evidence()}
             work_entries.append(entry)
     campaign = load_campaign(root)
+    for entry in work_entries:
+        campaign["works"][entry["work_slot_id"]]["state"] = "evidence_collected"
     from first_publications import freeze_index
     freeze_index(root, campaign, journey_final_evidence, collected_source=collected_source)
     collection_runs.register_product_reads(root)
@@ -3181,12 +3218,13 @@ def diagnose_campaign(root: Path, output: Path) -> dict[str, Any]:
 @serialized_mutation
 def finalize_manifest(root: Path, output: Path | None = None) -> Path:
     campaign = load_campaign_for_mutation(root)
-    verify_inventory(root)
+    inventory = load_inventory(root)
+    verify_inventory(root, inventory)
     if campaign.get("terminal_outcome") is not None:
         raise CampaignError("a stopped campaign cannot produce a qualifying repository manifest")
     if campaign.get("collection_state") == "collected":
         load_evidence_set(root)
-    specs = repository_spec_map(read_json(root / campaign["repository_input"]))
+    specs = repository_spec_map(read_prepared_repository_input(root, inventory))
     repositories: list[dict[str, Any]] = []
     for kind in CLASSES:
         spec = specs[kind]

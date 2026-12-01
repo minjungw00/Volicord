@@ -289,7 +289,7 @@ def load(campaign_root: Path, observation_root: Path) -> tuple[dict[str, Any], b
     c = campaign_api()
     manifest = c.load_evidence_set(campaign_root)
     campaign = c.load_campaign(campaign_root)
-    repository_input = c.read_json(campaign_root / "repository-input.json")
+    repository_input = c.read_prepared_repository_input(campaign_root, manifest)
     bound = manifest["candidate_artifacts"]["volicord"]
     candidate_executable = {"name": "volicord", "sha256": bound["sha256"],
         "path_sha256": path_fingerprint(Path(bound["path"]))}
@@ -334,7 +334,8 @@ def collect(campaign_root: Path, output: Path, *,
     bound = campaign["candidate_artifacts"]["volicord"]
     candidate_executable = {"name": "volicord", "sha256": bound["sha256"],
         "path_sha256": path_fingerprint(Path(bound["path"]))}
-    specs = c.repository_spec_map(c.read_json(campaign_root / "repository-input.json"))
+    repository_input = c.read_prepared_repository_input(campaign_root, manifest)
+    specs = c.repository_spec_map(repository_input)
     cloner = cloner or c.clone_repository
     clean_reader = clean_reader or c.harness.git_clean
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -396,8 +397,7 @@ def collect(campaign_root: Path, output: Path, *,
             evidence_sha256=value["evidence_set_sha256"], revisions=revisions,
             candidate_executable=candidate_executable)
         require_reviewer_streams_path_safe(value,
-            retained_private_paths(campaign_root, output, campaign,
-                c.read_json(campaign_root / "repository-input.json")))
+            retained_private_paths(campaign_root, output, campaign, repository_input))
         data = encoded(value)
         require(len(data) <= MAX_ARTIFACT_BYTES, "CLI observation artifact exceeds its bound")
         receipt = {"kind": "phase8_cli_observation_receipt", "schema_version": OBSERVATION_SCHEMA_VERSION,
@@ -405,6 +405,7 @@ def collect(campaign_root: Path, output: Path, *,
             "evidence_set_sha256": value["evidence_set_sha256"], "observations_sha256": digest(data)}
         for name, original in before.items():
             require((campaign_root / name).read_bytes() == original, "CLI observation mutated immutable campaign state")
+        c.read_prepared_repository_input(campaign_root, manifest)
         from publication import publish_directory
         publish_directory(output, {"observations.json": data, "receipt.json": encoded(receipt)})
         load(campaign_root, output)

@@ -1922,6 +1922,16 @@ artifacts, binds their lengths and SHA-256 hashes, pins repository identities an
 revisions, creates journey workspaces and Runtime Homes, records session slots,
 and writes the eight-entry run sheet. Task bytes must uniquely identify each
 role within one journey. The five Work states are `frozen` before activation.
+Preparation reads the repository manifest once and uses the resolved source
+paths and pinned revisions for eligibility, cloning, and the retained manifest.
+Repository structure and license hashes come from regular Git blobs in the
+selected commit. Working-tree-only files, symlinks, gitlinks, and the established
+excluded paths do not supply eligibility. Preparation checks each clean clone
+against the recorded origin, revision and commit facts before publishing the
+preparation. First activation checks the sealed manifest and preparation and
+verifies the clone again. Finalization and CLI observation read the sealed
+repository input. Successful batch publication records the completed evidence
+state for all five Works, including Works with a start session only.
 Preparation assigns no expected semantic behavior, evaluator-private profile,
 materiality quota, Learning obligation, provisional review, or semantic seal.
 `prepare --gate-capsule CAPSULE --gate-archive ARCHIVE` consumes applicable

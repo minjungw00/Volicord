@@ -146,21 +146,18 @@ def repository_input(path: Path, sources: Path) -> Path:
     return path
 
 
-def fake_identities() -> list[dict[str, object]]:
-    return [
-        {
-            "class": kind,
-            "status": "passed",
-            "origin": f"https://example.invalid/{kind}.git",
-            "revision": REVISION,
-            "license": {"spdx": "MIT", "file": "LICENSE", "sha256": "00" * 32},
-            "file_count": 120,
-            "documentation_file_count": 1,
-            "official_structural_languages": ["Python", "Rust", "JavaScript"],
-            "blockers": [],
-        }
-        for kind in campaign.CLASSES
-    ]
+def fake_repository_identity(kind, spec, _definition):
+    return {
+        "class": kind,
+        "status": "passed",
+        "origin": spec["origin"],
+        "revision": spec["revision"],
+        "license": {"spdx": "MIT", "file": "LICENSE", "sha256": "00" * 32},
+        "file_count": 120,
+        "documentation_file_count": 1,
+        "official_structural_languages": ["Python", "Rust", "JavaScript"],
+        "blockers": [],
+    }
 
 
 # Explicit test double for the pre-existing lightweight (non-Git) cloner.
@@ -171,6 +168,18 @@ REAL_OBSERVE = repository_state.observe
 REAL_REVISION_IS_BOUND = campaign.revision_is_bound
 REAL_COMMITTED_WORK_PATHS = campaign.committed_delta_paths
 REAL_COMMIT_HISTORY = repository_state.commit_history
+REAL_VERIFY_CHECKOUT = campaign.verify_qualified_checkout
+
+
+def fixture_verify_checkout(repository, spec, identity, definition):
+    revision = FIXTURE_REPOSITORY_REVISIONS.get(repository.resolve())
+    if revision is None or (repository / ".git").exists():
+        return REAL_VERIFY_CHECKOUT(repository, spec, identity, definition)
+    if revision != spec["revision"] or identity != fake_repository_identity(spec["class"], spec, definition):
+        raise campaign.CampaignError("fixture checkout differs from qualified repository identity")
+
+
+campaign.verify_qualified_checkout = fixture_verify_checkout
 
 
 def fixture_revision_is_bound(repository, baseline, observed):
@@ -287,12 +296,9 @@ def prepare(
     configuration['reader_languages'] = ['en'] if reader_languages is None else reader_languages
     campaign.write_json(source, configuration)
     original_clean = harness.git_clean
-    original_specs = harness.load_repository_specs
+    original_identity = harness.repository_identity
     harness.git_clean = lambda _path: True
-    harness.load_repository_specs = lambda _path, _head, _definition: (
-        campaign.repository_spec_map(json.loads(source.read_text(encoding="utf-8"))),
-        fake_identities(),
-    )
+    harness.repository_identity = fake_repository_identity
     task_files = {}
     task_directory = root.parent / f"{root.name}-tasks"
     for kind in campaign.CLASSES:
@@ -340,7 +346,7 @@ def prepare(
         )
     finally:
         harness.git_clean = original_clean
-        harness.load_repository_specs = original_specs
+        harness.repository_identity = original_identity
 
 
 def fixture_for(
