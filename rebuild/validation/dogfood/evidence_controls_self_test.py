@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -163,6 +164,31 @@ class EvidenceControlTests(unittest.TestCase):
         self.assertEqual(c.load_evidence_set(self.root), manifest)
         self.assertEqual(result_lineage.verify(copied)["state"], "verified")
 
+    def test_campaign_retains_native_filename_when_private_zip_cannot_represent_it(self):
+        name = os.fsdecode(b"native-\xff.txt")
+        content = b"native-name contents\n"
+        (self.repository / name).write_bytes(content)
+        self.assertEqual(self.collect()["collection_state"], "collected")
+        manifest = c.load_evidence_set(self.root)
+        final = next(item for item in manifest["journey_final_evidence"]
+            if item["journey_id"] == "journey-small-python")
+        lineage = final["repository_revision_lineage"]
+        state_path = self.root / lineage["attestation_artifacts"]["state"]
+        retained = c.read_json(state_path)
+        self.assertEqual(retained, lineage["repository_state"])
+        self.assertEqual(retained["untracked"], [{"path": name, "state": "file",
+            "bytes": len(content), "sha256": repository_state.digest(content)}])
+        output = self.parent / "replay.zip"
+        result = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("repository_replay.py")),
+            "--attestation", str(state_path.parent), "--repository", str(self.repository),
+            "--output", str(output), "--include-untracked", name], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"untracked path cannot be represented in the replay ZIP as UTF-8: {name!r}", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.parent.glob(".publication-*")), [])
+        self.assert_copied_lineage_survives_withdrawn_checkout(manifest)
+
     def test_interrupted_hidden_file_check_leaves_campaign_unpublished(self):
         self.git(self.repository, "update-index", "--assume-unchanged", "--", "tracked.txt")
         original = self.snapshot_campaign()
@@ -307,6 +333,51 @@ class EvidenceControlTests(unittest.TestCase):
         record, = final["repository_revision_lineage"]["repository_state"]["untracked"]
         self.assertEqual(record["path"], path.name)
         self.assertEqual(record["sha256"], repository_state.digest(path.read_bytes()))
+
+    def test_regular_file_read_failure_at_publication_rolls_back_and_allows_retry(self):
+        note = self.repository / "untracked.txt"
+        contents = b"exact publication contents\n"
+        note.write_bytes(contents)
+        note.chmod(0o644)
+        before = self.snapshot_campaign()
+        read = repository_state.regular_file_bytes
+
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                fired = False
+
+                def after_read(directory, leaf, observed, name, content_limit):
+                    nonlocal fired
+                    result = read(directory, leaf, observed, name, content_limit)
+                    if name == note.name and (self.root / "batch-publication.json").is_file():
+                        fired = True
+                        if interrupted:
+                            raise KeyboardInterrupt
+                        note.chmod(0o755)
+                    return result
+
+                error = KeyboardInterrupt if interrupted else c.IntegrityError
+                try:
+                    with patch.object(repository_state, "regular_file_bytes", side_effect=after_read):
+                        with self.assertRaises(error) as failure:
+                            self.collect()
+                    self.assertTrue(fired)
+                    if not interrupted:
+                        self.assertIn("repository entry changed during attestation", str(failure.exception))
+                    self.assertEqual(self.snapshot_campaign(), before)
+                    self.assertFalse((self.root / "evidence-set.json").exists())
+                    self.assertFalse((self.root / "batch-publication.json").exists())
+                finally:
+                    note.chmod(0o644)
+
+        self.assertEqual(self.collect()["collection_state"], "collected")
+        manifest = c.load_evidence_set(self.root)
+        final = next(item for item in manifest["journey_final_evidence"]
+            if item["journey_id"] == "journey-small-python")
+        record, = final["repository_revision_lineage"]["repository_state"]["untracked"]
+        self.assertEqual(record, {"path": note.name, "state": "file",
+            "bytes": len(contents), "sha256": repository_state.digest(contents)})
+        self.assert_copied_lineage_survives_withdrawn_checkout(manifest)
 
     def test_new_path_during_last_leaf_scan_rolls_back_and_retry_attests_it(self):
         path = self.repository / "new-during-scan.txt"

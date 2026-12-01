@@ -1230,8 +1230,12 @@ For independent checkout reconstruction, `repository_replay.py --attestation DIR
 --repository DIR --output ZIP` creates a private package from the verified staged and
 unstaged patches and repository-state attestation. Use `--include-untracked RELATIVE_PATH`
 for each approved non-ignored untracked regular file. The exporter reports
-untracked symbolic links as unsupported. Exact inventory, modes and hashes are
-checked against the current repository and frozen evidence. Export applies both
+untracked symbolic links and names it cannot represent in UTF-8 before preparing
+the ZIP. Retained campaign evidence still preserves the original Git filename
+bytes through evaluation and portable result lineage. Export checks the live
+inventory, modes, and hashes against the frozen evidence. Collection and
+export both use an open file descriptor to establish the type, mode, and
+bytes of a regular file. Export applies both
 patches to a disposable index at the attested commit and verifies the staged and
 reconstructed states. The ZIP is published to a new destination only after the
 complete archive and repository recheck succeed. A destination inside the

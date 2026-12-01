@@ -119,7 +119,10 @@ def digest(data):
 
 
 def encoded(value):
-    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+    text = json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    # Git path bytes carried by surrogateescape need JSON escapes. Keep ordinary
+    # Unicode text readable and preserve the existing bytes of such evidence.
+    return text.encode("utf-8", errors="backslashreplace")
 
 
 def strict_json(value: str | bytes) -> Any:

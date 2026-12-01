@@ -7,6 +7,7 @@ import socket
 from pathlib import Path
 from types import SimpleNamespace
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -24,19 +25,26 @@ class RepositoryStateTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.repo = self.root / "repository"
-        self.repo.mkdir()
-        self.git("init", "-q")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
-        (self.repo / "tracked.txt").write_bytes(b"baseline\n")
-        (self.repo / ".gitignore").write_bytes(b"ignored\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "baseline")
+        self.create_repository(self.repo)
         self.baseline = self.git("rev-parse", "HEAD").strip().decode()
 
-    def git(self, *args):
-        return subprocess.run(["git", *args], cwd=self.repo, check=True,
+    def create_repository(self, repository):
+        repository.mkdir()
+        self.git("init", "-q", repository=repository)
+        self.git("config", "user.name", "Fixture", repository=repository)
+        self.git("config", "user.email", "fixture@example.invalid", repository=repository)
+        (repository / "tracked.txt").write_bytes(b"baseline\n")
+        (repository / ".gitignore").write_bytes(b"ignored\n")
+        self.git("add", ".", repository=repository)
+        self.git("commit", "-qm", "baseline", repository=repository)
+
+    def git(self, *args, repository=None):
+        return subprocess.run(["git", *args], cwd=repository or self.repo, check=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+    def file_state(self, name, **options):
+        with state.worktree_directory(self.repo) as root_fd:
+            return state.read_worktree_entry(self.repo, name, root_fd, **options)[0]
 
     def mapping(self):
         journeys, mapped = {}, {}
@@ -58,12 +66,12 @@ class RepositoryStateTests(unittest.TestCase):
         index_before = (self.repo / ".git/index").read_bytes()
         status_before = self.git("status", "--porcelain=v1", "-z", "--untracked-files=all")
         files_before = self.worktree_bytes()
-        read_bytes = Path.read_bytes
-        def boundary_read(path):
-            self.assertNotIn(path.relative_to(self.repo).as_posix(), excluded,
+        read_bytes = state.regular_file_bytes
+        def boundary_read(directory, leaf, observed, name, content_limit):
+            self.assertNotIn(name, excluded,
                 "ignored replacement bytes must not be read by attestation")
-            return read_bytes(path)
-        with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=boundary_read):
+            return read_bytes(directory, leaf, observed, name, content_limit)
+        with mock.patch.object(state, "regular_file_bytes", side_effect=boundary_read):
             captured, patches = state.observe(self.repo)
             state.verify(self.repo, captured)
         tracked = {item["path"]: item for item in captured["tracked"]}
@@ -274,14 +282,14 @@ class RepositoryStateTests(unittest.TestCase):
             "HEAD_index_tracked_and_nonignored_untracked; ignored_content_excluded")
         self.assertIn(b"deleted file mode 100644", patches["staged"])
         self.assertEqual(patches["unstaged"], b"")
-        read_bytes, digest = Path.read_bytes, state.digest
-        def boundary_read(path):
-            self.assertNotIn(path.relative_to(self.repo).as_posix(), ("tracked.txt", *targets))
-            return read_bytes(path)
+        read_bytes, digest = state.regular_file_bytes, state.digest
+        def boundary_read(directory, leaf, observed, name, content_limit):
+            self.assertNotIn(name, ("tracked.txt", *targets))
+            return read_bytes(directory, leaf, observed, name, content_limit)
         def boundary_digest(content):
             self.assertNotIn(content, [os.fsencode(target) for target in targets] + [b"excluded target content\n"])
             return digest(content)
-        with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=boundary_read), \
+        with mock.patch.object(state, "regular_file_bytes", side_effect=boundary_read), \
                 mock.patch.object(state, "digest", side_effect=boundary_digest):
             self.assertEqual(state.observe(self.repo), (captured, patches))
             state.verify(self.repo, captured)
@@ -413,17 +421,17 @@ class RepositoryStateTests(unittest.TestCase):
                 state.observe(self.repo)
         (self.repo / "tracked.txt/child").write_bytes(b"child")
         with self.assertRaisesRegex(state.StateError, "unsupported"):
-            state.file_state(self.repo, "tracked.txt", missing_allowed=True)
+            self.file_state("tracked.txt", missing_allowed=True)
         with self.assertRaisesRegex(state.StateError, "unsupported"):
-            state.file_state(self.repo, "tracked.txt", replacement_leaves={"tracked.txt/child"})
+            self.file_state("tracked.txt", replacement_leaves={"tracked.txt/child"})
         with self.assertRaisesRegex(state.StateError, "unsupported"):
-            state.file_state(self.repo, "tracked.txt", missing_allowed=True, replacement_leaves={"elsewhere"})
+            self.file_state("tracked.txt", missing_allowed=True, replacement_leaves={"elsewhere"})
 
     def test_non_directory_parent_requires_deleted_git_leaf_and_attestation(self):
         with self.assertRaisesRegex(state.StateError, "unsupported"):
-            state.file_state(self.repo, "tracked.txt/child", missing_allowed=True)
+            self.file_state("tracked.txt/child", missing_allowed=True)
         with self.assertRaisesRegex(state.StateError, "unsupported"):
-            state.file_state(self.repo, "tracked.txt/child", replacement_leaves={"tracked.txt"})
+            self.file_state("tracked.txt/child", replacement_leaves={"tracked.txt"})
 
     def test_historical_directory_symlink_is_not_traversed(self):
         (self.repo / "config").mkdir()
@@ -447,7 +455,7 @@ class RepositoryStateTests(unittest.TestCase):
         with self.assertRaisesRegex(state.StateError, "unsupported"):
             state.observe(self.repo)
         with self.assertRaisesRegex(state.StateError, "unsupported"):
-            state.file_state(self.repo, "tracked.txt/child", missing_allowed=True,
+            self.file_state("tracked.txt/child", missing_allowed=True,
                 replacement_leaves={"tracked.txt"})
         (self.repo / "tracked.txt").unlink()
         (self.repo / "tracked.txt").mkdir()
@@ -455,46 +463,49 @@ class RepositoryStateTests(unittest.TestCase):
         with self.assertRaisesRegex(state.StateError, "unsupported"):
             state.observe(self.repo)
 
-    def assert_ignored_special_replacement_rejected(self, *, ancestor):
+    def assert_ignored_special_replacement_rejected(self, repository, *, ancestor, staged, special):
+        self.create_repository(repository)
+        replacement = repository / "tracked.txt"
         historical = "tracked.txt"
         if ancestor:
-            (self.repo / historical).unlink()
-            (self.repo / historical).mkdir()
+            replacement.unlink()
+            replacement.mkdir()
             historical = "tracked.txt/child"
-            (self.repo / historical).write_bytes(b"baseline\n")
-            self.git("add", "-A")
-            self.git("commit", "-qm", "tracked descendant")
-        (self.repo / ".git/info/exclude").write_text("/tracked.txt\n")
+            (repository / historical).write_bytes(b"baseline\n")
+            self.git("add", "-A", repository=repository)
+            self.git("commit", "-qm", "tracked descendant", repository=repository)
+        (repository / ".git/info/exclude").write_text("/tracked.txt\n")
+        (repository / historical).unlink()
+        if ancestor:
+            replacement.rmdir()
+        if staged:
+            self.git("update-index", "--force-remove", historical, repository=repository)
+        if special == "fifo":
+            os.mkfifo(replacement)
+        else:
+            with socket.socket(socket.AF_UNIX) as endpoint:
+                endpoint.bind(str(replacement))
+        # A special object at the exact index leaf is a Git modification.
+        # A special ancestor blocks the historical path.
+        worktree_status = " D " if ancestor else " M "
+        status = ("D  " if staged else worktree_status) + historical + "\0"
+        self.assertIn(status.encode(), self.git("status", "--porcelain=v1", "-z", repository=repository))
+        with self.assertRaisesRegex(state.StateError, "unsupported"):
+            state.observe(repository)
+
+    def check_ignored_special_replacements(self, *, ancestor):
         for staged in (False, True):
             for special in ("fifo", "socket"):
                 with self.subTest(staged=staged, special=special, ancestor=ancestor):
-                    (self.repo / historical).unlink()
-                    if ancestor:
-                        (self.repo / "tracked.txt").rmdir()
-                    if staged:
-                        self.git("update-index", "--force-remove", historical)
-                    if special == "fifo":
-                        os.mkfifo(self.repo / "tracked.txt")
-                    else:
-                        with socket.socket(socket.AF_UNIX) as endpoint:
-                            endpoint.bind(str(self.repo / "tracked.txt"))
-                    # A special object at the exact index leaf is a Git
-                    # modification; a blocking special ancestor proves deletion.
-                    status = ("D  " if staged else " D " if ancestor else " M ") + historical + "\0"
-                    self.assertIn(status.encode(), self.git("status", "--porcelain=v1", "-z"))
-                    with self.assertRaisesRegex(state.StateError, "unsupported"):
-                        state.observe(self.repo)
-                    (self.repo / "tracked.txt").unlink()
-                    if ancestor:
-                        (self.repo / "tracked.txt").mkdir()
-                    (self.repo / historical).write_bytes(b"baseline\n")
-                    self.git("add", "-f", historical)
+                    with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+                        self.assert_ignored_special_replacement_rejected(Path(temporary) / "fixture",
+                            ancestor=ancestor, staged=staged, special=special)
 
     def test_ignored_special_leaf_is_not_deletion(self):
-        self.assert_ignored_special_replacement_rejected(ancestor=False)
+        self.check_ignored_special_replacements(ancestor=False)
 
     def test_ignored_special_ancestor_is_not_deletion(self):
-        self.assert_ignored_special_replacement_rejected(ancestor=True)
+        self.check_ignored_special_replacements(ancestor=True)
 
     def test_ignored_external_symlink_is_still_rejected(self):
         self.git("rm", "-q", "tracked.txt")
@@ -616,6 +627,41 @@ class RepositoryStateTests(unittest.TestCase):
             with self.assertRaisesRegex(state.StateError, "changed during attestation") as failure:
                 state.observe(self.repo)
         self.assertIn("missing attested repository file", str(failure.exception.__cause__))
+
+    def test_checkout_in_searchable_ancestor_needs_no_directory_listing(self):
+        if not hasattr(os, "O_PATH") or os.geteuid() == 0:
+            self.skipTest("requires Linux path descriptors and a non-root user")
+        expected = state.observe(self.repo)
+        mode = self.root.stat().st_mode
+        try:
+            self.root.chmod(0o100)
+            self.assertEqual(state.observe(self.repo), expected)
+        finally:
+            self.root.chmod(mode)
+
+    def test_regular_file_change_between_metadata_and_open_rejects_capture(self):
+        note = self.repo / "notes.txt"
+        note.write_bytes(b"original\n")
+        real_stat = state.entry_stat
+        fired = False
+
+        def replace_after_stat(directory, leaf):
+            nonlocal fired
+            observed = real_stat(directory, leaf)
+            if leaf == note.name and not fired:
+                fired = True
+                replacement = self.repo / "replacement"
+                replacement.write_bytes(b"original\n")
+                replacement.replace(note)
+            return observed
+
+        with mock.patch.object(state, "entry_stat", side_effect=replace_after_stat):
+            with self.assertRaisesRegex(state.StateError, "repository entry changed during attestation"):
+                state.observe(self.repo)
+        self.assertTrue(fired)
+        captured, patches = state.observe(self.repo)
+        state.verify_retained(captured, patches)
+        self.assertEqual(captured["untracked"][0]["sha256"], state.digest(b"original\n"))
 
     def test_dirty_exact_bytes_determinism_and_no_git_mutation(self):
         (self.repo / "tracked.txt").write_bytes(b"staged\x00bytes\n")
@@ -863,6 +909,59 @@ class RepositoryStateTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
         self.assertEqual([item["path"] for item in state.observe(self.repo)[0]["untracked"]], [output.name])
 
+    def test_replay_cli_preserves_utf8_name_bytes_and_executable_mode(self):
+        note = self.repo / "한글.txt"
+        content = b"exact ZIP content\x00\n"
+        note.write_bytes(content)
+        note.chmod(0o755)
+        captured, patches = state.observe(self.repo)
+        retained, output = self.replay_inputs(captured, patches)
+        command = [sys.executable, "-B", str(Path(__file__).with_name("repository_replay.py")),
+            "--attestation", str(retained), "--repository", str(self.repo), "--output", str(output)]
+        missing = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("requires explicit inclusion", missing.stderr)
+        self.assertFalse(output.exists())
+
+        result = subprocess.run([*command, "--include-untracked", note.name], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["fingerprint"], captured["fingerprint"])
+        with zipfile.ZipFile(output) as archive:
+            member = archive.getinfo(f"untracked/{note.name}")
+            self.assertEqual(member.external_attr >> 16, 0o100755)
+            self.assertEqual(archive.read(member), content)
+            self.assertIsNone(archive.testzip())
+            state.verify_retained(json.loads(archive.read("repository-state.json")),
+                {name: archive.read(f"{name}.patch") for name in patches})
+
+    def test_replay_checks_exact_bytes_of_included_file_after_live_verification(self):
+        from repository_replay import export
+
+        note = self.repo / "notes.txt"
+        note.write_bytes(b"original\n")
+        captured, patches = state.observe(self.repo)
+        retained, output = self.replay_inputs(captured, patches)
+        read = state.read_worktree_entry
+        included_reads = 0
+
+        def read_included_file(repository, name, root_fd, **options):
+            nonlocal included_reads
+            if name == note.name and options.get("content_limit") is not None:
+                included_reads += 1
+                note.write_bytes(b"modified\n")
+            return read(repository, name, root_fd, **options)
+
+        with mock.patch.object(state, "read_worktree_entry", side_effect=read_included_file):
+            with self.assertRaisesRegex(ValueError, "untracked file changed"):
+                export(retained, self.repo, output, [note.name])
+        self.assertEqual(included_reads, 1)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.root.glob(".publication-*")), [])
+        note.write_bytes(b"original\n")
+        export(retained, self.repo, output, [note.name])
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(archive.read("untracked/" + note.name), b"original\n")
+
     def test_replay_rechecks_existing_untracked_bytes_and_allows_same_path_retry(self):
         from repository_replay import export
 
@@ -944,7 +1043,7 @@ class RepositoryStateTests(unittest.TestCase):
         self.assertEqual(captured["untracked"][0]["state"], "symlink")
         state.verify_retained(captured, patches)
         retained, output = self.replay_inputs(captured, patches)
-        with self.assertRaisesRegex(ValueError, r"unsupported untracked file type for replay: internal-link \(symlink\)"):
+        with self.assertRaisesRegex(ValueError, r"unsupported untracked file type for replay: 'internal-link' \(symlink\)"):
             export(retained, self.repo, output, [link.name])
         self.assertFalse(output.exists())
         self.assertEqual(state.observe(self.repo), (captured, patches))
@@ -1192,7 +1291,7 @@ class RepositoryStateTests(unittest.TestCase):
         with self.assertRaisesRegex(state.StateError, "wrong repository identity"):
             state.observe(self.repo / "nested")
         with self.assertRaisesRegex(state.StateError, "missing"):
-            state.file_state(self.repo, "absent")
+            self.file_state("absent")
 
 
 def check_repository_state_regressions():

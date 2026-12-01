@@ -102,22 +102,24 @@ def export(attestation, repository, output, included):
     if len(set(included)) != len(included) or set(included) != set(files):
         raise ValueError('complete replay requires explicit inclusion of each attested untracked file')
     repository_state.verify(repository, state)
+    for name in included:
+        if files[name]['state'] not in UNTRACKED_MODES:
+            raise ValueError(f"unsupported untracked file type for replay: {name!r} ({files[name]['state']})")
+        try:
+            name.encode('utf-8')
+        except UnicodeEncodeError:
+            raise ValueError(f'untracked path cannot be represented in the replay ZIP as UTF-8: {name!r}') from None
     reconstructed_files(repository, state, patches)
     extras = {}
-    for name in included:
-        record = files[name]
-        path = repository / name
-        mode = UNTRACKED_MODES.get(record['state'])
-        if mode is None:
-            raise ValueError(f"unsupported untracked file type for replay: {name} ({record['state']})")
-        # Use the same path safety and file-type rules as the attestation.
-        if repository_state.file_state(repository, name) != record:
-            raise ValueError(f'untracked file changed: {name}')
-        with path.open('rb') as stream:
-            content = stream.read(record['bytes'] + 1)
-        if len(content) != record['bytes'] or sha256(content).hexdigest() != record['sha256']:
-            raise ValueError(f'untracked file changed: {name}')
-        extras[name] = (content, mode)
+    if included:
+        with repository_state.worktree_directory(repository) as root_fd:
+            for name in included:
+                record = files[name]
+                observed, content = repository_state.read_worktree_entry(
+                    repository, name, root_fd, content_limit=record['bytes'])
+                if observed != record:
+                    raise ValueError(f'untracked file changed: {name!r}')
+                extras[name] = (content, UNTRACKED_MODES[record['state']])
     members = {'repository-state.json': (state_bytes, None),
                **{name + '.patch': (patch, None) for name, patch in patches.items()},
                **{'untracked/' + name: item for name, item in sorted(extras.items())}}
@@ -157,7 +159,10 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--include-untracked', action='append', default=[], metavar='RELATIVE_PATH')
     args = parser.parse_args()
-    result = export(args.attestation, args.repository, args.output, args.include_untracked)
+    try:
+        result = export(args.attestation, args.repository, args.output, args.include_untracked)
+    except ValueError as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
     print(json.dumps(result))
 
 

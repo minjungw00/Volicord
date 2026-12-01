@@ -5,16 +5,18 @@ Product snapshot or canonical authority. Ignored content is outside its scope.
 """
 from __future__ import annotations
 
-from campaign_artifacts import CampaignError, read_evidence_set_artifact
-from evidence_paths import bounded_read, decode_json_object, valid_capture_sha256
-
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
-from typing import Any
 import stat
 import subprocess
+from typing import Any
+
+from campaign_artifacts import CampaignError, read_evidence_set_artifact
+from evidence_paths import bounded_read, decode_json_object, valid_capture_sha256
 
 
 class StateError(ValueError):
@@ -121,8 +123,8 @@ def read_index(data):
     return entries
 
 
-def hidden_worktree_file(repository, name):
-    record = file_state(repository, name, missing_allowed=True)
+def hidden_worktree_file(repository, name, root_fd):
+    record, _ = read_worktree_entry(repository, name, root_fd, missing_allowed=True)
     if record["state"] == "deleted":
         record["state"] = "unavailable"
     return record
@@ -197,7 +199,8 @@ def clean_worktree(repository):
     index = read_index(index_data)
 
     def check():
-        tracked = {name: hidden_worktree_file(repository, name) for name in flags}
+        with worktree_directory(repository) as root_fd:
+            tracked = {name: hidden_worktree_file(repository, name, root_fd) for name in flags}
         return check_hidden_index(repository, index, flags, tracked)
 
     first = check()
@@ -225,75 +228,178 @@ def commit_history(repository, base, end):
     return {"state": "computed", "base": base, "end": end, "commits": commits}
 
 
-def check_replacement_directory(repository, name, replacement_leaves):
+DIRECTORY_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW
+DIRECTORY_PATH_FLAGS = DIRECTORY_FLAGS | getattr(os, "O_PATH", os.O_RDONLY)
+REGULAR_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+UNSUPPORTED_ENTRY = "unsupported repository entry (including submodule or special file)"
+
+
+@contextmanager
+def worktree_directory(repository):
+    # Pin the repository from the filesystem root. Opening an absolute path
+    # with O_NOFOLLOW alone checks only its last component.
+    path = Path(os.path.abspath(repository))
+    directory = os.open(path.anchor, DIRECTORY_PATH_FLAGS)
+    try:
+        for part in path.parts[1:]:
+            try:
+                child = os.open(part, DIRECTORY_PATH_FLAGS, dir_fd=directory)
+            except OSError as error:
+                raise StateError("unexpected repository root path escape or unavailable directory") from error
+            os.close(directory)
+            directory = child
+        yield directory
+    finally:
+        os.close(directory)
+
+
+def entry_stat(directory, leaf):
+    return os.stat(leaf, dir_fd=directory, follow_symlinks=False)
+
+
+def node_identity(info):
+    return info.st_dev, info.st_ino
+
+
+def file_identity(info):
+    return (*node_identity(info), info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def changed_entry(name):
+    return StateError(f"repository entry changed during attestation: {name!r}")
+
+
+def open_observed_entry(directory, leaf, flags, name):
+    try:
+        return os.open(leaf, flags, dir_fd=directory)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENXIO):
+            raise changed_entry(name) from error
+        raise StateError(f"cannot open attested repository entry {name!r}: {error.strerror}") from error
+
+
+def open_checked_directory(directory, leaf, observed, name):
+    child = open_observed_entry(directory, leaf, DIRECTORY_PATH_FLAGS, name)
+    try:
+        if node_identity(os.fstat(child)) != node_identity(observed):
+            raise changed_entry(name)
+    except BaseException:
+        os.close(child)
+        raise
+    return child
+
+
+def regular_file_bytes(directory, leaf, observed, name, content_limit):
+    descriptor = open_observed_entry(directory, leaf, REGULAR_FILE_FLAGS, name)
+    with os.fdopen(descriptor, "rb") as source:
+        opened = os.fstat(source.fileno())
+        if not stat.S_ISREG(opened.st_mode) or file_identity(opened) != file_identity(observed):
+            raise changed_entry(name)
+        content = source.read() if content_limit is None else source.read(content_limit + 1)
+        if file_identity(os.fstat(source.fileno())) != file_identity(opened) or len(content) != opened.st_size:
+            raise changed_entry(name)
+    return opened.st_mode, content
+
+
+def read_link_target(repository, directory, leaf, observed, name):
+    target = os.readlink(leaf, dir_fd=directory)
+    # Resolve only to check containment. Evidence for a symlink is its text.
+    if not ((repository / name).parent / target).resolve().is_relative_to(repository):
+        raise StateError("unexpected repository symlink escape")
+    if file_identity(entry_stat(directory, leaf)) != file_identity(observed):
+        raise changed_entry(name)
+    return target
+
+
+def check_replacement_directory(repository, directory, name, replacement_leaves):
     # Git may omit special files from its untracked listing. Check metadata,
     # including empty containers, without turning excluded bytes into evidence.
-    for child in sorted((repository / name).iterdir()):
-        child_name = path_text(os.fsencode(child.relative_to(repository).as_posix()))
-        mode = child.lstat().st_mode
+    scan_fd = os.open(".", DIRECTORY_FLAGS | os.O_RDONLY, dir_fd=directory)
+    try:
+        children = os.listdir(scan_fd)
+    finally:
+        os.close(scan_fd)
+    for child in sorted(children):
+        child_name = path_text(os.fsencode(f"{name}/{child}"))
+        observed = entry_stat(directory, child)
+        mode = observed.st_mode
         if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
-            raise StateError("unsupported repository entry (including submodule or special file)")
-        if stat.S_ISLNK(mode) and not child.resolve().is_relative_to(repository):
-            raise StateError("unexpected repository symlink escape")
+            raise StateError(UNSUPPORTED_ENTRY)
+        if stat.S_ISLNK(mode):
+            read_link_target(repository, directory, child, observed, child_name)
         if ignored_path(repository, child_name):
             continue
         if stat.S_ISDIR(mode):
-            check_replacement_directory(repository, child_name, replacement_leaves)
+            nested = open_checked_directory(directory, child, observed, child_name)
+            try:
+                check_replacement_directory(repository, nested, child_name, replacement_leaves)
+            finally:
+                os.close(nested)
         elif child_name not in replacement_leaves:
             raise StateError("missing attested repository replacement file")
 
 
-def file_state(repository, name, *, missing_allowed=False, replacement_leaves=(), git_deleted=False):
-    path = repository / name
-    # Never traverse a directory symlink, even one currently pointing inside.
-    parent = repository
-    for component in PurePosixPath(name).parts[:-1]:
-        parent /= component
-        try:
-            parent_mode = parent.lstat().st_mode
-        except FileNotFoundError:
-            break  # The leaf's missing-path check below still applies.
-        if stat.S_ISLNK(parent_mode):
-            raise StateError("unexpected repository path escape")
-        if not stat.S_ISDIR(parent_mode):
-            # A regular replacement may be attested or intentionally ignored.
-            # Git deletion proof is independent of that replacement's eligibility.
-            # Never traverse symlinks or treat a special object as deletion.
-            parent_name = parent.relative_to(repository).as_posix()
-            if missing_allowed and stat.S_ISREG(parent_mode) and (
-                parent_name in replacement_leaves or
-                (git_deleted and ignored_path(repository, parent_name))
-            ):
-                return {"path": name, "state": "deleted"}
-            raise StateError("unsupported repository entry (including submodule or special file)")
+def read_worktree_entry(repository, name, root_fd, *, missing_allowed=False,
+        replacement_leaves=(), git_deleted=False, content_limit=None):
+    """Observe the entry and return the bytes used to make its record."""
+    repository = Path(os.path.abspath(repository))
+    parts = path_text(os.fsencode(name)).split("/")
+    deleted = {"path": name, "state": "deleted"}, None
+    leaf = parts[-1]
+    directory = os.dup(root_fd)
     try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        if missing_allowed:
-            return {"path": name, "state": "deleted"}
-        raise StateError("missing attested repository file")
-    if stat.S_ISLNK(mode):
-        if not path.resolve().is_relative_to(repository):
-            raise StateError("unexpected repository symlink escape")
-        # Validate the replacement's safety before excluding its link text.
-        if missing_allowed and git_deleted and ignored_path(repository, name):
-            return {"path": name, "state": "deleted"}
-        content = os.fsencode(os.readlink(path))
-        kind = "symlink"
-    elif stat.S_ISREG(mode):
-        if missing_allowed and git_deleted and ignored_path(repository, name):
-            return {"path": name, "state": "deleted"}
-        content = path.read_bytes()
-        kind = "executable" if mode & stat.S_IXUSR else "file"
-    elif stat.S_ISDIR(mode) and missing_allowed and git_deleted:
-        # Git proves this historical/index leaf was deleted. Current nonignored
-        # descendants have already passed file checks; empty directories and
-        # ignored descendants create no attested content objects.
-        check_replacement_directory(repository, name, replacement_leaves)
-        return {"path": name, "state": "deleted"}
-    else:
-        raise StateError("unsupported repository entry (including submodule or special file)")
-    return {"path": name, "state": kind, "bytes": len(content), "sha256": digest(content)}
+        try:
+            for position, part in enumerate(parts[:-1], start=1):
+                observed = entry_stat(directory, part)
+                parent_name = "/".join(parts[:position])
+                if stat.S_ISLNK(observed.st_mode):
+                    raise StateError("unexpected repository path escape")
+                if not stat.S_ISDIR(observed.st_mode):
+                    # A regular ancestor may replace a Git-deleted leaf.
+                    if missing_allowed and stat.S_ISREG(observed.st_mode) and (
+                        parent_name in replacement_leaves or
+                        (git_deleted and ignored_path(repository, parent_name))
+                    ):
+                        return deleted
+                    raise StateError(UNSUPPORTED_ENTRY)
+                child = open_checked_directory(directory, part, observed, parent_name)
+                os.close(directory)
+                directory = child
+            observed = entry_stat(directory, leaf)
+        except FileNotFoundError:
+            if missing_allowed:
+                return deleted
+            raise StateError("missing attested repository file") from None
+
+        mode = observed.st_mode
+        if stat.S_ISLNK(mode):
+            target = read_link_target(repository, directory, leaf, observed, name)
+            if missing_allowed and git_deleted and ignored_path(repository, name):
+                return deleted
+            content = os.fsencode(target)
+            kind = "symlink"
+        elif stat.S_ISREG(mode):
+            if missing_allowed and git_deleted and ignored_path(repository, name):
+                return deleted
+            mode, content = regular_file_bytes(directory, leaf, observed, name, content_limit)
+            if file_identity(entry_stat(directory, leaf)) != file_identity(observed):
+                raise changed_entry(name)
+            kind = "executable" if mode & stat.S_IXUSR else "file"
+        elif stat.S_ISDIR(mode) and missing_allowed and git_deleted:
+            # Current nonignored descendants have already passed file checks.
+            child = open_checked_directory(directory, leaf, observed, name)
+            try:
+                check_replacement_directory(repository, child, name, replacement_leaves)
+            finally:
+                os.close(child)
+            return deleted
+        else:
+            raise StateError(UNSUPPORTED_ENTRY)
+        return {"path": name, "state": kind, "bytes": len(content), "sha256": digest(content)}, content
+    except FileNotFoundError as error:
+        raise changed_entry(name) from error
+    finally:
+        os.close(directory)
 
 
 def untracked_worktree_names(repository, staged_path):
@@ -308,12 +414,18 @@ def worktree_files(repository, *, index, head_names, flags, status, untracked_na
     deleted_index = {item["path"] for item in status if item["worktree"] == "D"} & index_names
     deleted = deleted_head | deleted_index
     # Current leaves determine which replacements may coexist with a Git deletion.
-    current = {name: hidden_worktree_file(repository, name) if name in flags else file_state(repository, name)
-        for name in sorted((index_names - deleted_index) | set(untracked_names))}
-    replacement_leaves = current.keys() | ({staged_path} if staged_path is not None else set())
-    tracked = [current[name] if name in current else file_state(repository, name,
-        missing_allowed=name in deleted, replacement_leaves=replacement_leaves, git_deleted=name in deleted)
-        for name in sorted(head_names | index_names)]
+    with worktree_directory(repository) as root_fd:
+        current = {
+            name: hidden_worktree_file(repository, name, root_fd) if name in flags
+            else read_worktree_entry(repository, name, root_fd)[0]
+            for name in sorted((index_names - deleted_index) | set(untracked_names))
+        }
+        replacement_leaves = current.keys() | ({staged_path} if staged_path is not None else set())
+        tracked = [
+            current[name] if name in current else read_worktree_entry(repository, name, root_fd,
+                missing_allowed=name in deleted, replacement_leaves=replacement_leaves, git_deleted=name in deleted)[0]
+            for name in sorted(head_names | index_names)
+        ]
     untracked = [current[name] for name in untracked_names]
     checks = check_hidden_index(repository, index, flags, {item["path"]: item for item in tracked})
     return tracked, untracked, checks
