@@ -942,6 +942,11 @@ The V11 Recorder and the validation runner use the same cooperative-cleanup
 criterion for command success. When consuming recorded CLI JSON initially or
 on replay, V11 checks bounded stdout against its receipt and rejects duplicate
 object members and non-finite numbers.
+V11 uses `analyze --summary` for the analysis and parser checks. The summary
+retains the analysis identity, scope states and coverage counts. Oversized
+stdout and a receipt mismatch have separate diagnostics. The gate replays
+analysis and derived repair evidence and verifies the CLI and MCP observations
+of the Candidate dependency controls using the same close rules as execution.
 For mapped tests, the Final runner keeps scoped start and completion receipts
 for the actual test binaries and associates them with Cargo's package and
 target inventory. After a test binary exits, the runner forwards the bytes

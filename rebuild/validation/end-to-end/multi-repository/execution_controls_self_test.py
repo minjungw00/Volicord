@@ -129,6 +129,7 @@ def record_fixture_operation(h, run_root, label, argv, cwd, output="{}\n"):
 
 def record_successful_prerequisites(h, steps, run_root, target, project_id):
     commands = h.v11_evidence.required_cli_commands(target, run_root, project_id)
+    analysis_dir = run_root / "work" / target / "runtime" / "derived" / "analysis" / project_id
     for step_name, fields in h.v11_evidence.REQUIRED_CLI_EVIDENCE.items():
         for field, label in fields.items():
             command = commands[label]
@@ -140,8 +141,34 @@ def record_successful_prerequisites(h, steps, run_root, target, project_id):
                 output = {"operation": "project_bind", "project_id": project_id,
                           "path": str(run_root / "work" / target / "clone")}
                 evidence.update(binding=output, binding_error=None)
+            elif label in h.v11_evidence.ANALYSIS_RESULTS:
+                snapshot = {"analyze": "1", "parser-degradation": "2", "derived-repair": "3"}[label] * 64
+                degraded = label == "parser-degradation"
+                output = {"state": "partial" if degraded else "succeeded",
+                          "analysis_snapshot": snapshot, "stored_at": str(analysis_dir / f"{snapshot}.json"),
+                          "capability_reports": [{"coverage": {}}],
+                          "partial_scopes": ["Structural:fixture"] if degraded else [], "failed_scopes": []}
+                evidence[h.v11_evidence.ANALYSIS_RESULTS[label][1]] = output
             evidence[field] = record_fixture_operation(
                 h, run_root, label, command.argv, command.cwd, json.dumps(output))
+    cases = []
+    for fault in h.v11_evidence.CANDIDATE_FAULTS:
+        cli, canonical = {"health": "degraded", "candidates": []}, {"records": [{"fixture": True}]}
+        cli_label, canonical_label = f"candidate-{fault}-cli", f"candidate-{fault}-canonical"
+        cli_command, canonical_command = commands[cli_label], commands[canonical_label]
+        mcp = {"health": fault, "candidates": [], "issues": [{"scope": "candidate_inspection", "kind": fault}]}
+        frame = {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": mcp, "isError": False}}
+        cases.append({"fault": fault, "status": "passed", "cli": cli, "canonical_usable": True,
+                      "cli_operation": record_fixture_operation(
+                          h, run_root, cli_label, cli_command.argv, cli_command.cwd, json.dumps(cli)),
+                      "canonical_operation": record_fixture_operation(
+                          h, run_root, canonical_label, canonical_command.argv, canonical_command.cwd,
+                          json.dumps(canonical)),
+                      "mcp": mcp, "mcp_request_id": 3,
+                      "cleanup": {"exit_code": 0, "termination": None, "stop_cause": None,
+                                  "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+                                  "stdout": json.dumps(frame) + "\n"}})
+    steps["candidate_boundary"]["evidence"]["dependency_failure_qualification"] = cases
 
 
 def record_fixture_authenticated(h, run_root, target, output):
@@ -196,6 +223,7 @@ def check_cli_output_attribution(h, root, env):
         "nonfinite": (b'{"state":"current","metric":NaN}', 0),
         "overflow": (b'{"state":"current","metric":1e999}', 0),
         "array": (b"[]", 0),
+        "oversized": (json.dumps({"state": "partial", "diagnostics": "x" * 4096}).encode(), 0),
         "V11 volicord": (json.dumps({"project_id": project_id, "binding": []}).encode(), 0),
         "V11 small-python": (b"\xff", 0),
         "V11 polyglot-medium": (json.dumps({"project_id": project_id,
@@ -209,7 +237,10 @@ def check_cli_output_attribution(h, root, env):
                    "        raise SystemExit(0)\n"
                    "    if sys.argv[1:3] == ['--json', 'analyze']:\n"
                    "        state = [] if Path.cwd().parent.name == 'volicord' else 'succeeded'\n"
-                   "        print(json.dumps(dict(state=state)))\n        raise SystemExit(0)\n"
+                   "        value = dict(state=state)\n"
+                   "        if state == 'succeeded':\n"
+                   "            value.update(analysis_snapshot='a'*64, stored_at='/fixture/analysis.json', capability_reports=[{'coverage':{}}], partial_scopes=[], failed_scopes=[])\n"
+                   "        print(json.dumps(value))\n        raise SystemExit(0)\n"
                    "if sys.argv[1:] == ['malformed-stderr']:\n"
                    "    sys.stderr.buffer.write(bytes([255]))\n    raise SystemExit(1)\n"
                    "if sys.argv[1:] == ['unsupported']:\n"
@@ -242,6 +273,12 @@ def check_cli_output_attribution(h, root, env):
     value, operation = h.read_cli_output(operation)
     assert value is None and operation["output_error"] == "stdout_unavailable"
     assert h.v11_evidence.process_succeeded(operation)
+    operation = recorder.run("bounded-analysis-output", [str(cli), "--json", "oversized"], env)
+    with patch.object(h.gate_evidence, "MAX_RESULT_BYTES", 64):
+        value, oversized = h.read_cli_output(operation, label="analyze")
+        assert value is None and oversized["output_error"] == "stdout_size_limit"
+    assert h.v11_evidence.process_succeeded(oversized)
+    assert Path(operation["stdout"]).read_bytes() == responses["oversized"][0]
     with patch.object(h.json, "loads", side_effect=RecursionError):
         value, operation = h.cli_json(recorder, "parser-nesting-limit", cli, env, "valid")
     assert value is None and operation["output_error"] == "json_nesting_limit"
@@ -561,6 +598,28 @@ def self_check(h):
         assert json.loads(teardown.read_text())["duration_seconds"] >= MCP_EXIT_DELAY_SECONDS
         assert len(evidence["stdout"].splitlines()) == 1 and evidence["stderr"] == ""
         json.dumps(evidence)
+
+        mcp_fault = {"health": "unsupported", "candidates": [],
+                     "issues": [{"scope": "candidate_inspection", "kind": "candidateunsupported"}]}
+        host = server("for line in sys.stdin:\n"
+                      "    request=json.loads(line)\n"
+                      "    if request['method']=='initialize': result={}\n"
+                      "    elif request['method']=='tools/list': result={'tools':[]}\n"
+                      "    else:\n"
+                      "        assert request['params']['name']=='candidate_inspect'\n"
+                      f"        result={{'structuredContent':{mcp_fault!r},'isError':False}}\n"
+                      "    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)\n")
+        try:
+            host.initialize()
+            response, ok = host.tool("candidate_inspect", {"project_id": FIXTURE_PROJECT_ID})
+            request_id = host.request_id
+        finally:
+            closed = host.close()
+        assert ok and response == mcp_fault
+        assert h.v11_evidence.candidate_failure_case_passed({
+            "fault": "unsupported", "cli": {"health": "degraded", "candidates": []},
+            "canonical_usable": True, "mcp": response, "mcp_request_id": request_id, "cleanup": closed,
+        })
 
         # This delay is the injected regression condition, not a race workaround:
         # readiness takes longer than the unchanged short RPC budget.

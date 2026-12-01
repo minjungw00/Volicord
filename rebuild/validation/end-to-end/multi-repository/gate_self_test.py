@@ -1341,11 +1341,15 @@ def main() -> int:
             exit_code=0, outcome="terminated", stop_cause={"kind": "timeout"})
         assert not gate.v11_passed(timed_out, owners.v11_root, "synthetic-model")
         for alteration in ("missing_cleanup", "incomplete_cleanup", "missing_stop_cause",
-                           "output_error", "binding_error", "authenticated_probe_cleanup"):
+                           "output_error", "binding_error", "authenticated_probe_cleanup",
+                           "missing_analysis_receipt", "replaced_parser_snapshot", "different_repair",
+                           "missing_candidate_receipt", "interrupted_candidate_close",
+                           "forced_candidate_cleanup", "different_candidate_response"):
             contradictory = copy.deepcopy(real_builder_result)
             steps = contradictory["repositories"][0]["steps"]
             binding = steps["project_binding"]["evidence"]
             operation = binding["operation"]
+            dependency = steps["candidate_boundary"]["evidence"]["dependency_failure_qualification"][0]
             if alteration == "missing_cleanup":
                 del operation["cleanup"]
             elif alteration == "incomplete_cleanup":
@@ -1356,8 +1360,22 @@ def main() -> int:
                 operation["output_error"] = "invalid_utf8"
             elif alteration == "binding_error":
                 binding["binding_error"] = "invalid_clone_binding"
-            else:
+            elif alteration == "authenticated_probe_cleanup":
                 del steps["codex_mcp_connection"]["evidence"]["authenticated"]["evidence"]["operation"]["cleanup"]
+            elif alteration == "missing_analysis_receipt":
+                del steps["repository_analysis"]["evidence"]["operation"]
+            elif alteration == "replaced_parser_snapshot":
+                steps["parser_failure"]["evidence"]["result"]["analysis_snapshot"] = "e" * 64
+            elif alteration == "different_repair":
+                steps["derived_index_recovery"]["evidence"]["repair"]["stored_at"] = "/foreign/runtime/snapshot.json"
+            elif alteration == "missing_candidate_receipt":
+                del dependency["canonical_operation"]
+            elif alteration == "interrupted_candidate_close":
+                dependency["cleanup"]["stop_cause"] = {"kind": "interruption"}
+            elif alteration == "forced_candidate_cleanup":
+                dependency["cleanup"]["cleanup"]["signals_sent"] = [15]
+            else:
+                dependency["mcp_request_id"] += 1
             assert not gate.v11_passed(contradictory, owners.v11_root, "synthetic-model"), alteration
         assert gate_consumed_result_contract(owners.v11_result)["result_fields"] == sorted({
             "status", "phase_8_ready", "counts", "repositories",

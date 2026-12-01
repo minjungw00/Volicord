@@ -197,12 +197,16 @@ class SummaryWriteError(OSError):
         self.result_error = COMMAND_RECEIPT_WRITE_FAILED if failed_receipt else SUMMARY_WRITE_FAILED
 
 
+class EvidenceByteLimitExceeded(ValueError):
+    """A regular evidence file exceeds the current reader's byte limit."""
+
+
 def bounded_output_bytes(source, maximum: int = MAX_RESULT_BYTES) -> bytes:
     metadata = os.fstat(source.fileno())
     if not stat.S_ISREG(metadata.st_mode):
         raise ValueError("expected a regular evidence file")
     if metadata.st_size > maximum:
-        raise ValueError("evidence file exceeds its byte bound")
+        raise EvidenceByteLimitExceeded("evidence file exceeds its byte bound")
     data = source.read(metadata.st_size + 1)
     if len(data) != metadata.st_size:
         raise ValueError("evidence file changed size while being read")

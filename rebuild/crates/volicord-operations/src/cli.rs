@@ -229,7 +229,10 @@ fn command() -> Command {
         .subcommand(Command::new("init").about("Initialize and bind a Project to a repository").arg(Arg::new("name").value_name("NAME").help("Project display name")).arg(Arg::new("no_bind").long("no-bind").help("Initialize without binding a repository").action(ArgAction::SetTrue)).after_help("Examples:\n  volicord init \"Payments Service\"\n  volicord --repository /work/payments init \"Payments Service\""))
         .subcommand(Command::new("bind").about("Bind an existing Project to this repository").arg(Arg::new("revision").long("revision").value_name("REVISION")).after_help("Example:\n  volicord --project PROJECT_ID --repository /work/clone bind"))
         .subcommand(Command::new("status").arg(reading_language()).about("Show current Project Understanding").after_help("Example:\n  volicord status\n\nUse --json for automation and --project only when path-based resolution is ambiguous."))
-        .subcommand(Command::new("analyze").about("Analyze the current repository").arg(repeat_arg("exclude", "PATH", "Exclude a repository-relative path")))
+        .subcommand(Command::new("analyze").about("Analyze the current repository")
+            .arg(repeat_arg("exclude", "PATH", "Exclude a repository-relative path"))
+            .arg(Arg::new("summary").long("summary").action(ArgAction::SetTrue)
+                .help("Show representative diagnostics and coverage counts in JSON output")))
         .subcommand(Command::new("recall").arg(reading_language()).about("Resume from bounded Project memory"))
         .subcommand(Command::new("questions").about("Show the current material Question frontier").arg(repeat_arg("scope", "SCOPE", "Restrict the material scope")))
         .subcommand(Command::new("decisions").arg(reading_language()).about("Inspect current and historical Decisions"))
@@ -1224,7 +1227,7 @@ fn dispatch(
             operations,
             resolve_project(operations, selection)?,
             many(matches, "exclude"),
-            false,
+            matches.get_flag("summary"),
         )?,
         "recall" => {
             let (language, locale) = reading_options(matches);
@@ -2139,20 +2142,20 @@ fn analyze(
     operations: &LocalOperations,
     project: ProjectId,
     excludes: Vec<String>,
-    rebuild: bool,
+    summary: bool,
 ) -> Result<Value, Error> {
-    let result = if rebuild {
-        operations.rebuild_analysis(project, excludes)?
-    } else {
-        operations.analyze(project, excludes)?
-    };
+    let result = operations.analyze(project, excludes)?;
     let analysis = result
         .value
         .as_ref()
         .ok_or_else(|| Error::new("analysis ended without an inspectable result"))?;
-    let summary = complete_repository_analysis_json(&analysis.analysis);
+    let summary = if summary {
+        bounded_repository_analysis_json(&analysis.analysis)
+    } else {
+        complete_repository_analysis_json(&analysis.analysis)
+    };
     let mut value = json!({
-        "operation":if rebuild {"analysis_rebuild"} else {"analyze"}, "operation_id":result.operation_id.to_string(), "state":debug_name(result.state),
+        "operation":"analyze", "operation_id":result.operation_id.to_string(), "state":debug_name(result.state),
         "duration_micros":result.duration_micros, "repository_snapshot":analysis.repository.identity.to_string(), "analysis_snapshot":analysis.analysis.identity.to_string(),
         "stored_at":analysis.stored_at, "completed_scopes":result.partial.completed_scopes, "partial_scopes":result.partial.partial_scopes,
         "failed_scopes":result.partial.failed_scopes, "omitted_scopes":result.partial.omitted_scopes,

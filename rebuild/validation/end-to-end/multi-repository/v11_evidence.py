@@ -8,6 +8,7 @@ import re
 from typing import Any, Callable, NamedTuple
 
 import gate_evidence
+import mcp_frames
 import process_capture
 from execution_evidence import clean_process_exit, cooperative_cleanup
 
@@ -63,6 +64,14 @@ def mcp_cleanup_confirmed(receipt: Any) -> bool:
     return isinstance(cleanup, dict) and cleanup.get("complete") is True
 
 
+def mcp_session_succeeded(receipt: Any) -> bool:
+    """A close receipt describes a session that successfully started."""
+    return (isinstance(receipt, dict)
+            and clean_process_exit(receipt.get("exit_code"), receipt.get("cleanup"))
+            and all(key in receipt and receipt[key] is None for key in ("termination", "stop_cause"))
+            and receipt.get("spawn_error") is None)
+
+
 def healthy_runtime(health: Any, runtime: Path) -> bool:
     return (isinstance(health, dict) and health.get("connection") == "connected"
             and health.get("capability_state") == "healthy"
@@ -74,9 +83,7 @@ def direct_mcp_connection_succeeded(evidence: Any, runtime: Path) -> bool:
     if not isinstance(evidence, dict) or evidence.get("health_ok") is not True:
         return False
     closed = evidence.get("cleanup")
-    return (isinstance(closed, dict) and healthy_runtime(evidence.get("health"), runtime)
-            and clean_process_exit(closed.get("exit_code"), closed.get("cleanup"))
-            and all(key in closed and closed[key] is None for key in ("termination", "stop_cause")))
+    return healthy_runtime(evidence.get("health"), runtime) and mcp_session_succeeded(closed)
 
 
 class RequiredCommand(NamedTuple):
@@ -87,10 +94,17 @@ class RequiredCommand(NamedTuple):
 REQUIRED_CLI_EVIDENCE = {
     "clean_install": {"operation": "install", "repository_activation": "codex-enable"},
     "project_binding": {"operation": "project-init"},
+    "repository_analysis": {"operation": "analyze"},
+    "parser_failure": {"operation": "parser-degradation"},
+    "derived_index_recovery": {"repair_operation": "derived-repair"},
     "restart_recall": {"cli_operation": "recall", "cli_full_reading_operation": "restart-full-reading"},
     "portable_clone": {"export_operation": "bundle-export", "clone_operation": "clone-target",
                        "import_operation": "bundle-import", "bind_operation": "clone-bind"},
 }
+ANALYSIS_RESULTS = {"analyze": ("repository_analysis", "result"),
+                    "parser-degradation": ("parser_failure", "result"),
+                    "derived-repair": ("derived_index_recovery", "repair")}
+CANDIDATE_FAULTS = ("unsupported", "corrupt", "unavailable")
 MAX_OPERATION_RECEIPT_BYTES = 64 * 1024
 MAX_PROJECT_BINDING_STDOUT_BYTES = 1024 * 1024
 MAX_AUTHENTICATED_PROBE_STDOUT_BYTES = 32 * 1024 * 1024
@@ -112,6 +126,9 @@ def required_cli_commands(target: str, run_root: Path, project_id: str | None,
         "install": RequiredCommand([str(installer), "--prefix", str(prefix), "--runtime-dir", str(runtime)], ROOT),
         "codex-enable": RequiredCommand([cli, "--repository", str(repository), "codex", "enable"], repository),
         "project-init": RequiredCommand([*cli_json_argv, "init", f"V11 {target}"], repository),
+        "analyze": RequiredCommand([*cli_json_argv, "analyze", "--summary"], repository),
+        "parser-degradation": RequiredCommand([*cli_json_argv, "analyze", "--summary"], repository),
+        "derived-repair": RequiredCommand([*cli_json_argv, "doctor", "repair"], repository),
         "recall": RequiredCommand([*cli_json_argv, "recall"], repository),
         "restart-full-reading": RequiredCommand([*cli_json_argv, "status"], repository),
         "bundle-export": RequiredCommand([*cli_json_argv, "context", "export", "--output", str(bundle)], repository),
@@ -121,6 +138,11 @@ def required_cli_commands(target: str, run_root: Path, project_id: str | None,
     if project_id is not None:
         commands["clone-bind"] = RequiredCommand(
             [*clone_cli, "--project", project_id, "--repository", str(clone), "bind"], ROOT)
+        project_cli = [*cli_json_argv, "--project", project_id, "advanced"]
+        for fault in CANDIDATE_FAULTS:
+            commands[f"candidate-{fault}-cli"] = RequiredCommand([*project_cli, "candidates"], ROOT)
+            commands[f"candidate-{fault}-canonical"] = RequiredCommand(
+                [*project_cli, "records", "list"], ROOT)
     return commands
 
 
@@ -351,6 +373,8 @@ def verified_cli_output(operation, maximum):
         raise CliOutputError("invalid_utf8") from error
     except OSError as error:
         raise CliOutputError("stdout_unavailable") from error
+    except gate_evidence.EvidenceByteLimitExceeded as error:
+        raise CliOutputError("stdout_size_limit") from error
     except (KeyError, TypeError, ValueError) as error:
         raise CliOutputError("stdout_receipt_mismatch") from error
     try:
@@ -364,6 +388,83 @@ def verified_cli_output(operation, maximum):
     return value
 
 
+def analysis_response_error(value: dict[str, Any]) -> str | None:
+    if not isinstance(value.get("state"), str):
+        return "invalid_analysis_state"
+    snapshot = value.get("analysis_snapshot")
+    reports = value.get("capability_reports")
+    if (not isinstance(snapshot, str) or not re.fullmatch(r"[0-9a-f]{64}", snapshot)
+            or not isinstance(value.get("stored_at"), str)
+            or not Path(value["stored_at"]).is_absolute()
+            or not isinstance(reports, list) or not reports
+            or any(not isinstance(report, dict) or not isinstance(report.get("coverage"), dict)
+                   for report in reports)
+            or any(not isinstance(value.get(field), list)
+                   or any(not isinstance(item, str) for item in value[field])
+                   for field in ("partial_scopes", "failed_scopes"))):
+        return "invalid_analysis_evidence"
+    return None
+
+
+def parser_degradation_status(result: dict[str, Any] | None) -> str:
+    if (result and result.get("state") == "partial"
+            and any(scope.startswith("Structural:")
+                    for scope in result.get("partial_scopes", []) + result.get("failed_scopes", []))):
+        return "passed"
+    return "failed"
+
+
+def candidate_failure_case_passed(case: dict[str, Any]) -> bool:
+    """Use the same observed fault response and close receipt live and on replay."""
+    try:
+        fault, cli, mcp, closed = (case[name] for name in ("fault", "cli", "mcp", "cleanup"))
+        request = case["mcp_request_id"]
+        if (fault not in CANDIDATE_FAULTS or not mcp_session_succeeded(closed)
+                or type(request) is not int or request <= 0
+                or cli.get("health") != "degraded" or cli.get("candidates") != []
+                or case.get("canonical_usable") is not True
+                or mcp.get("health") != fault or mcp.get("candidates") != []
+                or not any(issue.get("scope") == "candidate_inspection"
+                           and fault in issue.get("kind", "") for issue in mcp.get("issues", []))):
+            return False
+        frame = closed["stdout"].removesuffix("\n").rpartition("\n")[2]
+        if len(frame.encode("utf-8")) >= mcp_frames.MAX_FRAME_BYTES:
+            return False
+        response = mcp_frames.successful_response(frame, request, float("inf"))["result"]
+        return response.get("isError") is False and response.get("structuredContent") == mcp
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+        return False
+
+
+def replay_cli_command(operation, label, command, run_root):
+    if (not retained_command_matches(operation, label, run_root)
+            or operation.get("argv") != command.argv
+            or operation.get("working_directory") != str(command.cwd)):
+        raise ValueError("retained command does not match its V11 invocation")
+    if "--json" in command.argv:
+        return verified_cli_output(operation, cli_stdout_limit(label))
+    return None
+
+
+def candidate_dependency_evidence_passes(cases, commands, run_root) -> bool:
+    try:
+        if not isinstance(cases, list) or [case.get("fault") for case in cases] != list(CANDIDATE_FAULTS):
+            return False
+        for case in cases:
+            if case.get("status") != "passed" or not candidate_failure_case_passed(case):
+                return False
+            fault = case["fault"]
+            cli_label, canonical_label = f"candidate-{fault}-cli", f"candidate-{fault}-canonical"
+            cli = replay_cli_command(case["cli_operation"], cli_label, commands[cli_label], run_root)
+            canonical = replay_cli_command(
+                case["canonical_operation"], canonical_label, commands[canonical_label], run_root)
+            if cli != case["cli"] or not isinstance(canonical.get("records"), list) or not canonical["records"]:
+                return False
+        return True
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RecursionError):
+        return False
+
+
 def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path) -> bool:
     project_id = repository.get("project_id")
     if not isinstance(project_id, str) or not project_id:
@@ -375,14 +476,21 @@ def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path)
             evidence = repository["steps"][step_name].get("evidence", {})
             for field, label in fields.items():
                 operation, command = evidence.get(field), commands[label]
-                if (not retained_command_matches(operation, label, run_root)
-                        or operation.get("argv") != command.argv
-                        or operation.get("working_directory") != str(command.cwd)):
-                    return False
-                if "--json" in command.argv:
-                    output = verified_cli_output(operation, cli_stdout_limit(label))
-                    if label in ("project-init", "clone-bind"):
-                        outputs[label] = output
+                outputs[label] = replay_cli_command(operation, label, command, run_root)
+        for label, (step, field) in ANALYSIS_RESULTS.items():
+            output = outputs[label]
+            if (analysis_response_error(output) is not None
+                    or output["state"] not in {"succeeded", "partial"}
+                    or Path(output["stored_at"]) != run_root / "work" / repository["class"]
+                        / "runtime" / "derived" / "analysis" / project_id / f'{output["analysis_snapshot"]}.json'
+                    or output != repository["steps"][step]["evidence"].get(field)):
+                return False
+        if parser_degradation_status(outputs["parser-degradation"]) != "passed":
+            return False
+        candidate_evidence = repository["steps"]["candidate_boundary"]["evidence"]
+        if not candidate_dependency_evidence_passes(
+                candidate_evidence.get("dependency_failure_qualification"), commands, run_root):
+            return False
         observed_project, error = project_binding(outputs["project-init"], commands["project-init"].cwd)
         if error is not None or observed_project != project_id:
             return False
@@ -392,7 +500,7 @@ def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path)
         return (portable.get("binding_error") is None
                 and portable_binding_error(rebound, project_id, clone) is None
                 and rebound == portable.get("binding"))
-    except (KeyError, TypeError, ValueError, OSError, RecursionError):
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RecursionError):
         return False
 
 

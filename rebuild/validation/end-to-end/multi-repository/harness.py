@@ -492,10 +492,6 @@ def read_cli_output(
     return None, {**result, "output_error": output_error}
 
 
-def analysis_response_error(value: dict[str, Any]) -> str | None:
-    return None if isinstance(value.get("state"), str) else "invalid_analysis_state"
-
-
 def qualify_candidate_dependency_failures(
     recorder: Recorder,
     cli: Path,
@@ -524,11 +520,7 @@ def qualify_candidate_dependency_failures(
 
     observations: list[dict[str, Any]] = []
     try:
-        for fault, expected in (
-            ("unsupported", "unsupported"),
-            ("corrupt", "corrupt"),
-            ("unavailable", "unavailable"),
-        ):
+        for fault in v11_evidence.CANDIDATE_FAULTS:
             restore()
             if fault == "unsupported":
                 with sqlite3.connect(path) as connection:
@@ -550,6 +542,7 @@ def qualify_candidate_dependency_failures(
                 "--project", project_id, "advanced", "records", "list",
             )
             host = None
+            request_id = None
             cleanup: dict[str, Any] = {}
             try:
                 host = Mcp(mcp_binary, env)
@@ -557,36 +550,26 @@ def qualify_candidate_dependency_failures(
                 mcp_result, mcp_ok = host.tool(
                     "candidate_inspect", {"project_id": project_id}
                 )
+                if mcp_ok:
+                    request_id = host.request_id
             except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-                mcp_result, mcp_ok = {"error": str(error)}, False
+                mcp_result = {"error": str(error)}
             finally:
                 if host is not None:
                     cleanup = host.close()
-            issue_preserved = any(
-                issue.get("scope") == "candidate_inspection"
-                and expected in issue.get("kind", "")
-                for issue in (mcp_result or {}).get("issues", [])
-            )
-            passed = all((
-                cli_result is not None and cli_result.get("health") == "degraded",
-                cli_result is not None and cli_result.get("candidates") == [],
-                canonical is not None and bool(canonical.get("records")),
-                mcp_ok,
-                mcp_result is not None and mcp_result.get("health") == expected,
-                mcp_result is not None and mcp_result.get("candidates") == [],
-                issue_preserved,
-                v11_evidence.process_exited(cleanup) and cleanup["exit_code"] == 0,
-            ))
-            observations.append({
+            observation = {
                 "fault": fault,
-                "status": "passed" if passed else "failed",
                 "cli": cli_result,
                 "cli_operation": cli_operation,
-                "canonical_usable": canonical is not None and bool(canonical.get("records")),
+                "canonical_usable": canonical is not None and isinstance(canonical.get("records"), list)
+                    and bool(canonical["records"]),
                 "canonical_operation": canonical_operation,
                 "mcp": mcp_result,
+                "mcp_request_id": request_id,
                 "cleanup": cleanup,
-            })
+            }
+            observation["status"] = "passed" if v11_evidence.candidate_failure_case_passed(observation) else "failed"
+            observations.append(observation)
     finally:
         restore()
     return all(item["status"] == "passed" for item in observations), observations
@@ -752,24 +735,6 @@ def qualify_materiality_scenarios(binary: Path, env: dict[str, str], root: Path)
                           alternative_accounting=alternative_accounting,
                           coupled_artifact_review=coupled_artifact_review)
     return module.qualify(api, binary, env, root)
-
-
-def parser_degradation_status(result: dict[str, Any] | None) -> str:
-    degraded_scopes = (
-        [
-            *result.get("partial_scopes", []),
-            *result.get("failed_scopes", []),
-        ]
-        if result
-        else []
-    )
-    return (
-        "passed"
-        if result
-        and result.get("state") == "partial"
-        and any(scope.startswith("Structural:") for scope in degraded_scopes)
-        else "failed"
-    )
 
 
 def recall_meaning(value: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1550,7 +1515,8 @@ def run_target(
     )
     progress.begin("repository_analysis")
     analysis, analysis_op = cli_json(
-        recorder, "analyze", cli, env, "analyze", cwd=repository, validate=analysis_response_error
+        recorder, "analyze", cli, env, "analyze", "--summary", cwd=repository,
+        validate=v11_evidence.analysis_response_error,
     )
     analysis_ok = analysis is not None and analysis.get("state") in {"succeeded", "partial"}
     steps["repository_analysis"] = step(
@@ -3063,9 +3029,10 @@ def run_target(
     malformed.parent.mkdir(parents=True, exist_ok=True)
     malformed.write_text("fn broken( {\n" if malformed.suffix == ".rs" else "def broken(:\n", encoding="utf-8")
     parser_result, parser_op = cli_json(
-        recorder, "parser-degradation", cli, env, "analyze", cwd=repository, validate=analysis_response_error
+        recorder, "parser-degradation", cli, env, "analyze", "--summary", cwd=repository,
+        validate=v11_evidence.analysis_response_error,
     )
-    parser_status = parser_degradation_status(parser_result)
+    parser_status = v11_evidence.parser_degradation_status(parser_result)
     steps["parser_failure"] = step(
         parser_status, "malformed language area was analyzed and required scoped failure/partial reporting",
         result=parser_result, operation=parser_op,
@@ -3085,7 +3052,8 @@ def run_target(
             recorder, "corrupt-health", cli, env, "doctor", "check", cwd=repository
         )
         repaired, repair_op = cli_json(
-            recorder, "derived-repair", cli, env, "doctor", "repair", cwd=repository, validate=analysis_response_error
+            recorder, "derived-repair", cli, env, "doctor", "repair", cwd=repository,
+            validate=v11_evidence.analysis_response_error,
         )
         recall_post_recovery, _ = cli_json(
             recorder, "recovery-recall-after", cli, env, "recall", cwd=repository
@@ -3108,7 +3076,9 @@ def run_target(
         recovery_checks = recovery_recall_checks(None, None, None, None)
         recovery_ok = False
     steps["derived_index_recovery"] = step(
-        "passed" if recovery_ok else "failed", "controlled derived corruption was rebuilt while preserving canonical Recall and refreshing analysis provenance",
+        "passed" if recovery_ok else "failed",
+        "controlled derived corruption was rebuilt while preserving canonical Recall and refreshing analysis provenance"
+        if recovery_ok else "derived recovery could not be verified",
         degraded_health=degraded_health, health_operation=health_op, repair=repaired,
         repair_operation=repair_op,
         checks=recovery_checks,
@@ -4025,15 +3995,15 @@ def self_check() -> int:
         raise AssertionError("V11 alternative accounting fixture is incomplete")
     assert_required_steps_are_evidence_driven()
     assert_required_step_policy_regressions()
-    if parser_degradation_status(
+    if v11_evidence.parser_degradation_status(
         {"state": "partial", "partial_scopes": ["Structural:Some(Rust):."]}
     ) != "passed":
         raise AssertionError("V11 rejected a truthful partial structural degradation")
-    if parser_degradation_status(
+    if v11_evidence.parser_degradation_status(
         {"state": "partial", "failed_scopes": ["Structural:Some(Python):."]}
     ) != "passed":
         raise AssertionError("V11 rejected a truthful failed structural degradation")
-    if parser_degradation_status(
+    if v11_evidence.parser_degradation_status(
         {"state": "partial", "partial_scopes": ["Ecosystem:Some(Rust):."]}
     ) != "failed":
         raise AssertionError("V11 accepted degradation without a structural scope")
@@ -4096,7 +4066,7 @@ def self_check() -> int:
         'begun, begun_ok = host.tool("learning_deliberation"',
         'recall_after.get("learning_context_health", {}).get("state") == "available"',
         'checkpoint_value, checkpoint_ok = host.tool("checkpoint_record"',
-        'parser_status = parser_degradation_status(parser_result)',
+        'parser_status = v11_evidence.parser_degradation_status(parser_result)',
     ):
         if current not in source:
             raise AssertionError(f"V11 lost a current public-journey contract: {current}")

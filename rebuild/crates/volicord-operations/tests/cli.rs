@@ -132,6 +132,30 @@ fn bound_repository_journey_needs_no_project_id_and_defaults_to_human_output(
     assert!(!analyzed.contains("analysis snapshot:"));
     assert!(!analyzed.contains("diagnostic ids:"));
 
+    let complete = binary(&runtime, &repository, ["--json", "analyze"])?;
+    let summary = binary(&runtime, &repository, ["--json", "analyze", "--summary"])?;
+    assert!(complete.status.success() && summary.status.success());
+    let complete: Value = serde_json::from_slice(&complete.stdout)?;
+    let summary: Value = serde_json::from_slice(&summary.stdout)?;
+    assert_eq!(summary["operation"], "analyze");
+    assert_eq!(summary["state"], complete["state"]);
+    assert!(summary["analysis_snapshot"].is_string());
+    assert!(summary["stored_at"].is_string());
+    assert!(summary["partial_scopes"].is_array() && summary["failed_scopes"].is_array());
+    let complete_reports = complete["capability_reports"]
+        .as_array()
+        .ok_or("complete reports")?;
+    let summary_reports = summary["capability_reports"]
+        .as_array()
+        .ok_or("summary reports")?;
+    assert!(!complete_reports.is_empty());
+    assert_eq!(summary_reports.len(), complete_reports.len());
+    for (summary, complete) in summary_reports.iter().zip(complete_reports) {
+        assert_eq!(summary["coverage"], complete["coverage"]);
+        assert!(complete["coverage_scopes"].is_object());
+        assert!(summary.get("coverage_scopes").is_none());
+    }
+
     for command in ["recall", "questions", "decisions"] {
         let result = binary(&runtime, &repository, [command])?;
         assert!(

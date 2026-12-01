@@ -1571,6 +1571,11 @@ captured streams remain available as evidence. Project binding validates the
 returned Project identity and exact clone path before dependent steps. An
 unreadable diagnostic stream cannot substantiate an unsupported classification
 by text.
+Analysis and parser-degradation steps use `analyze --summary` for typed scope
+outcomes and Project Analysis Snapshot identifiers under the existing stdout
+limit. Full CLI analysis can retain all diagnostics and exact coverage scopes.
+An output exceeding the reader's limit has a distinct diagnostic from a
+stream identity mismatch.
 Each target records progress by step. Invalid Analysis status fields fail their
 step. An unexpected step exception retains preceding evidence, attributes the
 error to the active step and marks unstarted dependent steps as skipped. Other
@@ -1583,7 +1588,7 @@ The shared Candidate, Inquiry, ordinary Work and Checkpoint session records
 each completed step before proceeding to the next one. A failure during
 ordinary Work or Checkpoint preserves already recorded evidence.
 V11 readiness rechecks the prerequisite process receipts for installation,
-Project binding, restart reads and portable clone operations. Required receipts
+Project binding, analysis, derived repair, restart reads and portable clone operations. Required receipts
 must explicitly confirm cleanup and be free from stop and output errors.
 The V11 runner and gate share the expected prerequisite invocations for each
 target. The gate verifies the exact argument vector and working directory
@@ -1606,6 +1611,10 @@ process-group cleanup. Parent SIGINT/SIGTERM
 unwinds this local boundary. Short fake-server/process regressions run within the maintained
 harness self-check. Run `python3 -B rebuild/validation/linux-codex-integration/harness_self_test.py`
 to check that a large stderr record retains the final failure cause.
+Candidate dependency controls use the MCP close receipt for an established
+session. On replay the gate checks the retained CLI Candidate and Canonical
+reads, the response frame for the recorded Candidate request, and the same
+cooperative close condition used by the original control.
 
 MCP lifecycle registration and Viewer observations use the same Product-side
 Linux executable and process identity reader. Validation observes and verifies
