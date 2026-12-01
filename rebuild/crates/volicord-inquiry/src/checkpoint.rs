@@ -218,13 +218,24 @@ fn attribute_scoped_changes(
             reason: "change attribution requires an available worktree observation".to_owned(),
         };
     }
-    let baseline = inventory_fingerprints(&basis.baseline);
-    let current = inventory_fingerprints(&basis.current);
+    let (baseline, current) = match inventory_fingerprints(&basis.baseline).and_then(|baseline| {
+        inventory_fingerprints(&basis.current).map(|current| (baseline, current))
+    }) {
+        Ok(observations) => observations,
+        Err(path) => {
+            return ChangeAttribution::Unavailable {
+                pre_existing_paths: pre_existing,
+                reason: format!(
+                    "change attribution requires observed file contents and modes: {path}"
+                ),
+            };
+        }
+    };
     let changed = baseline
         .keys()
         .chain(current.keys())
         .filter(|path| baseline.get(*path) != current.get(*path))
-        .cloned()
+        .map(|path| (*path).to_owned())
         .collect::<BTreeSet<_>>();
     ChangeAttribution::Attributed {
         pre_existing_paths: pre_existing,
@@ -232,19 +243,42 @@ fn attribute_scoped_changes(
     }
 }
 
-fn inventory_fingerprints(snapshot: &RepositoryChangeBasis) -> BTreeMap<String, Option<String>> {
-    snapshot
-        .inventory
-        .entries
-        .iter()
-        .filter(|entry| {
-            entry.entry_kind == EntryKind::File
-                && entry
-                    .classifications
-                    .contains(&InventoryClassification::Included)
-        })
-        .map(|entry| (entry.area.path.clone(), entry.content_sha256.clone()))
-        .collect()
+fn inventory_fingerprints(
+    snapshot: &RepositoryChangeBasis,
+) -> Result<BTreeMap<&str, (&str, bool)>, &str> {
+    let mut files = BTreeMap::new();
+    for entry in &snapshot.inventory.entries {
+        let path = entry.area.path.as_str();
+        if entry.entry_kind == EntryKind::Symlink
+            || entry.classifications.iter().any(|class| {
+                matches!(
+                    class,
+                    InventoryClassification::Excluded
+                        | InventoryClassification::Ignored
+                        | InventoryClassification::Vendor
+                        | InventoryClassification::Generated
+                )
+            })
+        {
+            continue;
+        }
+        if entry
+            .classifications
+            .contains(&InventoryClassification::Unavailable)
+        {
+            return Err(path);
+        }
+        if entry.entry_kind == EntryKind::File
+            && entry
+                .classifications
+                .contains(&InventoryClassification::Included)
+        {
+            let digest = entry.content_sha256.as_deref().ok_or(path)?;
+            let executable = entry.owner_executable.ok_or(path)?;
+            files.insert(path, (digest, executable));
+        }
+    }
+    Ok(files)
 }
 
 #[derive(Clone, Debug)]

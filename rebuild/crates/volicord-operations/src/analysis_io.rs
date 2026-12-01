@@ -2316,6 +2316,32 @@ mod tests {
             .value
             .ok_or("analysis")?;
         let expected = outcome.analysis.change_basis().into_owned();
+        let executable = |entries: &[volicord_repository_intelligence::InventoryEntry]| {
+            entries
+                .iter()
+                .find(|entry| entry.area.path == "lib.rs")
+                .and_then(|entry| entry.owner_executable)
+        };
+        assert_eq!(executable(&expected.inventory.entries), Some(false));
+        let mut historical = outcome.analysis.clone();
+        historical
+            .inventory
+            .entries
+            .iter_mut()
+            .for_each(|entry| entry.owner_executable = None);
+        let decoded: AnalysisSnapshot = serde_json::from_slice(&serde_json::to_vec(&historical)?)?;
+        assert_eq!(decoded, historical);
+        let older_basis = decoded.change_basis();
+        assert!(matches!(
+            volicord_inquiry::attribute_repository_changes(
+                project,
+                &volicord_inquiry::RepositoryWorkBasis {
+                    baseline: older_basis.as_ref(),
+                    current: &expected
+                }
+            ),
+            volicord_inquiry::ChangeAttribution::Unavailable { .. }
+        ));
         let original_manifest = std::fs::read(&outcome.stored_at)?;
         let original_canonical = operations.canonical_basis(project)?;
         assert_eq!(read_repository_change_basis(&outcome.stored_at)?, expected);

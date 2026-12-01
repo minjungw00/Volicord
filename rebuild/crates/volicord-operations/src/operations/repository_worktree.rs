@@ -279,6 +279,68 @@ mod tests {
     }
 
     #[test]
+    fn retained_inventory_distinguishes_unavailable_evidence_from_deletion(
+    ) -> Result<(), Box<dyn StdError>> {
+        let home = tempfile::tempdir()?;
+        let repository = home.path().join("repository");
+        fs::create_dir(&repository)?;
+        let path = repository.join("value.py");
+        fs::write(&path, b"value = 1\n")?;
+        let operations = LocalOperations::new(RuntimeLayout::new(home.path().join("runtime"))?);
+        let project = operations
+            .initialize_project("Inventory observation", Some(&repository))?
+            .project
+            .id;
+        let analyze = || -> Result<_, Box<dyn StdError>> {
+            let outcome = operations
+                .analyze(project, Vec::new())?
+                .value
+                .ok_or("analysis missing")?;
+            Ok(read_repository_change_basis(&outcome.stored_at)?)
+        };
+        let baseline = analyze()?;
+        let compare = |baseline: &_, current: &_| {
+            attribute_repository_changes(project, &RepositoryWorkBasis { baseline, current })
+        };
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+        if fs::read(&path).is_err() {
+            let unreadable = analyze()?;
+            assert!(matches!(
+                compare(&baseline, &unreadable),
+                ChangeAttribution::Unavailable { .. }
+            ));
+            assert!(matches!(
+                compare(&unreadable, &analyze()?),
+                ChangeAttribution::Unavailable { .. }
+            ));
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+
+        let ignore = repository.join(".gitignore");
+        std::os::unix::fs::symlink("value.py", &ignore)?;
+        let incomplete = analyze()?;
+        assert!(matches!(
+            compare(&baseline, &incomplete),
+            ChangeAttribution::Unavailable { .. }
+        ));
+        fs::remove_file(&ignore)?;
+        let restored = analyze()?;
+        assert!(
+            matches!(compare(&baseline, &restored), ChangeAttribution::Attributed { changed_paths, .. }
+            if changed_paths.is_empty())
+        );
+
+        fs::remove_file(&path)?;
+        let deleted = analyze()?;
+        assert!(
+            matches!(compare(&baseline, &deleted), ChangeAttribution::Attributed { changed_paths, .. }
+            if changed_paths == ["value.py"])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn analysis_retains_checked_git_paths_for_work_attribution() -> Result<(), Box<dyn StdError>> {
         let home = tempfile::tempdir()?;
         let repository = home.path().join("repository");

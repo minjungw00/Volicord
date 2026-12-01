@@ -665,6 +665,9 @@ pub struct InventoryEntry {
     pub classifications: BTreeSet<InventoryClassification>,
     pub size_bytes: Option<u64>,
     pub content_sha256: Option<String>,
+    /// Git-compatible owner execute bit observed on the file whose bytes were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_executable: Option<bool>,
     pub diagnostic_ids: Vec<String>,
 }
 

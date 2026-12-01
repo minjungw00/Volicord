@@ -1062,7 +1062,9 @@ Inquiry round persistence는 Checkpoint 생성 여부에 의존하지 않는다.
 
 Grounded Checkpoint가 repository change를 기록할 때 exact retained pre-write Analysis
 Snapshot의 `Included` file fingerprint와 current compatible Analysis Snapshot을 비교한
-bounded repository delta를 사용한다. Baseline dirty path는 별도 pre-existing evidence이며,
+bounded repository delta를 사용한다. 일반 파일의 내용 해시와 소유자 실행 비트를 비교한다.
+관측 범위의 파일 내용, 파일 모드 또는 디렉터리 열거가 불완전하면 변경 귀속을 보류한다.
+실제 삭제가 관측된 파일은 변경 경로에 포함한다. Baseline dirty path는 별도 pre-existing evidence이며,
 그 path가 baseline 뒤 다시 바뀌면 delta에 포함될 수 있고 바뀌지 않으면 포함되지 않는다.
 Materiality와 Checkpoint는 기준 Analysis Snapshot에 저장된 worktree 관측에서 이 경로를 읽는다.
 Git worktree 관측을 확인할 수 없는 경우에는 파일 변경 귀속을 확정할 수 없다.

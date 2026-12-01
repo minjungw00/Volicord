@@ -14,11 +14,35 @@ pub(super) struct Content {
     pub workspace_manifest: bool,
 }
 
-pub(super) fn observe(absolute: &Path, relative: &Path) -> io::Result<Content> {
-    inspect(
-        volicord_local_platform::open_regular_file(absolute)?,
-        relative.file_name().and_then(|name| name.to_str()),
-    )
+pub(super) fn observe(absolute: &Path, relative: &Path) -> io::Result<(Content, Option<bool>)> {
+    let file = volicord_local_platform::open_regular_file(absolute)?;
+    let before = file.metadata()?;
+    let content = inspect(&file, relative.file_name().and_then(|name| name.to_str()))?;
+    let after = file.metadata()?;
+    #[cfg(unix)]
+    let (stable, owner_executable) = {
+        use std::os::unix::fs::MetadataExt;
+        let stable = (
+            before.mode(),
+            before.mtime(),
+            before.mtime_nsec(),
+            before.ctime(),
+            before.ctime_nsec(),
+        ) == (
+            after.mode(),
+            after.mtime(),
+            after.mtime_nsec(),
+            after.ctime(),
+            after.ctime_nsec(),
+        );
+        (stable, Some(after.mode() & 0o100 != 0))
+    };
+    #[cfg(not(unix))]
+    let (stable, owner_executable) = (before.modified()? == after.modified()?, None);
+    if !stable || before.len() != content.size || after.len() != content.size {
+        return Err(io::Error::other("file changed during inventory"));
+    }
+    Ok((content, owner_executable))
 }
 
 fn inspect(mut input: impl Read, basename: Option<&str>) -> io::Result<Content> {

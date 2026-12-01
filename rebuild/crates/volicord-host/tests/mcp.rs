@@ -5911,6 +5911,30 @@ fn grounded_checkpoint_preserves_repository_decision_verification_and_restart_re
         .status()
         .expect("run git init")
         .success());
+    #[cfg(unix)]
+    {
+        fs::write(repository.join("implemented.rs"), "pub fn grounded() {}\n")
+            .expect("existing implementation fixture");
+        for arguments in [
+            &["add", "implemented.rs"][..],
+            &[
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "user.name=Fixture",
+                "commit",
+                "-qm",
+                "checkpoint baseline",
+            ][..],
+        ] {
+            assert!(Command::new("git")
+                .current_dir(&repository)
+                .args(arguments)
+                .status()
+                .expect("Git checkpoint fixture")
+                .success());
+        }
+    }
     fs::write(
         repository.join("pre-existing.txt"),
         "unrelated dirty content\n",
@@ -6511,8 +6535,36 @@ fn grounded_checkpoint_preserves_repository_decision_verification_and_restart_re
         .expect("Checkpoint error text")
         .contains("exit_code is required"));
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let implementation = repository.join("implemented.rs");
+        let ignore = repository.join(".gitignore");
+        symlink("implemented.rs", &ignore).expect("unavailable inventory broadens no authority");
+        let unavailable = call(
+            &mut adapter,
+            "checkpoint_record",
+            invalid_args(
+                project.clone(),
+                goal_context_id.clone(),
+                baseline_id.clone(),
+                json!([decision_id]),
+            ),
+        );
+        assert_eq!(unavailable["result"]["isError"], true, "{unavailable}");
+        assert!(
+            unavailable
+                .to_string()
+                .contains("change attribution requires observed file contents"),
+            "{unavailable}"
+        );
+        fs::remove_file(ignore).unwrap();
+        fs::set_permissions(&implementation, fs::Permissions::from_mode(0o755))
+            .expect("mode-only Work change");
+    }
+    #[cfg(not(unix))]
     fs::write(repository.join("implemented.rs"), "pub fn grounded() {}\n")
-        .expect("ordinary work change");
+        .expect("ordinary Work change");
 
     // Run standalone bounded checks after the final meaningful mutation, and pass
     // the exact invocation and observed numeric outcomes through the public tool.
@@ -9820,7 +9872,7 @@ fn discovery_authoring_fixture() -> (tempfile::TempDir, HostAdapter, String, Val
 
 #[test]
 fn complete_no_fork_discovery_round_trips_without_placeholder_judgments() {
-    let (_temporary, mut adapter, project, draft, mut request) = discovery_authoring_fixture();
+    let (temporary, mut adapter, project, draft, mut request) = discovery_authoring_fixture();
     request["choices"] = json!([]);
     for boundary in request["material_boundary_review"].as_array_mut().unwrap() {
         boundary["conclusion"] = json!({
@@ -9855,6 +9907,38 @@ fn complete_no_fork_discovery_round_trips_without_placeholder_judgments() {
     );
     review_request["behavioral_context_basis"]["context_item_ids"] =
         json!([draft["behavioral_context"][0]["context_item_id"]]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let repository = temporary.path().join("repository");
+        let file = repository.join("src.txt");
+        let permissions = fs::metadata(&file).unwrap().permissions();
+        fs::set_permissions(
+            &file,
+            fs::Permissions::from_mode(permissions.mode() ^ 0o100),
+        )
+        .unwrap();
+        let late = call(&mut adapter, "materiality_review", review_request.clone());
+        assert_eq!(late["result"]["isError"], true, "{late}");
+        assert!(
+            late.to_string()
+                .contains("meaningful repository paths already changed: src.txt"),
+            "{late}"
+        );
+        fs::set_permissions(&file, permissions).unwrap();
+
+        let ignore = repository.join(".gitignore");
+        symlink("src.txt", &ignore).unwrap();
+        let unavailable = call(&mut adapter, "materiality_review", review_request.clone());
+        assert_eq!(unavailable["result"]["isError"], true, "{unavailable}");
+        assert!(
+            unavailable
+                .to_string()
+                .contains("change attribution requires observed file contents"),
+            "{unavailable}"
+        );
+        fs::remove_file(ignore).unwrap();
+    }
     let reviewed = call(&mut adapter, "materiality_review", review_request);
     assert_eq!(reviewed["result"]["isError"], false, "{reviewed}");
     let canonical = adapter

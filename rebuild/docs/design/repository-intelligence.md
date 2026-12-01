@@ -132,6 +132,12 @@ historical result를 rewrite하지 않는다. Repository Snapshot이 달라지�
 - candidate package, component와 entry-point basis
 - 각 관찰의 Source와 Repository Snapshot binding
 
+Included regular-file observations record the content hash and Git-compatible
+owner execute bit from the same open file. Both contribute to the inventory
+fingerprint. An unreadable file, incomplete directory enumeration, or unavailable
+ignore rules retain unavailable scope so file-change consumers can withhold a
+complete comparison. Observed symlinks remain outside regular-file content coverage.
+
 Inventory failure는 해당 observation scope에 표시한다. Structural adapter가
 `unavailable`, `unsupported` 또는 `failed`여도 이미 성공한 inventory를 삭제하거나
 빈 결과로 바꾸지 않는다. 반대로 inventory만으로 parser-confirmed entity나 semantic

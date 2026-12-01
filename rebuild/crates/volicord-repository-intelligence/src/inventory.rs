@@ -123,6 +123,7 @@ pub fn inventory_repository(
         classifications: BTreeSet::from([InventoryClassification::Included]),
         size_bytes: None,
         content_sha256: None,
+        owner_executable: None,
         diagnostic_ids: Vec::new(),
     });
     scan_directory(request.root, Path::new(""), &mut state);
@@ -243,6 +244,17 @@ impl ScanState {
         }
     }
 
+    fn mark_directory_unavailable(&mut self, area: &AreaId) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| &entry.area == area) {
+            entry
+                .classifications
+                .remove(&InventoryClassification::Included);
+            entry
+                .classifications
+                .insert(InventoryClassification::Unavailable);
+        }
+    }
+
     fn diagnostic(
         &mut self,
         code: &str,
@@ -277,14 +289,7 @@ fn scan_directory(absolute: &Path, relative: &Path, state: &mut ScanState) {
                 area.clone(),
                 DiagnosticSeverity::Error,
             );
-            if let Some(entry) = state.entries.iter_mut().find(|entry| entry.area == area) {
-                entry
-                    .classifications
-                    .remove(&InventoryClassification::Included);
-                entry
-                    .classifications
-                    .insert(InventoryClassification::Unavailable);
-            }
+            state.mark_directory_unavailable(&area);
             return;
         }
     };
@@ -307,9 +312,10 @@ fn scan_directory(absolute: &Path, relative: &Path, state: &mut ScanState) {
                 state.diagnostic(
                     "directory_entry_unavailable",
                     format!("a directory entry could not be read: {error}"),
-                    area,
+                    area.clone(),
                     DiagnosticSeverity::Error,
                 );
+                state.mark_directory_unavailable(&area);
             }
         }
     }
@@ -349,6 +355,7 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
                 classifications: BTreeSet::from([InventoryClassification::Unavailable]),
                 size_bytes: None,
                 content_sha256: None,
+                owner_executable: None,
                 diagnostic_ids: vec![diagnostic],
             });
             return;
@@ -380,6 +387,7 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
             classifications,
             size_bytes: None,
             content_sha256: None,
+            owner_executable: None,
             diagnostic_ids: vec![diagnostic],
         });
         return;
@@ -393,6 +401,7 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
             classifications,
             size_bytes: None,
             content_sha256: None,
+            owner_executable: None,
             diagnostic_ids: Vec::new(),
         });
         if !excluded {
@@ -418,6 +427,7 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
             classifications,
             size_bytes: None,
             content_sha256: None,
+            owner_executable: None,
             diagnostic_ids: vec![diagnostic],
         });
         return;
@@ -433,13 +443,14 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
             classifications,
             size_bytes: Some(metadata.len()),
             content_sha256: None,
+            owner_executable: None,
             diagnostic_ids: Vec::new(),
         });
         return;
     }
 
     match content::observe(&absolute, &relative) {
-        Ok(content) => {
+        Ok((content, owner_executable)) => {
             if content.binary {
                 classifications.insert(InventoryClassification::Binary);
             } else {
@@ -458,6 +469,7 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
                 classifications,
                 size_bytes: Some(content.size),
                 content_sha256: Some(content.sha256),
+                owner_executable,
                 diagnostic_ids: Vec::new(),
             });
         }
@@ -477,6 +489,7 @@ fn scan_entry(absolute: PathBuf, relative: PathBuf, state: &mut ScanState) {
                 classifications,
                 size_bytes: Some(metadata.len()),
                 content_sha256: None,
+                owner_executable: None,
                 diagnostic_ids: vec![diagnostic],
             });
         }
@@ -1180,6 +1193,16 @@ fn inventory_fingerprint(entries: &[InventoryEntry]) -> String {
         if let Some(content) = &entry.content_sha256 {
             hash_part(&mut hasher, content.as_bytes());
         }
+        if let Some(executable) = entry.owner_executable {
+            hash_part(
+                &mut hasher,
+                if executable {
+                    b"owner_executable"
+                } else {
+                    b"not_owner_executable"
+                },
+            );
+        }
     }
     hex_digest(hasher.finalize().as_slice())
 }
@@ -1357,6 +1380,7 @@ fn load_directory_ignores(absolute: &Path, relative: &Path, state: &mut ScanStat
                 area,
                 DiagnosticSeverity::Warning,
             );
+            state.mark_directory_unavailable(&directory_area(relative));
             return;
         }
     };
@@ -1376,6 +1400,7 @@ fn load_directory_ignores(absolute: &Path, relative: &Path, state: &mut ScanStat
             area.clone(),
             DiagnosticSeverity::Warning,
         );
+        state.mark_directory_unavailable(&directory_area(relative));
     }
     match builder.build() {
         Ok(rules) => state.ignore_patterns.push(rules),
@@ -1386,6 +1411,7 @@ fn load_directory_ignores(absolute: &Path, relative: &Path, state: &mut ScanStat
                 area,
                 DiagnosticSeverity::Warning,
             );
+            state.mark_directory_unavailable(&directory_area(relative));
         }
     }
 }

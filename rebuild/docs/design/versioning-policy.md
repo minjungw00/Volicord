@@ -205,6 +205,13 @@ Source, inventory, worktree, time and freshness. Graph readers retain full typed
 change readers do not certify graph meaning. Canonical, Candidate, Source, explanation and
 Analysis/cache formats are unchanged.
 
+Analysis Snapshot 5 inventory entries can carry an observed `owner_executable`
+bit for an included regular file. The same optional field is decoded by full,
+metadata, and scoped change readers, with absence representing an unobserved
+mode. Earlier snapshots remain readable for historical inspection and cannot
+establish Work timing or attribution for files with unknown modes. A current
+analysis records new evidence without rewriting a historical Work baseline.
+
 The sole production normalizer initially assigns symbols in current first-seen order. Before
 the existing byte-delta encoding, an optional verified complete base can plan scalar slots:
 exact still-used tokens keep their slots; new tokens can occupy obsolete slots with the same
