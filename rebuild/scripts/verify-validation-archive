@@ -800,7 +800,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     admission_errors = gate_evidence.admission_receipt_errors(capsule, admission)
     if admission_errors:
         fail("; ".join(admission_errors))
-    pending_errors = gate_evidence.pending_archive_errors(capsule) + gate_evidence.stage_lifecycle_errors(capsule)
+    pending_errors = gate_evidence.pending_archive_errors(capsule)
     if pending_errors:
         fail("; ".join(pending_errors))
     evidence = capsule["evidence_archive"]

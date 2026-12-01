@@ -283,7 +283,7 @@ fn mapped_test() {
     tools = root / "rebuild/validation/shared"
     tools.mkdir(parents=True)
     for name in ("build_boundary.py", "candidate_repository.py", "contract_coverage.py",
-                 "gate_evidence.py", "process_capture.py"):
+                 "gate_evidence.py", "process_capture.py", "execution_evidence.py", "final_commands.py"):
         shutil.copy2(Path(__file__).with_name(name), tools / name)
     (tools / "contract-coverage.json").write_text(json.dumps(mapping))
     runner = root / "rebuild/scripts/validate"

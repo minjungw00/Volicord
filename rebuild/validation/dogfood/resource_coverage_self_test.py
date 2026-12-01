@@ -186,6 +186,8 @@ class ConsumerTests(unittest.TestCase):
             resource = observation(2, purpose='naturalistic')
             value = {'kind': 'phase8_dogfood_campaign', 'schema_version': 9,
                 'campaign_root': str(root), 'evidence_purpose': 'naturalistic',
+                'campaign_id': 'resource-coverage-test', 'candidate_head': 'b' * 40,
+                'journeys': {}, 'works': {},
                 'candidate_artifacts': {'volicord-mcp': {'sha256': 'a' * 64}},
                 'naturalistic_memory_evidence': resource}
             value['live_evidence_obligations'] = c.live_evidence_obligations(value['candidate_artifacts'], resource)

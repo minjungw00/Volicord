@@ -65,7 +65,7 @@ def copy_v11_harness(candidate: Path) -> None:
         )),
         *(ROOT / "rebuild/validation/shared" / name for name in (
             "recorded_action_evidence.py", "mcp_frames.py", "process_capture.py", "gate_evidence.py",
-            "candidate_repository.py", "build_boundary.py",
+            "candidate_repository.py", "build_boundary.py", "execution_evidence.py", "final_commands.py",
         )),
     ))
 

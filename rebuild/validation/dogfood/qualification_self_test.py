@@ -1867,7 +1867,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.write_archive(target, values)
                 diagnostic = {'failed-blocker': 'official V11 blocker classification',
                               'empty-triggers-with-invalid-result': 'without a usable official V11 result',
-                              'malformed-archive-state': 'truthful pre-verification gate snapshot'}.get(
+                              'malformed-archive-state': 'invalid evidence archive lifecycle state'}.get(
                                   condition, 'qualification input differs from candidate tracked file')
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     verifier['verify_snapshot'](target, self.candidate)

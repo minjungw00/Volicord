@@ -736,6 +736,7 @@ def assert_maintained_contract_admission(root: Path) -> None:
                 "wrapper_exit_code": 1 if name == failed_check else 0,
                 "outcome": "failed" if name == failed_check else "succeeded",
                 "termination": None,
+                "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
             }
 
         rejected = gate.evaluate_admission(
