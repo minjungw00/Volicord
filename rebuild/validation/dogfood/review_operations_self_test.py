@@ -2514,6 +2514,89 @@ class WorkflowTests(unittest.TestCase):
             ops.prepare(self.root, target, reviewer_kind="agent", session_id="reviewer")
         self.assertEqual(snapshot(target), before)
 
+    def test_evaluation_publication_stays_bound_through_review_and_qualification(self):
+        import evaluation_runs
+        import machine_findings
+        import qualification_policy
+
+        target = self.target()
+        target.mkdir()
+        path = target / "evaluation.json"
+        receipt_path = path.with_name("receipt.json")
+        original = evaluation_runs.read_publication(self.evaluation)
+        original_ref = {"run_id": original.value["run_id"], "sha256": ops.digest(original.data)}
+        changed = {key: value for key, value in original.value.items() if key != "run_id"}
+        nonce = changed["run_nonce"]
+        changed["run_nonce"] = ("0" if nonce[0] != "0" else "1") + nonce[1:]
+        changed["run_id"] = machine_findings.digest(changed)
+        changed_path = evaluation_runs.publish(target / "changed", changed)
+        other = evaluation_runs.read_publication(changed_path)
+        original_select = ops.select_evidence
+        original_hash = harness.sha256
+
+        def reject_loose_hash(selected):
+            if selected == path:
+                raise AssertionError("consumer re-read the evaluation hash outside its publication")
+            return original_hash(selected)
+
+        candidate = original.value["candidate_head"]
+        consumers = (
+            ("review", lambda output: ops.prepare(self.root, output, reviewer_kind="agent",
+                session_id="evaluation-binding", evaluation_path=path)),
+            ("qualification", lambda output: qualification_policy.qualify(self.root, path, output,
+                candidate=candidate)),
+        )
+        for consumer, execute in consumers:
+            for control, error, diagnostic in (
+                    ("unchanged", None, None),
+                    ("changed", ValueError, "changed during"),
+                    ("receipt-changed", ValueError, "changed during"),
+                    ("evaluation-missing", ValueError, "missing, symlink or oversized review artifact"),
+                    ("receipt-missing", ValueError, "missing, symlink or oversized review artifact"),
+                    ("mismatch", ValueError, "publication hash/identity changed"),
+                    ("interrupted", KeyboardInterrupt, None)):
+                with self.subTest(consumer=consumer, control=control):
+                    path.write_bytes(original.data)
+                    receipt_path.write_bytes(original.receipt)
+                    output = target / (consumer + "-" + control)
+
+                    def select(*args, **kwargs):
+                        result = original_select(*args, **kwargs)
+                        if control == "changed":
+                            path.write_bytes(other.data)
+                            receipt_path.write_bytes(other.receipt)
+                        elif control == "receipt-changed":
+                            receipt_path.write_bytes(original.receipt + b"\n")
+                        elif control == "evaluation-missing":
+                            path.unlink()
+                        elif control == "receipt-missing":
+                            receipt_path.unlink()
+                        elif control == "mismatch":
+                            receipt_path.write_bytes(other.receipt)
+                        elif control == "interrupted":
+                            raise KeyboardInterrupt
+                        return result
+
+                    with patch.object(ops, "select_evidence", side_effect=select), \
+                            patch.object(harness, "sha256", side_effect=reject_loose_hash):
+                        if error is None:
+                            result = execute(output)
+                        elif diagnostic is None:
+                            with self.assertRaises(error):
+                                execute(output)
+                        else:
+                            with self.assertRaisesRegex(error, diagnostic):
+                                execute(output)
+                    if error is not None:
+                        self.assertFalse(output.exists())
+                    elif consumer == "review":
+                        preparation, _, _ = ops.load_package(output)
+                        binding = preparation["binding"]["machine_evaluation"]
+                        self.assertEqual({key: binding[key] for key in original_ref}, original_ref)
+                    else:
+                        self.assertEqual(result["evaluation_run"], original_ref)
+                        self.assertEqual(qualification_policy.verify_qualification(output / "qualification.json"), result)
+
     def test_publication_preserves_a_destination_created_at_rename(self):
         target = self.target()
         exclusive = publication.rename_directory_no_replace

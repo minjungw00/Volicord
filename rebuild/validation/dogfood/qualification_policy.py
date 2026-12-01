@@ -322,11 +322,12 @@ def verify_technical(candidate, capsule_path, archive_path, *, candidate_artifac
 
 def qualify(root, evaluation_path, output, *, candidate, review_roots=(), capsule_path=None, archive_path=None):
     import campaign
-    manifest = campaign.load_evidence_set(root)
-    evaluation_data = operations.bounded_read(evaluation_path)
-    evaluation = evaluation_runs.load(evaluation_path)
-    purpose = evidence_purpose.require_same(manifest, evaluation)
-    evidence_hash = campaign.harness.sha256(root / "evidence-set.json")
+    manifest, evidence_data = campaign.read_evidence_set(root)
+    publication = evaluation_runs.read_publication(evaluation_path)
+    evaluation = publication.value
+    evaluation_ref = {"run_id": evaluation["run_id"], "sha256": operations.digest(publication.data)}
+    evidence_purpose.require_same(manifest, evaluation)
+    evidence_hash = operations.digest(evidence_data)
     review.require(candidate == manifest["candidate_head"] == evaluation["candidate_head"], "Product candidate mismatch")
     review.require(evaluation["evidence_set"] == {"path": "evidence-set.json", "sha256": evidence_hash}, "evaluation evidence mismatch")
     _, index, _ = operations.select_evidence(root, manifest, evaluation, include_raw=False)
@@ -343,8 +344,7 @@ def qualify(root, evaluation_path, output, *, candidate, review_roots=(), capsul
         evidence_purpose.require_same(manifest, binding)
         review.require(binding["candidate_head"] == candidate and binding["evidence_set"] == {"sha256": evidence_hash}, "review candidate/evidence mismatch")
         if binding["machine_evaluation"] is not None:
-            review.require(binding["machine_evaluation"] == {"run_id": evaluation["run_id"],
-                "sha256": campaign.harness.sha256(evaluation_path),
+            review.require(binding["machine_evaluation"] == {**evaluation_ref,
                 "recorded_policy": evaluation["policy"],
                 "policy_verification": "recorded_identity_not_current_equivalence"}, "review binds a different machine run")
         review.require(review.criterion_specs(prep["index"], prep["rubric"]) == specs, "review criterion coverage differs from evidence")
@@ -360,20 +360,18 @@ def qualify(root, evaluation_path, output, *, candidate, review_roots=(), capsul
         candidate_artifacts=manifest["candidate_artifacts"])
     result = {"kind": "phase8_dogfood_result", "schema_version": 3, "candidate_head": candidate,
         "evidence_set": evaluation["evidence_set"], "evaluator_revision": campaign.harness.git_head(campaign.ROOT),
-        "policy": identity(), "evaluation_run": {"run_id": evaluation["run_id"], "sha256": campaign.harness.sha256(evaluation_path)},
+        "policy": identity(), "evaluation_run": evaluation_ref,
         "qualitative_review_runs": sorted(references, key=lambda v: v["run_id"]), "run_nonce": secrets.token_hex(16),
         **combine(evaluation, specs, reviews, technical,
             naturalistic_resource=manifest.get("naturalistic_memory_evidence"))}
     result["run_id"] = machine.digest(result)
     validate_result(result)
-    campaign.load_evidence_set(root)
-    review.require(campaign.harness.sha256(root / "evidence-set.json") == evidence_hash
-        and operations.bounded_read(evaluation_path) == evaluation_data
-        and evaluation_runs.load(evaluation_path) == evaluation, "qualification inputs changed during review")
     for path, snapshot, recorded in review_snapshots:
         prep, sha, _, current_bytes = operations.verified_package_bytes(path)
         review.require(current_bytes == snapshot and operations.recorded_files(path, prep, sha) == recorded,
             "review input changed during qualification")
+    review.require(campaign.read_evidence_set(root)[1] == evidence_data
+        and evaluation_runs.read_publication(evaluation_path) == publication, "qualification inputs changed during review")
     if output is not None:
         review.require(not output.resolve().is_relative_to(root.resolve()), "qualification output must be outside campaign")
         inputs = {"campaign_root": str(root.resolve()), "evaluation": str(evaluation_path.resolve()),

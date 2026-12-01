@@ -6598,7 +6598,11 @@ current-schema policy and replays its observations without claiming current-poli
 equivalence or new authority.
 
 Lineage publication retains the exact evaluation, receipt and qualification
-bytes checked by their loaders. Bound raw artifacts are verified while copying.
+bytes checked by their loaders. Review preparation and qualification derive
+their references from the same validated campaign evidence bytes and evaluation
+publication they consume. Before publishing, both revalidate the evaluation
+and compare its exact data and receipt bytes with that snapshot.
+Bound raw artifacts are verified while copying.
 Ancestor synchronization also covers an existing prefix left by an interrupted
 publication. Test-only conversation generators live outside the evaluator's
 policy file inventory so fixture edits do not change policy identity.

@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import evidence_purpose
+import evaluation_runs
 import os
 from pathlib import Path
 import re
@@ -949,18 +950,17 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
     c = campaign_api()
     root, output = root.resolve(), output.absolute()
     review.require(not output.resolve().is_relative_to(root), "review run must be outside immutable campaign input")
-    manifest = c.load_evidence_set(root)
-    evidence_hash = digest(bounded_read(root / "evidence-set.json"))
+    manifest, evidence_data = c.read_evidence_set(root)
+    evidence_hash = digest(evidence_data)
     evaluation, machine_binding = None, None
     if evaluation_path is not None:
         evaluation_path = evaluation_path.resolve()
-        from evaluation_runs import load
-        data = bounded_read(evaluation_path)
-        evaluation = load(evaluation_path, for_review=True)
+        publication = evaluation_runs.read_publication(evaluation_path, for_review=True)
+        evaluation = publication.value
         evidence_purpose.require_same(manifest, evaluation)
         review.require(evaluation["candidate_head"] == manifest["candidate_head"]
             and evaluation["evidence_set"] == {"path": "evidence-set.json", "sha256": evidence_hash}, "machine run evidence-set/candidate mismatch")
-        machine_binding = {"run_id": evaluation["run_id"], "sha256": digest(data),
+        machine_binding = {"run_id": evaluation["run_id"], "sha256": digest(publication.data),
             "recorded_policy": evaluation["policy"], "policy_verification": "recorded_identity_not_current_equivalence"}
     policy = review.rubric(c.harness.load_definition())
     reviewer = review.reviewer(reviewer_kind, run_id or secrets.token_hex(16), session_id)
@@ -1071,13 +1071,12 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
     files["draft.json"] = encoded(review.template(preparation, digest(preparation_bytes)))
     review.require(len(files["package.json"]) <= MAX_FILE_BYTES, "review package manifest exceeds bound")
     review.require(len(files["draft.json"]) <= MAX_DRAFT_BYTES, "review draft exceeds bound")
-    # Source and machine references must still match immediately before publication.
-    c.load_evidence_set(root)
-    review.require(c.harness.sha256(root / "evidence-set.json") == evidence_hash, "evidence set changed during preparation")
-    if evaluation_path is not None:
-        review.require(c.harness.sha256(evaluation_path) == machine_binding["sha256"], "machine run changed during preparation")
     for data in files.values():
         require_review_artifact_safe(data)
+    review.require(c.read_evidence_set(root)[1] == evidence_data, "evidence set changed during preparation")
+    if evaluation_path is not None:
+        review.require(evaluation_runs.read_publication(evaluation_path, for_review=True) == publication,
+            "machine run changed during preparation")
     publish_directory(output, files)
     return {"state": "prepared", "review_root": str(output), "package_id": package_id,
         "review_run_id": reviewer["run_id"], "reviewer_kind": reviewer_kind,
