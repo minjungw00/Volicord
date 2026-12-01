@@ -2082,6 +2082,15 @@ does not run conversion filters to settle the comparison. Raw session Git
 command observations retain their original scope. Older retained records
 preserve their original Git status basis.
 
+Collection and live publication verification bracket two patch reads with
+byte, type, and mode observations of the tracked and attested untracked
+paths. They also recheck HEAD, status, index, flags, and the untracked
+inventory. A missing or different observation fails the capture even when
+Git's status code is unchanged. These checks observe changes across reads
+without locking other writers. Rehearsal input generation and repository
+qualification read the same exact Git origin value, including trailing
+whitespace and the explicit absence of an origin.
+
 Private reconstruction applies the staged and unstaged patches to a disposable
 Git index. It compares the staged index and the final tracked paths, modes and
 blob hashes with the retained evidence before publishing. Files whose worktree

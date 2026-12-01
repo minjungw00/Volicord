@@ -271,6 +271,40 @@ class EvidenceControlTests(unittest.TestCase):
             self.assertFalse((self.root / "batch-publication.json").exists())
             (self.repository / name).write_bytes(original)
 
+    def test_change_with_same_git_status_during_final_check_rolls_back_installed_files(self):
+        self.dirty()
+        path = self.repository / "untracked.txt"
+        status = self.git(self.repository, "status", "--porcelain=v1", "-z")
+        before = self.snapshot_campaign()
+        real_git = repository_state.git
+        fired = False
+
+        def mutate(repository, *arguments, **options):
+            nonlocal fired
+            if (not fired and repository == self.repository and arguments[0] == "diff"
+                    and "--cached" not in arguments
+                    and (self.root / "batch-publication.json").is_file()):
+                self.assertTrue((self.root / "evidence-set.json").is_file())
+                fired = True
+                path.write_bytes(b"changed while publishing\n")
+            return real_git(repository, *arguments, **options)
+
+        with patch.object(repository_state, "git", side_effect=mutate):
+            with self.assertRaisesRegex(c.IntegrityError, "changed during attestation"):
+                self.collect()
+        self.assertTrue(fired)
+        self.assertEqual(self.git(self.repository, "status", "--porcelain=v1", "-z"), status)
+        self.assertEqual(self.snapshot_campaign(), before)
+        self.assertFalse((self.root / "evidence-set.json").exists())
+        self.assertFalse((self.root / "batch-publication.json").exists())
+        self.collect()
+        manifest = c.load_evidence_set(self.root)
+        final = next(item for item in manifest["journey_final_evidence"]
+            if item["journey_id"] == "journey-small-python")
+        record, = final["repository_revision_lineage"]["repository_state"]["untracked"]
+        self.assertEqual(record["path"], path.name)
+        self.assertEqual(record["sha256"], repository_state.digest(path.read_bytes()))
+
     def test_second_batch_publisher_cannot_overwrite_a_newer_baseline(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

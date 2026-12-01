@@ -57,6 +57,13 @@ def git_absolute_path(repository, *arguments):
     return path
 
 
+def repository_origin(repository):
+    try:
+        return git_line(repository, "remote", "get-url", "origin")
+    except (OSError, StateError):
+        return None
+
+
 def blob_sha256(repository, object_id):
     """Hash the exact Git blob without materializing its contents in memory."""
     with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "blob", object_id],
@@ -82,6 +89,8 @@ def path_text(raw):
 
 STATUS_ARGS = ("-c", "status.renames=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
 INDEX_ARGS = ("ls-files", "--stage", "-z")
+PATCH_ARGS = ("--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+    "--no-renames", "--src-prefix=a/", "--dst-prefix=b/")
 HIDDEN_FLAGS = {"h": ("assume_unchanged",), "S": ("skip_worktree",),
     "s": ("assume_unchanged", "skip_worktree")}
 FILE_KINDS = {"100644": "file", "100755": "executable", "120000": "symlink"}
@@ -287,6 +296,34 @@ def file_state(repository, name, *, missing_allowed=False, replacement_leaves=()
     return {"path": name, "state": kind, "bytes": len(content), "sha256": digest(content)}
 
 
+def untracked_worktree_names(repository, staged_path):
+    raw = git(repository, "ls-files", "--others", "--exclude-standard", "-z")
+    return [name for record in sorted(raw.split(b"\0")) if record
+            and (name := path_text(record)) != staged_path]
+
+
+def worktree_files(repository, *, index, head_names, flags, status, untracked_names, staged_path):
+    index_names = set(index)
+    deleted_head = {item["path"] for item in status if item["index"] == "D"} & (head_names - index_names)
+    deleted_index = {item["path"] for item in status if item["worktree"] == "D"} & index_names
+    deleted = deleted_head | deleted_index
+    # Current leaves determine which replacements may coexist with a Git deletion.
+    current = {name: hidden_worktree_file(repository, name) if name in flags else file_state(repository, name)
+        for name in sorted((index_names - deleted_index) | set(untracked_names))}
+    replacement_leaves = current.keys() | ({staged_path} if staged_path is not None else set())
+    tracked = [current[name] if name in current else file_state(repository, name,
+        missing_allowed=name in deleted, replacement_leaves=replacement_leaves, git_deleted=name in deleted)
+        for name in sorted(head_names | index_names)]
+    untracked = [current[name] for name in untracked_names]
+    checks = check_hidden_index(repository, index, flags, {item["path"]: item for item in tracked})
+    return tracked, untracked, checks
+
+
+def worktree_patches(repository, head):
+    return {"staged": git(repository, "diff", "--cached", *PATCH_ARGS, head, "--"),
+            "unstaged": git(repository, "diff", *PATCH_ARGS, "--")}
+
+
 def observe(repository: Path, *, publication_stage: Path | None = None):
     if repository.is_symlink() or any(parent.is_symlink() for parent in repository.parents):
         raise StateError("unexpected repository root path escape")
@@ -314,34 +351,35 @@ def observe(repository: Path, *, publication_stage: Path | None = None):
     index_data = git(repository, *INDEX_ARGS)
     index = read_index(index_data)
     flags = hidden_index_flags(repository)
-    index_names = set(index)
     head_names = set()
-    for record in git(repository, "ls-tree", "-r", "-z", "HEAD").split(b"\0"):
+    for record in git(repository, "ls-tree", "-r", "-z", head).split(b"\0"):
         if record:
             metadata, name = record.split(b"\t", 1)
             if metadata.split()[0] == b"160000":
                 raise StateError("unverifiable HEAD submodule")
             head_names.add(path_text(name))
-    deleted_head = {item["path"] for item in status if item["index"] == "D"} & (head_names - index_names)
-    deleted_index = {item["path"] for item in status if item["worktree"] == "D"} & index_names
-    deleted = deleted_head | deleted_index
-    untracked_names = [path_text(name) for name in sorted(git(repository, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) if name]
-    if staged_path in untracked_names:
-        untracked_names.remove(staged_path)
-    # Attest current leaves first. HEAD-only staged deletions and index leaves
-    # deleted in the worktree are historical paths, not current filesystem leaves.
-    current = {name: hidden_worktree_file(repository, name) if name in flags else file_state(repository, name)
-        for name in sorted((index_names - deleted_index) | set(untracked_names))}
-    replacement_leaves = current.keys() | ({staged_path} if staged_path is not None else set())
-    tracked = [current[name] if name in current else file_state(repository, name,
-        missing_allowed=name in deleted, replacement_leaves=replacement_leaves, git_deleted=name in deleted)
-        for name in sorted(head_names | index_names)]
-    untracked = [current[name] for name in untracked_names]
-    tracked_by_name = {item["path"]: item for item in tracked}
-    checks = check_hidden_index(repository, index, flags, tracked_by_name)
-    options = ("--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/")
-    patches = {"staged": git(repository, "diff", "--cached", *options, "HEAD", "--"),
-               "unstaged": git(repository, "diff", *options, "--")}
+    untracked_names = untracked_worktree_names(repository, staged_path)
+    leaf_scope = dict(index=index, head_names=head_names, flags=flags, status=status,
+                      untracked_names=untracked_names, staged_path=staged_path)
+    files = worktree_files(repository, **leaf_scope)
+    patches = worktree_patches(repository, head)
+
+    # Porcelain can stay identical while an already dirty file changes.
+    # Bracket the patch reads with byte and mode comparisons of the same leaves.
+    try:
+        unchanged = (worktree_patches(repository, head) == patches
+                     and git(repository, "rev-parse", "HEAD").decode().strip() == head
+                     and git(repository, *STATUS_ARGS) == status_raw
+                     and git(repository, *INDEX_ARGS) == index_data
+                     and hidden_index_flags(repository) == flags
+                     and untracked_worktree_names(repository, staged_path) == untracked_names
+                     and worktree_files(repository, **leaf_scope) == files)
+    except (OSError, StateError) as error:
+        raise StateError("repository changed during attestation") from error
+    if not unchanged:
+        raise StateError("repository changed during attestation")
+
+    tracked, untracked, checks = files
     value = {"kind": "dogfood_journey_repository_state", "schema_version": 1,
              "final_head": head, "status": status, "index": [index[name] for name in sorted(index)],
              "tracked": tracked, "untracked": untracked,
@@ -351,15 +389,6 @@ def observe(repository: Path, *, publication_stage: Path | None = None):
     if checks:
         value["index_checks"] = checks
     value["fingerprint"] = digest(b"dogfood-journey-repository-state\0" + encoded(value))
-    # Detect ordinary concurrent mutation; this is observation, not filesystem locking.
-    rechecked = dict(tracked_by_name)
-    for name in flags.keys() - deleted_index:
-        rechecked[name] = hidden_worktree_file(repository, name)
-    if (git(repository, "rev-parse", "HEAD").decode().strip() != head
-            or git(repository, *STATUS_ARGS) != status_raw
-            or git(repository, *INDEX_ARGS) != index_data or hidden_index_flags(repository) != flags
-            or rechecked != tracked_by_name or check_hidden_index(repository, index, flags, rechecked) != checks):
-        raise StateError("repository changed during attestation")
     return value, patches
 
 

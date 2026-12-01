@@ -556,6 +556,62 @@ class RepositoryStateTests(unittest.TestCase):
                 if not commit:
                     (self.repo / "concurrent").unlink()
 
+    def test_same_status_file_and_patch_mutations_are_rejected(self):
+        tracked = self.repo / "tracked.txt"
+        untracked = self.repo / "notes.txt"
+        tracked.write_bytes(b"first\n")
+        untracked.write_bytes(b"first\n")
+        status = self.git("status", "--porcelain=v1", "-z")
+        real_git = state.git
+        for case in ("tracked", "untracked", "untracked_mode", "transient_patch"):
+            with self.subTest(case=case):
+                path = untracked if case.startswith("untracked") else tracked
+                original_mode = path.stat().st_mode
+                fired = False
+
+                def mutate(repository, *arguments, **options):
+                    nonlocal fired
+                    if not fired and arguments[0] == "diff" and "--cached" not in arguments:
+                        fired = True
+                        if case == "untracked_mode":
+                            path.chmod(original_mode ^ 0o100)
+                        else:
+                            path.write_bytes(b"later\n")
+                        result = real_git(repository, *arguments, **options)
+                        if case == "transient_patch":
+                            path.write_bytes(b"first\n")
+                        return result
+                    return real_git(repository, *arguments, **options)
+
+                with mock.patch.object(state, "git", side_effect=mutate):
+                    with self.assertRaisesRegex(state.StateError, "changed during attestation"):
+                        state.observe(self.repo)
+                self.assertTrue(fired)
+                self.assertEqual(self.git("status", "--porcelain=v1", "-z"), status)
+                path.chmod(original_mode)
+                path.write_bytes(b"first\n")
+        captured, patches = state.observe(self.repo)
+        state.verify_retained(captured, patches)
+        self.assertIn(b"+first", patches["unstaged"])
+
+    def test_missing_leaf_in_second_read_is_attestation_failure(self):
+        note = self.repo / "notes.txt"
+        note.write_bytes(b"present\n")
+        original = state.worktree_files
+        call_count = 0
+
+        def observe_files(repository, **scope):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 2:
+                note.unlink()
+            return original(repository, **scope)
+
+        with mock.patch.object(state, "worktree_files", side_effect=observe_files):
+            with self.assertRaisesRegex(state.StateError, "changed during attestation") as failure:
+                state.observe(self.repo)
+        self.assertIn("missing attested repository file", str(failure.exception.__cause__))
+
     def test_dirty_exact_bytes_determinism_and_no_git_mutation(self):
         (self.repo / "tracked.txt").write_bytes(b"staged\x00bytes\n")
         self.git("add", "tracked.txt")
@@ -801,6 +857,36 @@ class RepositoryStateTests(unittest.TestCase):
             self.assertEqual(json.loads(archive.read("repository-state.json")), captured)
             self.assertIsNone(archive.testzip())
         self.assertEqual([item["path"] for item in state.observe(self.repo)[0]["untracked"]], [output.name])
+
+    def test_replay_rechecks_existing_untracked_bytes_and_allows_same_path_retry(self):
+        from repository_replay import export
+
+        notes = self.repo / "notes.txt"
+        notes.write_bytes(b"original\n")
+        captured, patches = state.observe(self.repo)
+        retained, _ = self.replay_inputs(captured, patches)
+        output = self.repo / "replay.zip"
+        real_git = state.git
+        fired = False
+
+        def mutate(repository, *arguments, **options):
+            nonlocal fired
+            if (not fired and arguments[0] == "diff" and "--cached" not in arguments
+                    and list(self.repo.glob(".publication-*"))):
+                fired = True
+                notes.write_bytes(b"modified\n")
+            return real_git(repository, *arguments, **options)
+
+        with mock.patch.object(state, "git", side_effect=mutate):
+            with self.assertRaisesRegex(state.StateError, "changed during attestation"):
+                export(retained, self.repo, output, [notes.name])
+        self.assertTrue(fired)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.repo.glob(".publication-*")), [])
+        notes.write_bytes(b"original\n")
+        export(retained, self.repo, output, [notes.name])
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(archive.read("untracked/" + notes.name), b"original\n")
 
     def test_hidden_path_with_conversion_is_unverified_without_invoking_filter(self):
         source = self.repo / "tracked.txt"

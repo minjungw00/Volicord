@@ -12,6 +12,58 @@ import rehearsal  # Import the actual runner and its bounded workflow builders.
 from rehearsal_test_support import passed_result
 
 
+class RepositoryInputTests(unittest.TestCase):
+    def test_rehearsal_persists_exact_local_origin_for_qualification_and_clone(self):
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidate = root / "candidate"
+            candidate.mkdir()
+
+            def git(repository, *args):
+                return subprocess.check_output(["git", "-C", str(repository), *args],
+                    stderr=subprocess.PIPE)
+
+            git(candidate, "init", "-q")
+            (candidate / "README.md").write_text("local candidate\n")
+            git(candidate, "add", "README.md")
+            git(candidate, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "baseline")
+            harness = rehearsal.c.harness
+            revision = harness.git_head(candidate)
+            definition = harness.load_definition()
+            with patch.object(rehearsal.c, "ROOT", candidate), patch.object(harness, "ROOT", candidate):
+                for label, name in (("space", "local origin "), ("newline", "local origin\n"),
+                        ("missing", None)):
+                    with self.subTest(origin=label):
+                        origin = None if name is None else str(root / name)
+                        if origin is not None:
+                            remote = Path(origin)
+                            remote.mkdir()
+                            git(remote, "init", "-q", "--bare")
+                            git(candidate, "remote", "add", "origin", origin)
+                        run = root / label
+                        run.mkdir()
+                        inputs = rehearsal.repositories(run, revision, rehearsal.Processes(run / "logs"))
+                        spec = rehearsal.c.read_json(inputs)["repositories"][0]
+                        self.assertEqual(spec["origin"], origin)
+                        identity = harness.repository_identity("volicord", spec, definition)
+                        self.assertEqual(identity["status"], "passed", identity)
+                        checkout = run / "checkout"
+                        rehearsal.c.clone_repository(candidate, checkout, revision)
+                        rehearsal.c.verify_qualified_checkout(checkout, spec, identity, definition)
+                        if origin is not None:
+                            for wrong in (origin.rstrip(), None):
+                                observed = harness.repository_identity("volicord",
+                                    dict(spec, origin=wrong), definition)
+                                self.assertIn("configured origin does not match the source repository",
+                                    observed["blockers"])
+                            git(candidate, "remote", "remove", "origin")
+
+
 class ProductProcessTests(unittest.TestCase):
     """Real pipe/EOF/exit controls, never candidate rehearsal receipts."""
 

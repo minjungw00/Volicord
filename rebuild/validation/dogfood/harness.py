@@ -1170,10 +1170,7 @@ def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, A
     except (OSError, repository_state.StateError):
         is_root = False
     head = git_head(path) if is_root else None
-    try:
-        origin = repository_state.git_line(path, "remote", "get-url", "origin") if is_root else None
-    except (OSError, repository_state.StateError):
-        origin = None
+    origin = repository_state.repository_origin(path) if is_root else None
     files = {}
     license_identity = {"spdx": spec.get("license_spdx"), "file": None, "sha256": None}
     blockers: list[str] = []

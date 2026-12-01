@@ -1215,6 +1215,10 @@ ignored files are outside this Git observation boundary. Publication
 rechecks the final target state and rolls back on change. Historical inspection verifies retained
 bytes without requiring the original workspace. This does not establish actor attribution or
 verification success. The Product candidate workspace remains strictly clean and exact-HEAD-bound.
+The live observer compares file bytes, types and modes around two patch reads, so
+an edit to an already dirty or untracked file can invalidate capture even when its
+Git status code stays the same. Rehearsal preparation and qualification preserve
+the exact Git origin, including trailing whitespace.
 Assume-unchanged and skip-worktree entries are checked read-only against indexed
 blobs. Qualification and collection observe the physical file type and Git's
 owner-executable bit even when `core.symlinks=false` or `core.filemode=false`

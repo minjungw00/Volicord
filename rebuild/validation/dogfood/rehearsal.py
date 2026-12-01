@@ -35,6 +35,7 @@ import machine_findings
 import qualification_policy
 import qualitative_review
 import resource_observer
+import repository_state
 import result_lineage
 import rehearsal_support
 import launch_boundary_support
@@ -553,8 +554,8 @@ def authored_capture(path, repository, revision, session, task, activation, oper
 def repositories(root, candidate, logs):
     sources = root / "sources"
     sources.mkdir()
-    result = [{"class": "volicord", "path": str(c.ROOT), "origin": c.harness.command_output(c.ROOT,
-        "git", "remote", "get-url", "origin"), "revision": candidate}]
+    result = [{"class": "volicord", "path": str(c.ROOT),
+        "origin": repository_state.repository_origin(c.ROOT), "revision": candidate}]
     fixture = json.loads(FIXTURE.read_bytes())
     for kind in ("small-python", "polyglot-medium"):
         source = sources / kind
