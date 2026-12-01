@@ -542,9 +542,13 @@ class RepositoryStateTests(unittest.TestCase):
         real_git = state.git
         for commit in (False, True):
             with self.subTest(commit=commit):
+                fired = False
+
                 def mutate(repository, *arguments, **options):
+                    nonlocal fired
                     output = real_git(repository, *arguments, **options)
-                    if arguments[0] == "diff" and "--cached" not in arguments:
+                    if not fired and arguments[0] == "diff" and "--cached" not in arguments:
+                        fired = True
                         (self.repo / "concurrent").write_bytes(b"concurrent change")
                         if commit:
                             self.git("add", "concurrent")
@@ -553,6 +557,7 @@ class RepositoryStateTests(unittest.TestCase):
                 with mock.patch.object(state, "git", side_effect=mutate):
                     with self.assertRaisesRegex(state.StateError, "changed during attestation"):
                         state.observe(self.repo)
+                self.assertTrue(fired)
                 if not commit:
                     (self.repo / "concurrent").unlink()
 
