@@ -205,14 +205,28 @@ class EvidenceControlTests(unittest.TestCase):
         second.symlink_to(first.name)
         before = self.snapshot_campaign()
 
-        with self.assertRaisesRegex(c.IntegrityError, "cannot resolve repository symlink 'local-link'") as failure:
-            self.collect()
-        diagnostic = failure.exception.diagnostic
-        self.assertEqual(diagnostic["kind"], "dogfood_integrity_rejection")
-        self.assertEqual(diagnostic["collection_state"], "rejected")
-        self.assertEqual(diagnostic["finding"]["check"], "project_binding")
-        self.assertEqual(diagnostic["finding"]["basis"]["error_kind"], "StateError")
-        self.assertEqual(self.snapshot_campaign(), before)
+        def assert_rejected():
+            with self.assertRaisesRegex(c.IntegrityError, "cannot resolve repository symlink 'local-link'") as failure:
+                self.collect()
+            diagnostic = failure.exception.diagnostic
+            self.assertEqual(diagnostic["kind"], "dogfood_integrity_rejection")
+            self.assertEqual(diagnostic["collection_state"], "rejected")
+            self.assertEqual(diagnostic["finding"]["check"], "project_binding")
+            self.assertEqual(diagnostic["finding"]["basis"]["error_kind"], "StateError")
+            self.assertEqual(self.snapshot_campaign(), before)
+
+        assert_rejected()
+        second.unlink()
+        verify = c.verify_final_repository_states_for_publication
+
+        def cycle_during_publication(staged):
+            if (self.root / "batch-publication.json").is_file():
+                second.symlink_to(first.name)
+            verify(staged)
+
+        with patch.object(c, "verify_final_repository_states_for_publication", side_effect=cycle_during_publication):
+            assert_rejected()
+        self.assertTrue(second.is_symlink())
 
         second.unlink()
         # A dangling, in-scope target preserves the original link text.
