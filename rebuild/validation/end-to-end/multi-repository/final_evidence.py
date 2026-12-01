@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
-from importlib.machinery import SourceFileLoader
 import json
 import os
 from pathlib import Path
 from typing import Any, Sequence
 
+from final_commands import FINAL_COMMANDS
 from gate_evidence import (FINAL_SUMMARY_SCHEMA, STREAM_NAMES, bounded_artifact_bytes, decode_json_object,
                            final_progress_errors, read_bound_stream)
 
@@ -24,16 +23,6 @@ def valid_final_progress(summary: Any, final_commands: Sequence[Sequence[str]]) 
 
 def exact_final_passed(summary: dict[str, Any], final_commands: Sequence[Sequence[str]]) -> bool:
     return valid_final_progress(summary, final_commands) and summary["outcome"] == "succeeded"
-
-
-def maintained_final_commands(root: Path) -> tuple[tuple[str, ...], ...]:
-    # The runner remains the sole owner of the ordered command vector.
-    path = root / "rebuild/scripts/validate"
-    spec = importlib.util.spec_from_loader("v11_final_owner", SourceFileLoader("v11_final_owner", str(path)))
-    assert spec is not None and spec.loader is not None
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
-    return runner.FINAL_COMMANDS
 
 
 def issue_gate_binding(gate_directory: Path, candidate_head: str, final_path: Path,
@@ -87,7 +76,7 @@ def verify_bound_final(root: Path, final_path: Path, expected_sha256: str) -> No
         raise ValueError("current gate Final artifact bytes changed")
     summary = decode_json_object(final_body)
     if (summary.get("working_directory") != str(root.resolve())
-        or not exact_final_passed(summary, maintained_final_commands(root))):
+        or not exact_final_passed(summary, FINAL_COMMANDS)):
         raise ValueError("current gate Final artifact has invalid command evidence")
     for command in summary["commands"]:
         if not all(isinstance(command.get(key), str) and command[key]

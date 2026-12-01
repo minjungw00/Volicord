@@ -920,6 +920,7 @@ def assert_support_scheduling(root: Path) -> None:
         assert directory.name == names[index].replace('_', '-')
         return {'wrapper_exit_code': 37 if index in (0, 2) else 0,
                 'exit_code': 37 if index in (0, 2) else 0,
+                'cleanup': successful_cleanup(),
                 'outcome': 'failed' if index in (0, 2) else 'succeeded'}
     rejected = gate.evaluate_admission(**options, command_runner=runner)
     assert invoked == [argv for _, argv in commands]  # non-fail-fast, each owner once
@@ -928,6 +929,9 @@ def assert_support_scheduling(root: Path) -> None:
     failures = [value for value in rejected['checks'] if value['status'] == 'failed']
     assert [value['name'] for value in failures] == [names[0], names[2]]
     assert all(value['details']['exit_code'] == 37 and value['details']['artifact_directory'] for value in failures)
+    for cleanup in (None, {'complete': True, 'signals_sent': [15], 'error_kinds': []}):
+        assert gate.command_check('support', {'exit_code': 0, 'wrapper_exit_code': 0,
+            'outcome': 'succeeded', 'cleanup': cleanup}, 'support command')['status'] == 'failed'
     interrupted = []
 
     def interrupted_runner(directory, argv):

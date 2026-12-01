@@ -7,7 +7,7 @@ No host chat, provider, technical gate or operator approval is invoked here.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import copy
 import hashlib
 import importlib.util
@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -41,6 +42,8 @@ import review_captures
 import review_operations as review
 
 from rehearsal_contract import CONTRACT, FIXTURE, identities, validate_result
+from execution_evidence import command_outcome
+from process_capture import capture_command, cleanup_process_group, defer_interruptions, relay_stdout_until_exit
 
 
 def require(value, message):
@@ -301,31 +304,39 @@ class Processes:
     def run(self, argv, *, cwd=c.ROOT, input=None):
         label = f"process-{len(self.records):04d}"
         started = time.monotonic_ns()
-        child = subprocess.Popen([str(a) for a in argv], cwd=cwd,
-            stdin=subprocess.PIPE if input else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        try:
-            stdout, stderr = child.communicate(input, timeout=self.process_timeout)
-        except BaseException:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            stdout, stderr = child.communicate(timeout=5)
-            self.save(label, stdout, stderr, child.returncode, started)
-            raise
-        self.save(label, stdout, stderr, child.returncode, started)
-        require(child.returncode == 0, "Product/support process failed; inspect retained streams")
+        with (defer_interruptions() as interruption,
+              (self.root / (label + ".stdout")).open("w+b") as captured_stdout,
+              (self.root / (label + ".stderr")).open("w+b") as captured_stderr,
+              (tempfile.TemporaryFile() if input is not None else nullcontext(subprocess.DEVNULL)) as stdin):
+            if input is not None:
+                stdin.write(input)
+                stdin.seek(0)
+            observation = capture_command([str(a) for a in argv], cwd=cwd, env=None,
+                stdin=stdin,
+                stdout=captured_stdout, stderr=captured_stderr,
+                timeout=self.process_timeout, cleanup_grace_seconds=1.0, interruption=interruption)
+            captured_stdout.seek(0)
+            captured_stderr.seek(0)
+            stdout, stderr = captured_stdout.read(), captured_stderr.read()
+            interrupted = observation.interruption or interruption.error
+            stop = "interrupted" if interrupted is not None else "timeout" if observation.timed_out else None
+            receipt = self.record(label, stdout, stderr, observation.returncode, started, observation.cleanup, stop)
+            if interrupted is not None:
+                raise interrupted
+            interruption.check()
+        require(receipt["outcome"] == "succeeded", "Product/support process failed; inspect retained streams")
         return stdout
 
-    def save(self, label, stdout, stderr, code, started):
-        for name, data in (("stdout", stdout), ("stderr", stderr)):
-            (self.root / (label + "." + name)).write_bytes(data)
-        self.records.append({"identity": label, "exit_code": code,
-            "termination": "exited" if code is not None and code >= 0 else "signal",
+    def record(self, label, stdout, stderr, code, started, cleanup, stop=None):
+        terminated = code is not None and code < 0
+        receipt = {"identity": label, "exit_code": code,
+            "termination": stop or ("signal" if terminated else "exited"), "cleanup": cleanup,
+            "outcome": command_outcome(code, cleanup, terminated=terminated, stopped=stop is not None),
             "duration_ns": time.monotonic_ns() - started,
-            "stdout": explanation_evidence.binding(stdout), "stderr": explanation_evidence.binding(stderr)})
+            "stdout": explanation_evidence.binding(stdout), "stderr": explanation_evidence.binding(stderr)}
+        self.records.append(receipt)
         c.write_json(self.root / "manifest.json", self.records)
+        return receipt
 
 
 class Product:
@@ -343,7 +354,7 @@ class Product:
         self.stderr = (logs.root / (self.label + ".stderr-private")).open("w+b")
         self.process = subprocess.Popen([str(binary)], cwd=repository,
             env=os.environ | {"VOLICORD_RUNTIME_DIR": str(runtime)},
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, start_new_session=True)
         self.active.add(self)
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "self-authored-evidence-rehearsal", "version": "1"}})
@@ -429,26 +440,30 @@ class Product:
     def close(self):
         if self.closed:
             return
-        try:
-            if self.process.stdin is not None:
-                self.process.stdin.close()
-                self.process.stdin = None
-            # Drain while waiting: EOF can make the child emit a final response
-            # larger than the pipe capacity, including after an RPC timeout.
-            tail, _ = self.process.communicate(timeout=self.close_timeout)
-        except (OSError, subprocess.TimeoutExpired):
-            self.process.kill()
-            self.process.stdin = None
-            tail, _ = self.process.communicate(timeout=self.close_timeout)
-        self.stdout += tail
-        self.process.stdout.close()
-        self.stderr.seek(0)
-        stderr = self.stderr.read()
-        self.stderr.close()
-        self.logs.save(self.label, self.stdout, stderr, self.process.returncode, self.started)
-        self.active.discard(self)
-        self.closed = True
-        require(self.process.returncode == 0, "MCP did not tear down normally")
+        tail = bytearray()
+        stop = None
+        with defer_interruptions() as interruption:
+            try:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+                relay_stdout_until_exit(self.process, tail.extend, timeout=self.close_timeout)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                stop = "timeout" if isinstance(error, subprocess.TimeoutExpired) else "io_failure"
+            finally:
+                cleanup = cleanup_process_group(self.process)
+                self.process.stdout.close()
+                self.stderr.seek(0)
+                stderr = self.stderr.read()
+                self.stderr.close()
+                self.active.discard(self)
+                self.closed = True
+            self.stdout += bytes(tail)
+            for name, data in (("stdout", self.stdout), ("stderr", stderr)):
+                (self.logs.root / (self.label + "." + name)).write_bytes(data)
+            receipt = self.logs.record(self.label, self.stdout, stderr, self.process.returncode, self.started,
+                                       cleanup, "interrupted" if interruption.error else stop)
+            interruption.check()
+        require(receipt["outcome"] == "succeeded", "MCP did not tear down normally")
 
 
 def retain_teardown_failure(client, error):

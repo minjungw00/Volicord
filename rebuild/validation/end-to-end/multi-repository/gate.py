@@ -27,6 +27,9 @@ sys.path.insert(0, str(REBUILD_ROOT / "validation/shared"))
 import build_boundary
 import candidate_repository
 import gate_evidence
+from gate_evidence import candidate_continuity_check
+from capsule_contract import REHEARSAL, complete_evidence_archive, fail_evidence_archive, stage_evidence_archive
+from final_commands import FINAL_COMMAND_LABELS
 _evidence_spec = importlib.util.spec_from_file_location("gate_v11_evidence", HERE / "v11_evidence.py")
 assert _evidence_spec is not None and _evidence_spec.loader is not None
 v11_evidence = importlib.util.module_from_spec(_evidence_spec)
@@ -43,7 +46,6 @@ DOGFOOD_CAMPAIGN_SELF_TEST = REBUILD_ROOT / "validation/dogfood/campaign_self_te
 DOGFOOD_REMEDIATION_INTEGRATION = REBUILD_ROOT / "validation/dogfood/remediation_integration.py"
 DOGFOOD_REHEARSAL = REBUILD_ROOT / "validation/dogfood/rehearsal.py"
 DOGFOOD_REHEARSAL_SELF_TEST = DOGFOOD_REHEARSAL.with_name("rehearsal_self_test.py")
-REHEARSAL = runpy.run_path(str(DOGFOOD_REHEARSAL.with_name("rehearsal_contract.py")))
 PROVIDER_QUALIFICATION = REBUILD_ROOT / "validation/privacy/background-provider-qualification/harness.py"
 FIXTURE_MANIFEST = REBUILD_ROOT / "validation/shared/fixture-manifest.json"
 FIXTURE_CHECKER = REBUILD_ROOT / "scripts/check-fixture-manifest"
@@ -55,7 +57,6 @@ REQUIRED_FIXTURE_IDS = (
     "v12-current-codex-mcp-completion",
     "v07-background-provider-bounded-rust",
 )
-FINAL_COMMAND_LABELS = ("cargo_metadata", "cargo_fmt", "cargo_clippy", "cargo_test")
 AUTHORIZATION_ASSERTION = "v11-openai-codex-project-health-three-targets"
 PROVIDER_AUTHORIZATION_ASSERTION = gate_evidence.PROVIDER_AUTHORIZATION_ASSERTION
 VERSION_OUTPUT_LIMIT_BYTES = 4096
@@ -248,7 +249,7 @@ def check(name: str, status: str, summary: str, **details: Any) -> Check:
 
 
 def command_check(name: str, result: dict[str, Any], summary: str) -> Check:
-    passed = command_completed(result)
+    passed = gate_evidence.command_passed(result)
     return check(
         name,
         "passed" if passed else "failed",
@@ -256,12 +257,6 @@ def command_check(name: str, result: dict[str, Any], summary: str) -> Check:
         outcome=result.get("outcome"),
         exit_code=result.get("wrapper_exit_code", result.get("exit_code")),
     )
-
-
-def command_completed(result: dict[str, Any]) -> bool:
-    wrapper = result.get("wrapper_exit_code", result.get("exit_code"))
-    child = result.get("exit_code", 0)
-    return type(wrapper) is int and wrapper == 0 and type(child) is int and child == 0
 
 
 def git_output(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -297,28 +292,6 @@ def pre_final_repository_check(candidate_head: str) -> Check:
     details = current["details"]
     return candidate_continuity_check(
         candidate_head, observed_head, details.get("dirty_entry_count"), details.get("dirty_entries")
-    )
-
-
-def candidate_continuity_check(
-    candidate_head: str, observed_head: str | None, dirty_entry_count: int | None,
-    dirty_entries: list[str] | None,
-) -> Check:
-    """Pure form of the maintained exact-candidate, clean-worktree observation."""
-    head_matches = None if observed_head is None else observed_head == candidate_head
-    worktree_clean = dirty_entry_count == 0
-    passed = head_matches is True and worktree_clean
-    return check(
-        gate_evidence.CANDIDATE_CHECK,
-        "passed" if passed else "environment_blocked",
-        "candidate HEAD matches and the worktree is clean"
-        if passed
-        else "exact candidate HEAD and a clean worktree could not be confirmed",
-        expected_candidate_head=candidate_head,
-        observed_candidate_head=observed_head,
-        head_unchanged=head_matches,
-        dirty_entry_count=dirty_entry_count,
-        dirty_entries=dirty_entries,
     )
 
 
@@ -911,89 +884,6 @@ def make_capsule(
             capsule['phase_8_ready'] = False
             capsule['blocking_classification'] = 'dogfood_rehearsal_failed'
     return capsule
-
-
-def stage_evidence_archive(capsule: dict[str, Any]) -> dict[str, Any]:
-    staged = copy.deepcopy(capsule)
-    prerequisites_passed = gate_evidence.technical_prerequisites_passed(staged)
-    if prerequisites_passed != (staged.get("phase_8_ready") is True):
-        raise ValueError("gate readiness differs from observed technical prerequisites")
-    if prerequisites_passed and not REHEARSAL["validate_stage"](staged):
-        raise ValueError("archive readiness requires passed rehearsal")
-    staged["evidence_archive"] = {
-        "status": "pending",
-        "prerequisites_passed": prerequisites_passed,
-        "candidate_head": staged.get("validated_candidate_head"),
-        "filename": None,
-        "sha256": None,
-        "size_bytes": None,
-        "member_count": None,
-        "verification_status": "not_run",
-    }
-    if prerequisites_passed:
-        staged["blocking_classification"] = gate_evidence.ARCHIVE_PENDING_BLOCKER
-    staged["phase_8_ready"] = False
-    errors = gate_evidence.stage_lifecycle_errors(staged)
-    if errors:
-        raise ValueError("; ".join(errors))
-    return staged
-
-
-def complete_evidence_archive(
-    capsule: dict[str, Any],
-    archive_identity: dict[str, Any],
-    verification: dict[str, Any],
-) -> dict[str, Any]:
-    errors = (gate_evidence.pending_archive_errors(capsule) + gate_evidence.capsule_admission_errors(capsule)
-              + gate_evidence.stage_lifecycle_errors(capsule))
-    if errors:
-        raise ValueError("; ".join(errors))
-    completed = copy.deepcopy(capsule)
-    evidence = completed.get("evidence_archive", {})
-    candidate_head = completed.get("validated_candidate_head")
-    if (
-        archive_identity.get("candidate_head") != candidate_head
-        or verification.get("candidate_head") != candidate_head
-        or verification.get("status") != "passed"
-        or archive_identity.get("sha256") != verification.get("archive_sha256")
-        or archive_identity.get("size_bytes") != verification.get("archive_size_bytes")
-        or archive_identity.get("member_count") != verification.get("member_count")
-    ):
-        raise ValueError("evidence archive completion identities are inconsistent")
-    prerequisites_passed = evidence.get("prerequisites_passed") is True
-    if prerequisites_passed and not REHEARSAL["validate_stage"](completed):
-        raise ValueError("archive readiness requires passed rehearsal")
-    completed["evidence_archive"] = {
-        "status": "verified",
-        "prerequisites_passed": prerequisites_passed,
-        "candidate_head": candidate_head,
-        "filename": Path(str(archive_identity["path"])).name,
-        "sha256": archive_identity.get("sha256"),
-        "size_bytes": archive_identity.get("size_bytes"),
-        "member_count": archive_identity.get("member_count"),
-        "verification_status": "passed",
-    }
-    if prerequisites_passed:
-        completed["blocking_classification"] = None
-        completed["phase_8_ready"] = True
-    return completed
-
-
-def fail_evidence_archive(capsule: dict[str, Any], stage: str) -> dict[str, Any]:
-    if stage not in {"creation", "verification"}:
-        raise ValueError("unknown evidence archive failure stage")
-    failed = copy.deepcopy(capsule)
-    evidence = failed.get("evidence_archive", {})
-    prerequisites_passed = evidence.get("prerequisites_passed") is True
-    failed["evidence_archive"] = {
-        **evidence,
-        "status": f"{stage}_failed",
-        "verification_status": "failed" if stage == "verification" else "not_run",
-    }
-    if prerequisites_passed:
-        failed["blocking_classification"] = f"evidence_archive_{stage}_failed"
-    failed["phase_8_ready"] = False
-    return failed
 
 
 def run_json_command(

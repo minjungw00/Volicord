@@ -1228,6 +1228,84 @@ if mode.startswith('timeout'):
                 self.assertTrue(observed.metadata['cleanup']['signals_sent'])
                 self.assertEqual(observed.failure, 'required forced cleanup of the process group')
 
+    def test_same_process_facts_through_capture_and_retained_readers(self):
+        import runpy
+        import rehearsal
+        from rehearsal_contract import validate_processes
+        from execution_evidence import command_passed
+
+        validator = runpy.run_path(str(c.ROOT / 'rebuild/scripts/validate'))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = rehearsal.Processes(root / 'rehearsal', process_timeout=0.2)
+            for label, body, outcome in (
+                ('clean', 'printf "captured\\n"', 'succeeded'),
+                ('nonzero', 'printf "captured\\n"; exit 7', 'failed'),
+                ('forced', 'sleep 15 & printf "captured\\n"', 'failed'),
+            ):
+                with self.subTest(label=label):
+                    binary = root / label
+                    binary.write_text('#!/bin/sh\n' + body + '\n')
+                    binary.chmod(0o700)
+                    foreground = validator['run_in_directory'](root / ('gate-' + label), (str(binary),))
+                    self.assertEqual(command_passed(foreground), outcome == 'succeeded')
+                    self.assertEqual(c.read_json(root / ('gate-' + label) / 'result.json')['outcome'], outcome)
+                    cli = cli_observations.run_process(binary, root, root, [], root / ('cli-' + label), 1, None)
+                    for name in ('stdout', 'stderr'):
+                        cli[name] = cli_observations.project_stream(cli[name], [])
+                    cli_observations.validate_process(cli, None, [])
+                    self.assertEqual(cli['outcome'], outcome)
+                    if outcome == 'succeeded':
+                        self.assertEqual(logs.run([binary], cwd=root), b'captured\n')
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'Product/support process failed'):
+                            logs.run([binary], cwd=root)
+                    retained = c.read_json(logs.root / 'manifest.json')
+                    validate_processes(retained)
+                    self.assertEqual(retained[-1]['outcome'], outcome)
+                    self.assertEqual(retained[-1]['exit_code'], cli['exit_code'])
+                    self.assertEqual(bool(retained[-1]['cleanup']['signals_sent']), label == 'forced')
+
+            with self.assertRaisesRegex(ValueError, 'Product/support process failed'):
+                logs.run(['sh', '-c', 'printf "before timeout\\n"; sleep 15'], cwd=root)
+            retained = c.read_json(logs.root / 'manifest.json')
+            validate_processes(retained)
+            self.assertEqual((retained[-1]['termination'], retained[-1]['outcome']), ('timeout', 'terminated'))
+            self.assertEqual((logs.root / (retained[-1]['identity'] + '.stdout')).read_bytes(), b'before timeout\n')
+            for field, error in (('cleanup', 'receipt'), ('outcome', 'outcome')):
+                changed = copy.deepcopy(retained)
+                if field == 'cleanup':
+                    del changed[0][field]
+                else:
+                    changed[-1][field] = 'succeeded'
+                with self.assertRaisesRegex(ValueError, error):
+                    validate_processes(changed)
+
+            child = """import json, subprocess, sys, time
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': {}}), flush=True)
+sys.stdin.read()
+if sys.argv[0].endswith('forced'):
+    subprocess.Popen(['sleep', '15'])
+if sys.argv[0].endswith('timeout'):
+    time.sleep(15)
+"""
+            for mode, outcome in (('clean', 'succeeded'), ('forced', 'failed'), ('timeout', 'terminated')):
+                binary = root / ('mcp-' + mode)
+                binary.write_text(f'#!{sys.executable}\n' + child)
+                binary.chmod(0o700)
+                host = rehearsal.Product(binary, root, root, logs, close_timeout=0.3)
+                if outcome == 'succeeded':
+                    host.close()
+                else:
+                    with self.assertRaisesRegex(ValueError, 'MCP did not tear down normally'):
+                        host.close()
+                self.assertNotIn(host, rehearsal.Product.active)
+                retained = c.read_json(logs.root / 'manifest.json')
+                validate_processes(retained)
+                self.assertEqual(retained[-1]['outcome'], outcome)
+                self.assertEqual(bool(retained[-1]['cleanup']['signals_sent']), mode != 'clean')
+
     @staticmethod
     def descendant_running(pid):
         try:

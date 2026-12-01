@@ -35,6 +35,8 @@ ARTIFACT_ROOT = REBUILD_ROOT / ".local" / "validation"
 COMMAND_CLEANUP_GRACE_SECONDS = 5.0
 sys.path.insert(0, str(REBUILD_ROOT / "validation/shared"))
 import build_boundary
+from execution_evidence import command_outcome
+from final_commands import FINAL_COMMANDS
 import gate_evidence
 import process_capture
 GATE_MODULE_PATH = REBUILD_ROOT / "validation/end-to-end/multi-repository/gate.py"
@@ -51,47 +53,6 @@ EVIDENCE_ARCHIVE_SELF_TEST = (
 EVIDENCE_ARCHIVE_VERIFIER = REBUILD_ROOT / "scripts/verify-validation-archive"
 PROVIDER_QUALIFICATION = (
     REBUILD_ROOT / "validation/privacy/background-provider-qualification/harness.py"
-)
-FINAL_COMMANDS: tuple[tuple[str, ...], ...] = (
-    (
-        "cargo",
-        "metadata",
-        "--manifest-path",
-        "rebuild/Cargo.toml",
-        "--no-deps",
-        "--format-version",
-        "1",
-    ),
-    (
-        "cargo",
-        "fmt",
-        "--manifest-path",
-        "rebuild/Cargo.toml",
-        "--all",
-        "--",
-        "--check",
-    ),
-    (
-        "cargo",
-        "clippy",
-        "--manifest-path",
-        "rebuild/Cargo.toml",
-        "--workspace",
-        "--all-targets",
-        "--all-features",
-        "--",
-        "-D",
-        "warnings",
-    ),
-    (
-        "cargo",
-        "test",
-        "--manifest-path",
-        "rebuild/Cargo.toml",
-        "--workspace",
-        "--all-targets",
-        "--all-features",
-    ),
 )
 
 
@@ -235,14 +196,15 @@ def observe_command(
     exit_code = return_code if return_code is not None and return_code >= 0 else None
     if boundary_error:
         outcome, wrapper_exit_code = "build_boundary_refused", 2
-    elif spawn_error is not None:
-        outcome, wrapper_exit_code = "spawn_failed", 127
-    elif signal_number is not None:
-        outcome, wrapper_exit_code = "terminated", 128 + signal_number
-    elif process_capture.clean_process_exit(exit_code, cleanup):
-        outcome, wrapper_exit_code = "succeeded", 0
     else:
-        outcome, wrapper_exit_code = "failed", exit_code or 1
+        outcome = command_outcome(
+            exit_code, cleanup, spawned=spawn_error is None, terminated=signal_number is not None,
+            streams_bound=gate_evidence.valid_streams(streams, complete=True),
+        )
+        wrapper_exit_code = (
+            127 if outcome == "spawn_failed" else 128 + signal_number if signal_number is not None
+            else 0 if outcome == "succeeded" else exit_code or 1
+        )
     ended = time.monotonic_ns()
     result: dict[str, object] = {
         **metadata,

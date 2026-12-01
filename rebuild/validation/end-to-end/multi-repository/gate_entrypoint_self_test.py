@@ -294,7 +294,7 @@ def assert_maintained_preflight(parent: Path) -> None:
     final_artifact = gate_dir / "final/summary.json"
     final_artifact.parent.mkdir()
     commands = []
-    for index, argv in enumerate(final_evidence.maintained_final_commands(candidate)):
+    for index, argv in enumerate(final_evidence.FINAL_COMMANDS):
         directory = final_artifact.parent / str(index)
         directory.mkdir()
         stdout = directory / "stdout.log"

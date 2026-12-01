@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 from typing import Any, Callable
+from functools import lru_cache
 from unittest.mock import patch
 
 
@@ -174,8 +175,34 @@ def payloads() -> dict[str, object]:
     return value
 
 
+@lru_cache(maxsize=1)
+def capsule_metadata_fixture():
+    return runpy.run_path(str(ROOT / 'rebuild/scripts/check-validation-report'))['self_test_capsule']()
+
+
 def prepare_rehearsal_fixture(capsule, gate, candidate, final):
     """Coherent explicit fake lifecycle for sanitizer tests; no real validation claim."""
+    metadata = copy.deepcopy(capsule_metadata_fixture())
+    capsule.setdefault('execution_environment', metadata['execution_environment'])
+    capsule.setdefault('required_identities', metadata['required_identities'])['candidate_head'] = candidate
+    for name, identity in metadata['dependency_snapshot'].items():
+        if name not in ('qualification_inputs', 'dogfood_rehearsal', 'candidate_head'):
+            capsule.setdefault('dependency_snapshot', {}).setdefault(name, identity)
+    capsule['dependency_snapshot']['candidate_head'] = candidate
+    for name, value in metadata['gate_configuration'].items():
+        capsule.setdefault('gate_configuration', {}).setdefault(name, value)
+    official = capsule.setdefault('official_v11', {'status': 'not_run'})
+    official.setdefault('required_step_count', 0)
+    official.setdefault('status_counts', {})
+    official.setdefault('phase_8_ready', False)
+    if official.get('status') in ('passed', 'failed') and official.get('result_error') is None:
+        official.setdefault('result_sha256', '1' * 64)
+    audit = capsule.setdefault('credential_retention_audit', {'status': 'not_run'})
+    for name in gate_evidence.AUDIT_COUNTS:
+        audit.setdefault(name, 0)
+    capsule.setdefault('authenticated_codex_outcomes', [])
+    capsule.setdefault('live_provider_qualification', {'status': 'not_run'})
+    capsule.setdefault('final_aggregate', GATE['final_summary_view']({}))
     capsule['gate_invocation'] = gate.name
     dependency = REHEARSAL['dependencies'](ROOT)
     capsule.setdefault('dependency_snapshot', {})['dogfood_rehearsal'] = dependency
@@ -192,7 +219,10 @@ def prepare_rehearsal_fixture(capsule, gate, candidate, final):
         or capsule.get('live_provider_qualification', {}).get('status', 'not_run') != 'not_run')
     if not later:
         capsule['dogfood_rehearsal'] = REHEARSAL['not_run_stage']()
+        if capsule.get('admission_status') == 'eligible':
+            capsule.setdefault('pre_final_candidate_check', GATE['candidate_continuity_check'](candidate, None, None, None))
         return final
+    capsule['pre_final_candidate_check'] = GATE['candidate_continuity_check'](candidate, candidate, 0, [])
     if final is None:
         commands = runpy.run_path(str(ROOT / 'rebuild/scripts/check-validation-report'))['FINAL_COMMANDS']
         final = {'working_directory': str(ROOT), 'started_at': '2026-08-21T00:00:00.000000+00:00',
@@ -1276,7 +1306,7 @@ def rewrite_archive(
 def rehearsal_archive_controls(root):
     names = ('missing', 'execution', 'order', 'nonzero', 'candidate', 'binary', 'fixture',
         'producer', 'inner', 'summary', 'streams', 'duplicate', 'teardown', 'dependency', 'private',
-        'forced_cleanup', 'stop', 'outcome')
+        'forced_cleanup', 'stop', 'outcome', 'inner_missing_cleanup', 'inner_forced_cleanup', 'inner_timeout')
     for name in names:
         value = payloads()
         capsule = value['capsule.json']
@@ -1301,6 +1331,9 @@ def rehearsal_archive_controls(root):
         elif name == 'forced_cleanup': process['cleanup']['signals_sent'] = [15]
         elif name == 'stop': process['stop_cause'] = {'kind': 'wait_failure'}
         elif name == 'outcome': process['outcome'] = 'failed'
+        elif name == 'inner_missing_cleanup': del result['processes'][0]['cleanup']
+        elif name == 'inner_forced_cleanup': result['processes'][0]['cleanup']['signals_sent'] = [15]
+        elif name == 'inner_timeout': result['processes'][0]['termination'] = 'timeout'
         elif name == 'duplicate': value['processes.json']['processes'].append(copy.deepcopy(process))
         elif name == 'teardown': result['teardown'] = 'failed'
         elif name == 'dependency': capsule['dependency_snapshot']['dogfood_rehearsal']['inputs']['rehearsal.py']['sha256'] = '0' * 64
@@ -1313,12 +1346,16 @@ def rehearsal_archive_controls(root):
         assert verified.returncode == 1, ('rehash contradiction accepted', name, verified.stdout)
         if name in ('forced_cleanup', 'stop', 'outcome'):
             assert 'rehearsal execution is inconsistent' in verified.stderr, verified.stderr
+        if name.startswith('inner_'):
+            assert 'rehearsal process' in verified.stderr, verified.stderr
     # A bounded failed stage remains a verifiable blocked archive, never ready.
     value = payloads()
     capsule = value['capsule.json']
     capsule.update(blocking_classification='dogfood_rehearsal_failed', authenticated_codex_outcomes=[],
         preflight={'status': 'not_run'}, live_provider_qualification={'status': 'not_run'},
-        official_v11={'status': 'not_run', 'required_by_target': {}}, credential_retention_audit={'status': 'not_run'},
+        official_v11={'status': 'not_run', 'required_by_target': {}, 'required_step_count': 0,
+                      'status_counts': {}, 'phase_8_ready': False},
+        credential_retention_audit={'status': 'not_run', **dict.fromkeys(gate_evidence.AUDIT_COUNTS, 0)},
         decision_revisit_trigger_assessment='not_run', active_decision_revisit_triggers=None,
         decision_revisit_trigger_source=None)
     capsule['gate_configuration']['same_session_artifact_flow'] = gate_evidence.same_session_artifact_flow(capsule)

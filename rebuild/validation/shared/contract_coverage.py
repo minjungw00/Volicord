@@ -258,6 +258,7 @@ def expect_rejected(action, message: str) -> None:
 def actual_cargo_execution_controls(mapping, root, mapped_source):
     import build_boundary
     import process_capture
+    from execution_evidence import cooperative_cleanup
     from gate_evidence import read_artifact
 
     crate = mapped_source.parent.parent
@@ -336,7 +337,7 @@ fn mapped_test() {
             interruption=process_capture.Interruption())
         assert descendant.returncode == 0 and not descendant.timed_out
         assert descendant.cleanup["complete"] and descendant.cleanup["signals_sent"]
-        assert not process_capture.cooperative_cleanup(descendant.cleanup)
+        assert not cooperative_cleanup(descendant.cleanup)
         stdout.seek(0)
         output = stdout.read()
         assert b"test-finished-with-inherited-stdout" in output and b"1 passed; 0 failed" in output

@@ -185,7 +185,8 @@ def passed_result(candidate="a" * 40):
             "topology": json.loads(Path(__file__).with_name("evaluation.json").read_bytes())["qualification_policy"]["campaign_topology"],
             "measured_evidence_eligible": False, "controls": dict.fromkeys(fixture["controls"], "passed"), "temporal_evidence": temporal_fixture(), "boundary_evidence": boundary_fixture()},
         "processes": [{"identity": "support-process-" + str(i), "exit_code": 0,
-            "termination": "exited", "duration_ns": 100,
+            "termination": "exited", "duration_ns": 100, "outcome": "succeeded",
+            "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
             "stdout": {"bytes": 1, "sha256": "1" * 64}, "stderr": {"bytes": 0, "sha256": "2" * 64}}
             for i in range(16)]}
     value["result_id"] = contract.digest(value)
@@ -196,7 +197,8 @@ def passed_result(candidate="a" * 40):
     value['pipeline']['collection_support'] = {'process_identity': 'collection-support-process', 'result': support}
     body = (json.dumps(support, indent=2, sort_keys=True) + '\n').encode()
     value['processes'].append({'identity': 'collection-support-process', 'exit_code': 0,
-        'termination': 'exited', 'duration_ns': 100,
+        'termination': 'exited', 'duration_ns': 100, 'outcome': 'succeeded',
+        'cleanup': {'complete': True, 'signals_sent': [], 'error_kinds': []},
         'stdout': {'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()},
         'stderr': {'bytes': 0, 'sha256': hashlib.sha256(b'').hexdigest()}})
     value['result_id'] = contract.digest({k: v for k, v in value.items() if k != 'result_id'})

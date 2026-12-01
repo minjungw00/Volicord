@@ -9,6 +9,7 @@ from posixpath import normpath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 import gate_evidence
+from execution_evidence import command_outcome, valid_cleanup
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -20,7 +21,7 @@ def require(value, message):
     if not value:
         raise ValueError(message)
 
-CONTRACT = "product-backed-dogfood-evidence-rehearsal-2"
+CONTRACT = "product-backed-dogfood-evidence-rehearsal-3"
 FIXTURE = Path(__file__).with_name("fixtures") / "evidence-rehearsal.json"
 PRODUCER_FILES = ("rehearsal.py", "rehearsal_support.py", "launch_boundary_support.py", "retention_support.py", "resource_boundary_controls.py", "resource_observer_self_test.py", "resource_coverage_self_test.py", "../linux-codex-integration/launch_readiness.py", "../../crates/volicord-viewer/tests/work_explanation.rs", "../../crates/volicord-operations/tests/support/reading_fixture.rs", "rehearsal_contract.py", "evidence_paths.py", "evidence_purpose.py", "campaign.py", "campaign_artifacts.py", "collection_runs.py", "reprocess_collection.py", "codex_events.py",
     "verification_reconciliation.py", "delivery_checks.py", "delivery_checks_self_test.py", "first_publications.py",
@@ -28,7 +29,8 @@ PRODUCER_FILES = ("rehearsal.py", "rehearsal_support.py", "launch_boundary_suppo
     "review_operations.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "human_observation_plan.py", "human_observation_plan_self_test.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py",
     "publication.py", "qualification_policy.py", "result_lineage.py", "resource_observer.py", "harness.py",
     "harness_contract_tests.py", "harness_entrypoint.py", "../shared/mcp_frames.py", "../shared/process_capture.py",
-    "../shared/gate_evidence.py", "../shared/candidate_repository.py",
+    "../shared/gate_evidence.py", "../shared/candidate_repository.py", "../shared/execution_evidence.py",
+    "../shared/final_commands.py", "../shared/capsule_contract.py",
     "../end-to-end/multi-repository/harness.py", "../end-to-end/multi-repository/performance.py",
     "../end-to-end/multi-repository/v11_evidence.py", "../end-to-end/multi-repository/result_contract.py",
     "evaluation.json", "evaluation_runs.py", "machine_findings.py", "machine-policy.json",
@@ -84,6 +86,7 @@ COLLECTION_CONTROLS = {
     'candidate_rebinding_rejection': 'collection_runs_self_test.CollectionTests.test_candidate_rebinding_rejected',
     'collector_identity_rejection': 'collection_runs_self_test.CollectionTests.test_collector_tampering_rejected',
     'historical_rejection_preservation': 'collection_runs_self_test.CollectionTests.test_historical_rejection_omission_rejected',
+    'shared_process_receipt_roundtrip': 'collection_runs_self_test.CollectionCommandTests.test_same_process_facts_through_capture_and_retained_readers',
     'raw_mutation_rejection': 'collection_runs_self_test.CollectionTests.test_raw_mutation_rejected',
 }
 
@@ -149,21 +152,37 @@ def validate_result(value, candidate, *, expected_identities=None):
         and pipeline["controls"] == dict.fromkeys(CONTROLS, "passed"),
         "rehearsal pipeline outcome inconsistent")
     records = value.get("processes")
-    require(isinstance(records, list) and len(records) >= 16 and len(records) <= 200
-        and len({r["identity"] for r in records}) == len(records)
-        and all(type(r["exit_code"]) is int and r["exit_code"] == 0 and r["termination"] == "exited" and type(r["duration_ns"]) is int and r["duration_ns"] >= 0
-            for r in records), "missing/failed rehearsal process evidence")
-    for record in records:
-        require(set(record) == {"identity", "exit_code", "termination", "duration_ns", "stdout", "stderr"}
-            and re.fullmatch(r"[a-z0-9-]{1,80}", record["identity"]), "unexpected process content")
-        for stream in ("stdout", "stderr"):
-            require(set(record[stream]) == {"bytes", "sha256"}
-                and type(record[stream]["bytes"]) is int and record[stream]["bytes"] >= 0
-                and re.fullmatch(r"[0-9a-f]{64}", record[stream]["sha256"]), "invalid process stream evidence")
+    validate_processes(records, require_success=True)
     validate_temporal(pipeline['temporal_evidence'], records)
     validate_boundaries(pipeline['boundary_evidence'], records, value['executables'])
     validate_collection_support(pipeline['collection_support'], records)
     return value
+
+
+def validate_processes(records, *, require_success=False):
+    minimum = 16 if require_success else 0
+    require(isinstance(records, list) and minimum <= len(records) <= 200, "missing/failed rehearsal process evidence")
+    identities = set()
+    for record in records:
+        require(isinstance(record, dict) and set(record) == {
+            'identity', 'exit_code', 'termination', 'cleanup', 'outcome', 'duration_ns', 'stdout', 'stderr'
+        }, 'invalid rehearsal process receipt')
+        identity, code, termination = record['identity'], record['exit_code'], record['termination']
+        require(isinstance(identity, str) and re.fullmatch(r'[a-z0-9-]{1,80}', identity)
+            and identity not in identities and valid_cleanup(record['cleanup'])
+            and type(record['duration_ns']) is int and record['duration_ns'] >= 0, 'invalid rehearsal process observation')
+        identities.add(identity)
+        require((type(code) is int and ((code >= 0 and termination == 'exited') or (code < 0 and termination == 'signal')))
+            or (termination in ('timeout', 'interrupted', 'io_failure') and (code is None or type(code) is int)),
+            'invalid rehearsal process exit or stop')
+        require(record['outcome'] == command_outcome(code, record['cleanup'], stopped=termination != 'exited'),
+            'rehearsal process outcome disagrees with its receipt')
+        require(not require_success or record['outcome'] == 'succeeded', 'missing/failed rehearsal process evidence')
+        for name in ('stdout', 'stderr'):
+            stream = record[name]
+            require(isinstance(stream, dict) and set(stream) == {'bytes', 'sha256'}
+                and type(stream['bytes']) is int and stream['bytes'] >= 0
+                and gate_evidence.valid_digest(stream['sha256']), 'invalid rehearsal process stream')
 
 
 def validate_collection_support(value, processes):
@@ -178,7 +197,7 @@ def validate_collection_support(value, processes):
     require(result['checks'] == expected, 'required collection support was omitted or not executed')
     matches = [p for p in processes if p['identity'] == value['process_identity']]
     body = (json.dumps(result, indent=2, sort_keys=True) + '\n').encode()
-    require(len(matches) == 1 and matches[0]['exit_code'] == 0 and matches[0]['termination'] == 'exited'
+    require(len(matches) == 1 and matches[0]['outcome'] == 'succeeded'
         and matches[0]['stdout'] == {'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()},
         'collection support does not bind actual process output')
 
@@ -187,7 +206,7 @@ def validate_boundaries(value, processes, executables):
     require(isinstance(value, dict) and set(value)=={'retention','launch','resource'}, 'missing boundary rehearsal evidence')
     def process_ref(name, output=None):
         found=next((p for p in processes if p['identity']==name), None)
-        require(found is not None and found['exit_code']==0 and found['termination']=='exited', 'boundary process absent/failed')
+        require(found is not None and found['outcome'] == 'succeeded', 'boundary process absent/failed')
         if output is not None:
             require(output==found['stdout'] and output['bytes']>0, 'boundary output lacks actual process binding')
     for name in ('retention','resource'):
@@ -509,16 +528,7 @@ def validate_retained_result(value, candidate, expected):
         and value['result_id'] == digest({k: v for k, v in value.items() if k != 'result_id'}),
         'invalid failed rehearsal receipt')
     validate_binding(value['gate_binding'])
-    require(isinstance(value['processes'], list) and len(value['processes']) <= 200, 'invalid failed processes')
-    for record in value['processes']:
-        require(set(record) == {'identity', 'exit_code', 'termination', 'duration_ns', 'stdout', 'stderr'}
-            and re.fullmatch(r'[a-z0-9-]{1,80}', str(record['identity']))
-            and type(record['exit_code']) is int and record['termination'] in {'exited', 'signal', 'timeout', 'interrupted'}
-            and type(record['duration_ns']) is int and record['duration_ns'] >= 0, 'invalid failed process')
-        for name in ('stdout', 'stderr'):
-            stream = record[name]
-            require(set(stream) == {'bytes', 'sha256'} and type(stream['bytes']) is int and stream['bytes'] >= 0
-                and re.fullmatch(r'[0-9a-f]{64}', str(stream['sha256'])), 'invalid failed stream')
+    validate_processes(value['processes'])
     if 'executables' in value:
         require(set(value['executables']) == {'volicord', 'volicord-mcp', 'volicord-viewer'}
             and all(re.fullmatch(r'[0-9a-f]{64}', str(v)) for v in value['executables'].values()),

@@ -18,8 +18,9 @@ import time
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
-from gate_evidence import bounded_artifact_bytes, decode_json_object, valid_cleanup
-from process_capture import capture_command, clean_process_exit, defer_interruptions
+from execution_evidence import command_outcome, valid_cleanup
+from gate_evidence import bounded_artifact_bytes, decode_json_object
+from process_capture import capture_command, defer_interruptions
 
 
 MAX_STREAM_BYTES = 1024 * 1024
@@ -170,13 +171,7 @@ def run_process(binary: Path, runtime: Path, repository: Path, user_argv: list[s
         "ended_at": utc_now(), "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
         "stdout": stream_value(stdout_path), "stderr": stream_value(stderr_path),
         "exit_code": return_code, "termination": termination, "cleanup": completion.cleanup,
-        "outcome": process_outcome(return_code, termination, completion.cleanup)}
-
-
-def process_outcome(exit_code, termination, cleanup):
-    if termination != "exited":
-        return "terminated"
-    return "succeeded" if clean_process_exit(exit_code, cleanup) else "failed"
+        "outcome": command_outcome(return_code, completion.cleanup, stopped=termination != "exited")}
 
 
 def git_revision(repository: Path) -> str:
@@ -238,7 +233,7 @@ def validate_process(value: Any, criterion: str | None, expected_argv: list[str]
         or (kind == "signal" and exit_code is None)
         or (kind == "timeout" and (exit_code is None or valid_exit)), "incomplete CLI exit or termination evidence")
     require(valid_cleanup(cleanup) and cleanup["complete"], "incomplete CLI process group cleanup")
-    require(value["outcome"] == process_outcome(exit_code, termination, cleanup),
+    require(value["outcome"] == command_outcome(exit_code, cleanup, stopped=termination != "exited"),
             "CLI process outcome disagrees with exit or cleanup evidence")
 
 

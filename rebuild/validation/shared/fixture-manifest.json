@@ -741,7 +741,7 @@
         "Codex-version dispatch or unsupported completion shapes",
         "JavaScript execution or wrapper-output success inference"
       ],
-      "content_sha256": "0893c366c5473b9eb0861335997761d90d5116c8a7029208a1dfa491da0dd52a",
+      "content_sha256": "f42200e704cb3087630439ba4b9d5468c52fc49d0f83d8cfe45014ea34edbe23",
       "origin": "Sanitized self-authored representatives derived from observed current Phase 8 Codex Extension execution and completion envelopes.",
       "license": "CC0-1.0"
     },

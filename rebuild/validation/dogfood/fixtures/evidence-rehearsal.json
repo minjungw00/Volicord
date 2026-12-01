@@ -123,6 +123,7 @@
     "candidate_rebinding_rejection",
     "collector_identity_rejection",
     "historical_rejection_preservation",
+    "shared_process_receipt_roundtrip",
     "raw_mutation_rejection"
   ],
   "expected_inner": {

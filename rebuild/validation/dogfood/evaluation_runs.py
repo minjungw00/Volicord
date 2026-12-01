@@ -18,7 +18,8 @@ EVALUATOR_FILES = (
     "publication.py", "qualification_policy.py", "qualitative_review.py", "repository_state.py", "resource_observer.py",
     "review_captures.py", "review_explanations.py", "review_operations.py",
     "support_evidence.py", "verification_reconciliation.py", "work_scope.py", "workload_intents.py",
-    "../shared/architecture_owners.py", "../shared/recorded_action_evidence.py",
+    "../shared/architecture_owners.py", "../shared/recorded_action_evidence.py", "../shared/execution_evidence.py",
+    "../shared/capsule_contract.py", "../shared/final_commands.py",
 )
 
 

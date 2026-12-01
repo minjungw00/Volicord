@@ -9,6 +9,7 @@ from typing import Any, Callable, NamedTuple
 
 import gate_evidence
 import process_capture
+from execution_evidence import clean_process_exit, cooperative_cleanup
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -48,7 +49,7 @@ def process_exited(operation: Any) -> bool:
         operation["exit_code"] >= 0
         and all(field in operation and operation[field] is None
                 for field in ("termination", "stop_cause", "spawn_error"))
-        and process_capture.cooperative_cleanup(operation.get("cleanup"))
+        and cooperative_cleanup(operation.get("cleanup"))
     )
 
 
@@ -74,9 +75,8 @@ def direct_mcp_connection_succeeded(evidence: Any, runtime: Path) -> bool:
         return False
     closed = evidence.get("cleanup")
     return (isinstance(closed, dict) and healthy_runtime(evidence.get("health"), runtime)
-            and type(closed.get("exit_code")) is int and closed["exit_code"] == 0
-            and all(key in closed and closed[key] is None for key in ("termination", "stop_cause"))
-            and process_capture.cooperative_cleanup(closed.get("cleanup")))
+            and clean_process_exit(closed.get("exit_code"), closed.get("cleanup"))
+            and all(key in closed and closed[key] is None for key in ("termination", "stop_cause")))
 
 
 class RequiredCommand(NamedTuple):

@@ -17,6 +17,8 @@ import termios
 import threading
 import time
 
+from execution_evidence import command_outcome
+
 
 class TerminationSignal(SystemExit):
     def __init__(self, number):
@@ -154,15 +156,6 @@ def cleanup_process_group(process, grace_seconds=1.0, kill_seconds=1.0):
     return {"complete": complete and not errors, "signals_sent": sent, "error_kinds": errors[:8]}
 
 
-def cooperative_cleanup(cleanup):
-    return (isinstance(cleanup, dict) and cleanup.get("complete") is True
-            and cleanup.get("signals_sent") == [] and cleanup.get("error_kinds") == [])
-
-
-def clean_process_exit(exit_code, cleanup):
-    return type(exit_code) is int and exit_code == 0 and cooperative_cleanup(cleanup)
-
-
 def start_process_group(argv, **kwargs):
     """Start a child whose dedicated group can be cleaned independently."""
     return subprocess.Popen(argv, start_new_session=True, **kwargs)
@@ -204,18 +197,22 @@ def wait_for_command(process, timeout, interruption):
                 raise
 
 
-def relay_stdout_until_exit(process, forward):
+def relay_stdout_until_exit(process, forward, *, timeout=None):
     """Relay a child's pipe without letting an inherited writer hold up cleanup."""
     if process.stdout is None:
         raise ValueError("stdout relay requires a pipe")
     descriptor = process.stdout.fileno()
+    deadline = time.monotonic() + timeout if timeout is not None else None
     with selectors.DefaultSelector() as selector:
         selector.register(descriptor, selectors.EVENT_READ)
         while process.poll() is None:
-            if selector.select(timeout=0.05):
+            remaining = deadline - time.monotonic() if deadline is not None else 0.05
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            if selector.select(timeout=min(0.05, remaining)):
                 chunk = os.read(descriptor, 64 * 1024)
                 if not chunk:
-                    return process.wait()
+                    return process.wait(timeout=remaining if deadline is not None else None)
                 forward(chunk)
 
     # The main child is reaped. Drain the queued prefix once; the enclosing
@@ -240,11 +237,11 @@ class CommandCompletion:
     cleanup: dict
 
 
-def capture_command(argv, *, cwd, env, stdout, stderr, timeout, cleanup_grace_seconds, interruption):
+def capture_command(argv, *, cwd, env, stdout, stderr, timeout, cleanup_grace_seconds, interruption,
+                    stdin=subprocess.DEVNULL):
     """Run with caller-owned sinks and return only after group cleanup."""
     interruption.check()
-    process = start_process_group(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=stdout, stderr=stderr)
+    process = start_process_group(argv, cwd=cwd, env=env, stdin=stdin, stdout=stdout, stderr=stderr)
     timed_out, interrupted = False, None
     try:
         wait_for_command(process, timeout, interruption)
@@ -318,9 +315,9 @@ class Recorder:
                     "exit_code": exit_code, "termination": termination, "stop_cause": stop_cause,
                     "cleanup": cleanup, "spawn_error": spawn_error, "stdout": str(stdout_path),
                     "stderr": str(stderr_path), "stream_bindings": bindings,
-                    "stream_binding_error": binding_error, "outcome": (
-                        "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
-                        "succeeded" if bindings is not None and clean_process_exit(exit_code, cleanup) else "failed"),
+                    "stream_binding_error": binding_error, "outcome": command_outcome(
+                        exit_code, cleanup, spawned=spawn_error is None, terminated=termination is not None,
+                        stopped=stop_cause is not None, streams_bound=bindings is not None),
                 }
                 retain(result)
                 if interrupted is not None:

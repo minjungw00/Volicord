@@ -2026,12 +2026,73 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
             policy.verify_technical(self.candidate, self.path, target)
 
     def test_successful_producer_capsule_is_consumed(self):
+        import runpy
         before = self.owners.counts.copy()
-        result = policy.verify_technical(self.candidate, self.path, self.archive)
+        run_path = runpy.run_path
+        def independent_reader(path, *args, **kwargs):
+            self.assertNotIn(Path(path).name, {'gate.py', 'check-validation-report'})
+            return run_path(path, *args, **kwargs)
+
+        with patch.object(runpy, 'run_path', side_effect=independent_reader):
+            result = policy.verify_technical(self.candidate, self.path, self.archive)
         self.assertEqual(self.owners.counts, before, 'technical verification reran a gate owner')
         self.assertEqual(result['state'], 'passed')
         self.assertEqual(result['candidate_head'], self.candidate)
         self.assertEqual(self.capsule['candidate_continuity_checks'][-1]['boundary'], 'archive_publication')
+
+    def test_captured_rehearsal_process_roundtrips_through_archive_and_reuse(self):
+        import rehearsal
+        import rehearsal_contract
+        import runpy
+
+        shared = self.gate.gate_evidence
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        directory = self.path.parent / 'rehearsal-process-roundtrip'
+        logs = rehearsal.Processes(directory)
+        self.assertEqual(logs.run(['sh', '-c', 'printf "real receipt\\n"']), b'real receipt\n')
+        captured, = json.loads((directory / 'manifest.json').read_bytes())
+        self.assertEqual(captured['stdout'], shared.bytes_identity((directory / 'process-0000.stdout').read_bytes()))
+        for label in ('normal', 'missing-cleanup', 'forced-cleanup', 'changed-stop'):
+            with self.subTest(label=label):
+                payload = self.archive_payloads(self.archive)
+                pending = payload['capsule.json']
+                stage = pending['dogfood_rehearsal']
+                process = copy.deepcopy(captured)
+                if label == 'missing-cleanup':
+                    del process['cleanup']
+                elif label == 'forced-cleanup':
+                    process['cleanup']['signals_sent'] = [15]
+                elif label == 'changed-stop':
+                    process['termination'] = 'timeout'
+                result = stage['result']
+                result['processes'].append(process)
+                result['result_id'] = rehearsal_contract.digest({key: value for key, value in result.items()
+                                                                 if key != 'result_id'})
+                stage['result_sha256'] = shared.evidence_sha256(result)
+                payload['dogfood-rehearsal.json'] = result
+                payload['gate-result.json'] = shared.gate_result_projection(pending)
+                target = directory / label / self.archive.name
+                target.parent.mkdir()
+                identity = self.write_archive(target, payload)
+                if label != 'normal':
+                    self.assertTrue(any('rehearsal process' in error for error in reporter['capsule_contract_errors'](pending)))
+                    with self.assertRaisesRegex(ValueError, 'rehearsal process'):
+                        verifier['verify_snapshot'](target, self.candidate)
+                    with self.assertRaisesRegex(ValueError, 'rehearsal process'):
+                        policy.verify_technical(self.candidate, self.path, target)
+                    continue
+                verified, prior = verifier['verify_snapshot'](target, self.candidate)
+                terminal = self.gate.complete_evidence_archive(prior, identity, verified)
+                terminal['candidate_continuity_checks'].append({'boundary': shared.TERMINAL_CONTINUITY_BOUNDARY,
+                    **shared.candidate_continuity_check(self.candidate, self.candidate, 0, [])})
+                self.assertEqual(reporter['capsule_contract_errors'](terminal), [])
+                path = target.with_name('capsule.json')
+                body = shared.encoded(terminal)
+                path.write_bytes(body)
+                path.with_name('gate-result.json').write_bytes(shared.encoded({
+                    **shared.gate_result_projection(terminal), 'capsule_sha256': shared.bytes_identity(body)['sha256']}))
+                self.assertEqual(policy.verify_technical(self.candidate, path, target)['state'], 'passed')
 
     def test_preparation_and_qualification_reuse_without_technical_execution(self):
         import campaign as c

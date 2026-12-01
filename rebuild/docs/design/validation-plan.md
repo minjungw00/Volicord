@@ -412,6 +412,19 @@ producing contract, inputs and environment; reuse never asserts an unobserved us
 experience. A new candidate or invalid/inapplicable required technical evidence
 still needs the authoritative gate in §3.1. Focused success is not an aggregate pass.
 
+The execution evidence contract derives the command outcome from the observed
+child exit, process-group cleanup, stop and stream binding. The gate runner,
+collection recorder, CLI observations and rehearsal share that rule. The Final
+command inventory has one owner. Archive verification independently reads the
+retained receipts and applies the same capsule contract as terminal reuse and
+report checking. The report checks its own rendered assertions against the
+capsule. Campaign qualification reads the independently verified snapshot and
+compares its published terminal record without loading the live gate runner.
+The authored roundtrip control runs real child processes to confirm clean and
+nonzero exits, forced cleanup, timeout and lost or contradictory receipts. This
+control supplies technical evidence about the boundary. Independent review
+continues to evaluate each session's observed decisions and reader experience.
+
 | Category | Claim and identity/environment scope | Reuse condition | Invalidation / new observation | Genuinely user-owned action |
 | --- | --- | --- | --- | --- |
 | Focused tests | Named checks on recorded source, fixtures, command and tools; support only | Relevant inputs and assumptions unchanged; retained numeric outcome and streams | Changed relevant code/fixture/tool assumption or missing/failed result requires that focused check | None for local checks; authorize any actual external transmission separately |
@@ -2188,7 +2201,7 @@ evaluation and review owners independently of machine pass. Human-only evidence
 remains unresolved. Copied result lineage also retains collection provenance.
 
 The mandatory local rehearsal contract is now
-`product-backed-dogfood-evidence-rehearsal-2`. A process-bound authored support
+`product-backed-dogfood-evidence-rehearsal-3`. A process-bound authored support
 receipt executes twenty-four finite controls: repeated same-Work and conflicting
 Recall, bounded direct shell parsing, unsupported execution reaching review and
 never certifying success, old-candidate/new-collector publication, source/raw

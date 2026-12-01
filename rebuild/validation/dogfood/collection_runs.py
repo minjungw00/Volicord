@@ -27,7 +27,8 @@ from campaign_artifacts import (
 )
 
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
-from process_capture import Recorder, cooperative_cleanup, defer_interruptions, install_cli_termination_handler
+from execution_evidence import cooperative_cleanup
+from process_capture import Recorder, defer_interruptions, install_cli_termination_handler
 
 CONTRACT = "immutable-dogfood-collection-1"
 RUN_SCHEMA_VERSION = 2

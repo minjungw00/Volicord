@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import re
 import stat
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from process_capture import clean_process_exit, cooperative_cleanup
+from execution_evidence import (PROCESS_OUTCOMES, command_passed,
+                                nonnegative_integer, portable_process_view, process_passed,
+                                process_view, valid_cleanup, valid_process_view)
 
 
 AUDIT_KIND = "v11_credential_retention_audit"
@@ -38,7 +40,6 @@ REGISTER_INLINE_MARKUP = re.compile(r"(?<!\\)<!--|-->|`+")
 DECISION_STATUSES = {"accepted", "delegated", "deferred", "out_of_scope", "superseded"}
 QUALIFICATION_INPUTS = {DECISION_REGISTER_PATH: 256 * 1024, PROVIDER_SOURCE_PATH: PROVIDER_MAX_SOURCE_BYTES,
                         COVERAGE_MAPPING_PATH: 256 * 1024}
-PROCESS_OUTCOMES = ("succeeded", "failed", "terminated", "spawn_failed", "build_boundary_refused")
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 SUMMARY_WRITE_FAILED = "summary_write_failed"
 COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
@@ -85,6 +86,9 @@ ARCHIVE_TOOL_PATHS = (
     "rebuild/scripts/check-architecture-contracts",
     "rebuild/validation/shared/contract-coverage.json",
     "rebuild/validation/shared/contract_coverage.py",
+    "rebuild/validation/shared/capsule_contract.py",
+    "rebuild/validation/shared/execution_evidence.py",
+    "rebuild/validation/shared/final_commands.py",
     "rebuild/crates/volicord-host/tests/mcp.rs",
     "rebuild/validation/repository-intelligence/realistic-qualification/assertions.py",
     "rebuild/validation/dogfood/harness.py",
@@ -769,46 +773,6 @@ def terminal_result_matches(result, capsule, capsule_hash):
     return encoded(result) == encoded(expected)
 
 
-def _integer(value):
-    return value if type(value) is int and value >= 0 else None
-
-
-def valid_cleanup(cleanup):
-    return (isinstance(cleanup, dict) and set(cleanup) == {"complete", "signals_sent", "error_kinds"}
-            and type(cleanup["complete"]) is bool
-            and isinstance(cleanup["signals_sent"], list)
-            and all(type(number) is int and number in (9, 15) for number in cleanup["signals_sent"])
-            and isinstance(cleanup["error_kinds"], list)
-            and all(isinstance(kind, str) and kind.isidentifier() for kind in cleanup["error_kinds"]))
-
-
-def process_view(execution, *, spawn_failed=None):
-    """Retain process observations without paths, streams or messages."""
-    termination = execution.get("termination")
-    stop = execution.get("stop_cause")
-    cleanup = execution.get("cleanup")
-    outcome = execution.get("outcome")
-    return {
-        "exit_code": _integer(execution.get("exit_code")),
-        "wrapper_exit_code": _integer(execution.get("wrapper_exit_code")),
-        "outcome": outcome if outcome in PROCESS_OUTCOMES else None,
-        "termination_signal": _integer(termination.get("number")) if isinstance(termination, dict) else None,
-        "stop_signal": _integer(stop.get("signal")) if isinstance(stop, dict) else None,
-        "terminated": termination is not None,
-        "stopped": stop is not None,
-        "spawn_failed": execution.get("spawn_error") is not None if spawn_failed is None else spawn_failed,
-        "cleanup": cleanup if valid_cleanup(cleanup) else None,
-    }
-
-
-def process_passed(observed):
-    return (clean_process_exit(observed.get("exit_code"), observed.get("cleanup"))
-            and type(observed.get("wrapper_exit_code")) is int and observed["wrapper_exit_code"] == 0
-            and observed.get("outcome") == "succeeded"
-            and observed.get("termination_signal") is None and observed.get("stop_signal") is None
-            and not any(observed.get(key) for key in ("terminated", "stopped", "spawn_failed")))
-
-
 def final_command_errors(command, *, spawn_failed):
     if "cleanup" in command and not valid_cleanup(command["cleanup"]) and command["cleanup"] is not None:
         return ["Final command cleanup receipt is invalid"]
@@ -832,23 +796,6 @@ def final_capsule_process_errors(final):
         errors.extend(f"Final command {index}: {error}" for error in
                       final_command_errors(command, spawn_failed=command.get("spawn_error") is not False))
     return errors
-
-
-def valid_process_view(observed):
-    return (isinstance(observed, dict) and set(observed) == set(process_view({}))
-            and all(observed[key] is None or _integer(observed[key]) is not None
-                    for key in ("exit_code", "wrapper_exit_code", "termination_signal", "stop_signal"))
-            and observed["outcome"] in (None, *PROCESS_OUTCOMES)
-            and all(type(observed[key]) is bool for key in ("terminated", "stopped", "spawn_failed"))
-            and (observed["cleanup"] is None or valid_cleanup(observed["cleanup"])))
-
-
-def portable_process_view(execution):
-    return process_view(execution, spawn_failed=execution["spawn"]["status"] == "failed")
-
-
-def command_passed(execution):
-    return process_passed(process_view(execution))
 
 
 def stage_view(accepted, reported_status, execution):
@@ -1006,7 +953,7 @@ def audit_view(value, execution=None):
     reported = value.get("status")
     receipt = stage_view(audit_passed(value) and command_passed(execution),
                          reported if reported in ("passed", "failed") else None, execution)
-    return {**receipt, **{key: _integer(value.get(key)) for key in AUDIT_COUNTS}}
+    return {**receipt, **{key: nonnegative_integer(value.get(key)) for key in AUDIT_COUNTS}}
 
 
 def final_artifact_errors(stage, digest):
@@ -1374,3 +1321,22 @@ def final_evidence_errors(stage, summary, expected_commands):
                                    "mapped_test_targets", *EXECUTION_TIMES))):
             errors.append("Final capsule command disagrees with retained execution or order")
     return errors
+
+
+def candidate_continuity_check(
+    candidate_head: str, observed_head: str | None, dirty_entry_count: int | None,
+    dirty_entries: list[str] | None,
+) -> dict[str, Any]:
+    """Pure form of the maintained exact-candidate, clean-worktree observation."""
+    head_matches = None if observed_head is None else observed_head == candidate_head
+    worktree_clean = dirty_entry_count == 0
+    passed = head_matches is True and worktree_clean
+    return {
+        "name": CANDIDATE_CHECK,
+        "status": "passed" if passed else "environment_blocked",
+        "summary": ("candidate HEAD matches and the worktree is clean" if passed
+                    else "exact candidate HEAD and a clean worktree could not be confirmed"),
+        "details": {"expected_candidate_head": candidate_head, "observed_candidate_head": observed_head,
+                    "head_unchanged": head_matches, "dirty_entry_count": dirty_entry_count,
+                    "dirty_entries": dirty_entries},
+    }

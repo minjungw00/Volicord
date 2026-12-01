@@ -275,13 +275,14 @@ def read_technical(candidate, capsule_path, archive_path):
     import runpy
     import campaign
     import gate_evidence
+    from capsule_contract import capsule_contract_errors, complete_evidence_archive
     verifier = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/verify-validation-archive"))
-    capsule_checker = runpy.run_path(str(campaign.ROOT / "rebuild/scripts/check-validation-report"))
     verification, prior = verifier["verify_snapshot"](archive_path, candidate)
     artifact = gate_evidence.read_artifact(capsule_path)
     review.require(artifact.value is not None, "candidate gate capsule must be a bounded JSON object")
     capsule, capsule_hash = artifact.value, artifact.sha256
-    review.require(not capsule_checker["capsule_contract_errors"](capsule), "candidate gate capsule contract failed")
+    errors = capsule_contract_errors(capsule)
+    review.require(not errors, "candidate gate capsule contract failed: " + "; ".join(errors))
     review.require(capsule.get("validated_candidate_head") == candidate, "technical gate Product candidate mismatch")
     evidence = capsule["evidence_archive"]
     review.require(evidence["sha256"] == verification["archive_sha256"]
@@ -290,13 +291,12 @@ def read_technical(candidate, capsule_path, archive_path):
         and evidence["verification_status"] == "passed", "technical capsule/archive binding mismatch")
     # The final capsule differs from its archived pre-verification snapshot only
     # by archive completion and, when ready, one successful publication check.
-    gate = runpy.run_path(str(campaign.ROOT / "rebuild/validation/end-to-end/multi-repository/gate.py"))
-    expected = gate["complete_evidence_archive"](prior,
+    expected = complete_evidence_archive(prior,
         {"path": archive_path, "candidate_head": candidate, "sha256": verification["archive_sha256"],
          "size_bytes": verification["archive_size_bytes"], "member_count": verification["member_count"]}, verification)
     if expected["phase_8_ready"] is True:
         expected["candidate_continuity_checks"].append({"boundary": gate_evidence.TERMINAL_CONTINUITY_BOUNDARY,
-            **gate["candidate_continuity_check"](candidate, candidate, 0, [])})
+            **gate_evidence.candidate_continuity_check(candidate, candidate, 0, [])})
     # Compare the entire structure, including the unchanged continuity prefix.
     # JSON encoding also distinguishes booleans from numerically equal values.
     review.require(operations.encoded(capsule) == operations.encoded(expected),

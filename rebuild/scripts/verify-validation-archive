@@ -9,44 +9,17 @@ import io
 import json
 from pathlib import Path, PurePosixPath
 import re
-import runpy
 import sys
 import tarfile
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/shared"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/end-to-end/multi-repository"))
-import final_evidence
+from final_commands import FINAL_COMMANDS
+from capsule_contract import REHEARSAL, capsule_contract_errors
 import gate_evidence
 
 ROOT = "validation-evidence"
-V11_CONTRACT = runpy.run_path(str(
-    Path(__file__).resolve().parents[1] /
-    "validation/end-to-end/multi-repository/result_contract.py"
-))
-
-
-def verify_performance(capsule):
-    official = capsule.get("official_v11", {})
-    report = official.get("performance")
-    if report is None:
-        if official.get("phase_8_ready") is True:
-            fail("ready V11 has no performance evidence")
-        return
-    if not isinstance(report, dict):
-        fail("invalid V11 performance evidence")
-    performance = runpy.run_path(str(
-        Path(__file__).resolve().parents[1] /
-        "validation/end-to-end/multi-repository/performance.py"
-    ))
-    observed = report.get("observed")
-    if (not isinstance(observed, dict)
-            or report != performance["qualify"](observed, performance["maintained_limits"]())
-            or (official.get("phase_8_ready") is True and report["status"] != "passed")):
-        fail("V11 performance verdict or current limits disagree with measurements")
-
-
-
 MAX_ARCHIVE_BYTES = 512 * 1024
 MAX_MEMBER_BYTES = 256 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -809,15 +782,10 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     processes, final = verify_process_payloads(payloads)
 
     capsule = payloads["capsule.json"]
-    stage_errors = (gate_evidence.capsule_stage_errors(capsule)
+    stage_errors = (capsule_contract_errors(capsule)
                     + gate_evidence.retained_stage_errors(capsule, processes))
     if stage_errors:
         fail("gate stage evidence: " + ", ".join(stage_errors))
-    contract_errors = V11_CONTRACT["capsule_technical_errors"](
-        capsule.get("official_v11"), capsule.get("authenticated_codex_outcomes"))
-    if contract_errors:
-        fail("V11 current technical contract: " + ", ".join(contract_errors))
-    verify_performance(capsule)
     admission = payloads["admission.json"]
     gate_result = payloads["gate-result.json"]
     tracked = payloads["tracked-files.json"]
@@ -854,8 +822,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
     if usable_final != (final is not None):
         fail("sanitized final-summary presence disagrees with the capsule")
     if final is not None:
-        commands = final_evidence.maintained_final_commands(Path(__file__).resolve().parents[2])
-        final_errors = gate_evidence.final_evidence_errors(final_stage, final, commands)
+        final_errors = gate_evidence.final_evidence_errors(final_stage, final, FINAL_COMMANDS)
         if final_errors:
             fail("; ".join(final_errors))
     verify_qualification_wrappers(final, processes)
@@ -881,7 +848,7 @@ def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[st
             fail("invalid tracked/executable file-mode evidence")
         by_path[relative] = entry
 
-    rehearsal = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_contract.py"))
+    rehearsal = REHEARSAL
     required_paths = set(gate_evidence.required_archive_paths(rehearsal["dependency_paths"]().values()))
     if not required_paths <= by_path.keys() <= required_paths | gate_evidence.QUALIFICATION_INPUTS.keys():
         fail("tracked-file paths disagree with the required evidence inventory")
