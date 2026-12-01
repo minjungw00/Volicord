@@ -96,6 +96,8 @@ class IntegrityError(CampaignError):
 def integrity_check(rule, operation, *args):
     try:
         return operation(*args)
+    except IntegrityError:
+        raise
     except (CampaignError, EvidenceError, OSError, repository_state.StateError) as error:
         raise IntegrityError(rule, error) from error
 
