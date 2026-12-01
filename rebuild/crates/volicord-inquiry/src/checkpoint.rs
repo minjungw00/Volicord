@@ -15,22 +15,17 @@ use volicord_repository_intelligence::{
 pub struct RepositoryWorkBasis<'a> {
     pub baseline: &'a dyn RepositoryChangeView,
     pub current: &'a dyn RepositoryChangeView,
-    /// Paths known dirty before this bounded work from an existing canonical
-    /// Source/observation. They are evidence, not inferred ownership.
-    pub pre_existing_dirty_paths: Vec<String>,
 }
 
 struct ScopedWorkBasis<'a> {
     baseline: std::borrow::Cow<'a, RepositoryChangeBasis>,
     current: std::borrow::Cow<'a, RepositoryChangeBasis>,
-    pre_existing_dirty_paths: Vec<String>,
 }
 impl RepositoryWorkBasis<'_> {
     fn scoped(&self) -> ScopedWorkBasis<'_> {
         ScopedWorkBasis {
             baseline: self.baseline.change_basis(),
             current: self.current.change_basis(),
-            pre_existing_dirty_paths: self.pre_existing_dirty_paths.clone(),
         }
     }
 }
@@ -183,10 +178,14 @@ pub fn attribute_repository_changes(
     project_id: ProjectId,
     basis: &RepositoryWorkBasis<'_>,
 ) -> ChangeAttribution {
-    let basis = basis.scoped();
-    let mut pre_existing = basis.pre_existing_dirty_paths.clone();
-    pre_existing.sort();
-    pre_existing.dedup();
+    attribute_scoped_changes(project_id, &basis.scoped())
+}
+
+fn attribute_scoped_changes(
+    project_id: ProjectId,
+    basis: &ScopedWorkBasis<'_>,
+) -> ChangeAttribution {
+    let pre_existing = basis.baseline.repository_worktree.dirty_paths().to_vec();
     if basis.baseline.project.identity() != project_id
         || basis.current.project.identity() != project_id
         || basis.baseline.repository_source.project() != project_id
@@ -320,10 +319,9 @@ pub fn evaluate_checkpoint_candidate(
             None,
         );
     }
-    let attribution = candidate
-        .repository_work
+    let attribution = repository_work
         .as_ref()
-        .map(|basis| attribute_repository_changes(candidate.project_id, basis));
+        .map(|basis| attribute_scoped_changes(candidate.project_id, basis));
     if let Some(basis) = &repository_work {
         let repository_rejection = if basis.baseline.project.identity() != candidate.project_id
             || basis.current.project.identity() != candidate.project_id

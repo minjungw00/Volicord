@@ -216,11 +216,7 @@ fn repository_checkpoint_candidate<'a>(
         goal: "record attributable repository work".to_owned(),
         work_state: WorkState::Completed,
         state_change: None,
-        repository_work: Some(RepositoryWorkBasis {
-            baseline,
-            current,
-            pre_existing_dirty_paths: Vec::new(),
-        }),
+        repository_work: Some(RepositoryWorkBasis { baseline, current }),
         supporting_sources: Vec::new(),
         applied_decisions: Vec::new(),
         verification: Vec::new(),
@@ -519,12 +515,15 @@ fn checkpoint_uses_snapshot_delta_and_preserves_independent_dimensions(
     fs::write(repository_root.join("pre.txt"), "already dirty\n")?;
     let canonical = store.read_canonical_basis(project.id, CanonicalReadOptions::default())?;
     let grounding = CanonicalGrounding::from_read_basis(&canonical)?;
-    let (_, baseline) = inventory_repository(InventoryRequest::new(
-        &repository_root,
-        &grounding,
-        repository.id,
-        1_000,
-    )?)?;
+    let (_, baseline) = inventory_repository(
+        InventoryRequest::new(&repository_root, &grounding, repository.id, 1_000)?
+            .with_repository_worktree(
+                volicord_repository_intelligence::RepositoryWorktreeObservation::Git {
+                    status_fingerprint: format!("sha256:{}", "ab".repeat(32)),
+                    dirty_paths: vec!["pre.txt".to_owned()],
+                },
+            ),
+    )?;
     fs::write(repository_root.join("src/lib.rs"), "pub fn current() {}\n")?;
     fs::write(repository_root.join("pre.txt"), "changed after baseline\n")?;
     let (_, current) = inventory_repository(InventoryRequest::new(
@@ -536,7 +535,6 @@ fn checkpoint_uses_snapshot_delta_and_preserves_independent_dimensions(
     let work = RepositoryWorkBasis {
         baseline: &baseline,
         current: &current,
-        pre_existing_dirty_paths: vec!["pre.txt".to_owned()],
     };
     assert_eq!(
         attribute_repository_changes(project.id, &work),
@@ -554,7 +552,6 @@ fn checkpoint_uses_snapshot_delta_and_preserves_independent_dimensions(
             &RepositoryWorkBasis {
                 baseline: &baseline,
                 current: &unobserved,
-                pre_existing_dirty_paths: vec!["pre.txt".into()],
             }
         ),
         ChangeAttribution::Unavailable {
@@ -583,7 +580,6 @@ fn checkpoint_uses_snapshot_delta_and_preserves_independent_dimensions(
             &RepositoryWorkBasis {
                 baseline: &distinct_baseline,
                 current: &distinct_current,
-                pre_existing_dirty_paths: vec!["pre.txt".into()],
             }
         ),
         ChangeAttribution::Attributed {
@@ -599,7 +595,6 @@ fn checkpoint_uses_snapshot_delta_and_preserves_independent_dimensions(
             &RepositoryWorkBasis {
                 baseline: &distinct_baseline,
                 current: &distinct_current,
-                pre_existing_dirty_paths: Vec::new(),
             }
         ),
         ChangeAttribution::Unavailable { .. }

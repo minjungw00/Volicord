@@ -174,11 +174,7 @@ impl CandidateStore {
         }
         match crate::attribute_repository_changes(
             draft.project_id,
-            &crate::RepositoryWorkBasis {
-                baseline,
-                current,
-                pre_existing_dirty_paths: baseline.repository_worktree.dirty_paths().to_vec(),
-            },
+            &crate::RepositoryWorkBasis { baseline, current },
         ) {
             crate::ChangeAttribution::Attributed { changed_paths, .. }
                 if changed_paths.is_empty() => {}
@@ -281,7 +277,6 @@ impl CandidateStore {
             if evidence_blocked {
                 match crate::attribute_repository_changes(project_id, &crate::RepositoryWorkBasis {
                     baseline, current,
-                    pre_existing_dirty_paths: baseline.repository_worktree.dirty_paths().to_vec(),
                 }) {
                     crate::ChangeAttribution::Attributed { changed_paths, .. } if changed_paths.is_empty() => {}
                     _ => return Err(Error::new(ErrorKind::DomainConflict,
@@ -367,11 +362,7 @@ impl CandidateStore {
         normalize_coupled_artifact_review(&mut coupled_artifact_review, &scope)?;
         let changes = crate::attribute_repository_changes(
             project_id,
-            &crate::RepositoryWorkBasis {
-                baseline,
-                current,
-                pre_existing_dirty_paths: baseline.repository_worktree.dirty_paths().to_vec(),
-            },
+            &crate::RepositoryWorkBasis { baseline, current },
         );
         let changed_paths = match changes {
             crate::ChangeAttribution::Attributed { changed_paths, .. } => changed_paths,

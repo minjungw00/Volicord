@@ -137,6 +137,12 @@ pub struct RepositoryRoot {
     canonical: PathBuf,
 }
 
+#[derive(Debug)]
+pub struct GitWorktreeLeaf {
+    pub mode: &'static str,
+    pub bytes: Vec<u8>,
+}
+
 /// Coordinates are measured from the full observed file, never model supplied.
 #[derive(Debug)]
 pub struct VerifiedFileExcerpt {
@@ -148,10 +154,11 @@ pub struct VerifiedFileExcerpt {
 }
 
 impl RepositoryRoot {
-    /// Open each component relative to a pinned directory descriptor. Never follow
-    /// symlinks, including during a concurrent rename; refuse special files.
     #[cfg(target_os = "linux")]
-    fn open_scoped_regular_file(&self, relative: &Path) -> Result<File, RepositoryPathError> {
+    fn open_scoped_parent(
+        &self,
+        relative: &Path,
+    ) -> Result<(rustix::fd::OwnedFd, std::ffi::OsString), RepositoryPathError> {
         use rustix::fs::{open, openat, Mode, OFlags};
         let relative = normalize_relative(relative)?;
         let mut directory = open(
@@ -175,28 +182,26 @@ impl RepositoryRoot {
         }
         let mut components = relative.components().peekable();
         while let Some(Component::Normal(component)) = components.next() {
-            let last = components.peek().is_none();
-            let flags = OFlags::RDONLY
-                | OFlags::NOFOLLOW
-                | OFlags::CLOEXEC
-                | OFlags::NONBLOCK
-                | if last {
-                    OFlags::empty()
-                } else {
-                    OFlags::DIRECTORY
-                };
-            let fd = openat(&directory, component, flags, Mode::empty())
-                .map_err(|e| RepositoryPathError(format!("scoped source unavailable: {e}")))?;
-            if last {
-                let file = File::from(fd);
-                if !file.metadata().map_err(path_error)?.is_file() {
-                    return Err(RepositoryPathError("source must be a regular file".into()));
-                }
-                return Ok(file);
+            if components.peek().is_none() {
+                return Ok((directory, component.to_owned()));
             }
-            directory = fd;
+            directory = openat(
+                &directory,
+                component,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY,
+                Mode::empty(),
+            )
+            .map_err(|e| RepositoryPathError(format!("scoped source unavailable: {e}")))?;
         }
         Err(RepositoryPathError("source path is empty".into()))
+    }
+
+    /// Open each component relative to a pinned directory descriptor. Never follow
+    /// symlinks, including during a concurrent rename; refuse special files.
+    #[cfg(target_os = "linux")]
+    fn open_scoped_regular_file(&self, relative: &Path) -> Result<File, RepositoryPathError> {
+        let (directory, leaf) = self.open_scoped_parent(relative)?;
+        open_regular_file_at(&directory, Path::new(&leaf)).map_err(path_error)
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -213,6 +218,53 @@ impl RepositoryRoot {
     ) -> Result<Vec<u8>, RepositoryPathError> {
         let file = self.open_scoped_regular_file(relative)?;
         read_open_file_bounded(&file, limit as u64).map_err(path_error)
+    }
+
+    /// Read the exact Git blob representation without following a tracked link.
+    #[cfg(target_os = "linux")]
+    pub fn read_git_worktree_leaf(
+        &self,
+        relative: &Path,
+        limit: u64,
+    ) -> Result<GitWorktreeLeaf, RepositoryPathError> {
+        let (directory, leaf) = self.open_scoped_parent(relative)?;
+        match open_regular_file_at(&directory, Path::new(&leaf)) {
+            Ok(file) => {
+                let mode = if file.metadata().map_err(path_error)?.mode() & 0o100 == 0 {
+                    "100644"
+                } else {
+                    "100755"
+                };
+                let bytes = read_open_file_bounded(&file, limit).map_err(path_error)?;
+                Ok(GitWorktreeLeaf { mode, bytes })
+            }
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+                let target = rustix::fs::readlinkat(&directory, &leaf, Vec::new())
+                    .map_err(|error| path_error(error.into()))?;
+                let bytes = target.into_bytes();
+                if bytes.len() as u64 > limit {
+                    return Err(RepositoryPathError(
+                        "Git link target exceeds observation limit".into(),
+                    ));
+                }
+                Ok(GitWorktreeLeaf {
+                    mode: "120000",
+                    bytes,
+                })
+            }
+            Err(error) => Err(path_error(error)),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn read_git_worktree_leaf(
+        &self,
+        _relative: &Path,
+        _limit: u64,
+    ) -> Result<GitWorktreeLeaf, RepositoryPathError> {
+        Err(RepositoryPathError(
+            "descriptor-scoped Git observation requires Linux".into(),
+        ))
     }
 
     /// Verify all UTF-8 bytes through the same no-follow descriptor, retaining

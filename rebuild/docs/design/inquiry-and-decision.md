@@ -1064,6 +1064,8 @@ Grounded Checkpoint가 repository change를 기록할 때 exact retained pre-wri
 Snapshot의 `Included` file fingerprint와 current compatible Analysis Snapshot을 비교한
 bounded repository delta를 사용한다. Baseline dirty path는 별도 pre-existing evidence이며,
 그 path가 baseline 뒤 다시 바뀌면 delta에 포함될 수 있고 바뀌지 않으면 포함되지 않는다.
+Materiality와 Checkpoint는 기준 Analysis Snapshot에 저장된 worktree 관측에서 이 경로를 읽는다.
+Git worktree 관측을 확인할 수 없는 경우에는 파일 변경 귀속을 확정할 수 없다.
 이 관찰은 actor/process의 exclusive ownership을 주장하지 않는다. Exact baseline이
 missing, stale, freshness-unknown, wrong-Project 또는 incompatible-source이면 attribution을
 거부하며 current state나 post-work snapshot으로 추정하지 않는다.

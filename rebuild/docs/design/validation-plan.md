@@ -2069,7 +2069,9 @@ never create, merge or split Works. The pinned baseline and known session/final 
 remain repository-history-bound; absent raw Git metadata is explicitly unknown, and
 session revision chronology is observed rather than enforced as Work lifecycle.
 
-Repository qualification checks index paths marked assume-unchanged or
+Repository qualification and journey collection check Git's owner-executable
+mode even when repository configuration suppresses it in ordinary Git status
+and diff output. It also checks index paths marked assume-unchanged or
 skip-worktree against their regular worktree or symlink observations and indexed
 blob identities. Only a verifiable clean checkout can pass initial activation.
 Journey collection records the reasons and byte comparison in the sealed state
@@ -2078,7 +2080,15 @@ differing bytes that Git may normalize yield unknown cleanliness when there is
 no confirmed change. The check leaves the index and worktree untouched and
 does not run conversion filters to settle the comparison. Raw session Git
 command observations retain their original scope. Older retained records
-preserve their original Git status basis when no index check was observed.
+preserve their original Git status basis.
+
+Private reconstruction applies the staged and unstaged patches to a disposable
+Git index. It compares the staged index and the final tracked paths, modes and
+blob hashes with the retained evidence before publishing. Files whose worktree
+representation cannot be reconstructed from these patches block the ZIP.
+The prepared ZIP must have every expected member and pass ZIP integrity checks.
+An interruption or mismatch before publication leaves the destination available
+for retry, and the final publication cannot overwrite a competing result.
 
 The retained `repository_revision_lineage` surface contains `baseline_revision`,
 `repository_start_state` from the pinned clean clone, `ordered_session_revisions`,

@@ -114,24 +114,42 @@ class EvidenceControlTests(unittest.TestCase):
         self.assertTrue(final["repository_revision_lineage"]["workspace_clean"])
 
     def test_hidden_git_change_survives_collection_review_and_copied_lineage(self):
-        import qualification_policy
-        import result_lineage
-
         self.git(self.repository, "update-index", "--skip-worktree", "--", "tracked.txt")
         (self.repository / "tracked.txt").write_bytes(b"changed behind Git status\n")
         self.assertEqual(self.git(self.repository, "status", "--porcelain=v1"), b"")
+        self.assert_observation_survives_collection(
+            "index_checks", {"path": "tracked.txt", "flags": ["skip_worktree"],
+                "index_sha256": repository_state.digest(b"baseline\n"),
+                "normalization_possible": False, "outcome": "different"})
+
+    def test_executable_change_survives_collection_review_and_copied_lineage(self):
+        self.git(self.repository, "config", "core.filemode", "false")
+        (self.repository / "tracked.txt").chmod(0o755)
+        self.assertEqual(self.git(self.repository, "status", "--porcelain=v1"), b"")
+        self.assert_observation_survives_collection(
+            "status", {"path": "tracked.txt", "index": " ", "worktree": "M"})
+
+    def assert_observation_survives_collection(self, field, expected):
+        import qualification_policy
+        import result_lineage
+
         original_index = (self.repository / ".git/index").read_bytes()
         self.assertEqual(self.collect()["collection_state"], "collected")
         manifest = c.load_evidence_set(self.root)
         final = next(item for item in manifest["journey_final_evidence"] if item["journey_id"] == "journey-small-python")
         lineage = final["repository_revision_lineage"]
         self.assertIs(lineage["workspace_clean"], False)
-        self.assertEqual(lineage["repository_state"]["index_checks"][0]["outcome"], "different")
+        state = lineage["repository_state"]
+        self.assertIn(expected, state[field])
         self.assertEqual((self.repository / ".git/index").read_bytes(), original_index)
         files, index, _ = review_operations.select_evidence(self.root, manifest, None, include_raw=False)
         surface = index["evidence"]["journey-small-python-git-observations"]
         observation = json.loads(files[surface["path"]])["observation"]
-        self.assertEqual(observation["index_checks"], lineage["repository_state"]["index_checks"])
+        self.assertIs(observation["workspace_clean"], False)
+        if field == "status":
+            self.assertTrue(state["diffs"]["unstaged"]["bytes"])
+        else:
+            self.assertEqual(observation[field], state[field])
 
         evaluation = Path(c.evaluate_campaign(self.root, self.parent / "evaluation")["evaluation"])
         qualification = self.parent / "qualification"

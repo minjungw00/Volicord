@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 import campaign
 import harness
@@ -625,6 +626,103 @@ class RepositoryStateTests(unittest.TestCase):
                 self.assertEqual((self.repo / ".git/index").read_bytes(), original_index)
                 source.write_bytes(b"baseline\n")
                 self.git("update-index", "--no-" + flag, "--", source.name)
+
+    def replay_inputs(self, captured, patches):
+        retained = self.root / "replay-input"
+        retained.mkdir(exist_ok=True)
+        (retained / "repository-state.json").write_bytes(state.encoded(captured))
+        for name, data in patches.items():
+            (retained / (name + ".patch")).write_bytes(data)
+        return retained, self.root / "replay.zip"
+
+    def test_replay_recovers_hidden_executable_change_and_both_patch_stages(self):
+        from repository_replay import export
+
+        tracked = self.repo / "tracked.txt"
+        self.git("config", "core.filemode", "false")
+        tracked.chmod(0o755)
+        self.assertEqual(self.git("status", "--porcelain=v1"), b"")
+        self.assertFalse(harness.git_clean(self.repo))
+        mode_state, mode_patches = state.observe(self.repo)
+        self.assertFalse(mode_state["workspace_clean"])
+        self.assertIn(b"new mode 100755", mode_patches["unstaged"])
+        state.verify_retained(mode_state, mode_patches)
+        retained, output = self.replay_inputs(mode_state, mode_patches)
+        export(retained, self.repo, output, [])
+        output.unlink()
+
+        tracked.write_bytes(b"staged\x00bytes\n")
+        self.git("add", "tracked.txt")
+        tracked.write_bytes(b"unstaged\x00bytes\n")
+        (self.repo / "untracked.txt").write_bytes(b"extra\n")
+        captured, patches = state.observe(self.repo)
+        retained, output = self.replay_inputs(captured, patches)
+        original_index = (self.repo / ".git/index").read_bytes()
+        export(retained, self.repo, output, ["untracked.txt"])
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        with zipfile.ZipFile(output) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(json.loads(archive.read("repository-state.json")), captured)
+            self.assertEqual(archive.read("untracked/untracked.txt"), b"extra\n")
+            recreated = self.root / "recreated"
+            self.git("clone", "-q", self.repo, recreated)
+            for name, flags in (("staged", ["--index"]), ("unstaged", [])):
+                subprocess.run(["git", "apply", *flags, "-"], cwd=recreated, check=True,
+                    input=archive.read(name + ".patch"))
+            self.assertEqual((recreated / tracked.name).read_bytes(), tracked.read_bytes())
+            self.assertEqual((recreated / tracked.name).stat().st_mode & 0o100, 0o100)
+        self.assertEqual((self.repo / ".git/index").read_bytes(), original_index)
+
+    def test_replay_refuses_normalized_bytes_omitted_from_valid_patches(self):
+        from repository_replay import export
+
+        (self.repo / ".gitattributes").write_bytes(b"tracked.txt text eol=crlf\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-qm", "set checkout conversion")
+        (self.repo / "tracked.txt").write_bytes(b"baseline\r\n")
+        captured, patches = state.observe(self.repo)
+        self.assertEqual(patches["unstaged"], b"")
+        retained, output = self.replay_inputs(captured, patches)
+        with self.assertRaisesRegex(ValueError, "patches do not attest tracked file bytes"):
+            export(retained, self.repo, output, [])
+        self.assertFalse(output.exists())
+
+    def test_replay_publishes_only_complete_stable_zip_and_allows_retry(self):
+        from repository_replay import export
+
+        tracked = self.repo / "tracked.txt"
+        tracked.write_bytes(b"changed\n")
+        captured, patches = state.observe(self.repo)
+        retained, output = self.replay_inputs(captured, patches)
+        write = zipfile.ZipFile.writestr
+
+        def unfinished(archive, name, *args, **kwargs):
+            if name == "unstaged.patch":
+                raise KeyboardInterrupt
+            return write(archive, name, *args, **kwargs)
+
+        def missing(archive, name, *args, **kwargs):
+            if name != "unstaged.patch":
+                return write(archive, name, *args, **kwargs)
+
+        def changed(archive, name, *args, **kwargs):
+            if name == "unstaged.patch":
+                tracked.write_bytes(b"changed during publication\n")
+            return write(archive, name, *args, **kwargs)
+
+        for fault, error in ((unfinished, KeyboardInterrupt), (missing, ValueError),
+                (changed, state.StateError)):
+            with self.subTest(fault=fault.__name__), mock.patch.object(zipfile.ZipFile, "writestr", fault):
+                with self.assertRaises(error):
+                    export(retained, self.repo, output, [])
+                self.assertFalse(output.exists())
+                self.assertEqual(list(self.root.glob(".publication-*")), [])
+        tracked.write_bytes(b"changed\n")
+        export(retained, self.repo, output, [])
+        original = output.read_bytes()
+        with self.assertRaises(FileExistsError):
+            export(retained, self.repo, output, [])
+        self.assertEqual(output.read_bytes(), original)
 
     def test_hidden_path_with_conversion_is_unverified_without_invoking_filter(self):
         source = self.repo / "tracked.txt"

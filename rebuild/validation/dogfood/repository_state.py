@@ -31,7 +31,7 @@ def encoded(value):
 
 def git(repository, *arguments, allowed_returncodes=(0,)):
     result = subprocess.run(
-        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c",
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c",
          "core.quotePath=true", *arguments], cwd=repository,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -260,7 +260,7 @@ def file_state(repository, name, *, missing_allowed=False, replacement_leaves=()
         if missing_allowed and git_deleted and ignored_path(repository, name):
             return {"path": name, "state": "deleted"}
         content = path.read_bytes()
-        kind = "executable" if mode & 0o111 else "file"
+        kind = "executable" if mode & stat.S_IXUSR else "file"
     elif stat.S_ISDIR(mode) and missing_allowed and git_deleted:
         # Git proves this historical/index leaf was deleted. Current nonignored
         # descendants have already passed file checks; empty directories and

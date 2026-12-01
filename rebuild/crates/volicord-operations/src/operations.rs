@@ -73,10 +73,10 @@ use volicord_inquiry::{
     WorkAuthorityCandidateBasis, WorkAuthorityDisposition, WorkAuthorityResult,
 };
 use volicord_local_platform::{
-    publish_file_no_replace, CancellationFlag, DirectoryEntryDurability, DirtyObservation,
-    GitWorktreeLayout, NoReplacePublicationEffect, NoReplacePublicationOutcome, ProcessCompletion,
-    ProcessRequest, ProcessStopTrigger, ProcessTermination, ProcessTreeCleanup,
-    RepositoryPathState, RepositoryRoot,
+    publish_file_no_replace, CancellationFlag, DirectoryEntryDurability, GitWorktreeLayout,
+    NoReplacePublicationEffect, NoReplacePublicationOutcome, ProcessCompletion, ProcessRequest,
+    ProcessStopTrigger, ProcessTermination, ProcessTreeCleanup, RepositoryPathState,
+    RepositoryRoot,
 };
 use volicord_privacy::{
     BackgroundSemanticProvider, BackgroundSemanticRequest, BackgroundSource, PreparationOutcome,
@@ -99,6 +99,8 @@ use volicord_repository_intelligence::{
     InventoryRequest, RepositoryChangeBasis, RepositoryChangeView, RepositoryWorktreeObservation,
     SemanticAnalysisRequest, StructuralAnalysisRequest,
 };
+
+mod repository_worktree;
 
 pub struct LocalOperations {
     layout: RuntimeLayout,
@@ -544,51 +546,6 @@ impl LocalOperations {
         self.finish_analysis_attempt(project_id, operation_id, result)
     }
 
-    fn observe_repository_worktree(
-        &self,
-        root: &Path,
-    ) -> Result<RepositoryWorktreeObservation, Error> {
-        let Some(layout) = GitWorktreeLayout::resolve(root).map_err(|error| {
-            Error::with_source("cannot resolve Git worktree for analysis", error)
-        })?
-        else {
-            return Ok(RepositoryWorktreeObservation::NonGit);
-        };
-        if layout.check_status_controls().is_err() {
-            return Ok(RepositoryWorktreeObservation::Unavailable);
-        }
-        let result = self.run_child(
-            "git",
-            [
-                OsString::from("--no-optional-locks"),
-                OsString::from("status"),
-                OsString::from("--porcelain=v2"),
-                OsString::from("-z"),
-                OsString::from("--untracked-files=all"),
-            ],
-            Some(root),
-            vec!["git_worktree_status".into()],
-            Duration::from_secs(30),
-            CancellationFlag::default(),
-        )?;
-        if result.state != OperationState::Succeeded {
-            return Ok(RepositoryWorktreeObservation::Unavailable);
-        }
-        let outcome = result.value.ok_or_else(|| {
-            Error::new("Git worktree status observation has no preserved process result")
-        })?;
-        let bytes = fs::read(outcome.stdout.path()).map_err(|error| {
-            Error::with_source("cannot read preserved Git worktree status stdout", error)
-        })?;
-        let Ok(observation) = DirtyObservation::from_porcelain_v2(&bytes) else {
-            return Ok(RepositoryWorktreeObservation::Unavailable);
-        };
-        Ok(RepositoryWorktreeObservation::Git {
-            status_fingerprint: observation.fingerprint().to_owned(),
-            dirty_paths: observation.dirty_paths().to_vec(),
-        })
-    }
-
     fn prepare_analysis_basis(
         &self,
         project_id: ProjectId,
@@ -601,7 +558,7 @@ impl LocalOperations {
         let root = RepositoryRoot::open(&binding.absolute_path)
             .map_err(|error| Error::with_source("bound repository is unavailable", error))?;
         drop(canonical);
-        let repository_worktree = self.observe_repository_worktree(root.canonical_path())?;
+        let repository_worktree = self.observe_repository_worktree(&root)?;
         let revision =
             repository_observation_basis(root.canonical_path(), observed_at.as_unix_micros())?;
         let _mutation = self.layout.acquire_mutation_lock()?;
@@ -888,6 +845,28 @@ impl LocalOperations {
         timeout: Duration,
         cancellation: CancellationFlag,
     ) -> Result<LongOperationResult<ChildProcessOutcome>, Error> {
+        self.run_child_with_input(
+            program,
+            arguments,
+            current_dir,
+            requested_scope,
+            timeout,
+            cancellation,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_child_with_input(
+        &self,
+        program: impl AsRef<OsStr>,
+        arguments: impl IntoIterator<Item = OsString>,
+        current_dir: Option<&Path>,
+        requested_scope: Vec<String>,
+        timeout: Duration,
+        cancellation: CancellationFlag,
+        stdin: Option<Vec<u8>>,
+    ) -> Result<LongOperationResult<ChildProcessOutcome>, Error> {
         self.initialize_runtime()?;
         let operation_id = new_operation_id()?;
         let started_at = now_micros()?;
@@ -909,6 +888,9 @@ impl LocalOperations {
         .cancellation(cancellation);
         if let Some(directory) = current_dir {
             request = request.current_dir(directory);
+        }
+        if let Some(stdin) = stdin {
+            request = request.stdin_bytes(stdin);
         }
         let observation = match request.run() {
             Ok(value) => value,
@@ -1585,7 +1567,12 @@ impl LocalOperations {
                         Error::with_source("repository binding is unavailable", error)
                     })
                 })
-                .and_then(|binding| self.observe_repository_worktree(&binding.absolute_path))
+                .and_then(|binding| {
+                    let root = RepositoryRoot::open(&binding.absolute_path).map_err(|error| {
+                        Error::with_source("bound repository is unavailable", error)
+                    })?;
+                    self.observe_repository_worktree(&root)
+                })
                 .is_ok_and(|observation| {
                     observation.is_available() && observation == reviewed.repository_worktree
                 });
@@ -4061,7 +4048,6 @@ impl LocalOperations {
         let repository_work = RepositoryWorkBasis {
             baseline: &baseline,
             current: &current_analysis,
-            pre_existing_dirty_paths: baseline.repository_worktree.dirty_paths().to_vec(),
         };
         let (pre_existing_dirty_paths, changed_paths) =
             match attribute_repository_changes(draft.project_id, &repository_work) {

@@ -850,11 +850,7 @@ pub(super) fn detect_late_work_authority_revisions(
     let current = current_view.as_ref();
     let changed_paths = match crate::attribute_repository_changes(
         baseline.project.identity(),
-        &crate::RepositoryWorkBasis {
-            baseline,
-            current,
-            pre_existing_dirty_paths: baseline.repository_worktree.dirty_paths().to_vec(),
-        },
+        &crate::RepositoryWorkBasis { baseline, current },
     ) {
         crate::ChangeAttribution::Attributed { changed_paths, .. } => changed_paths,
         crate::ChangeAttribution::Unavailable { .. } => return Ok(Vec::new()),

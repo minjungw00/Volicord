@@ -199,6 +199,12 @@ class RepositoryInventoryTests(unittest.TestCase):
                         fail_activation(target, "differs from qualified")
                         source.write_bytes(original_bytes)
                         git(repository, "update-index", "--no-" + flag, "--", "src/app/a.py")
+                git(repository, "config", "core.filemode", "false")
+                original_mode = source.stat().st_mode
+                source.chmod(original_mode ^ 0o100)
+                self.assertEqual(git(repository, "-c", "core.filemode=false", "status", "--porcelain=v1"), b"")
+                fail_activation(target, "differs from qualified")
+                source.chmod(original_mode)
                 git(repository, "remote", "set-url", "origin", sparse["path"])
                 fail_activation(target, "differs from qualified")
                 git(repository, "remote", "set-url", "origin", admitted["path"])

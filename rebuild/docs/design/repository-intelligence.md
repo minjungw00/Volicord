@@ -93,6 +93,15 @@ mutation evidence. Missing/invalid/different values cannot establish equivalence
 observed writes never substitutes for this basis. This is equality evidence, not canonical Source
 identity, Decision applicability, or a second analysis path.
 
+The local Git observation uses Git's owner-executable mode even when repository
+configuration suppresses it in ordinary status output. For assume-unchanged and
+skip-worktree entries it checks the physical file or link against the indexed mode
+and blob identity without running a conversion filter for this comparison.
+Confirmed differences join the snapshot's dirty paths. Missing files, possible
+normalization of differing bytes, concurrent changes to the checked inputs, or an
+exceeded observation budget yield an unavailable worktree observation and no
+equivalence fingerprint. The inventory and its file hashes remain usable.
+
 ### 2.2 Analysis Snapshot
 
 `Analysis Snapshot`은 정확히 하나의 Repository Snapshot에 대해 수행한 capability

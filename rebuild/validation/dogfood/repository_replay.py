@@ -3,11 +3,86 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import stat
+import subprocess
+import tempfile
 import zipfile
 
+from publication import publish_file
 import repository_state
+
+
+def reconstructed_files(repository, state, patches):
+    """Apply both patches to a disposable index and hash its reconstructed blobs."""
+    object_format = repository_state.git(repository, 'rev-parse', '--show-object-format').decode().strip()
+    objects = repository_state.git(repository, 'rev-parse', '--path-format=absolute', '--git-path', 'objects')
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS='1')
+
+    with tempfile.TemporaryDirectory(prefix='volicord-replay-') as directory:
+        scratch = Path(directory)
+
+        def git(*args, data=None):
+            result = subprocess.run(['git', *args], cwd=scratch, env=env, input=data,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            if result.returncode:
+                raise ValueError('recorded patches do not attest the repository: ' + result.stderr.decode(errors='replace'))
+            return result.stdout
+
+        git('init', '--quiet', '--bare', '--template=', f'--object-format={object_format}')
+        (scratch / 'objects/source-objects').symlink_to(os.fsdecode(objects.removesuffix(b'\n')), target_is_directory=True)
+        (scratch / 'objects/info/alternates').write_text('source-objects\n')
+        git('read-tree', state['final_head'])
+        for name in ('staged', 'unstaged'):
+            if patches[name]:
+                git('apply', '--cached', '--whitespace=nowarn', '-', data=patches[name])
+            index = repository_state.read_index(git(*repository_state.INDEX_ARGS))
+            if name == 'staged' and index != {item['path']: item for item in state['index']}:
+                raise ValueError('recorded patches do not attest the captured staging index')
+
+        expected = {item['path']: item for item in state['tracked'] if item['state'] != 'deleted'}
+        if set(index) != set(expected):
+            raise ValueError('recorded patches do not attest the tracked file inventory')
+        identities = blob_identities(scratch, env, {item['object_id'] for item in index.values()})
+        for path, entry in index.items():
+            key = entry['object_id']
+            if expected[path] != {'path': path, 'state': repository_state.FILE_KINDS[entry['mode']],
+                                  **identities[key]}:
+                raise ValueError(f'recorded patches do not attest tracked file bytes and mode: {path}')
+
+
+def blob_identities(scratch, env, object_ids):
+    result = {}
+    with tempfile.TemporaryFile() as requests:
+        ordered = sorted(object_ids)
+        requests.writelines((object_id + '\n').encode() for object_id in ordered)
+        requests.seek(0)
+        with subprocess.Popen(['git', 'cat-file', '--batch'], cwd=scratch, env=env,
+                stdin=requests, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            try:
+                for object_id in ordered:
+                    header = process.stdout.readline(256).split()
+                    if header[:2] != [object_id.encode(), b'blob'] or len(header) != 3:
+                        raise ValueError('cannot verify a reconstructed Git blob')
+                    size = remaining = int(header[2])
+                    digest = sha256()
+                    while remaining:
+                        data = process.stdout.read(min(remaining, 1 << 20))
+                        if not data:
+                            raise ValueError('reconstructed Git blob was truncated')
+                        digest.update(data)
+                        remaining -= len(data)
+                    if process.stdout.read(1) != b'\n':
+                        raise ValueError('incomplete reconstructed Git blob')
+                    result[object_id] = {'bytes': size, 'sha256': digest.hexdigest()}
+            except BaseException:
+                process.kill()
+                raise
+            if process.wait() != 0:
+                raise ValueError('cannot verify reconstructed Git blobs')
+    return result
 
 
 def export(attestation, repository, output, included):
@@ -21,6 +96,7 @@ def export(attestation, repository, output, included):
     if len(set(included)) != len(included) or set(included) != set(files):
         raise ValueError('complete replay requires explicit inclusion of each attested untracked file')
     repository_state.verify(repository, state)
+    reconstructed_files(repository, state, patches)
     extras = {}
     for name in included:
         record = files[name]
@@ -33,16 +109,22 @@ def export(attestation, repository, output, included):
         if len(content) != record['bytes'] or sha256(content).hexdigest() != record['sha256']:
             raise ValueError(f'unsupported or changed untracked file: {name}')
         extras[name] = (content, 0o755 if record['state'] == 'executable' else 0o644)
-    repository_state.verify(repository, state)
-    with output.open('xb') as stream, zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr('repository-state.json', state_bytes)
-        for name, patch in patches.items():
-            archive.writestr(name + '.patch', patch)
-        for name, (content, mode) in sorted(extras.items()):
-            info = zipfile.ZipInfo('untracked/' + name)
-            info.create_system = 3
-            info.external_attr = (stat.S_IFREG | mode) << 16
-            archive.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
+    with publish_file(output) as staged:
+        with zipfile.ZipFile(staged, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('repository-state.json', state_bytes)
+            for name, patch in patches.items():
+                archive.writestr(name + '.patch', patch)
+            for name, (content, mode) in sorted(extras.items()):
+                info = zipfile.ZipInfo('untracked/' + name)
+                info.create_system = 3
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                archive.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
+        expected = {'repository-state.json', 'staged.patch', 'unstaged.patch'}
+        expected.update('untracked/' + name for name in extras)
+        with zipfile.ZipFile(staged) as archive:
+            if sorted(archive.namelist()) != sorted(expected) or archive.testzip() is not None:
+                raise ValueError('reconstruction ZIP is incomplete or corrupt')
+        repository_state.verify(repository, state)
     return {'head': state['final_head'], 'fingerprint': state['fingerprint'], 'untracked': sorted(extras)}
 
 
