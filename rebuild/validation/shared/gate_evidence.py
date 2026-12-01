@@ -11,7 +11,7 @@ import re
 import stat
 from typing import NamedTuple
 
-from process_capture import cooperative_cleanup
+from process_capture import clean_process_exit, cooperative_cleanup
 
 
 AUDIT_KIND = "v11_credential_retention_audit"
@@ -31,7 +31,8 @@ DECISION_ID = re.compile(r"Q[0-9]+(?:-[A-Z])?")
 DECISION_HEADING = re.compile(r"## \d+\. (" + DECISION_ID.pattern + r") — \S.*")
 REGISTER_HEADING = re.compile(r"^ {0,3}(#{1,6})(?!#)[ \t]*(\S.*)$", re.MULTILINE)
 DECISION_TITLE_PREFIX = re.compile(r"(?:\d+\s*[.):\-]?\s*)?Q[0-9]")
-DECISION_STATUS_LINE = re.compile(r"^- 상태: `([^`]+)`$", re.MULTILINE)
+REGISTER_FIELD = re.compile(r"^- (상태|재검토 조건|미해결 필수 제품 질문):([^\r\n]*)$", re.MULTILINE)
+REGISTER_TRIGGER_BODY = re.compile(r"^ {2,}- [^\s].*$", re.MULTILINE)
 FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 REGISTER_INLINE_MARKUP = re.compile(r"(?<!\\)<!--|-->|`+")
 DECISION_STATUSES = {"accepted", "delegated", "deferred", "out_of_scope", "superseded"}
@@ -553,8 +554,10 @@ def decision_register_facts(source):
     for index, match in enumerate(headings):
         block_end = headings[index + 1].start() if index + 1 < len(headings) else len(source)
         block = source[match.end():block_end]
-        statuses = DECISION_STATUS_LINE.findall(block)
-        if not statuses and not DECISION_TITLE_PREFIX.match(match[2]):
+        fields = list(REGISTER_FIELD.finditer(block))
+        statuses = [field[2].strip() for field in fields if field[1] == "상태"]
+        triggers = [field for field in fields if field[1] == "재검토 조건"]
+        if not (DECISION_TITLE_PREFIX.match(match[2]) or triggers or any(status.startswith("`") for status in statuses)):
             continue
         decision = DECISION_HEADING.fullmatch(match[0])
         if decision is None:
@@ -565,27 +568,35 @@ def decision_register_facts(source):
         decision_ids.add(decision_id)
         if len(statuses) != 1:
             raise ValueError(f"Decision {decision_id} has no unambiguous maintained status")
-        if statuses[0] not in DECISION_STATUSES:
+        status = re.fullmatch(r"`([^`]+)`", statuses[0])
+        if status is None or status[1] not in DECISION_STATUSES:
             raise ValueError(f"Decision {decision_id} has an unknown maintained status")
-        if statuses[0] == "accepted":
+        if status[1] == "accepted":
             accepted_ids.append(decision_id)
-            if block.count("- 재검토 조건:") != 1:
+            if len(triggers) != 1:
                 raise ValueError(
                     f"accepted Decision {decision_id} has no unambiguous revisit-trigger section"
                 )
+            trigger = triggers[0]
+            following_field = re.search(r"^\S", block[trigger.end():], re.MULTILINE)
+            body_end = trigger.end() + following_field.start() if following_field else len(block)
+            if not trigger[2].strip() and not REGISTER_TRIGGER_BODY.search(block[trigger.end():body_end]):
+                raise ValueError(f"accepted Decision {decision_id} has an empty revisit-trigger section")
 
     if not accepted_ids:
         raise ValueError("the Decision register has no accepted Question decisions")
 
-    unresolved = re.findall(r"^- 미해결 필수 제품 질문: (.+)$", source, re.MULTILINE)
-    if len(unresolved) != 1:
+    first_section = next((heading.start() for heading in headings if len(heading[1]) == 2), len(source))
+    unresolved = [field for field in REGISTER_FIELD.finditer(source) if field[1] == "미해결 필수 제품 질문"]
+    if len(unresolved) != 1 or unresolved[0].start() >= first_section or not unresolved[0][2].strip():
         raise ValueError("the Decision register has no unambiguous unresolved-question state")
+    declaration = unresolved[0][2].strip()
     active: list[str]
-    if unresolved[0].strip() == "없음":
+    if declaration == "없음":
         active = []
     else:
-        active = DECISION_ID.findall(unresolved[0])
-        normalized = re.sub(r"[` ,·]", "", unresolved[0])
+        active = DECISION_ID.findall(declaration)
+        normalized = re.sub(r"[` ,·]", "", declaration)
         if not active or normalized != "".join(active):
             raise ValueError("the Decision register unresolved-question state is not a bounded ID list")
         if len(active) != len(set(active)) or any(value not in accepted_ids for value in active):
@@ -675,6 +686,7 @@ def technical_prerequisites_passed(capsule):
             and capsule.get("blocking_classification") != "candidate_changed_during_qualification"
             and final.get("status") == "succeeded"
             and type(final.get("failure_count")) is int and final["failure_count"] == 0
+            and not final_capsule_process_errors(final)
             and coverage_execution_matches(stage("contract_coverage_execution"), final,
                                            qualification_input(capsule, COVERAGE_MAPPING_PATH))
             and stage("dogfood_rehearsal").get("status") == "passed"
@@ -790,12 +802,36 @@ def process_view(execution, *, spawn_failed=None):
 
 
 def process_passed(observed):
-    return (type(observed.get("exit_code")) is int and observed["exit_code"] == 0
+    return (clean_process_exit(observed.get("exit_code"), observed.get("cleanup"))
             and type(observed.get("wrapper_exit_code")) is int and observed["wrapper_exit_code"] == 0
             and observed.get("outcome") == "succeeded"
             and observed.get("termination_signal") is None and observed.get("stop_signal") is None
-            and not any(observed.get(key) for key in ("terminated", "stopped", "spawn_failed"))
-            and cooperative_cleanup(observed.get("cleanup")))
+            and not any(observed.get(key) for key in ("terminated", "stopped", "spawn_failed")))
+
+
+def final_command_errors(command, *, spawn_failed):
+    if "cleanup" in command and not valid_cleanup(command["cleanup"]) and command["cleanup"] is not None:
+        return ["Final command cleanup receipt is invalid"]
+    if command.get("outcome") == "succeeded" and (
+            "termination" not in command or not process_passed(process_view(command, spawn_failed=spawn_failed))):
+        return ["successful Final command lacks successful process evidence and cooperative cleanup"]
+    return []
+
+
+def final_capsule_process_errors(final):
+    if not isinstance(final, dict):
+        return []
+    commands = final.get("commands")
+    if not isinstance(commands, list):
+        return ["Final capsule has no command records"] if final.get("status") == "succeeded" else []
+    errors = []
+    for index, command in enumerate(commands, 1):
+        if not isinstance(command, dict):
+            errors.append(f"Final command {index} is not a process record")
+            continue
+        errors.extend(f"Final command {index}: {error}" for error in
+                      final_command_errors(command, spawn_failed=command.get("spawn_error") is not False))
+    return errors
 
 
 def valid_process_view(observed):
@@ -1140,6 +1176,7 @@ def stage_lifecycle_errors(capsule):
 
 def capsule_stage_errors(capsule):
     errors = (final_artifact_errors(capsule.get("final_aggregate"), capsule.get("final_summary_sha256"))
+              + final_capsule_process_errors(capsule.get("final_aggregate"))
               + execution_stop_errors(capsule) + candidate_continuity_errors(capsule)
               + capsule_admission_errors(capsule))
     archive = capsule.get("evidence_archive")
@@ -1266,6 +1303,10 @@ def final_progress_errors(summary, expected_commands):
            or (command["wrapper_exit_code"] == 0) != (command["outcome"] == "succeeded")
            for command in commands):
         return ["Final wrapper exits disagree with retained command outcomes"]
+    errors = [f"Final command {index}: {error}" for index, command in enumerate(commands, 1) for error in
+              final_command_errors(command, spawn_failed=command.get("spawn_error", True) is not None)]
+    if errors:
+        return errors
     if any(not valid_streams(command.get("streams"), complete=outcome == "succeeded") for command in commands):
         return ["Final stream evidence is missing or malformed"]
     suffix = [list(argv) for argv in expected_commands[len(commands):]]
@@ -1308,7 +1349,8 @@ def final_evidence_errors(stage, summary, expected_commands):
     """Match the portable Final snapshot with the capsule."""
     commands = [
         {**command, "argv": [arg.removeprefix("./") if arg == "./rebuild/Cargo.toml" else arg
-                             for arg in command["argv"]]}
+                             for arg in command["argv"]],
+         "spawn_error": None if command["spawn"]["status"] == "started" else True}
         for command in summary["commands"]
     ]
     errors = final_progress_errors({**summary, "commands": commands}, expected_commands)

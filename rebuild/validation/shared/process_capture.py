@@ -159,6 +159,10 @@ def cooperative_cleanup(cleanup):
             and cleanup.get("signals_sent") == [] and cleanup.get("error_kinds") == [])
 
 
+def clean_process_exit(exit_code, cleanup):
+    return type(exit_code) is int and exit_code == 0 and cooperative_cleanup(cleanup)
+
+
 def start_process_group(argv, **kwargs):
     """Start a child whose dedicated group can be cleaned independently."""
     return subprocess.Popen(argv, start_new_session=True, **kwargs)
@@ -316,8 +320,7 @@ class Recorder:
                     "stderr": str(stderr_path), "stream_bindings": bindings,
                     "stream_binding_error": binding_error, "outcome": (
                         "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
-                        "failed" if not cooperative_cleanup(cleanup) or bindings is None else
-                        "succeeded" if exit_code == 0 else "failed"),
+                        "succeeded" if bindings is not None and clean_process_exit(exit_code, cleanup) else "failed"),
                 }
                 retain(result)
                 if interrupted is not None:

@@ -11,7 +11,6 @@ from typing import Any, Sequence
 
 from gate_evidence import (FINAL_SUMMARY_SCHEMA, STREAM_NAMES, bounded_artifact_bytes, decode_json_object,
                            final_progress_errors, read_bound_stream)
-from process_capture import cooperative_cleanup
 
 BINDING_PATH_ENV = "VOLICORD_GATE_FINAL_BINDING"
 BINDING_HASH_ENV = "VOLICORD_GATE_FINAL_BINDING_SHA256"
@@ -24,16 +23,7 @@ def valid_final_progress(summary: Any, final_commands: Sequence[Sequence[str]]) 
 
 
 def exact_final_passed(summary: dict[str, Any], final_commands: Sequence[Sequence[str]]) -> bool:
-    return bool(
-        valid_final_progress(summary, final_commands)
-        and summary["outcome"] == "succeeded"
-        and all(type(value.get("exit_code")) is int and value["exit_code"] == 0
-                and value.get("stop_cause") is None
-                and ("cleanup" not in value or cooperative_cleanup(value["cleanup"]))
-                and "termination" in value and value["termination"] is None
-                and "spawn_error" in value and value["spawn_error"] is None
-                for value in summary["commands"])
-    )
+    return valid_final_progress(summary, final_commands) and summary["outcome"] == "succeeded"
 
 
 def maintained_final_commands(root: Path) -> tuple[tuple[str, ...], ...]:

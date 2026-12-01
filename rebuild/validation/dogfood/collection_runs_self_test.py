@@ -1169,6 +1169,12 @@ while True:
 from pathlib import Path
 
 ready = Path(__file__).with_suffix('.ready')
+mode = sys.argv[-1]
+if mode == 'normal':
+    print('normal stdout', flush=True)
+    raise SystemExit(0)
+if mode == 'timeout-exit-zero':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 if os.fork() == 0:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.alarm(12)
@@ -1180,12 +1186,12 @@ if os.fork() == 0:
     raise SystemExit(0)
 while not ready.exists():
     time.sleep(.005)
-if sys.argv[-1] == 'timeout':
+if mode.startswith('timeout'):
     signal.pause()
 """
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for mode in ('exit', 'timeout'):
+            for mode in ('normal', 'exit', 'timeout', 'timeout-exit-zero'):
                 with self.subTest(mode=mode):
                     binary = root / f'cli-{mode}'
                     binary.write_text(f'#!{sys.executable}\n' + source)
@@ -1194,18 +1200,33 @@ if sys.argv[-1] == 'timeout':
                     try:
                         with patch.object(cli_observations, 'COMMAND_TIMEOUT_SECONDS', 1.5):
                             result = cli_observations.run_process(binary, root, root, [mode], root / mode, 1, None)
-                        self.assertEqual(result['stdout']['text'], 'descendant stdout\n')
-                        if mode == 'timeout':
+                        self.assertEqual(result['stdout']['text'],
+                                         'normal stdout\n' if mode == 'normal' else 'descendant stdout\n')
+                        if mode.startswith('timeout'):
                             self.assertEqual(result['termination']['cleanup'], 'process_group_terminated')
-                            self.assertIsNone(result['exit_code'])
+                            self.assertEqual(result['exit_code'], 0 if mode == 'timeout-exit-zero' else None)
+                            self.assertEqual(result['outcome'], 'terminated')
                         else:
                             self.assertEqual((result['termination'], result['exit_code']), ('exited', 0))
-                        self.assertFalse(self.descendant_running(int(ready.read_text())))
+                            self.assertEqual(result['outcome'], 'succeeded' if mode == 'normal' else 'failed')
+                        self.assertTrue(result['cleanup']['complete'])
+                        self.assertEqual(bool(result['cleanup']['signals_sent']), mode != 'normal')
+                        if mode != 'normal':
+                            self.assertFalse(self.descendant_running(int(ready.read_text())))
+                        for stream in ('stdout', 'stderr'):
+                            result[stream] = cli_observations.project_stream(result[stream], [])
+                        cli_observations.validate_process(result, None, [mode])
                     finally:
                         if ready.exists():
                             pid = int(ready.read_text())
                             if self.descendant_running(pid):
                                 os.kill(pid, signal.SIGKILL)
+            from collection_runs import product_process
+            with product_process('forced-cleanup', ['sh', '-c', 'sleep 15 & printf "finished\\n"'], cwd=root) as observed:
+                self.assertEqual(observed.metadata['exit_code'], 0)
+                self.assertEqual(observed.metadata['outcome'], 'failed')
+                self.assertTrue(observed.metadata['cleanup']['signals_sent'])
+                self.assertEqual(observed.failure, 'required forced cleanup of the process group')
 
     @staticmethod
     def descendant_running(pid):

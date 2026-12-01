@@ -303,6 +303,7 @@ def assert_maintained_preflight(parent: Path) -> None:
         stderr.write_text("")
         leaf = {"argv": list(argv), "outcome": "succeeded", "exit_code": 0,
                 "wrapper_exit_code": 0, "spawn_error": None, "termination": None,
+                "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
                 "started_at": f"2026-08-21T00:00:0{index}.000000+00:00",
                 "ended_at": f"2026-08-21T00:00:0{index}.001000+00:00" if index < 3 else "2026-08-20T23:59:59+00:00",
                 "started_monotonic_ns": index * 1_000_000_000,
@@ -335,6 +336,23 @@ def assert_maintained_preflight(parent: Path) -> None:
                    if key not in {final_evidence.BINDING_PATH_ENV, final_evidence.BINDING_HASH_ENV}}
     rejected("unbound-final", env=unbound_env)
     original = final_artifact.read_bytes()
+    first_receipt = Path(summary["commands"][0]["artifact_directory"]) / "result.json"
+    original_receipt = first_receipt.read_bytes()
+    for label, cleanup in (("missing-cleanup", None),
+                           ("forced-cleanup", {"complete": True, "signals_sent": [15], "error_kinds": []})):
+        changed = json.loads(original)
+        leaf = changed["commands"][0]
+        if cleanup is None:
+            del leaf["cleanup"]
+        else:
+            leaf["cleanup"] = cleanup
+        first_receipt.write_text(json.dumps({key: value for key, value in leaf.items() if key != "artifact_directory"}))
+        final_artifact.write_text(json.dumps(changed))
+        changed_env = build_environment | final_evidence.issue_gate_binding(gate_dir, candidate_head, final_artifact)
+        refused = structured_stdout(rejected(label, env=changed_env))
+        assert refused["same_gate_final_valid"] is False, refused
+    first_receipt.write_bytes(original_receipt)
+    final_artifact.write_bytes(original)
     for body in (b'{"outcome":"succeeded","failure_count":0}', b'{', b'[]'):
         final_artifact.write_bytes(body)
         # Reissue even for fabricated artifacts: semantic validation must still reject.

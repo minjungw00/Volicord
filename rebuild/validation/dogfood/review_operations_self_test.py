@@ -41,7 +41,7 @@ def converse_explicit(root, **kwargs):
 
 
 def collect_cli_fixture(campaign_root, output, *, emitted_private_paths=None,
-                        raw_stream_identities=None):
+                        raw_stream_identities=None, forced_cleanup=False):
     def cloner(source, destination, _revision):
         assert not source.resolve().is_relative_to(campaign_root.resolve())
         assert not destination.resolve().is_relative_to(campaign_root.resolve())
@@ -55,6 +55,8 @@ def collect_cli_fixture(campaign_root, output, *, emitted_private_paths=None,
         logical = ["volicord", "--runtime", "<isolated-runtime>", *argv]
         stdout = f"observed {criterion or 'setup'}\n"
         stderr = "representative nonzero result\n" if criterion == "doctor_without_project_id" else ""
+        exit_code = 7 if stderr else 0
+        signals = [15] if forced_cleanup and criterion == "status_without_project_id" else []
         if emitted_private_paths is not None:
             private_paths = [binary, runtime, repository, directory.parents[2],
                 directory / "portable-context.json", campaign_root, output, c.ROOT]
@@ -76,7 +78,9 @@ def collect_cli_fixture(campaign_root, output, *, emitted_private_paths=None,
                 "sha256": cli_obs.digest(stdout.encode())},
             "stderr": {"encoding": "utf-8", "text": stderr, "bytes": len(stderr.encode()),
                 "sha256": cli_obs.digest(stderr.encode())},
-            "exit_code": 7 if criterion == "doctor_without_project_id" else 0, "termination": "exited"}
+            "exit_code": exit_code, "termination": "exited",
+            "cleanup": {"complete": True, "signals_sent": signals, "error_kinds": []},
+            "outcome": "failed" if exit_code or signals else "succeeded"}
 
     return cli_obs.collect(campaign_root, output, cloner=cloner, runner=runner,
         revision_reader=revision, clean_reader=lambda _path: True, run_id="9" * 32)
@@ -1678,7 +1682,7 @@ class WorkflowTests(unittest.TestCase):
     def test_candidate_bound_cli_observations_are_isolated_hash_checked_and_reviewer_safe(self):
         observation_root = self.parent / (self._testMethodName + "-observations")
         before = snapshot(self.root)
-        result = collect_cli_fixture(self.root, observation_root)
+        result = collect_cli_fixture(self.root, observation_root, forced_cleanup=True)
         self.assertEqual(result["criterion_count"], 21)
         value, data, _receipt = cli_obs.load(self.root, observation_root)
         self.assertEqual([v["repository_class"] for v in value["repository_observations"]], list(c.CLASSES))
@@ -1696,6 +1700,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(cli_evidence), 3)
         self.assertEqual({entry["repository_class"] for entry in cli_evidence}, set(c.CLASSES))
         self.assertEqual({entry["sample_id"] for entry in cli_evidence}, set(c.CLASSES))
+        projected = json.loads((review_root / cli_evidence[0]["path"]).read_bytes())
+        retained_status = next(item for item in projected["repository_observation"]["invocations"]
+                               if item["criterion"] == "status_without_project_id")
+        self.assertEqual((retained_status["outcome"], retained_status["exit_code"],
+                          retained_status["cleanup"]["signals_sent"]), ("failed", 0, [15]))
         foreign_id = "small-python-cli-observation"
         foreign = preparation["index"]["evidence"][foreign_id]
         with self.assertRaisesRegex(ValueError, "another sample"):
@@ -1761,10 +1770,15 @@ class WorkflowTests(unittest.TestCase):
         observation_root = self.parent / (self._testMethodName + "-observations")
         collect_cli_fixture(self.root, observation_root)
         original = json.loads((observation_root / "observations.json").read_bytes())
+        receipt = json.loads((observation_root / "receipt.json").read_bytes())
         for label, edit, message in [
             ("revision", lambda v: v["repository_observations"][1].update(repository_revision="0" * 40), "revision"),
             ("class", lambda v: v["repository_observations"][1].update(repository_class="volicord"), "classes"),
             ("process", lambda v: v["repository_observations"][0]["invocations"][1].update(exit_code=None), "exit or termination"),
+            ("missing-cleanup", lambda v: v["repository_observations"][0]["invocations"][1].pop("cleanup"),
+             "incomplete CLI process"),
+            ("contradictory-success", lambda v: v["repository_observations"][0]["invocations"][1]["cleanup"].update(
+                signals_sent=[15]), "outcome disagrees"),
             ("raw-stream", lambda v: v["repository_observations"][0]["invocations"][1]["stdout"].update(raw_sha256="0" * 64), "projection"),
             ("projection", lambda v: v["repository_observations"][0]["invocations"][1]["stdout"]["projection"].update(changed=True), "projection"),
         ]:
@@ -1780,6 +1794,12 @@ class WorkflowTests(unittest.TestCase):
                                    for item in original["repository_observations"]},
                         candidate_executable={"name": "volicord", "sha256": bound["sha256"],
                             "path_sha256": cli_obs.path_fingerprint(Path(bound["path"]))})
+                data = cli_obs.encoded(changed)
+                (observation_root / "observations.json").write_bytes(data)
+                (observation_root / "receipt.json").write_bytes(cli_obs.encoded(
+                    receipt | {"observations_sha256": cli_obs.digest(data)}))
+                with self.assertRaisesRegex(ValueError, message):
+                    cli_obs.load(self.root, observation_root)
 
     def test_cli_observation_rejects_same_path_candidate_replacement(self):
         campaign = c.load_campaign(self.root)

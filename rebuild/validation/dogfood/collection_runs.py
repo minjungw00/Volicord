@@ -27,7 +27,7 @@ from campaign_artifacts import (
 )
 
 sys.path.insert(0, str(ROOT / "rebuild/validation/shared"))
-from process_capture import Recorder, defer_interruptions, install_cli_termination_handler
+from process_capture import Recorder, cooperative_cleanup, defer_interruptions, install_cli_termination_handler
 
 CONTRACT = "immutable-dogfood-collection-1"
 RUN_SCHEMA_VERSION = 2
@@ -133,6 +133,8 @@ def _process_failure(result):
         return "did not complete process cleanup"
     if result["stream_binding_error"]:
         return "could not seal the captured streams"
+    if not cooperative_cleanup(result["cleanup"]):
+        return "required forced cleanup of the process group"
     return f'exited {result["exit_code"]}'
 
 

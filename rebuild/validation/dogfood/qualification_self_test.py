@@ -1683,6 +1683,34 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     policy.verify_technical(self.candidate, self.path, target)
 
+    def test_final_cleanup_is_required_by_archive_report_and_reuse(self):
+        import runpy
+        evidence = self.gate.gate_evidence
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        self.assertEqual(policy.verify_technical(self.candidate, self.path, self.archive)['state'], 'passed')
+        for label, cleanup in (('missing', None), ('forced', {'complete': True, 'signals_sent': [15], 'error_kinds': []})):
+            with self.subTest(label=label):
+                payload = self.archive_payloads(self.archive)
+                pending = payload['capsule.json']
+                terminal = copy.deepcopy(self.capsule)
+                leaves = (pending['final_aggregate']['commands'][0], terminal['final_aggregate']['commands'][0],
+                          payload['final-summary.json']['commands'][0])
+                for leaf in leaves:
+                    if cleanup is None:
+                        del leaf['cleanup']
+                    else:
+                        leaf['cleanup'] = cleanup
+                payload['gate-result.json'] = evidence.gate_result_projection(pending)
+                diagnostic = 'cooperative cleanup'
+                self.assertTrue(any(diagnostic in error for error in reporter['capsule_contract_errors'](terminal)))
+                target = self.path.parent / f'final-{label}-cleanup.tar.gz'
+                self.write_archive(target, payload)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    verifier['verify_snapshot'](target, self.candidate)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    policy.verify_technical(self.candidate, self.path, target)
+
     def test_reuse_rejects_final_leaf_timeline_conflicts(self):
         import runpy
         report = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))

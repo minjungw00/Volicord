@@ -18,12 +18,14 @@ import time
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
-from process_capture import capture_command, defer_interruptions
+from gate_evidence import bounded_artifact_bytes, decode_json_object, valid_cleanup
+from process_capture import capture_command, clean_process_exit, defer_interruptions
 
 
 MAX_STREAM_BYTES = 1024 * 1024
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 COMMAND_TIMEOUT_SECONDS = 120
+OBSERVATION_SCHEMA_VERSION = 3
 CRITERION_COMMANDS = {
     "discover_with_cli_help": ["--help"],
     "status_without_project_id": ["status"],
@@ -149,7 +151,7 @@ def run_process(binary: Path, runtime: Path, repository: Path, user_argv: list[s
     if completion.timed_out:
         termination = {"kind": "timeout", "seconds": COMMAND_TIMEOUT_SECONDS,
                        "cleanup": "process_group_terminated"}
-        return_code = None
+        return_code = return_code if return_code >= 0 else None
     elif return_code < 0:
         number = -return_code
         try:
@@ -167,7 +169,14 @@ def run_process(binary: Path, runtime: Path, repository: Path, user_argv: list[s
         "working_directory_sha256": path_fingerprint(repository), "started_at": started_at,
         "ended_at": utc_now(), "duration_ms": round((time.monotonic_ns() - started) / 1_000_000, 3),
         "stdout": stream_value(stdout_path), "stderr": stream_value(stderr_path),
-        "exit_code": return_code, "termination": termination}
+        "exit_code": return_code, "termination": termination, "cleanup": completion.cleanup,
+        "outcome": process_outcome(return_code, termination, completion.cleanup)}
+
+
+def process_outcome(exit_code, termination, cleanup):
+    if termination != "exited":
+        return "terminated"
+    return "succeeded" if clean_process_exit(exit_code, cleanup) else "failed"
 
 
 def git_revision(repository: Path) -> str:
@@ -182,7 +191,8 @@ def git_revision(repository: Path) -> str:
 def validate_process(value: Any, criterion: str | None, expected_argv: list[str]) -> None:
     require(isinstance(value, dict) and set(value) == {"order", "criterion", "command_identity", "argv",
         "raw_argv_sha256", "working_directory", "working_directory_sha256", "started_at", "ended_at",
-        "duration_ms", "stdout", "stderr", "exit_code", "termination"}, "incomplete CLI process evidence")
+        "duration_ms", "stdout", "stderr", "exit_code", "termination", "cleanup", "outcome"},
+        "incomplete CLI process evidence")
     logical = ["volicord", "--runtime", "<isolated-runtime>", *expected_argv]
     require(value["criterion"] == criterion and value["argv"] == logical
         and value["command_identity"] == digest(encoded(logical)), "CLI observation invocation changed")
@@ -221,10 +231,15 @@ def validate_process(value: Any, criterion: str | None, expected_argv: list[str]
         require(len(placeholders) == len(set(placeholders))
             and all(stream["review_text"].count(placeholder) >= 1 for placeholder in placeholders),
             "invalid CLI stream path substitution metadata")
-    exited = value["termination"] == "exited"
-    terminated = isinstance(value["termination"], dict) and value["termination"].get("kind") in {"signal", "timeout"}
-    require((exited and type(value["exit_code"]) is int and 0 <= value["exit_code"] <= 255)
-        or (terminated and value["exit_code"] is None), "incomplete CLI exit or termination evidence")
+    termination, exit_code, cleanup = value["termination"], value["exit_code"], value["cleanup"]
+    valid_exit = type(exit_code) is int and 0 <= exit_code <= 255
+    kind = termination.get("kind") if isinstance(termination, dict) else None
+    require((termination == "exited" and valid_exit)
+        or (kind == "signal" and exit_code is None)
+        or (kind == "timeout" and (exit_code is None or valid_exit)), "incomplete CLI exit or termination evidence")
+    require(valid_cleanup(cleanup) and cleanup["complete"], "incomplete CLI process group cleanup")
+    require(value["outcome"] == process_outcome(exit_code, termination, cleanup),
+            "CLI process outcome disagrees with exit or cleanup evidence")
 
 
 def validate_value(value: Any, *, candidate_head: str, evidence_sha256: str,
@@ -234,7 +249,7 @@ def validate_value(value: Any, *, candidate_head: str, evidence_sha256: str,
         "candidate_head", "evidence_set_sha256", "candidate_executable", "execution_root_identity",
         "created_at", "repository_observations", "naturalistic_campaign_mutated"},
         "invalid CLI observation artifact")
-    require(value["kind"] == "phase8_cli_observation_set" and value["schema_version"] == 2
+    require(value["kind"] == "phase8_cli_observation_set" and value["schema_version"] == OBSERVATION_SCHEMA_VERSION
         and value["candidate_head"] == candidate_head and value["evidence_set_sha256"] == evidence_sha256,
         "CLI observation candidate/evidence binding mismatch")
     require(re.fullmatch(r"[0-9a-f]{32}", str(value["observation_run_id"]))
@@ -286,12 +301,10 @@ def load(campaign_root: Path, observation_root: Path) -> tuple[dict[str, Any], b
     evidence_sha256 = c.harness.sha256(campaign_root / "evidence-set.json")
     observation_root = observation_root.resolve()
     require(not observation_root.is_relative_to(campaign_root.resolve()), "CLI observations must remain outside the campaign")
-    data = (observation_root / "observations.json").read_bytes()
-    receipt_data = (observation_root / "receipt.json").read_bytes()
-    require(len(data) <= MAX_ARTIFACT_BYTES and len(receipt_data) <= MAX_ARTIFACT_BYTES,
-            "CLI observation artifact exceeds its bound")
-    receipt = json.loads(receipt_data)
-    value = json.loads(data)
+    data = bounded_artifact_bytes(observation_root / "observations.json", MAX_ARTIFACT_BYTES)
+    receipt_data = bounded_artifact_bytes(observation_root / "receipt.json", MAX_ARTIFACT_BYTES)
+    receipt = decode_json_object(receipt_data)
+    value = decode_json_object(data)
     revisions = {}
     for kind in c.CLASSES:
         found = {state["repository_revision"] for state in manifest["works"].values()
@@ -302,7 +315,7 @@ def load(campaign_root: Path, observation_root: Path) -> tuple[dict[str, Any], b
                    revisions=revisions, candidate_executable=candidate_executable)
     require_reviewer_streams_path_safe(value,
         retained_private_paths(campaign_root, observation_root, campaign, repository_input))
-    require(receipt == {"kind": "phase8_cli_observation_receipt", "schema_version": 2,
+    require(receipt == {"kind": "phase8_cli_observation_receipt", "schema_version": OBSERVATION_SCHEMA_VERSION,
         "observation_run_id": value["observation_run_id"], "candidate_head": value["candidate_head"],
         "evidence_set_sha256": evidence_sha256, "observations_sha256": digest(data)},
         "CLI observation bytes/hash receipt mismatch")
@@ -377,7 +390,7 @@ def collect(campaign_root: Path, output: Path, *,
                     "path_basis": f"runtimes/{kind}", "absolute_path_sha256": path_fingerprint(runtime)},
                 "repository_revision_after": revision_reader(repository),
                 "repository_clean_after": clean_reader(repository), "invocations": invocations})
-        value = {"kind": "phase8_cli_observation_set", "schema_version": 2,
+        value = {"kind": "phase8_cli_observation_set", "schema_version": OBSERVATION_SCHEMA_VERSION,
             "observation_run_id": observation_run_id, "candidate_head": manifest["candidate_head"],
             "evidence_set_sha256": c.harness.sha256(campaign_root / "evidence-set.json"),
             "candidate_executable": candidate_executable, "execution_root_identity": secrets.token_hex(16),
@@ -392,7 +405,7 @@ def collect(campaign_root: Path, output: Path, *,
                 c.read_json(campaign_root / "repository-input.json")))
         data = encoded(value)
         require(len(data) <= MAX_ARTIFACT_BYTES, "CLI observation artifact exceeds its bound")
-        receipt = {"kind": "phase8_cli_observation_receipt", "schema_version": 2,
+        receipt = {"kind": "phase8_cli_observation_receipt", "schema_version": OBSERVATION_SCHEMA_VERSION,
             "observation_run_id": observation_run_id, "candidate_head": manifest["candidate_head"],
             "evidence_set_sha256": value["evidence_set_sha256"], "observations_sha256": digest(data)}
         for name, original in before.items():

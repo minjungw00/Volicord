@@ -318,17 +318,9 @@ def capsule_contract_errors(capsule: dict[str, Any]) -> list[str]:
         termination = command.get("termination")
         spawn_error = command.get("spawn_error")
         cleanup = command.get("cleanup")
-        if "cleanup" in command and not gate_evidence.valid_cleanup(cleanup):
-            errors.append(f"capsule final command cleanup receipt is invalid: index {index}")
-        unclean = isinstance(cleanup, dict) and (
-            cleanup.get("complete") is False or bool(cleanup.get("signals_sent")) or bool(cleanup.get("error_kinds"))
-        )
+        unclean = gate_evidence.valid_cleanup(cleanup) and not gate_evidence.cooperative_cleanup(cleanup)
         if not isinstance(spawn_error, bool):
             errors.append(f"capsule final command spawn_error must be a boolean: index {index}")
-        if outcome == "succeeded" and (type(exit_code) is not int or exit_code != 0 or termination is not None
-                or spawn_error or unclean or command.get("stop_cause") is not None
-                or ("wrapper_exit_code" in command and (type(wrapper_exit_code) is not int or wrapper_exit_code != 0))):
-            errors.append(f"capsule successful final command has inconsistent process state: index {index}")
         if outcome == "failed" and (
             type(exit_code) is not int or (exit_code == 0 and not unclean) or termination is not None or spawn_error
         ):
@@ -991,8 +983,10 @@ def self_test_capsule() -> dict[str, Any]:
             "argv": list(argv),
             "outcome": "succeeded",
             "exit_code": 0,
+            "wrapper_exit_code": 0,
             "termination": None,
             "spawn_error": False,
+            "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
             "duration_ms": float(index),
             "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
         }
@@ -1437,15 +1431,17 @@ def self_test() -> int:
     final_failed["contract_coverage_execution"] = {"status": "not_run"}
     final_failed["final_aggregate"]["failure_count"] = 1
     final_failed["final_aggregate"]["commands"][0].update({
-        "outcome": "failed", "exit_code": 9,
+        "outcome": "failed", "exit_code": 9, "wrapper_exit_code": 9,
     })
     assert check_capsule_semantics(self_test_report(final_failed), final_failed) == []
 
     dirty_cleanup = {"complete": True, "signals_sent": [15], "error_kinds": []}
-    final_failed["final_aggregate"]["commands"][0].update(exit_code=0, cleanup=dirty_cleanup)
+    final_failed["final_aggregate"]["commands"][0].update(exit_code=0, wrapper_exit_code=1, cleanup=dirty_cleanup)
     assert check_capsule_semantics(self_test_report(final_failed), final_failed) == []
     forged_cleanup_success = copy.deepcopy(fully_passed)
     forged_cleanup_success["final_aggregate"]["commands"][0]["cleanup"] = dirty_cleanup
+    assert capsule_contract_errors(forged_cleanup_success)
+    del forged_cleanup_success["final_aggregate"]["commands"][0]["cleanup"]
     assert capsule_contract_errors(forged_cleanup_success)
 
     provider_failed = copy.deepcopy(fully_passed)

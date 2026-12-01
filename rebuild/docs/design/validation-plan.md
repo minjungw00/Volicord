@@ -1429,7 +1429,11 @@ and stage invocation counts. The independent archive verifier matches the pendin
 verdict to the archived capsule, checks the preflight wrapper for an attempted
 preflight, and requires each path in the shared tool and rehearsal inventory exactly once.
 Archive preparation, independent verification, report checking and completion
-recompute the same technical prerequisites. A passing verdict requires a
+recompute the same technical prerequisites. A successful Final command requires
+an explicit cooperative-cleanup receipt and successful child and wrapper exits.
+The live Final handoff, portable archive, report and technical reuse apply the
+same process rule after interpreting their respective receipt shapes.
+A passing verdict requires a
 completed Decision-register assessment with no active revisit triggers, along
 with the required stage outcomes and same-session Final evidence. V11 reads
 the register from the exact candidate commit. Its source digest must match
@@ -1437,7 +1441,10 @@ the candidate input observed by the gate and the archive's candidate file
 inventory. The accepted Decision inventory and active trigger list must match
 the facts derived from those bytes. A malformed Decision heading, an unknown
 status or an unreadable register retains an unassessed result. Fenced examples
-and HTML comments are excluded when reading the register's declared state. A
+and HTML comments are excluded when reading the register's declared state. The
+unresolved-question declaration occurs once in the register preamble with a
+value. Each Decision has one status, and each accepted Decision has one
+revisit-trigger declaration with inline or nested list content. A
 readable but unassessable register retains its candidate digest, including for
 an empty file. A null digest requires that the gate and archive have no bounded
 register input. A result that conflicts with the candidate observation is
@@ -1950,7 +1957,11 @@ share process-group ownership. SIGINT and CLI SIGTERM are recorded while
 starting, waiting or cleaning up a command. Repeated signals do not interrupt
 that cleanup or its receipt. Interrupted post-session reads retain the record
 in private local diagnostics before propagating the interruption. CLI
-observations read the retained streams only after confirming group cleanup. For
+observations read the retained streams only after confirming group cleanup.
+The CLI observation and publication receipt use version 3. They preserve the
+process exit, timeout or signal, group cleanup and resulting outcome through
+publication and reviewer preparation. Forced cleanup or timeout prevents a
+successful command outcome even when the child exits zero. For
 output above the collection limit, the collector attempts to retain the full
 streams privately.
 The collection seals the failed limit, full stream lengths and hashes,

@@ -221,6 +221,7 @@ class Owners:
                     "wrapper_exit_code": 9 if failed else 0,
                     "termination": None,
                     "spawn_error": None,
+                    "cleanup": successful_cleanup(),
                     "duration_ms": 1.0,
                     "stdout": SECRET_SENTINELS[4],
                     "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
@@ -1138,6 +1139,7 @@ def main() -> int:
             ("wrong-final-count", lambda value: value.update(command_count=2)),
             ("wrong-final-failures", lambda value: value.update(failure_count=1)),
             ("wrong-final-argv", lambda value: value["commands"][0].update(argv=["other"])),
+            ("missing-leaf-cleanup", lambda value: value["commands"][0].pop("cleanup")),
             ("missing-final", lambda value: value.update(commands=[])),
             ("duplicate-final", lambda value: value["commands"].append(value["commands"][0])),
         ):

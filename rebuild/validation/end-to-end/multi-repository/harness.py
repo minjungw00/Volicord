@@ -277,6 +277,8 @@ def assert_candidate_decision_source() -> dict[str, Any]:
         heading = "## 4. Q1 —".encode("utf-8")
         clearance = "- 미해결 필수 제품 질문: 없음".encode("utf-8")
         commented_clearance = b"<!--\n" + clearance + b"\n-->"
+        trigger_header = "- 재검토 조건:".encode("utf-8")
+        trigger_block = re.compile(re.escape(trigger_header) + rb"\n(?:  [^\n]+\n)+")
         for malformed in (
             b"",
             b"\xff",
@@ -287,7 +289,13 @@ def assert_candidate_decision_source() -> dict[str, Any]:
             baseline + b"\n```text\nunterminated\n",
             baseline + b"\n<!-- unfinished comment\n",
             baseline.replace(clearance, commented_clearance, 1),
+            baseline.replace(clearance, clearance + b"\n" + clearance.split(b":")[0] + b":", 1),
+            baseline.replace(clearance, b"", 1) + b"\n" + clearance + b"\n",
             baseline.replace(clearance, "- 미해결 필수 제품 질문: unresolved prose".encode("utf-8"), 1),
+            baseline.replace(trigger_header, b"A paragraph quotes " + trigger_header + b" in prose", 1),
+            baseline.replace(trigger_header, trigger_header + b"\n" + trigger_header, 1),
+            trigger_block.sub(trigger_header + b"\n", baseline, count=1),
+            baseline.replace(b"`accepted`\n", b"`accepted`\n" + "- 상태:\n".encode("utf-8"), 1),
         ):
             assert malformed != baseline
             source.write_bytes(malformed)

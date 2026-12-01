@@ -924,13 +924,17 @@ candidate, blocker and ordered checks must agree with the capsule. Only a
 pending snapshot with eligible admission, passed prerequisites and the explicit
 archive-pending blocker can be promoted to a passing terminal verdict.
 The gate, archive verifier, report checker and Dogfood reuse recompute the same
-prerequisites from the retained stage evidence. They require a completed,
+prerequisites from the retained stage evidence. Successful Final commands
+carry successful child and wrapper exits and explicit cooperative cleanup
+through the live handoff, archive and report. The gate requires a completed,
 source-backed Decision assessment with an empty active-trigger list. V11 reads
 the register from the exact candidate commit. The gate retains the candidate
 input identities and independent verification compares them with the archive's
 candidate file inventory. The assessed IDs and triggers must match the
 candidate register facts. A malformed Decision heading or invalid status leaves
-the register unassessed. Fenced examples and HTML comments are excluded. An
+the register unassessed. Fenced examples and HTML comments are excluded. The
+register preamble has exactly one populated unresolved-question declaration.
+Each accepted Decision has a populated revisit-trigger declaration. An
 unassessable register that was read retains its source digest. A result can
 claim no readable source only when no bounded register input was observed by
 the gate and archive. An unavailable V11 result retains a null trigger list.
@@ -1470,6 +1474,9 @@ Collection uses existing explanation/document preparation and recording,
 `collect-batch`, `evaluate`, `collect-cli-observations`, review prepare/record,
 `qualify`, and publish/verify result-lineage owners. Rehearsal evidence cannot supply
 measured campaign use, human observations or Phase 9 approval.
+CLI observation format 3 retains each command's exit, termination, process-group
+cleanup and outcome in the publication and reviewer package. A timed-out or
+forcibly cleaned command retains its captured output and a non-success outcome.
 
 The authored coverage draft follows the prepared rubric's current dimension order.
 It cites inspected frozen intent labels, projected interaction records and factual

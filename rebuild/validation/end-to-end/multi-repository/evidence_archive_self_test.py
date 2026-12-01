@@ -331,6 +331,7 @@ def execution(argv: list[str], cwd: Path) -> dict[str, object]:
         "wrapper_exit_code": 0,
         "termination": None,
         "spawn_error": None,
+        "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
     }
 
 
