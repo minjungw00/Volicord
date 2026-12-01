@@ -45,7 +45,8 @@ def route(finding):
         return 'capture_gap', 'investigation_completion'
     if status == machine.Status.NOT_OBSERVED:
         if not hard_blocking and reason in {'no_preassigned_naturalistic_behavior',
-                'runtime_learning_participation_not_active', 'pre_write_baseline_outside_verification_only_resume'}:
+                'runtime_learning_participation_not_active', 'pre_write_baseline_outside_verification_only_resume',
+                'pre_write_authority_outside_verification_only_resume'}:
             return 'observation_scope', reason
         return 'missing_observation', kind
     if (kind == 'recorded_decision_integrity' and status == machine.Status.INDETERMINATE

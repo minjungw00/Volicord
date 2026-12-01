@@ -2393,7 +2393,9 @@ A successful native command
 that directly ends with an explicit literal Python Path write can supply the
 observed repository path; the usual scope and immutable source checks still apply.
 After a completed Work is recalled and inspected without an observed material
-write, a pre-write baseline is outside the observed verification scope. If the
+write, any unobserved pre-write baseline and work-authority steps stay outside
+the observed verification scope. A verified continuation does not certify
+these steps. If the
 same continuation cannot be established due to execution transport, group that
 unknown with the validator transport evidence. Observed failures and changes
 outside the recalled scope retain their own findings.

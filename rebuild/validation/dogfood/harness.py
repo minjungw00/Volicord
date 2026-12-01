@@ -10239,6 +10239,7 @@ def real_session_evidence(
             in {"change_continuation", "exploratory_continuation"},
             "pre_work_analysis_snapshot_id": resume_baseline_analysis_id,
             "materiality_work_authority": resume_materiality_basis,
+            "pre_write_materiality_observed": resume_materiality_ok,
             "canonical_terminal_verification": resumed_verification,
             "checkpoint_supplied_next_meaningful_step": nonempty_string(next_step),
             "continuation_scope_paths": continuation_facts["declared_scope_paths"],

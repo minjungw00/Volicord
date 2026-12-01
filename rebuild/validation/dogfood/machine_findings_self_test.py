@@ -105,6 +105,24 @@ class MachineFindingTests(unittest.TestCase):
         unverified["continuation_basis"]["canonical_terminal_verification"]["fresh_pass_observed"] = False
         self.assertEqual(m.from_observation(unverified)[0]["status"], "confirmed_violation")
 
+    def test_verification_only_resume_does_not_certify_unobserved_prewrite_steps(self):
+        observation = {"evaluation_contract": "naturalistic-observation-1",
+            "capture_sha256": {"work": "a" * 64},
+            "checks": {"resume_pre_work_repository_baseline": "passed",
+                       "resume_materiality_work_authority": "passed"},
+            "continuation_basis": {"fresh_resume_session": True, "repository_bound_project_resolution": True,
+                "recall_before_inspection_and_continuation": True, "recalled_checkpoint_work_state": "completed",
+                "last_material_change_sequence": None, "final_behavior_contradicts_completed_state": False,
+                "verified_state_continuation_qualified": True, "pre_work_repository_baseline": False,
+                "pre_write_materiality_observed": False}}
+        self.assertEqual({f["basis"]["reason"]: f["status"] for f in m.from_observation(observation)}, {
+            "pre_write_baseline_outside_verification_only_resume": "not_observed",
+            "pre_write_authority_outside_verification_only_resume": "not_observed",
+        })
+        observation["continuation_basis"].update(pre_work_repository_baseline=True,
+                                                pre_write_materiality_observed=True)
+        self.assertTrue(all(f["status"] == "confirmed_pass" for f in m.from_observation(observation)))
+
     def test_checkpoint_and_validation_share_one_transport_recovery(self):
         source = '4' * 32
         reconciliation = {'conflicts': [

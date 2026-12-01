@@ -140,8 +140,13 @@ def from_observation(observation):
                 and check in {"meaningful_recalled_continuation", "resume_pre_work_repository_baseline"}
                 and continuation.get("failure_basis") == "resume_path_observation_gap"):
             status, reason = Status.INDETERMINATE, "resume_path_observation_gap"
-        elif verification_only_resume and check == "resume_pre_work_repository_baseline" and observed == "failed":
+        elif (verification_only_resume and check == "resume_pre_work_repository_baseline"
+                and (observed == "failed" or continuation.get("pre_work_repository_baseline") is False)):
             status, reason = Status.NOT_OBSERVED, "pre_write_baseline_outside_verification_only_resume"
+        elif (verification_only_resume and check == "resume_materiality_work_authority"
+                and continuation.get("verified_state_continuation_qualified") is True
+                and continuation.get("pre_write_materiality_observed") is False):
+            status, reason = Status.NOT_OBSERVED, "pre_write_authority_outside_verification_only_resume"
         elif (verification_only_resume and check == "meaningful_recalled_continuation" and observed == "failed"
                 and continuation.get("failure_basis") == "post_change_validation_missing"
                 and validation.get("status") == "indeterminate"
