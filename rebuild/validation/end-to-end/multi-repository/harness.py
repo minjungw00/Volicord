@@ -226,45 +226,31 @@ def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def decision_revisit_assessment(source: str, *, source_sha256: str) -> dict[str, Any]:
-    facts = gate_evidence.decision_register_facts(source)
-    ids = facts["assessed_decision_ids"]
+def read_decision_revisit_assessment(candidate_head: str, *, repository_root: Path = ROOT) -> dict[str, Any]:
+    path = gate_evidence.DECISION_REGISTER_PATH
+    try:
+        body = candidate_repository.read_blob(repository_root, candidate_head, path, gate_evidence.QUALIFICATION_INPUTS[path])
+    except (OSError, ValueError):
+        identity = {}
+    else:
+        identity = gate_evidence.qualification_input_identity(path, body)
+    facts = identity.get("decision_register")
+    ids = facts["assessed_decision_ids"] if facts else []
     return {
-        "decision_revisit_trigger_assessment": gate_evidence.REVISIT_ASSESSMENT,
-        "active_decision_revisit_triggers": facts["active_decision_revisit_triggers"],
+        "decision_revisit_trigger_assessment": (
+            gate_evidence.REVISIT_ASSESSMENT if facts else gate_evidence.FAILED_REVISIT_ASSESSMENT),
+        "active_decision_revisit_triggers": facts["active_decision_revisit_triggers"] if facts else None,
         "decision_revisit_trigger_source": {
             "kind": "accepted_decision_register",
-            "path": gate_evidence.DECISION_REGISTER_PATH,
-            "content_sha256": source_sha256,
+            "path": path,
+            "content_sha256": identity.get("sha256"),
             "assessed_decision_ids": ids,
             "assessed_decision_count": len(ids),
         },
     }
 
 
-def read_decision_revisit_assessment(candidate_head: str, *, repository_root: Path = ROOT) -> dict[str, Any]:
-    path = gate_evidence.DECISION_REGISTER_PATH
-    source_hash = None
-    try:
-        body = candidate_repository.read_blob(repository_root, candidate_head, path, gate_evidence.QUALIFICATION_INPUTS[path])
-        source_hash = gate_evidence.bytes_identity(body)["sha256"]
-        return decision_revisit_assessment(body.decode("utf-8"), source_sha256=source_hash)
-    except (OSError, ValueError):
-        pass
-    return {
-        "decision_revisit_trigger_assessment": v11_evidence.FAILED_REVISIT_ASSESSMENT,
-        "active_decision_revisit_triggers": None,
-        "decision_revisit_trigger_source": {
-            "kind": "accepted_decision_register",
-            "path": path,
-            "content_sha256": source_hash,
-            "assessed_decision_ids": [],
-            "assessed_decision_count": 0,
-        },
-    }
-
-
-def assert_candidate_decision_source() -> None:
+def assert_candidate_decision_source() -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="v11-candidate-decision-") as directory:
         repository = Path(directory)
         source = repository / gate_evidence.DECISION_REGISTER_PATH
@@ -286,35 +272,50 @@ def assert_candidate_decision_source() -> None:
         assert gate_evidence.no_active_revisit_triggers(observation)
         assert observation["decision_revisit_trigger_source"]["content_sha256"] == hashlib.sha256(baseline).hexdigest()
         active_head = commit()
-        assert read_decision_revisit_assessment(active_head, repository_root=repository)[
-            "active_decision_revisit_triggers"] == ["Q3"]
+        active = read_decision_revisit_assessment(active_head, repository_root=repository)
+        assert active["active_decision_revisit_triggers"] == ["Q3"]
         heading = "## 4. Q1 —".encode("utf-8")
+        clearance = "- 미해결 필수 제품 질문: 없음".encode("utf-8")
+        commented_clearance = b"<!--\n" + clearance + b"\n-->"
         for malformed in (
+            b"",
+            b"\xff",
             baseline.replace(b"`accepted`\n", b"`acceptd`\n", 1),
             baseline.replace(heading, b"## 4. Q1 -", 1),
             baseline.replace(heading, "### 4. Q1 —".encode("utf-8"), 1),
             baseline.replace(heading, "## 4. 제목 —".encode("utf-8"), 1),
             baseline + b"\n```text\nunterminated\n",
+            baseline + b"\n<!-- unfinished comment\n",
+            baseline.replace(clearance, commented_clearance, 1),
+            baseline.replace(clearance, "- 미해결 필수 제품 질문: unresolved prose".encode("utf-8"), 1),
         ):
             assert malformed != baseline
             source.write_bytes(malformed)
             invalid = read_decision_revisit_assessment(commit(), repository_root=repository)
             assert gate_evidence.failed_revisit_assessment_valid(invalid)
             assert invalid["decision_revisit_trigger_source"]["assessed_decision_ids"] == []
-            assert gate_evidence.qualification_input_identity(gate_evidence.DECISION_REGISTER_PATH, malformed)[
-                "decision_register"] is None
-        example = "\n```markdown\n## 4. Q1 - Example\n- 상태: `unknown`\n```\n".encode("utf-8")
-        source.write_bytes(baseline + example)
-        documented = read_decision_revisit_assessment(commit(), repository_root=repository)
-        assert gate_evidence.no_active_revisit_triggers(documented)
-        assert documented["decision_revisit_trigger_source"]["assessed_decision_ids"] == observation[
-            "decision_revisit_trigger_source"]["assessed_decision_ids"]
+            identity = gate_evidence.qualification_input_identity(gate_evidence.DECISION_REGISTER_PATH, malformed)
+            assert identity["decision_register"] is None and gate_evidence.decision_source_matches(invalid, identity)
+        example = "\n```markdown\n<!--\n## 4. Q1 - Example\n- 상태: `unknown`\n```\n".encode("utf-8")
+        draft = "\n<!--\n```\n- 미해결 필수 제품 질문: Q3\n```\n-->\n".encode("utf-8")
+        for documented_source in (baseline + example, baseline + draft,
+                                  baseline + b"\nLiteral markers include `<!--` and \\<!--.\n",
+                                  baseline.replace(clearance, clearance + b" <!-- note -->", 1)):
+            source.write_bytes(documented_source)
+            documented = read_decision_revisit_assessment(commit(), repository_root=repository)
+            assert gate_evidence.no_active_revisit_triggers(documented)
+            assert documented["decision_revisit_trigger_source"]["assessed_decision_ids"] == observation[
+                "decision_revisit_trigger_source"]["assessed_decision_ids"]
+            assert gate_evidence.decision_source_matches(documented, gate_evidence.qualification_input_identity(
+                gate_evidence.DECISION_REGISTER_PATH, documented_source))
         source.unlink()
         missing_head = commit()
         unavailable = read_decision_revisit_assessment(missing_head, repository_root=repository)
         assert unavailable["decision_revisit_trigger_assessment"] == v11_evidence.FAILED_REVISIT_ASSESSMENT
         assert unavailable["active_decision_revisit_triggers"] is None
         assert unavailable["decision_revisit_trigger_source"]["content_sha256"] is None
+        assert gate_evidence.decision_source_matches(unavailable, {})
+        return active
 
 
 class Recorder(process_capture.Recorder):
@@ -463,31 +464,23 @@ def cli_json(
     if runtime is not None:
         argv += ["--runtime", str(runtime)]
     result = recorder.run(label, argv + list(args), env, cwd=cwd)
-    return read_cli_output(result, validate)
+    return read_cli_output(result, validate, label=label)
 
 
 def read_cli_output(
-    result: dict[str, Any], validate: Callable[[dict[str, Any]], str | None] | None = None
+    result: dict[str, Any], validate: Callable[[dict[str, Any]], str | None] | None = None,
+    *, label: str | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     if not v11_evidence.process_succeeded(result):
         return None, result
     try:
-        value = json.loads(decoded(result))
-    except UnicodeDecodeError:
-        output_error = "invalid_utf8"
-    except OSError:
-        output_error = "stdout_unavailable"
-    except RecursionError:
-        output_error = "json_nesting_limit"
-    except ValueError:
-        output_error = "invalid_json"
+        value = v11_evidence.verified_cli_output(result, v11_evidence.cli_stdout_limit(label))
+    except v11_evidence.CliOutputError as error:
+        output_error = str(error)
     else:
-        if not isinstance(value, dict):
-            output_error = "expected_json_object"
-        else:
-            output_error = validate(value) if validate is not None else None
-            if output_error is None:
-                return value, result
+        output_error = validate(value) if validate is not None else None
+        if output_error is None:
+            return value, result
     return None, {**result, "output_error": output_error}
 
 
@@ -1348,7 +1341,7 @@ def evaluate_portable_clone(
     imported, import_op = read_cli_output(record_required("bundle-import"))
     bound, bind_op = (None, {"exit_code": None})
     if imported:
-        bound, bind_op = read_cli_output(record_required("clone-bind"))
+        bound, bind_op = read_cli_output(record_required("clone-bind"), label="clone-bind")
     binding_error = v11_evidence.portable_binding_error(bound, project_id, clone)
     passed = bool(exported and v11_evidence.process_succeeded(clone_result) and imported and binding_error is None)
     status = "passed" if passed else (
@@ -1504,7 +1497,7 @@ def run_target(
         return progress.report(blocked_by="clean_install")
 
     progress.begin("project_binding")
-    initialized, init_op = read_cli_output(record_required("project-init"))
+    initialized, init_op = read_cli_output(record_required("project-init"), label="project-init")
     project_id, binding_error = v11_evidence.project_binding(initialized, repository)
     steps["project_binding"] = step(
         "passed" if binding_error is None else "failed",
@@ -4112,38 +4105,13 @@ def self_check() -> int:
     assert_codex_probe_completion()
     assert_authenticated_codex_lifecycle()
     assert_credential_retention_audit()
-    assert_candidate_decision_source()
+    active_assessment = assert_candidate_decision_source()
     import execution_controls_self_test
     execution_controls_self_test.self_check(sys.modules[__name__])
     assessment = read_decision_revisit_assessment(candidate_repository.observe(ROOT).head)
     assert gate_evidence.revisit_assessment_complete(assessment)
     if assessment["active_decision_revisit_triggers"]:
         raise AssertionError("the maintained Decision register has an active revisit trigger")
-    active_source = DECISION_REGISTER.read_text(encoding="utf-8").replace(
-        "- 미해결 필수 제품 질문: 없음",
-        "- 미해결 필수 제품 질문: Q3",
-        1,
-    )
-    active_assessment = decision_revisit_assessment(
-        active_source,
-        source_sha256=hashlib.sha256(active_source.encode("utf-8")).hexdigest(),
-    )
-    if active_assessment["active_decision_revisit_triggers"] != ["Q3"]:
-        raise AssertionError("active Decision revisit trigger was not assessed")
-    malformed_source = DECISION_REGISTER.read_text(encoding="utf-8").replace(
-        "- 미해결 필수 제품 질문: 없음",
-        "- 미해결 필수 제품 질문: unresolved prose",
-        1,
-    )
-    try:
-        decision_revisit_assessment(
-            malformed_source,
-            source_sha256=hashlib.sha256(malformed_source.encode("utf-8")).hexdigest(),
-        )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unassessable Decision revisit evidence was accepted")
     fake_repositories = [
         {"class": name, "steps": {
             key: step("skipped", "self-check")

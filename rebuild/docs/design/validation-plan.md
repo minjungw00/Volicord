@@ -1436,10 +1436,13 @@ the register from the exact candidate commit. Its source digest must match
 the candidate input observed by the gate and the archive's candidate file
 inventory. The accepted Decision inventory and active trigger list must match
 the facts derived from those bytes. A malformed Decision heading, an unknown
-status or an unreadable register retains an unassessed result. Headings and
-statuses inside fenced examples are excluded from the assessment. An unavailable
-V11 result retains a not-run assessment and null trigger and source fields. An
-empty trigger list requires a completed assessment.
+status or an unreadable register retains an unassessed result. Fenced examples
+and HTML comments are excluded when reading the register's declared state. A
+readable but unassessable register retains its candidate digest, including for
+an empty file. A null digest requires that the gate and archive have no bounded
+register input. A result that conflicts with the candidate observation is
+unusable. An unavailable V11 result retains a not-run assessment and null trigger
+and source fields. An empty trigger list requires a completed assessment.
 The archive and report also use the same stage and failure blocker validation.
 Dogfood reapplies these checks when reading a retained verdict.
 Capsule-backed reports compare exact field assignments in the required sections.
@@ -1526,17 +1529,20 @@ sessions share bounded process-group ownership, including interrupted host start
 and descendants after leader exit. Incomplete process observations fall back to
 checking group existence and cannot prevent a termination attempt. Recorder
 evidence separates timeout or interruption cause, final
-numeric exit/signal and cleanup completion. Failed cleanup prevents successful
-execution. The upper validation runner owns the command group too. On parent
-SIGINT or SIGTERM it stops the group, records the request, the observed child
+numeric exit/signal and cleanup completion. Both the Recorder and upper runner
+require cooperative cleanup for command success. The upper validation runner
+owns the command group too. On parent SIGINT or SIGTERM it stops the group,
+records the request, the observed child
 outcome and cleanup, then exits with the parent signal's exit status. A child
 exit of zero with forced descendant cleanup is a failed wrapper outcome.
-V11 admits CLI output only after a successful Recorder outcome.
-Unreadable stdout or malformed JSON is recorded on the consuming V11 step as
-an output error. The original process result and its captured streams remain
-separate evidence. Project binding validates the returned Project identity and
-exact clone path before dependent steps. An unreadable diagnostic stream cannot
-substantiate an unsupported classification by text.
+V11 admits CLI output only after a successful Recorder outcome. Initial reads
+and replay verify the bounded stdout bytes against their receipt and use the
+same JSON parser. Missing or changed stdout, malformed JSON, duplicate object
+members and non-finite numbers are output errors. The process result and its
+captured streams remain available as evidence. Project binding validates the
+returned Project identity and exact clone path before dependent steps. An
+unreadable diagnostic stream cannot substantiate an unsupported classification
+by text.
 Each target records progress by step. Invalid Analysis status fields fail their
 step. An unexpected step exception retains preceding evidence, attributes the
 error to the active step and marks unstarted dependent steps as skipped. Other

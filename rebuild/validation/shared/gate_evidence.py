@@ -33,6 +33,7 @@ REGISTER_HEADING = re.compile(r"^ {0,3}(#{1,6})(?!#)[ \t]*(\S.*)$", re.MULTILINE
 DECISION_TITLE_PREFIX = re.compile(r"(?:\d+\s*[.):\-]?\s*)?Q[0-9]")
 DECISION_STATUS_LINE = re.compile(r"^- 상태: `([^`]+)`$", re.MULTILINE)
 FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+REGISTER_INLINE_MARKUP = re.compile(r"(?<!\\)<!--|-->|`+")
 DECISION_STATUSES = {"accepted", "delegated", "deferred", "out_of_scope", "superseded"}
 QUALIFICATION_INPUTS = {DECISION_REGISTER_PATH: 256 * 1024, PROVIDER_SOURCE_PATH: PROVIDER_MAX_SOURCE_BYTES,
                         COVERAGE_MAPPING_PATH: 256 * 1024}
@@ -111,7 +112,7 @@ def evidence_sha256(value) -> str:
     return hashlib.sha256(encoded(value)).hexdigest()
 
 
-def decode_json_object(body: bytes) -> dict:
+def decode_json_value(source: str):
     def unique_members(pairs):
         result = {}
         for key, value in pairs:
@@ -129,9 +130,13 @@ def decode_json_object(body: bytes) -> dict:
             raise ValueError("JSON number exceeds the finite range")
         return number
 
+    return json.loads(source, object_pairs_hook=unique_members,
+                      parse_constant=reject_constant, parse_float=finite_float)
+
+
+def decode_json_object(body: bytes) -> dict:
     try:
-        value = json.loads(body.decode("utf-8"), object_pairs_hook=unique_members,
-                           parse_constant=reject_constant, parse_float=finite_float)
+        value = decode_json_value(body.decode("utf-8"))
     except RecursionError as error:
         raise ValueError("JSON exceeds the decoder's nesting limit") from error
     if not isinstance(value, dict):
@@ -285,7 +290,8 @@ def valid_qualification_input(path, identity):
     elif path == COVERAGE_MAPPING_PATH:
         keys.add("mapped_tests")
     return (isinstance(identity, dict) and identity.keys() == keys
-            and type(identity["bytes"]) is int and 0 < identity["bytes"] <= QUALIFICATION_INPUTS[path]
+            and type(identity["bytes"]) is int
+            and (0 if path == DECISION_REGISTER_PATH else 1) <= identity["bytes"] <= QUALIFICATION_INPUTS[path]
             and valid_digest(identity["sha256"])
             and (path != PROVIDER_SOURCE_PATH or valid_digest(identity["content_sha256"]))
             and (path != DECISION_REGISTER_PATH or identity["decision_register"] is None
@@ -303,9 +309,14 @@ def qualification_input(capsule, path):
 
 def decision_source_matches(result, identity):
     source = result.get("decision_revisit_trigger_source")
-    return (revisit_assessment_complete(result) and valid_qualification_input(DECISION_REGISTER_PATH, identity)
-            and source["content_sha256"] == identity["sha256"]
-            and identity["decision_register"] == {
+    if not identity:
+        return failed_revisit_assessment_valid(result) and source["content_sha256"] is None
+    if (not valid_qualification_input(DECISION_REGISTER_PATH, identity) or not isinstance(source, dict)
+            or source.get("content_sha256") != identity["sha256"]):
+        return False
+    if identity["decision_register"] is None:
+        return failed_revisit_assessment_valid(result)
+    return (revisit_assessment_complete(result) and identity["decision_register"] == {
                 "assessed_decision_ids": source["assessed_decision_ids"],
                 "active_decision_revisit_triggers": result["active_decision_revisit_triggers"],
             })
@@ -313,7 +324,7 @@ def decision_source_matches(result, identity):
 
 def qualification_input_errors(capsule, tracked):
     required = []
-    if capsule.get("decision_revisit_trigger_assessment") == REVISIT_ASSESSMENT:
+    if capsule.get("decision_revisit_trigger_assessment") in (REVISIT_ASSESSMENT, FAILED_REVISIT_ASSESSMENT):
         required.append(DECISION_REGISTER_PATH)
     provider = capsule.get("live_provider_qualification")
     if isinstance(provider, dict) and provider.get("status") == "passed":
@@ -322,7 +333,7 @@ def qualification_input_errors(capsule, tracked):
     if isinstance(coverage, dict) and coverage.get("status") == "passed":
         required.append(COVERAGE_MAPPING_PATH)
     return [f"qualification input differs from candidate tracked file: {path}" for path in required
-            if tracked.get(path, {}).get("qualification_input") != qualification_input(capsule, path)]
+            if tracked.get(path, {}).get("qualification_input", {}) != qualification_input(capsule, path)]
 
 
 def valid_mapped_test_coordinates(rows):
@@ -479,26 +490,62 @@ def admission_receipt_errors(capsule, receipt):
     return []
 
 
-def unfenced_register_text(source):
+def strip_register_comments(line, in_comment):
+    """Keep visible text and carry an HTML comment across line boundaries."""
+    markers = list(REGISTER_INLINE_MARKUP.finditer(line))
+    following_backtick = {}
+    ends = {}
+    for marker in reversed(markers):
+        token = marker[0]
+        if token.startswith("`"):
+            ends[marker.start()] = following_backtick.get(token, marker.end())
+            following_backtick[token] = marker.end()
+    visible = []
+    boundary = skip_until = 0
+    for marker in markers:
+        if marker.start() < skip_until:
+            continue
+        token = marker[0]
+        if in_comment:
+            if token == "-->":
+                in_comment = False
+                boundary = marker.end()
+        elif token == "<!--":
+            visible.append(line[boundary:marker.start()])
+            in_comment = True
+        elif token.startswith("`"):
+            skip_until = ends[marker.start()]
+    if not in_comment:
+        visible.append(line[boundary:])
+    return "".join(visible), in_comment
+
+
+def visible_register_text(source):
     lines = []
     fence = None
+    in_comment = False
     for line in source.splitlines():
         marker = FENCE_LINE.fullmatch(line)
         if fence is not None:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
                 fence = None
-        elif marker:
+        elif marker and not in_comment:
             fence = marker[1]
+        elif in_comment or "<!--" in line:
+            visible, in_comment = strip_register_comments(line, in_comment)
+            lines.append(visible.rstrip())
         else:
             lines.append(line)
     if fence is not None:
         raise ValueError("the Decision register has an unclosed code fence")
+    if in_comment:
+        raise ValueError("the Decision register has an unclosed HTML comment")
     return "\n".join(lines)
 
 
 def decision_register_facts(source):
     """Interpret the maintained register once for V11 and candidate input evidence."""
-    source = unfenced_register_text(source)
+    source = visible_register_text(source)
     headings = [heading for heading in REGISTER_HEADING.finditer(source)
                 if len(heading[1]) <= 2 or DECISION_TITLE_PREFIX.match(heading[2])]
     decision_ids = set()
@@ -608,7 +655,7 @@ def capsule_revisit_errors(capsule, *, has_result, official_passed):
     errors = []
     if official_passed and not no_active_revisit_triggers(capsule):
         errors.append("passed official V11 requires a completed Decision assessment with no active revisit triggers")
-    if assessment == REVISIT_ASSESSMENT:
+    if assessment == REVISIT_ASSESSMENT or failed_revisit_assessment_valid(capsule):
         if not decision_source_matches(capsule, qualification_input(capsule, DECISION_REGISTER_PATH)):
             errors.append("Decision assessment disagrees with the candidate Decision register")
     elif not failed_revisit_assessment_valid(capsule):

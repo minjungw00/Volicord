@@ -930,8 +930,14 @@ the register from the exact candidate commit. The gate retains the candidate
 input identities and independent verification compares them with the archive's
 candidate file inventory. The assessed IDs and triggers must match the
 candidate register facts. A malformed Decision heading or invalid status leaves
-the register unassessed. Fenced examples are excluded from the assessment. An
-unavailable V11 result retains a null trigger list.
+the register unassessed. Fenced examples and HTML comments are excluded. An
+unassessable register that was read retains its source digest. A result can
+claim no readable source only when no bounded register input was observed by
+the gate and archive. An unavailable V11 result retains a null trigger list.
+The V11 Recorder and the validation runner use the same cooperative-cleanup
+criterion for command success. When consuming recorded CLI JSON initially or
+on replay, V11 checks bounded stdout against its receipt and rejects duplicate
+object members and non-finite numbers.
 For mapped tests, the Final runner keeps scoped start and completion receipts
 for the actual test binaries and associates them with Cargo's package and
 target inventory. After a test binary exits, the runner forwards the bytes

@@ -509,9 +509,12 @@ def assert_command_receipt_bindings(result: dict[str, Any], run_root: Path, scra
     assert gate.v11_passed(result, run_root, "synthetic-model")
 
     initialized = json.loads(Path(original["stdout"]).read_text())
-    for invalid in (None, initialized | {"project_id": "f" * 32},
-                    initialized | {"binding": {"path": str(scratch)}}):
-        stdout.write_bytes(b"{" if invalid is None else json.dumps(invalid).encode())
+    valid_bytes = json.dumps(initialized).encode()
+    for invalid in (b"{", json.dumps(initialized | {"project_id": "f" * 32}).encode(),
+                    json.dumps(initialized | {"binding": {"path": str(scratch)}}).encode(),
+                    b'{"project_id":"different",' + valid_bytes[1:],
+                    b'{"observation":NaN,' + valid_bytes[1:]):
+        stdout.write_bytes(invalid)
         resealed = operation | {"stream_bindings": {
             "stdout": harness.process_capture.stream_binding(stdout), "stderr": original["stream_bindings"]["stderr"],
         }}
@@ -519,6 +522,17 @@ def assert_command_receipt_bindings(result: dict[str, Any], run_root: Path, scra
         evidence["operation"] = resealed
         assert harness.v11_evidence.retained_command_matches(resealed, "project-init", run_root)
         assert not gate.v11_passed(replaced, run_root, "synthetic-model"), invalid
+
+    for label, step, field in (("recall", "restart_recall", "cli_operation"),
+                               ("bundle-export", "portable_clone", "export_operation")):
+        replaced = copy.deepcopy(result)
+        step_evidence = replaced["repositories"][0]["steps"][step]["evidence"]
+        original_operation = step_evidence[field]
+        recorded = record_fixture_operation(harness, run_root, label, original_operation["argv"],
+            Path(original_operation["working_directory"]), '{"state":"failed","state":"current"}')
+        step_evidence[field] = recorded
+        assert harness.v11_evidence.retained_command_matches(recorded, label, run_root)
+        assert not gate.v11_passed(replaced, run_root, "synthetic-model"), label
 
     portable_result = copy.deepcopy(result)
     portable = portable_result["repositories"][0]["steps"]["portable_clone"]["evidence"]
@@ -577,6 +591,12 @@ def assert_mcp_cleanup_evidence(result: dict[str, Any], run_root: Path) -> None:
         evidence["probe"] = harness.v11_evidence.validate_codex_probe(
             changed_transcript, FIXTURE_PROJECT_ID, Path(observed_runtime))
         assert not gate.v11_passed(result, run_root, "synthetic-model")
+    evidence["probe"] = harness.v11_evidence.validate_codex_probe(transcript, FIXTURE_PROJECT_ID, Path(runtime))
+    ambiguous = transcript.replace('{"type":', '{"type":"ignored", "type":', 1)
+    assert ambiguous != transcript
+    evidence["operation"] = record_fixture_operation(harness, run_root, "authenticated-codex", argv,
+        Path(operation["working_directory"]), ambiguous)
+    assert not gate.v11_passed(result, run_root, "synthetic-model"), "ambiguous authenticated event"
 
 
 def assert_persisted_stage_evidence(root: Path, admitted: dict[str, Any]) -> None:
@@ -1416,20 +1436,34 @@ def main() -> int:
         assert capsule["decision_revisit_trigger_assessment"] == "reported_by_official_v11"
         assert capsule["phase_8_ready"] is False
 
-        owners = Owners(
-            root / "unassessable-trigger-owners",
-            revisit_assessment=harness.read_decision_revisit_assessment("0" * 40),
-        )
-        capsule, counts = run_orchestration(
-            root / "unassessable-trigger-gate", admitted, owners
-        )
-        assert counts["official_v11"] == 1
-        assert capsule["blocking_classification"] == "v11_failed"
-        assert capsule["active_decision_revisit_triggers"] is None
-        assert capsule["decision_revisit_trigger_assessment"] == (
-            "official_v11_assessment_failed"
-        )
-        assert capsule["phase_8_ready"] is False
+        unreadable = harness.read_decision_revisit_assessment("0" * 40)
+        decision_path = gate_evidence.DECISION_REGISTER_PATH
+        malformed_identity = gate_evidence.qualification_input_identity(decision_path, b"incomplete register")
+        for label, identity, digest, valid in (
+            ("absent", None, None, True),
+            ("malformed", malformed_identity, malformed_identity["sha256"], True),
+            ("different-source", malformed_identity, "0" * 64, False),
+            ("missing-source", malformed_identity, None, False),
+            ("unexpected-failure", gate_evidence.qualification_input(admitted, decision_path),
+             gate_evidence.qualification_input(admitted, decision_path)["sha256"], False),
+        ):
+            assessment = copy.deepcopy(unreadable)
+            assessment["decision_revisit_trigger_source"]["content_sha256"] = digest
+            decision_admission = copy.deepcopy(admitted)
+            inputs = decision_admission["dependency_snapshot"]["qualification_inputs"]
+            if identity is None:
+                del inputs[decision_path]
+            else:
+                inputs[decision_path] = identity
+            owners = Owners(root / (label + "-decision-owners"), revisit_assessment=assessment)
+            capsule, counts = run_orchestration(root / (label + "-decision-gate"), decision_admission, owners)
+            assert counts["official_v11"] == 1
+            assert capsule["blocking_classification"] == "v11_failed" and not capsule["phase_8_ready"]
+            assert capsule["active_decision_revisit_triggers"] is None
+            assert capsule["decision_revisit_trigger_assessment"] == (
+                gate_evidence.FAILED_REVISIT_ASSESSMENT if valid else "not_run")
+            assert capsule["official_v11"].get("result_error") == (None if valid else "invalid_result")
+            assert not gate_evidence.capsule_stage_errors(capsule)
 
         owners = Owners(root / "preflight-failure-owners", preflight_passes=False)
         capsule, counts = run_orchestration(root / "preflight-failure-gate", admitted, owners)

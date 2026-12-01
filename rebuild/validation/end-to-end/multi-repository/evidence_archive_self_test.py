@@ -1340,10 +1340,39 @@ def rehearsal_archive_controls(root):
     return list(names)
 
 
+def check_decision_input_inventory(root):
+    repository = root / "decision-source"
+    repository.mkdir()
+    relative = gate_evidence.DECISION_REGISTER_PATH
+    register = repository / relative
+    register.parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "--quiet"], cwd=repository, check=True)
+    owner = load_builder()
+    with patch.object(owner, "TRACKED_EVIDENCE_PATHS", ()):
+        for body in (b"malformed register", b"", None):
+            if body is None:
+                register.unlink()
+            else:
+                register.write_bytes(body)
+            subprocess.run(["git", "add", "--all"], cwd=repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Archive", "-c", "user.email=archive@example.invalid",
+                            "commit", "--quiet", "-m", "Decision archive input"], cwd=repository, check=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+            files = owner.tracked_file_evidence(repository, head)["files"]
+            if body is None:
+                assert not files
+            else:
+                entry, = files
+                identity = gate_evidence.qualification_input_identity(relative, body)
+                assert entry["path"] == relative and entry["qualification_input"] == identity
+                assert gate_evidence.valid_qualification_input(relative, identity)
+
+
 def main() -> int:
     assert "rebuild/validation/dogfood/assertions.py" in builder.TRACKED_EVIDENCE_PATHS
     with tempfile.TemporaryDirectory(prefix="volicord-evidence-archive-self-test-") as directory:
         root = Path(directory)
+        check_decision_input_inventory(root)
         rehearsal_controls = rehearsal_archive_controls(root)
         grammar = grammar_completeness_archives(root)
         integration_archive(root)

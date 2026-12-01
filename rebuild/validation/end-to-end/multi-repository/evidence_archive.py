@@ -697,7 +697,7 @@ def tracked_file_evidence(repository_root: Path, candidate_head: str) -> dict[st
                     repository_root, candidate_head, relative, gate_evidence.QUALIFICATION_INPUTS[relative])
             except (OSError, ValueError):
                 continue
-            if not body:
+            if not body and relative != gate_evidence.DECISION_REGISTER_PATH:
                 continue
             qualification_input["qualification_input"] = gate_evidence.qualification_input_identity(relative, body)
         else:

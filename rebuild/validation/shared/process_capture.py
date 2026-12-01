@@ -316,7 +316,7 @@ class Recorder:
                     "stderr": str(stderr_path), "stream_bindings": bindings,
                     "stream_binding_error": binding_error, "outcome": (
                         "spawn_failed" if spawn_error else "terminated" if termination or stop_cause else
-                        "failed" if not cleanup or not cleanup["complete"] or bindings is None else
+                        "failed" if not cooperative_cleanup(cleanup) or bindings is None else
                         "succeeded" if exit_code == 0 else "failed"),
                 }
                 retain(result)

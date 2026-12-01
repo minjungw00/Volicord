@@ -1529,16 +1529,22 @@ def self_test() -> int:
     unassessable["decision_revisit_trigger_assessment"] = (
         "official_v11_assessment_failed"
     )
+    unassessable_identity = unassessable["dependency_snapshot"]["qualification_inputs"][gate_evidence.DECISION_REGISTER_PATH]
+    unassessable_identity["decision_register"] = None
     unassessable["decision_revisit_trigger_source"] = {
         "kind": "accepted_decision_register",
         "path": "rebuild/docs/design/open-decisions.md",
-        "content_sha256": "2" * 64,
+        "content_sha256": unassessable_identity["sha256"],
         "assessed_decision_ids": [],
         "assessed_decision_count": 0,
     }
     assert check_capsule_semantics(
         self_test_report(unassessable), unassessable
     ) == []
+    for conflicting_digest in ("2" * 64, None):
+        conflicting = copy.deepcopy(unassessable)
+        conflicting["decision_revisit_trigger_source"]["content_sha256"] = conflicting_digest
+        assert any("candidate Decision register" in error for error in capsule_contract_errors(conflicting))
 
     missing_revisit_evidence = copy.deepcopy(fully_passed)
     missing_revisit_evidence["active_decision_revisit_triggers"] = None

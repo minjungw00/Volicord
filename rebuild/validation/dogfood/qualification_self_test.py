@@ -1425,6 +1425,65 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         self.assertEqual(reporter['capsule_contract_errors'](capsule), [])
         self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
 
+    def test_unassessed_decision_evidence_is_bound_through_archive_and_reuse(self):
+        import runpy
+        _, path = self.v11_publication_failure
+        archive, = path.parent.glob('validation-evidence-*.tar.gz')
+        evidence = self.gate.gate_evidence
+        register = evidence.DECISION_REGISTER_PATH
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        reporter = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))
+        malformed = evidence.qualification_input_identity(register, b'corrupt Decision register')
+        for label, input_body, digest, keep_inventory, diagnostic in (
+            ('malformed', b'corrupt Decision register', malformed['sha256'], True, None),
+            ('empty', b'', evidence.bytes_identity(b'')['sha256'], True, None),
+            ('unavailable', None, None, False, None),
+            ('different-source', b'corrupt Decision register', '0' * 64, True, 'candidate Decision register'),
+            ('missing-source', b'corrupt Decision register', None, True, 'candidate Decision register'),
+            ('missing-inventory', b'corrupt Decision register', malformed['sha256'], False, 'tracked file'),
+            ('missing-admission-input', None, None, True, 'tracked file'),
+        ):
+            with self.subTest(label=label):
+                payload = self.archive_payloads(archive)
+                pending = payload['capsule.json']
+                tracked = payload['tracked-files.json']['files']
+                entry = next(row for row in tracked if row['path'] == register)
+                inputs = pending['dependency_snapshot']['qualification_inputs']
+                if input_body is None:
+                    del inputs[register]
+                else:
+                    identity = evidence.qualification_input_identity(register, input_body)
+                    inputs[register] = identity
+                    entry.update(qualification_input=identity, sha256=identity['sha256'])
+                if not keep_inventory:
+                    tracked.remove(entry)
+                pending.update(decision_revisit_trigger_assessment=evidence.FAILED_REVISIT_ASSESSMENT,
+                    active_decision_revisit_triggers=None)
+                pending['decision_revisit_trigger_source'].update(content_sha256=digest,
+                    assessed_decision_ids=[], assessed_decision_count=0)
+                payload['gate-result.json'] = evidence.gate_result_projection(pending)
+                target = self.path.parent / f'unassessed-decision-{label}' / archive.name
+                target.parent.mkdir()
+                archive_identity = self.write_archive(target, payload)
+                if diagnostic:
+                    if diagnostic == 'candidate Decision register':
+                        self.assertTrue(any(diagnostic in error for error in reporter['capsule_contract_errors'](pending)))
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        verifier['verify_snapshot'](target, self.candidate)
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        policy.verify_technical(self.candidate, path, target)
+                    continue
+                verified, prior = verifier['verify_snapshot'](target, self.candidate)
+                terminal = self.gate.complete_evidence_archive(prior, archive_identity, verified)
+                self.assertEqual(reporter['capsule_contract_errors'](terminal), [])
+                capsule_path = target.with_name('capsule.json')
+                body = evidence.encoded(terminal)
+                capsule_path.write_bytes(body)
+                capsule_path.with_name('gate-result.json').write_bytes(evidence.encoded({
+                    **evidence.gate_result_projection(terminal), 'capsule_sha256': evidence.bytes_identity(body)['sha256'],
+                }))
+                self.assertEqual(policy.verify_technical(self.candidate, capsule_path, target)['state'], 'failed')
+
     def test_commit_time_archive_loss_blocks_ready_verdict(self):
         import runpy
         checker = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/check-validation-report'))

@@ -1261,8 +1261,7 @@ def orchestrate(
                 or v11_result["final_gate_artifact"] != str(final_path.resolve())
                 or qualification["final_sha256"] != final_hash
                 or qualification["gate_invocation"] != gate_directory.name
-                or (v11_result.get("decision_revisit_trigger_assessment") == gate_evidence.REVISIT_ASSESSMENT
-                    and not gate_evidence.decision_source_matches(v11_result, decision_source))):
+                or not gate_evidence.decision_source_matches(v11_result, decision_source)):
             v11_result, v11_result_error = None, "invalid_result"
     qualification = v11_result["qualification"] if v11_result is not None else {}
     v11_use = observed_final_use(qualification.get("start")) or observed_final_use(read_execution_json(v11_execution))

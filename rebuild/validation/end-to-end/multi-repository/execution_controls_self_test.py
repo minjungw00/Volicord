@@ -118,7 +118,8 @@ def record_fixture_operation(h, run_root, label, argv, cwd, output="{}\n"):
     stderr.touch()
     receipt = {"outcome": "succeeded", "exit_code": 0, "termination": None, "argv": argv,
                "working_directory": str(cwd), "stdout": str(stdout), "stderr": str(stderr),
-               "stop_cause": None, "spawn_error": None, "cleanup": {"complete": True},
+               "stop_cause": None, "spawn_error": None,
+               "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
                "stream_bindings": {"stdout": h.process_capture.stream_binding(stdout),
                                    "stderr": h.process_capture.stream_binding(stderr)},
                "stream_binding_error": None}
@@ -191,6 +192,9 @@ def check_cli_output_attribution(h, root, env):
         "init": (b"\xff", 0),
         "nonzero": (b"\xff", 1),
         "broken": (b"{", 0),
+        "duplicate": (b'{"state":"failed","state":"current"}', 0),
+        "nonfinite": (b'{"state":"current","metric":NaN}', 0),
+        "overflow": (b'{"state":"current","metric":1e999}', 0),
         "array": (b"[]", 0),
         "V11 volicord": (json.dumps({"project_id": project_id, "binding": []}).encode(), 0),
         "V11 small-python": (b"\xff", 0),
@@ -217,7 +221,8 @@ def check_cli_output_attribution(h, root, env):
     recorder = h.Recorder(root / "cli-output-evidence")
     for command, expected_error in {
         "valid": None, "nonzero": None, "init": "invalid_utf8", "broken": "invalid_json",
-        "array": "expected_json_object",
+        "array": "expected_json_object", "duplicate": "invalid_json",
+        "nonfinite": "invalid_json", "overflow": "invalid_json",
     }.items():
         value, operation = h.cli_json(recorder, command, cli, env, command)
         assert value == ({"title": "설치"} if command == "valid" else None), command
@@ -228,14 +233,31 @@ def check_cli_output_attribution(h, root, env):
         assert json.loads(stdout.with_name("result.json").read_text()) == {
             key: value for key, value in operation.items() if key != "output_error"
         }
-    with patch.object(h, "decoded", side_effect=FileNotFoundError):
-        value, operation = h.cli_json(recorder, "stdout-unavailable", cli, env, "valid")
+    operation = recorder.run("changed-stdout", [str(cli), "--json", "valid"], env)
+    stdout = Path(operation["stdout"])
+    stdout.write_bytes(b'{"title":"changed after capture"}')
+    value, changed = h.read_cli_output(operation)
+    assert value is None and changed["output_error"] == "stdout_receipt_mismatch"
+    stdout.unlink()
+    value, operation = h.read_cli_output(operation)
     assert value is None and operation["output_error"] == "stdout_unavailable"
     assert h.v11_evidence.process_succeeded(operation)
     with patch.object(h.json, "loads", side_effect=RecursionError):
         value, operation = h.cli_json(recorder, "parser-nesting-limit", cli, env, "valid")
     assert value is None and operation["output_error"] == "json_nesting_limit"
     assert h.v11_evidence.process_succeeded(operation)
+
+    orphan = recorder.run("forced-cleanup", ["sh", "-c", "sleep 15 & printf '{}\\n'"], env)
+    assert orphan["outcome"] == "failed" and orphan["exit_code"] == 0
+    assert orphan["cleanup"]["complete"] and orphan["cleanup"]["signals_sent"]
+    assert Path(orphan["stdout"]).read_bytes() == b"{}\n"
+    assert h.read_cli_output(orphan)[0] is None
+    assert not h.v11_evidence.command_evidence_usable(orphan | {"outcome": "succeeded"})
+
+    timeout = recorder.run("interrupted-output", ["sh", "-c", "printf '{}\\n'; sleep 15"], env, timeout=1)
+    assert timeout["outcome"] == "terminated" and timeout["stop_cause"]["kind"] == "timeout"
+    assert Path(timeout["stdout"]).read_bytes() == b"{}\n"
+    assert h.read_cli_output(timeout)[0] is None
 
     invalid_stderr = recorder.run("invalid-stderr", [str(cli), "malformed-stderr"], env)
     supported_classification = recorder.run("unsupported-stderr", [str(cli), "unsupported"], env)

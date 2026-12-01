@@ -1,7 +1,6 @@
 """Shared V11 evidence rules used by the local producer and the official gate."""
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -42,15 +41,14 @@ FAILED_REVISIT_ASSESSMENT = gate_evidence.FAILED_REVISIT_ASSESSMENT
 
 
 def process_exited(operation: Any) -> bool:
-    """Check whether a recorded process ended normally and completed cleanup."""
+    """Check whether a recorded process exited normally with cooperative cleanup."""
     if not isinstance(operation, dict) or type(operation.get("exit_code")) is not int:
         return False
-    cleanup = operation.get("cleanup")
     return (
         operation["exit_code"] >= 0
         and all(field in operation and operation[field] is None
                 for field in ("termination", "stop_cause", "spawn_error"))
-        and isinstance(cleanup, dict) and cleanup.get("complete") is True
+        and process_capture.cooperative_cleanup(operation.get("cleanup"))
     )
 
 
@@ -186,8 +184,8 @@ def validate_codex_probe(stdout: str, project_id: str, runtime: Path) -> dict[st
         if not line.strip():
             continue
         try:
-            event = json.loads(line)
-        except (json.JSONDecodeError, RecursionError) as error:
+            event = gate_evidence.decode_json_value(line)
+        except (ValueError, RecursionError) as error:
             raise ValueError("Codex probe contains malformed JSON events") from error
         if not isinstance(event, dict) or turn_completed:
             raise ValueError("Codex probe contains invalid or post-turn events")
@@ -238,7 +236,7 @@ def validate_codex_probe(stdout: str, project_id: str, runtime: Path) -> dict[st
             if "structured_content" in result and not isinstance(health, dict):
                 raise ValueError("Codex probe structured health result is invalid")
             try:
-                text_health = json.loads(content[0]["text"])
+                text_health = gate_evidence.decode_json_value(content[0]["text"])
             except RecursionError as error:
                 raise ValueError("Codex probe health result exceeds JSON nesting limits") from error
             except json.JSONDecodeError as error:
@@ -311,11 +309,8 @@ def retained_command_matches(operation: Any, label: str, run_root: Path) -> bool
                 or stdout.name != "stdout.log" or operation["stderr"] != str(stderr)
                 or any(path.resolve() != path or not path.is_file() for path in (stdout, stderr, receipt))):
             return False
-        with receipt.open("rb") as stream:
-            data = stream.read(MAX_OPERATION_RECEIPT_BYTES + 1)
-        if len(data) > MAX_OPERATION_RECEIPT_BYTES:
-            return False
-        recorded = json.loads(data)
+        recorded = gate_evidence.decode_json_object(
+            gate_evidence.bounded_artifact_bytes(receipt, MAX_OPERATION_RECEIPT_BYTES))
         if not command_evidence_usable(recorded) or recorded != operation:
             return False
         bindings = recorded.get("stream_bindings")
@@ -332,12 +327,41 @@ def binding_matches(expected: Any, actual: dict[str, Any]) -> bool:
 
 def verified_stdout(operation: dict[str, Any], limit: int) -> str:
     """Use the exact bytes checked against the receipt for semantic replay."""
-    with Path(operation["stdout"]).open("rb") as stream:
-        data = stream.read(limit + 1)
-    binding = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    if len(data) > limit or not binding_matches(operation["stream_bindings"]["stdout"], binding):
+    data = gate_evidence.bounded_artifact_bytes(Path(operation["stdout"]), limit)
+    bindings = operation.get("stream_bindings")
+    if not isinstance(bindings, dict) or not binding_matches(bindings.get("stdout"), gate_evidence.bytes_identity(data)):
         raise ValueError("captured stdout does not match its bounded receipt")
     return data.decode("utf-8")
+
+
+class CliOutputError(ValueError):
+    """The step-level diagnostic for a rejected captured CLI response."""
+
+
+def cli_stdout_limit(label):
+    if label in ("project-init", "clone-bind"):
+        return MAX_PROJECT_BINDING_STDOUT_BYTES
+    return gate_evidence.MAX_RESULT_BYTES
+
+
+def verified_cli_output(operation, maximum):
+    try:
+        text = verified_stdout(operation, maximum)
+    except UnicodeDecodeError as error:
+        raise CliOutputError("invalid_utf8") from error
+    except OSError as error:
+        raise CliOutputError("stdout_unavailable") from error
+    except (KeyError, TypeError, ValueError) as error:
+        raise CliOutputError("stdout_receipt_mismatch") from error
+    try:
+        value = gate_evidence.decode_json_value(text)
+    except RecursionError as error:
+        raise CliOutputError("json_nesting_limit") from error
+    except ValueError as error:
+        raise CliOutputError("invalid_json") from error
+    if not isinstance(value, dict):
+        raise CliOutputError("expected_json_object")
+    return value
 
 
 def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path) -> bool:
@@ -345,24 +369,25 @@ def required_cli_processes_succeeded(repository: dict[str, Any], run_root: Path)
     if not isinstance(project_id, str) or not project_id:
         return False
     commands = required_cli_commands(repository["class"], run_root, project_id)
-    for step_name, fields in REQUIRED_CLI_EVIDENCE.items():
-        evidence = repository["steps"][step_name].get("evidence", {})
-        for field, label in fields.items():
-            operation, command = evidence.get(field), commands[label]
-            if (not retained_command_matches(operation, label, run_root)
-                    or operation.get("argv") != command.argv
-                    or operation.get("working_directory") != str(command.cwd)):
-                return False
     try:
-        operation = repository["steps"]["project_binding"]["evidence"]["operation"]
-        initialized = json.loads(verified_stdout(operation, MAX_PROJECT_BINDING_STDOUT_BYTES))
-        if not isinstance(initialized, dict):
-            return False
-        observed_project, error = project_binding(initialized, commands["project-init"].cwd)
+        outputs = {}
+        for step_name, fields in REQUIRED_CLI_EVIDENCE.items():
+            evidence = repository["steps"][step_name].get("evidence", {})
+            for field, label in fields.items():
+                operation, command = evidence.get(field), commands[label]
+                if (not retained_command_matches(operation, label, run_root)
+                        or operation.get("argv") != command.argv
+                        or operation.get("working_directory") != str(command.cwd)):
+                    return False
+                if "--json" in command.argv:
+                    output = verified_cli_output(operation, cli_stdout_limit(label))
+                    if label in ("project-init", "clone-bind"):
+                        outputs[label] = output
+        observed_project, error = project_binding(outputs["project-init"], commands["project-init"].cwd)
         if error is not None or observed_project != project_id:
             return False
         portable = repository["steps"]["portable_clone"]["evidence"]
-        rebound = json.loads(verified_stdout(portable["bind_operation"], MAX_PROJECT_BINDING_STDOUT_BYTES))
+        rebound = outputs["clone-bind"]
         clone = run_root / "work" / repository["class"] / "clone"
         return (portable.get("binding_error") is None
                 and portable_binding_error(rebound, project_id, clone) is None
