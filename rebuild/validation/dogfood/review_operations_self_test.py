@@ -1795,11 +1795,11 @@ class WorkflowTests(unittest.TestCase):
                         candidate_executable={"name": "volicord", "sha256": bound["sha256"],
                             "path_sha256": cli_obs.path_fingerprint(Path(bound["path"]))})
                 data = cli_obs.encoded(changed)
-                (observation_root / "observations.json").write_bytes(data)
-                (observation_root / "receipt.json").write_bytes(cli_obs.encoded(
-                    receipt | {"observations_sha256": cli_obs.digest(data)}))
+                changed_root = observation_root.with_name(observation_root.name + "-" + label)
+                publication.publish_directory(changed_root, {"observations.json": data,
+                    "receipt.json": cli_obs.encoded(receipt | {"observations_sha256": cli_obs.digest(data)})})
                 with self.assertRaisesRegex(ValueError, message):
-                    cli_obs.load(self.root, observation_root)
+                    cli_obs.load(self.root, changed_root)
 
     def test_cli_observation_rejects_same_path_candidate_replacement(self):
         campaign = c.load_campaign(self.root)
