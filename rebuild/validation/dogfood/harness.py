@@ -290,8 +290,10 @@ def git_head(path: Path) -> str | None:
 
 
 def git_clean(path: Path) -> bool:
-    value = command_output(path, "git", "status", "--porcelain=v1", "--untracked-files=all")
-    return value == ""
+    try:
+        return repository_state.clean_worktree(path)
+    except (OSError, repository_state.StateError):
+        return False
 
 
 def directory_bytes(path: Path) -> int:

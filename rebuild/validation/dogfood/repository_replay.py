@@ -15,6 +15,8 @@ def export(attestation, repository, output, included):
     state = json.loads(state_bytes)
     patches = {name: (attestation / (name + '.patch')).read_bytes() for name in ('staged', 'unstaged')}
     repository_state.verify_retained(state, patches)
+    if any(check["outcome"] != "matches" for check in state.get("index_checks", [])):
+        raise ValueError("recorded patches do not attest all tracked worktree changes")
     files = {item['path']: item for item in state['untracked']}
     if len(set(included)) != len(included) or set(included) != set(files):
         raise ValueError('complete replay requires explicit inclusion of each attested untracked file')

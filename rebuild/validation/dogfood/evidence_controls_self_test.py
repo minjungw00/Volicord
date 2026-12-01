@@ -113,6 +113,44 @@ class EvidenceControlTests(unittest.TestCase):
         self.assertNotEqual(final["repository_revision_lineage"]["final_revision"], self.baseline)
         self.assertTrue(final["repository_revision_lineage"]["workspace_clean"])
 
+    def test_hidden_git_change_survives_collection_review_and_copied_lineage(self):
+        import qualification_policy
+        import result_lineage
+
+        self.git(self.repository, "update-index", "--skip-worktree", "--", "tracked.txt")
+        (self.repository / "tracked.txt").write_bytes(b"changed behind Git status\n")
+        self.assertEqual(self.git(self.repository, "status", "--porcelain=v1"), b"")
+        original_index = (self.repository / ".git/index").read_bytes()
+        self.assertEqual(self.collect()["collection_state"], "collected")
+        manifest = c.load_evidence_set(self.root)
+        final = next(item for item in manifest["journey_final_evidence"] if item["journey_id"] == "journey-small-python")
+        lineage = final["repository_revision_lineage"]
+        self.assertIs(lineage["workspace_clean"], False)
+        self.assertEqual(lineage["repository_state"]["index_checks"][0]["outcome"], "different")
+        self.assertEqual((self.repository / ".git/index").read_bytes(), original_index)
+        files, index, _ = review_operations.select_evidence(self.root, manifest, None, include_raw=False)
+        surface = index["evidence"]["journey-small-python-git-observations"]
+        observation = json.loads(files[surface["path"]])["observation"]
+        self.assertEqual(observation["index_checks"], lineage["repository_state"]["index_checks"])
+
+        evaluation = Path(c.evaluate_campaign(self.root, self.parent / "evaluation")["evaluation"])
+        qualification = self.parent / "qualification"
+        qualification_policy.qualify(self.root, evaluation, qualification, candidate=manifest["candidate_head"])
+        copied = self.parent / "copied-lineage"
+        result_lineage.publish(self.root, evaluation, [], qualification / "qualification.json", output=copied)
+        (self.repository / "tracked.txt").unlink()
+        self.assertEqual(c.load_evidence_set(self.root), manifest)
+        self.assertEqual(result_lineage.verify(copied)["state"], "verified")
+
+    def test_interrupted_hidden_file_check_leaves_campaign_unpublished(self):
+        self.git(self.repository, "update-index", "--assume-unchanged", "--", "tracked.txt")
+        original = self.snapshot_campaign()
+        with patch.object(repository_state, "blob_sha256", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.collect()
+        self.assertEqual(self.snapshot_campaign(), original)
+        self.assertFalse((self.root / "evidence-set.json").exists())
+
     def test_multi_commit_work_retains_history_without_terminal_check(self):
         for content in (b"first\n", b"second\n"):
             (self.repository / "tracked.txt").write_bytes(content)

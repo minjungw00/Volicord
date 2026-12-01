@@ -2069,6 +2069,17 @@ never create, merge or split Works. The pinned baseline and known session/final 
 remain repository-history-bound; absent raw Git metadata is explicitly unknown, and
 session revision chronology is observed rather than enforced as Work lifecycle.
 
+Repository qualification checks index paths marked assume-unchanged or
+skip-worktree against their regular worktree or symlink observations and indexed
+blob identities. Only a verifiable clean checkout can pass initial activation.
+Journey collection records the reasons and byte comparison in the sealed state
+and Git observation. A confirmed difference is dirty. Missing evidence or
+differing bytes that Git may normalize yield unknown cleanliness when there is
+no confirmed change. The check leaves the index and worktree untouched and
+does not run conversion filters to settle the comparison. Raw session Git
+command observations retain their original scope. Older retained records
+preserve their original Git status basis when no index check was observed.
+
 The retained `repository_revision_lineage` surface contains `baseline_revision`,
 `repository_start_state` from the pinned clean clone, `ordered_session_revisions`,
 `session_git_observations`, `dirty_carryover`, `commits`, `final_revision`,

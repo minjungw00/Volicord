@@ -102,7 +102,8 @@ class RepositoryStateTests(unittest.TestCase):
         state.verify_retained(retained, patches)
         c, mapped = self.mapping()
         self.assertFalse(campaign.collect_journey_git_evidence(c, mapped)["journey-volicord"]["workspace_clean"])
-        lineage = {"repository_state": captured, "final_revision": captured["final_head"]}
+        lineage = {"repository_state": captured, "final_revision": captured["final_head"],
+            "workspace_clean": captured["workspace_clean"]}
         evidence = self.root / "retained"
         evidence.mkdir()
         binding = {"state": "repository-state.json", "staged": "staged.patch", "unstaged": "unstaged.patch",
@@ -295,7 +296,8 @@ class RepositoryStateTests(unittest.TestCase):
     def test_ignored_symlink_target_change_preserves_fingerprint_and_dirty_collection(self):
         targets = self.replace_leaf_with_symlink(staged=True, ignored=True)
         captured, patches = state.observe(self.repo)
-        lineage = {"repository_state": captured, "final_revision": captured["final_head"]}
+        lineage = {"repository_state": captured, "final_revision": captured["final_head"],
+            "workspace_clean": captured["workspace_clean"]}
         evidence = self.root / "retained"
         evidence.mkdir()
         binding = {"state": "repository-state.json", "staged": "staged.patch", "unstaged": "unstaged.patch",
@@ -571,6 +573,92 @@ class RepositoryStateTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD").strip().decode(), self.baseline)
         self.assertEqual((self.repo / ".git/index").read_bytes(), index_before)
         self.assertEqual(self.git("status", "--porcelain=v1", "-z"), status_before)
+
+    def test_hidden_index_flags_preserve_clean_dirty_and_unknown_observations(self):
+        from repository_replay import export
+
+        source = self.repo / "tracked.txt"
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", "--" + flag, "--", source.name)
+                original_index = (self.repo / ".git/index").read_bytes()
+                clean, clean_patches = state.observe(self.repo)
+                self.assertTrue(harness.git_clean(self.repo))
+                self.assertTrue(clean["workspace_clean"])
+                self.assertEqual(clean["index_checks"][0]["outcome"], "matches")
+                state.verify_retained(clean, clean_patches)
+
+                source.write_bytes(b"changed behind Git's status\n")
+                self.assertEqual(self.git("status", "--porcelain=v1"), b"")
+                captured, patches = state.observe(self.repo)
+                self.assertFalse(harness.git_clean(self.repo))
+                self.assertIs(captured["workspace_clean"], False)
+                self.assertEqual(captured["index_checks"][0]["outcome"], "different")
+                self.assertEqual(patches["unstaged"], b"")
+                state.verify_retained(captured, patches)
+                c, mapped = self.mapping()
+                lineage = campaign.collect_journey_git_evidence(c, mapped)["journey-volicord"]
+                self.assertIs(lineage["workspace_clean"], False)
+                report = state.journey_git_projection("journey-volicord", lineage)
+                self.assertEqual(report["observation"]["index_checks"], captured["index_checks"])
+
+                retained = self.root / ("attestation-" + flag)
+                retained.mkdir()
+                (retained / "repository-state.json").write_bytes(state.encoded(captured))
+                for name, content in patches.items():
+                    (retained / (name + ".patch")).write_bytes(content)
+                with self.assertRaisesRegex(ValueError, "patches do not attest"):
+                    export(retained, self.repo, self.root / (flag + ".zip"), [])
+                damaged = copy.deepcopy(captured)
+                damaged["workspace_clean"] = True
+                damaged["fingerprint"] = state.digest(b"dogfood-journey-repository-state\0"
+                    + state.encoded({key: value for key, value in damaged.items() if key != "fingerprint"}))
+                with self.assertRaisesRegex(state.StateError, "cleanliness contradicts"):
+                    state.verify_retained(damaged, patches)
+
+                source.unlink()
+                hidden, hidden_patches = state.observe(self.repo)
+                self.assertIsNone(hidden["workspace_clean"])
+                self.assertFalse(harness.git_clean(self.repo))
+                self.assertIn({"path": source.name, "state": "unavailable"}, hidden["tracked"])
+                state.verify_retained(hidden, hidden_patches)
+                self.assertEqual((self.repo / ".git/index").read_bytes(), original_index)
+                source.write_bytes(b"baseline\n")
+                self.git("update-index", "--no-" + flag, "--", source.name)
+
+    def test_hidden_path_with_conversion_is_unverified_without_invoking_filter(self):
+        source = self.repo / "tracked.txt"
+        (self.repo / ".gitattributes").write_text("tracked.txt text eol=crlf filter=fixture\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-qm", "set checkout conversion")
+        self.git("update-index", "--assume-unchanged", "--", source.name)
+        self.git("config", "filter.fixture.clean", "touch filter-was-run; cat")
+        source.write_bytes(b"baseline\r\n")
+        observed, patches = state.observe(self.repo)
+        self.assertIsNone(observed["workspace_clean"])
+        self.assertFalse(harness.git_clean(self.repo))
+        self.assertTrue(observed["index_checks"][0]["normalization_possible"])
+        self.assertFalse((self.repo / "filter-was-run").exists())
+        state.verify_retained(observed, patches)
+
+    def test_hidden_file_and_index_flags_are_rechecked_after_git_diffs(self):
+        self.git("update-index", "--assume-unchanged", "--", "tracked.txt")
+        real_git = state.git
+        for flag_change in (False, True):
+            with self.subTest(flag_change=flag_change):
+                def mutate(repository, *args, **options):
+                    output = real_git(repository, *args, **options)
+                    if args[0] == "diff" and "--cached" not in args:
+                        if flag_change:
+                            self.git("update-index", "--no-assume-unchanged", "tracked.txt")
+                        else:
+                            (self.repo / "tracked.txt").write_bytes(b"changed during observation\n")
+                    return output
+                with mock.patch.object(state, "git", side_effect=mutate):
+                    with self.assertRaisesRegex(state.StateError, "changed during attestation"):
+                        state.observe(self.repo)
+                (self.repo / "tracked.txt").write_bytes(b"baseline\n")
+                self.git("update-index", "--assume-unchanged", "--", "tracked.txt")
 
     def mark_change(self, mapped, kind, work, role, *, completed=False, paths=("tracked.txt",)):
         capture = mapped[(kind, work, role)].capture

@@ -6,7 +6,7 @@ Product snapshot or canonical authority. Ignored content is outside its scope.
 from __future__ import annotations
 
 from campaign_artifacts import CampaignError, read_evidence_set_artifact
-from evidence_paths import bounded_read, decode_json_object
+from evidence_paths import bounded_read, decode_json_object, valid_capture_sha256
 
 import hashlib
 import json
@@ -63,6 +63,123 @@ def path_text(raw):
     if not value or path.is_absolute() or any(p in {"", ".", "..", ".git"} for p in value.split("/")):
         raise StateError("unexpected repository path escape")
     return value
+
+
+STATUS_ARGS = ("-c", "status.renames=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+INDEX_ARGS = ("ls-files", "--stage", "-z")
+HIDDEN_FLAGS = {"h": ("assume_unchanged",), "S": ("skip_worktree",),
+    "s": ("assume_unchanged", "skip_worktree")}
+FILE_KINDS = {"100644": "file", "100755": "executable", "120000": "symlink"}
+
+
+def hidden_index_flags(repository):
+    hidden = {}
+    for record in git(repository, "ls-files", "-v", "-z").split(b"\0"):
+        if record:
+            if record[1:2] != b" ":
+                raise StateError("unverifiable Git index flags")
+            flags = HIDDEN_FLAGS.get(record[:1].decode("ascii"))
+            if flags:
+                hidden[path_text(record[2:])] = flags
+    return hidden
+
+
+def read_index(data):
+    entries = {}
+    for record in data.split(b"\0"):
+        if record:
+            metadata, name = record.split(b"\t", 1)
+            mode, object_id, stage = metadata.decode().split()
+            if stage != "0" or mode == "160000":
+                raise StateError("unverifiable unmerged index or submodule")
+            path = path_text(name)
+            entries[path] = {"path": path, "mode": mode, "object_id": object_id}
+    return entries
+
+
+def hidden_worktree_file(repository, name):
+    record = file_state(repository, name, missing_allowed=True)
+    if record["state"] == "deleted":
+        record["state"] = "unavailable"
+    return record
+
+
+def may_normalize(repository, name):
+    # The comparison uses exact on-disk bytes and never invokes a conversion
+    # filter. If Git might normalize differing bytes, retain that limitation.
+    attributes = git(repository, "check-attr", "-z",
+        "filter", "text", "eol", "ident", "working-tree-encoding", "--", name)
+    values = attributes.rstrip(b"\0").split(b"\0")
+    if len(values) != 15:
+        raise StateError("unverifiable Git worktree attributes")
+    choices = dict(zip(values[1::3], values[2::3]))
+    if any(value not in (b"unspecified", b"unset") for value in choices.values()):
+        return True
+    if choices[b"text"] == b"unset":
+        return False
+    return git(repository, "config", "--get", "core.autocrlf", allowed_returncodes=(0, 1)
+        ).strip().lower() not in (b"", b"false", b"no", b"off", b"0")
+
+
+def hidden_outcome(index_entry, actual, expected_sha256, normalization_possible):
+    if actual["state"] in {"unavailable", "deleted"}:
+        return "unverified"
+    if actual["state"] != FILE_KINDS.get(index_entry["mode"]):
+        return "different"
+    if expected_sha256 is None:
+        return "unverified"
+    if expected_sha256 == actual.get("sha256"):
+        return "matches"
+    return "unverified" if normalization_possible else "different"
+
+
+def check_hidden_index(repository, index, flags, tracked):
+    checks = []
+    for name, reasons in sorted(flags.items()):
+        entry, actual = index.get(name), tracked.get(name)
+        if entry is None or actual is None:
+            raise StateError("Git index flags lack matching worktree evidence")
+        expected = None
+        if actual["state"] not in {"unavailable", "deleted"}:
+            try:
+                expected = blob_sha256(repository, entry["object_id"])
+            except StateError:
+                pass
+        converts = False
+        if (expected is not None and expected != actual.get("sha256")
+                and actual["state"] == FILE_KINDS.get(entry["mode"]) and actual["state"] != "symlink"):
+            try:
+                converts = may_normalize(repository, name)
+            except StateError:
+                converts = True
+        checks.append({"path": name, "flags": list(reasons), "index_sha256": expected,
+            "normalization_possible": converts, "outcome": hidden_outcome(entry, actual, expected, converts)})
+    return checks
+
+
+def workspace_cleanliness(status, checks):
+    if status or any(check["outcome"] == "different" for check in checks):
+        return False
+    return None if any(check["outcome"] == "unverified" for check in checks) else True
+
+
+def clean_worktree(repository):
+    if git(repository, *STATUS_ARGS):
+        return False
+    flags = hidden_index_flags(repository)
+    if not flags:
+        return True
+    index_data = git(repository, *INDEX_ARGS)
+    index = read_index(index_data)
+
+    def check():
+        tracked = {name: hidden_worktree_file(repository, name) for name in flags}
+        return check_hidden_index(repository, index, flags, tracked)
+
+    first = check()
+    return (workspace_cleanliness([], first) is True and check() == first
+        and git(repository, *INDEX_ARGS) == index_data and hidden_index_flags(repository) == flags
+        and not git(repository, *STATUS_ARGS))
 
 
 def ignored_path(repository, name):
@@ -163,7 +280,7 @@ def observe(repository: Path):
     if top != repository:
         raise StateError("wrong repository identity: journey root is not the Git worktree root")
     head = git(repository, "rev-parse", "HEAD").decode().strip()
-    status_raw = git(repository, "-c", "status.renames=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    status_raw = git(repository, *STATUS_ARGS)
     status = []
     for record in status_raw.split(b"\0"):
         if not record:
@@ -172,16 +289,10 @@ def observe(repository: Path):
             raise StateError("unverifiable Git status")
         status.append({"path": path_text(record[3:]), "index": chr(record[0]), "worktree": chr(record[1])})
     status.sort(key=lambda item: item["path"])
-    index = []
-    for record in git(repository, "ls-files", "--stage", "-z").split(b"\0"):
-        if record:
-            metadata, name = record.split(b"\t", 1)
-            mode, object_id, stage = metadata.decode().split()
-            if stage != "0" or mode == "160000":
-                raise StateError("unverifiable unmerged index or submodule")
-            index.append({"path": path_text(name), "mode": mode, "object_id": object_id})
-    index.sort(key=lambda item: item["path"])
-    index_names = {item["path"] for item in index}
+    index_data = git(repository, *INDEX_ARGS)
+    index = read_index(index_data)
+    flags = hidden_index_flags(repository)
+    index_names = set(index)
     head_names = set()
     for record in git(repository, "ls-tree", "-r", "-z", "HEAD").split(b"\0"):
         if record:
@@ -195,23 +306,34 @@ def observe(repository: Path):
     untracked_names = [path_text(name) for name in sorted(git(repository, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) if name]
     # Attest current leaves first. HEAD-only staged deletions and index leaves
     # deleted in the worktree are historical paths, not current filesystem leaves.
-    current = {name: file_state(repository, name) for name in sorted((index_names - deleted_index) | set(untracked_names))}
+    current = {name: hidden_worktree_file(repository, name) if name in flags else file_state(repository, name)
+        for name in sorted((index_names - deleted_index) | set(untracked_names))}
     tracked = [current[name] if name in current else file_state(repository, name,
         missing_allowed=name in deleted, replacement_leaves=current, git_deleted=name in deleted)
         for name in sorted(head_names | index_names)]
     untracked = [current[name] for name in untracked_names]
+    tracked_by_name = {item["path"]: item for item in tracked}
+    checks = check_hidden_index(repository, index, flags, tracked_by_name)
     options = ("--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/")
     patches = {"staged": git(repository, "diff", "--cached", *options, "HEAD", "--"),
                "unstaged": git(repository, "diff", *options, "--")}
     value = {"kind": "dogfood_journey_repository_state", "schema_version": 1,
-             "final_head": head, "status": status, "index": index,
+             "final_head": head, "status": status, "index": [index[name] for name in sorted(index)],
              "tracked": tracked, "untracked": untracked,
              "diffs": {key: {"bytes": len(data), "sha256": digest(data)} for key, data in patches.items()},
-             "workspace_clean": not status,
+             "workspace_clean": workspace_cleanliness(status, checks),
              "boundary": "HEAD_index_tracked_and_nonignored_untracked; ignored_content_excluded"}
+    if checks:
+        value["index_checks"] = checks
     value["fingerprint"] = digest(b"dogfood-journey-repository-state\0" + encoded(value))
     # Detect ordinary concurrent mutation; this is observation, not filesystem locking.
-    if git(repository, "rev-parse", "HEAD").decode().strip() != head or git(repository, "-c", "status.renames=false", "status", "--porcelain=v1", "-z", "--untracked-files=all") != status_raw:
+    rechecked = dict(tracked_by_name)
+    for name in flags.keys() - deleted_index:
+        rechecked[name] = hidden_worktree_file(repository, name)
+    if (git(repository, "rev-parse", "HEAD").decode().strip() != head
+            or git(repository, *STATUS_ARGS) != status_raw
+            or git(repository, *INDEX_ARGS) != index_data or hidden_index_flags(repository) != flags
+            or rechecked != tracked_by_name or check_hidden_index(repository, index, flags, rechecked) != checks):
         raise StateError("repository changed during attestation")
     return value, patches
 
@@ -235,6 +357,31 @@ def verify_retained(value, patches):
             raise StateError("tampered repository-state diff")
     for item in value.get("tracked", []) + value.get("untracked", []):
         path_text(os.fsencode(item["path"]))
+    tracked = {item["path"]: item for item in value["tracked"]}
+    index = {item["path"]: item for item in value["index"]}
+    checks = value.get("index_checks", [])
+    names = []
+    if not isinstance(checks, list):
+        raise StateError("invalid retained Git index checks")
+    for check in checks:
+        if not isinstance(check, dict) or set(check) != {
+                "path", "flags", "index_sha256", "normalization_possible", "outcome"}:
+            raise StateError("invalid retained Git index check")
+        name, expected = check["path"], check["index_sha256"]
+        if (not isinstance(name, str) or name not in tracked or name not in index
+                or not isinstance(check["flags"], list) or tuple(check["flags"]) not in HIDDEN_FLAGS.values()
+                or (expected is not None and not valid_capture_sha256(expected))
+                or type(check["normalization_possible"]) is not bool
+                or (tracked[name]["state"] in FILE_KINDS.values()
+                    and not valid_capture_sha256(tracked[name].get("sha256")))
+                or check["outcome"] != hidden_outcome(index[name], tracked[name], expected,
+                    check["normalization_possible"])):
+            raise StateError("invalid retained Git index check")
+        names.append(name)
+    if (names != sorted(set(names))
+            or any(item["state"] == "unavailable" and item["path"] not in names for item in tracked.values())
+            or value["workspace_clean"] is not workspace_cleanliness(value["status"], checks)):
+        raise StateError("retained Git worktree cleanliness contradicts its evidence")
 
 
 def verify_final_repository_states(
@@ -256,7 +403,8 @@ def verify_final_repository_states(
         state = decode_json_object(read("state"), binding["state"])
         patches = {key: read(key) for key in ("staged", "unstaged")}
         verify_retained(state, patches)
-        if state != lineage["repository_state"] or state["final_head"] != lineage["final_revision"]:
+        if (state != lineage["repository_state"] or state["final_head"] != lineage["final_revision"]
+                or "workspace_clean" not in lineage or state["workspace_clean"] is not lineage["workspace_clean"]):
             raise CampaignError("journey repository-state binding changed")
         if "git_observations" in binding:
             observation = decode_json_object(read("git_observations"), binding["git_observations"])
@@ -267,6 +415,9 @@ def verify_final_repository_states(
 
 
 def journey_git_projection(identity: str, lineage: dict[str, Any]) -> dict[str, Any]:
+    observation = {key: value for key, value in lineage.items()
+        if key not in {"repository_state", "attestation_artifacts"}}
+    if checks := lineage["repository_state"].get("index_checks"):
+        observation["index_checks"] = checks
     return {"kind": "dogfood_journey_git_observations", "schema_version": 1,
-            "journey_id": identity, "observation": {key: value for key, value in lineage.items()
-                if key not in {"repository_state", "attestation_artifacts"}}}
+            "journey_id": identity, "observation": observation}

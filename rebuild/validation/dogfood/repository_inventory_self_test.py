@@ -184,10 +184,21 @@ class RepositoryInventoryTests(unittest.TestCase):
                 fail_activation(target, "differs from qualified")
                 (repository / ".git-withheld").rename(dotgit)
                 git(repository, "sparse-checkout", "set", "--cone", "tests")
-                self.assertTrue(harness.git_clean(repository))
+                self.assertEqual(git(repository, "status", "--porcelain=v1"), b"")
                 self.assertFalse((repository / "src/app/a.py").exists())
                 fail_activation(target, "differs from qualified")
                 git(repository, "sparse-checkout", "disable")
+                source = repository / "src/app/a.py"
+                original_bytes = source.read_bytes()
+                for flag in ("assume-unchanged", "skip-worktree"):
+                    with self.subTest(flag=flag):
+                        git(repository, "update-index", "--" + flag, "--", "src/app/a.py")
+                        self.assertTrue(harness.git_clean(repository))
+                        source.write_bytes(original_bytes + b"\nchanged\n")
+                        self.assertEqual(git(repository, "status", "--porcelain=v1"), b"")
+                        fail_activation(target, "differs from qualified")
+                        source.write_bytes(original_bytes)
+                        git(repository, "update-index", "--no-" + flag, "--", "src/app/a.py")
                 git(repository, "remote", "set-url", "origin", sparse["path"])
                 fail_activation(target, "differs from qualified")
                 git(repository, "remote", "set-url", "origin", admitted["path"])

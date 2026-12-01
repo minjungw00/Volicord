@@ -1215,13 +1215,17 @@ ignored files are outside this Git observation boundary. Publication
 rechecks the final target state and rolls back on change. Historical inspection verifies retained
 bytes without requiring the original workspace. This does not establish actor attribution or
 verification success. The Product candidate workspace remains strictly clean and exact-HEAD-bound.
+Assume-unchanged and skip-worktree entries are checked read-only against indexed
+blobs. The retained Git observation preserves confirmed differences and unknown
+cleanliness when Git may normalize the bytes or a comparison is unavailable.
 
 For independent checkout reconstruction, `repository_replay.py --attestation DIR
 --repository DIR --output ZIP` creates a private package from the verified staged and
 unstaged patches and repository-state attestation. Use `--include-untracked RELATIVE_PATH`
 for each approved non-ignored untracked file. Exact inventory, modes and hashes are
 checked against the current repository and frozen evidence. The package uses the attested
-Git commit as a base. Keep replay packages outside the Viewer distribution.
+Git commit as a base. Export requires the indexed worktree checks to agree with
+the retained patch basis. Keep replay packages outside the Viewer distribution.
 
 Journey-final `git-observations.json` is inventory/hash-bound and selected as a
 `repository_state` reviewer surface even without a machine evaluation or raw-rollout
