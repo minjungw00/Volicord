@@ -420,10 +420,14 @@ retained receipts and applies the same capsule contract as terminal reuse and
 report checking. An attempted qualification stage retains both capture-time
 stream identities alongside its process observation. The archived wrapper
 must retain the explicit termination field and agree with both identities.
+The gate runner and independent archive verifier share the stage artifact routes
+for rehearsal output, provider evidence, V11 output and credential audit input.
+The archive binds the wrapper arguments to these routes before campaign reuse.
 Successful execution requires both complete identities. Missing capture-time
 identities cannot be reconstructed from a later read. The report checks its own
-rendered assertions against the capsule. Campaign qualification reads the independently verified snapshot and
-compares its published terminal record without loading the live gate runner.
+rendered assertions against the capsule. Campaign qualification reads the
+independently verified snapshot and compares its published terminal record
+without loading the live gate runner.
 The authored roundtrip control runs real child processes to confirm clean and
 nonzero exits, forced cleanup, timeout and lost or contradictory receipts. This
 control supplies technical evidence about the boundary. Independent review
@@ -3458,6 +3462,11 @@ output exceeding pipe capacity, and nonzero termination without a primary error.
 The rehearsal uses the shared signal deferral during command and MCP cleanup.
 Repeated interruption leaves the first failure and the cleanup observation
 intact. Completion requires a confirmed process-group cleanup.
+The rehearsal atomically replaces the private process manifest and its terminal
+result after writing and synchronizing the complete bytes. An interrupt
+observed before terminal success is committed produces a failed receipt.
+An interrupt observed after the terminal replacement preserves the committed
+verdict. A private diagnostic write failure cannot replace the earlier failure.
 Editor-triggered searches over generated clones/builds are an environment cause to
 diagnose with CPU execution/run-queue observations and same-binary fresh-clone
 controls. A clean checkout outside the watched workspace may run the unchanged

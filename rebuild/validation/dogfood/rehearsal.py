@@ -43,6 +43,7 @@ import review_operations as review
 
 from rehearsal_contract import CONTRACT, FIXTURE, identities, process_cleanup_completed, validate_result
 from execution_evidence import command_outcome
+from gate_evidence import REHEARSAL_OUTPUT
 from process_capture import (TerminationSignal, capture_command, cleanup_process_group,
                              defer_interruptions, interrupted_by_signal, relay_stdout_until_exit)
 
@@ -339,7 +340,7 @@ class Processes:
             "duration_ns": time.monotonic_ns() - started,
             "stdout": explanation_evidence.binding(stdout), "stderr": explanation_evidence.binding(stderr)}
         self.records.append(receipt)
-        c.write_json(self.root / "manifest.json", self.records)
+        c.atomic_write_bytes(self.root / "manifest.json", c.json_bytes(self.records))
         return receipt
 
 
@@ -1020,6 +1021,7 @@ def run_rehearsal(args):
     result = {"kind": "dogfood_evidence_rehearsal", "candidate_head": args.candidate_head,
         "evidence_purpose": purpose.REHEARSAL, **identities(), "status": "not_run",
         "external_transmission": "none", "operator_approval": "not_provided", "gate_binding": None}
+    failure = None
     try:
         if args.final_artifact:
             require(args.bin_dir is None, "gate rehearsal installs its own candidate binaries")
@@ -1031,7 +1033,8 @@ def run_rehearsal(args):
             result["gate_binding"] = {"gate_invocation": binding["gate_invocation"],
                 "final_sha256": binding["final_sha256"],
                 "binding_sha256": os.environ[owner.BINDING_HASH_ENV]}
-            require(output.parent == Path(binding["gate_directory"]), "rehearsal output escapes its gate")
+            require(output == Path(binding["gate_directory"]) / REHEARSAL_OUTPUT,
+                    "rehearsal output must identify its gate-owned directory")
         if args.bin_dir:
             binary = args.bin_dir.resolve() / "volicord"
         else:
@@ -1046,37 +1049,69 @@ def run_rehearsal(args):
         result["status"] = "passed"
     except BaseException as error:
         result["status"], result["failure_kind"] = "failed", type(error).__name__
-        (output / "failure.txt").write_text("".join(traceback.format_exception(error)))
+        failure = "".join(traceback.format_exception(error))
     finally:
-        signal.alarm(0)
-        try:
-            with defer_interruptions():
-                for client in list(Product.active):
-                    try:
-                        client.close()
-                    except BaseException as error:
-                        retain_teardown_failure(client, error)
-        except (KeyboardInterrupt, TerminationSignal) as error:
-            result["status"] = "failed"
-            result.setdefault("failure_kind", type(error).__name__)
-        teardown_failed = bool(logs.teardown_errors) or not process_cleanup_completed(logs.records)
-        if teardown_failed:
-            result["status"] = "failed"
-            result.setdefault("failure_kind", "ProcessTeardownError")
-        # Canonical/analysis/source copies stay private; no processes survive into V11.
-        result["processes"] = logs.records
-        result["teardown"] = "failed" if teardown_failed else "completed"
-        result["result_id"] = machine_findings.digest(result)
-        if result["status"] == "passed":
-            try:
-                validate_result(result, args.candidate_head)
-            except ValueError as error:
-                result["status"], result["failure_kind"] = "failed", "ResultContractError"
-                (output / "failure.txt").write_text(str(error) + "\n")
-                result["result_id"] = machine_findings.digest({k: v for k, v in result.items() if k != "result_id"})
-        c.write_json(output / "result.json", result)
-        print(json.dumps({"status": result["status"], "result": str(output / "result.json")}))
+        publish_rehearsal(output, result, logs, failure)
     return 0 if result["status"] == "passed" else 1
+
+
+def publish_rehearsal(output, result, logs, failure):
+    """Publish one complete terminal receipt after cleanup, even on interruption."""
+    destination = output / "result.json"
+    failure_path = output / "failure.txt"
+
+    def seal():
+        result["result_id"] = machine_findings.digest({k: v for k, v in result.items() if k != "result_id"})
+
+    def retain_failure(text):
+        try:
+            c.atomic_write_bytes(failure_path, text.encode())
+        except OSError:
+            print("rehearsal failure diagnostic could not be stored", file=sys.stderr)
+
+    committed = False
+    try:
+        with defer_interruptions() as publication:
+            signal.alarm(0)
+            for client in list(Product.active):
+                try:
+                    client.close()
+                except BaseException as error:
+                    retain_teardown_failure(client, error)
+            if publication.error is not None and result["status"] == "passed":
+                result.update(status="failed", failure_kind=type(publication.error).__name__)
+                failure = "".join(traceback.format_exception(publication.error))
+            teardown_failed = bool(logs.teardown_errors) or not process_cleanup_completed(logs.records)
+            if teardown_failed:
+                result["status"] = "failed"
+                result.setdefault("failure_kind", "ProcessTeardownError")
+            result.update(processes=logs.records, teardown="failed" if teardown_failed else "completed")
+            seal()
+            if result["status"] == "passed":
+                try:
+                    validate_result(result, result["candidate_head"])
+                except (ValueError, TypeError, KeyError, AttributeError) as error:
+                    result.update(status="failed", failure_kind="ResultContractError")
+                    result.pop("pipeline")
+                    failure = str(error) + "\n"
+                    seal()
+            if failure is not None:
+                retain_failure(failure)
+            try:
+                before_replace = publication.check if result["status"] == "passed" else None
+                c.atomic_write_bytes(destination, c.json_bytes(result), before_replace=before_replace)
+            except (KeyboardInterrupt, TerminationSignal) as error:
+                if error is not publication.error:
+                    raise
+                result.update(status="failed", failure_kind=type(error).__name__)
+                seal()
+                retain_failure("".join(traceback.format_exception(error)))
+                c.atomic_write_bytes(destination, c.json_bytes(result))
+            committed = True
+            print(json.dumps({"status": result["status"], "result": str(destination)}))
+    except (KeyboardInterrupt, TerminationSignal):
+        if not committed:
+            raise
 
 
 if __name__ == "__main__":

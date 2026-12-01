@@ -652,12 +652,12 @@ def sanitized_admission(value: dict[str, Any]) -> dict[str, Any]:
 
 def collected_processes(gate_directory: Path, repository_root: Path) -> dict[str, Any]:
     processes: list[dict[str, Any]] = []
-    capture_only_directories = {"dogfood-rehearsal-invocation",
-        *(directory for directory, _ in gate_evidence.STAGE_INVOCATIONS.values())}
+    capture_only_directories = set(gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES.values())
     for path in sorted(gate_directory.rglob("result.json")):
         relative = path.relative_to(gate_directory)
         # The official result is a stage payload, and rehearsal internals stay private.
-        if relative.parts[0] == "dogfood-rehearsal" or relative.as_posix() == "official-v11/result.json":
+        if (relative.parts[0] == gate_evidence.REHEARSAL_OUTPUT
+                or relative.as_posix() == f"{gate_evidence.OFFICIAL_V11_OUTPUT}/result.json"):
             continue
         value = gate_evidence.read_artifact(path).value
         if value is None or "argv" not in value or "working_directory" not in value:

@@ -752,39 +752,58 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     value = json.loads(receipt.read_bytes())
                     value.update(status='blocked', eligible=False, blocking_classification='authorization_blocked')
                     runner['write_json'](receipt, value)
-            real_rehearsal = kwargs["rehearsal_owner"]
-
-            def rehearsal(head, final):
-                if stopped_directory == 'dogfood-rehearsal-invocation':
-                    return real_rehearsal(head, final)
-                owners.counts['rehearsal'] += 1
-                fake = runpy.run_path(str(root / 'rebuild/validation/dogfood/rehearsal_test_support.py'))
-                value, execution, path = fake['fake_owner'](kwargs['gate_directory'] / 'dogfood-rehearsal', head,
-                    gate.sha256(final), kwargs['gate_directory'].name)
-                value.update(gate.REHEARSAL['expected_from_dependencies'](admitted['dependency_snapshot']['dogfood_rehearsal']))
-                # Bind the synthetic expensive owner's archive to the maintained
-                # support executables used by the actual preparation consumer.
-                hashes = {name: binding['sha256'] for name, binding in cls.artifacts.items()}
-                value['executables'] = hashes
-                value['pipeline']['executables'] = hashes
-                boundaries = value['pipeline']['boundary_evidence']
-                boundaries['retention']['result']['candidate_cli_sha256'] = hashes['volicord']
-                for route in boundaries['launch']['routes']:
-                    route.update(cli_sha256=hashes['volicord'], mcp_sha256=hashes['volicord-mcp'])
-                boundaries['resource']['result']['candidate_mcp_sha256'] = hashes['volicord-mcp']
-                value['result_id'] = gate.REHEARSAL['digest']({k: v for k, v in value.items() if k != 'result_id'})
-                path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
-                execution['working_directory'] = str(candidate)
-                execution['argv'][0] = str(candidate / 'rebuild/validation/dogfood/rehearsal.py')
-                execution['argv'][execution['argv'].index('--final-artifact') + 1] = str(final)
-                (kwargs['gate_directory'] / 'dogfood-rehearsal-invocation/result.json').write_text(json.dumps(execution))
-                return execution, path
-
-            kwargs["rehearsal_owner"] = rehearsal
             return original_orchestrate(**kwargs,
                 contract_execution_owner=lambda summary: rehearsal_fixtures['fake_contract_evidence'](
                     summary['commands'], gate.gate_evidence.qualification_input(
                         admitted, gate.gate_evidence.COVERAGE_MAPPING_PATH)))
+
+        interrupt_rehearsal_publication = False
+
+        def capture_rehearsal(directory, argv):
+            import rehearsal as rehearsal_runner
+
+            owners.counts['rehearsal'] += 1
+            head = argv[argv.index('--candidate-head') + 1]
+            final = Path(argv[argv.index('--final-artifact') + 1])
+            output = Path(argv[argv.index('--output') + 1])
+            value, execution, path = rehearsal_fixtures['fake_owner'](
+                output, head, gate.sha256(final), directory.parent.name)
+            value.update(gate.REHEARSAL['expected_from_dependencies'](admitted['dependency_snapshot']['dogfood_rehearsal']))
+            # Bind the authored result to the executables used by the actual preparation consumer.
+            hashes = {name: binding['sha256'] for name, binding in cls.artifacts.items()}
+            value['executables'] = value['pipeline']['executables'] = hashes
+            boundaries = value['pipeline']['boundary_evidence']
+            boundaries['retention']['result']['candidate_cli_sha256'] = hashes['volicord']
+            for route in boundaries['launch']['routes']:
+                route.update(cli_sha256=hashes['volicord'], mcp_sha256=hashes['volicord-mcp'])
+            boundaries['resource']['result']['candidate_mcp_sha256'] = hashes['volicord-mcp']
+            receipt = io.StringIO()
+            atomic = rehearsal_runner.c.atomic_write_bytes
+
+            def write_with_interrupt(destination, body, *, before_replace=None):
+                if destination == path and before_replace is not None:
+                    def interrupt():
+                        os.kill(os.getpid(), signal.SIGTERM)
+                        before_replace()
+                    return atomic(destination, body, before_replace=interrupt)
+                return atomic(destination, body, before_replace=before_replace)
+
+            publication = (patch.object(rehearsal_runner.c, 'atomic_write_bytes', side_effect=write_with_interrupt)
+                           if interrupt_rehearsal_publication else contextlib.nullcontext())
+            with contextlib.redirect_stdout(receipt), publication:
+                rehearsal_runner.publish_rehearsal(path.parent, value,
+                    SimpleNamespace(records=value['processes'], teardown_errors=[]), None)
+            if interrupt_rehearsal_publication:
+                assert value['status'] == 'failed' and value['failure_kind'] == 'TerminationSignal'
+                execution.update(outcome='failed', exit_code=1, wrapper_exit_code=1)
+            else:
+                assert value['status'] == 'passed', (path.parent / 'failure.txt').read_text()
+            stdout = receipt.getvalue().encode()
+            Path(execution['stdout']).write_bytes(stdout)
+            execution['streams']['stdout'] = gate.gate_evidence.bytes_identity(stdout)
+            execution.update(working_directory=str(candidate), argv=list(argv))
+            (directory / 'result.json').write_text(json.dumps(execution))
+            return execution
 
         final_control = None
 
@@ -876,6 +895,8 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 return original_run(directory, (sys.executable, '-c',
                     'import os, signal, sys, time; os.kill(os.getppid(), int(sys.argv[1])); time.sleep(30)',
                     str(verification_signal)), env=env)
+            if argv[0] == str(gate.DOGFOOD_REHEARSAL):
+                return capture_rehearsal(directory, argv)
             if argv[:2] == (str(gate.HARNESS), 'run'):
                 value, execution = owners.v11(cls.candidate, owners.final_path,
                     Path(argv[argv.index('--output-dir') + 1]))
@@ -929,6 +950,21 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 for line in publication_stderr.getvalue().splitlines() if line.startswith('evidence capsule: ')))
             cls.v11_publication_failure = publication_code, publication_path
             damage_v11 = None
+            interrupt_rehearsal_publication = True
+            before = owners.counts.copy()
+            trace = io.StringIO()
+            previous_handler = signal.getsignal(signal.SIGTERM)
+            runner['process_capture'].install_cli_termination_handler()
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(trace):
+                    interrupted_code = runner['run_gate'](arguments)
+            finally:
+                signal.signal(signal.SIGTERM, previous_handler)
+                interrupt_rehearsal_publication = False
+            cls.interrupted_rehearsal_publication_path = Path(next(line.removeprefix('evidence capsule: ')
+                for line in trace.getvalue().splitlines() if line.startswith('evidence capsule: ')))
+            assert interrupted_code == 1 and owners.counts == {
+                **before, 'final': before['final'] + 1, 'rehearsal': before['rehearsal'] + 1}
             cls.admission_controls = {}
             for admission_control in ('modified', 'missing'):
                 trace = io.StringIO()
@@ -1743,6 +1779,23 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                     **shared.gate_result_projection(terminal), 'capsule_sha256': shared.read_artifact(capsule_path).sha256}))
                 self.assertEqual(policy.verify_technical(self.candidate, capsule_path, archive_path)['state'], 'failed')
 
+    def test_reuse_preserves_rehearsal_failure_when_publication_was_interrupted(self):
+        import runpy
+        shared = self.gate.gate_evidence
+        path = self.interrupted_rehearsal_publication_path
+        capsule = shared.read_artifact(path).value
+        stage = capsule['dogfood_rehearsal']
+        raw = shared.read_artifact(path.parent / shared.REHEARSAL_OUTPUT / 'result.json')
+        self.assertIsNone(raw.error)
+        self.assertEqual(raw.value['failure_kind'], 'TerminationSignal')
+        self.assertEqual(raw.value['teardown'], 'completed')
+        self.assertEqual((raw.sha256, raw.value), (stage['result_sha256'], stage['result']))
+        self.assertEqual(capsule['blocking_classification'], 'dogfood_rehearsal_failed')
+        archive = path.parent / capsule['evidence_archive']['filename']
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        self.assertEqual(verifier['verify_snapshot'](archive, self.candidate)[0]['status'], 'passed')
+        self.assertEqual(policy.verify_technical(self.candidate, path, archive)['state'], 'failed')
+
     def test_malformed_capsule_types_are_rejected_by_report_archive_and_reuse(self):
         import runpy
         import subprocess
@@ -2155,6 +2208,45 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
                 self.write_archive(target, values)
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     policy.verify_technical(self.candidate, self.path, target)
+
+    def test_stage_routes_are_bound_from_gate_execution_to_reuse(self):
+        import runpy
+        shared = self.gate.gate_evidence
+        verifier = runpy.run_path(str(self.collector_repository / 'rebuild/scripts/verify-validation-archive'))
+        routes = {
+            'dogfood_rehearsal': ('--output', 'dogfood-rehearsal', 'rehearsal must identify'),
+            'live_provider_qualification': ('--evidence-output', 'live-provider-qualification/evidence.json',
+                                            'provider qualification must identify'),
+            'official_v11': ('--output-dir', 'official-v11', 'official V11 must identify'),
+            'credential_retention_audit': ('--artifact-dir', 'official-v11', 'credential audit must inspect'),
+        }
+        self.assertEqual(policy.verify_technical(self.candidate, self.path, self.archive)['state'], 'passed')
+        for stage, (flag, relative, diagnostic) in routes.items():
+            directory = shared.QUALIFICATION_WRAPPER_DIRECTORIES[stage]
+            name = f'{directory}/result.json'
+            raw = json.loads((self.path.parent / name).read_bytes())
+            self.assertEqual(raw['argv'][raw['argv'].index(flag) + 1], str(self.path.parent / relative))
+            for mutation in ('changed', 'missing'):
+                with self.subTest(stage=stage, mutation=mutation):
+                    values = self.archive_payloads(self.archive)
+                    receipt = next(p for p in values['processes.json']['processes'] if p['artifact'] == name)
+                    index = receipt['argv'].index(flag)
+                    self.assertEqual(receipt['argv'][index + 1], '<gate-artifact>/' + relative)
+                    if mutation == 'changed':
+                        receipt['argv'][index + 1] = '<gate-artifact>/other-output'
+                    else:
+                        del receipt['argv'][index:index + 2]
+                        receipt['non_structural_argument_roles'] = [
+                            [offset - 2 if offset > index else offset, classification, role]
+                            for offset, classification, role in receipt['non_structural_argument_roles']
+                            if offset not in (index, index + 1)]
+                    path = self.path.parent / f'output-route-{stage}-{mutation}.tar.gz'
+                    self.write_archive(path, values)
+                    expected_error = diagnostic if mutation == 'changed' else 'command-family grammar'
+                    with self.assertRaisesRegex(ValueError, expected_error):
+                        verifier['verify_snapshot'](path, self.candidate)
+                    with self.assertRaisesRegex(ValueError, expected_error):
+                        policy.verify_technical(self.candidate, self.path, path)
 
     def test_reuse_uses_the_verified_archive_snapshot(self):
         target = self.path.parent / self.archive.name

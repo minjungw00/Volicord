@@ -46,6 +46,7 @@ COMMAND_RECEIPT_WRITE_FAILED = "command_receipt_write_failed"
 GATE_DIAGNOSTIC_KIND = "validation_gate_diagnostic_capsule"
 ARCHIVE_VERDICT_DETAILS = ("creation_interruption", "verification_interruption", "publication_status")
 PREFLIGHT_DIRECTORY = "v11-preflight"
+REHEARSAL_OUTPUT = "dogfood-rehearsal"
 OFFICIAL_V11_OUTPUT = "official-v11"
 STREAM_NAMES = ("stdout", "stderr")
 CANDIDATE_CHECK = "pre_final_candidate_identity_and_clean_worktree"
@@ -105,8 +106,24 @@ STAGE_INVOCATIONS = {
     "official_v11": ("official-v11-invocation", "run"),
     "credential_retention_audit": ("credential-retention-audit", "credential-audit"),
 }
+QUALIFICATION_WRAPPER_DIRECTORIES = {
+    "dogfood_rehearsal": "dogfood-rehearsal-invocation",
+    **{stage: directory for stage, (directory, _) in STAGE_INVOCATIONS.items()},
+}
+STAGE_ARTIFACT_ARGUMENTS = {
+    "dogfood_rehearsal": ("--output", REHEARSAL_OUTPUT),
+    "live_provider_qualification": ("--evidence-output",
+        QUALIFICATION_WRAPPER_DIRECTORIES["live_provider_qualification"] + "/evidence.json"),
+    "official_v11": ("--output-dir", OFFICIAL_V11_OUTPUT),
+    "credential_retention_audit": ("--artifact-dir", OFFICIAL_V11_OUTPUT),
+}
 GATE_STAGE_ORDER = ("admission", "final", "dogfood_rehearsal", "live_provider_qualification",
                     "preflight", "official_v11", "credential_retention_audit", "archive_verification")
+
+
+def stage_artifact_argument(stage, gate_directory):
+    flag, relative_path = STAGE_ARTIFACT_ARGUMENTS[stage]
+    return flag, str(gate_directory / relative_path)
 
 
 def encoded(value) -> bytes:

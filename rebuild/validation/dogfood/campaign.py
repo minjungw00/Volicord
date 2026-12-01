@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import copy
 from dataclasses import dataclass
 import hashlib
@@ -132,7 +132,8 @@ class MappedRollout:
     task_transport: harness.FrozenTaskTransportComparison
 
 
-def atomic_write(path: Path, emit: Callable[[BinaryIO], object]) -> None:
+def atomic_write(path: Path, emit: Callable[[BinaryIO], object],
+                 *, before_replace: Callable[[], None] | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary = Path(temporary_name)
@@ -141,14 +142,17 @@ def atomic_write(path: Path, emit: Callable[[BinaryIO], object]) -> None:
             emit(output)
             output.flush()
             os.fsync(output.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temporary, path)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
         raise
 
 
-def atomic_write_bytes(path: Path, content: bytes) -> None:
-    atomic_write(path, lambda output: output.write(content))
+def atomic_write_bytes(path: Path, content: bytes, *, before_replace: Callable[[], None] | None = None) -> None:
+    atomic_write(path, lambda output: output.write(content), before_replace=before_replace)
 
 
 def atomic_copy_file(source: Path, destination: Path) -> None:

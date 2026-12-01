@@ -929,8 +929,7 @@ class GateLifecycle:
         if "final_aggregate" not in stages and self.final_view is not None:
             stages["final_aggregate"] = self.final_view
         wrapper_directories = {
-            **{stage: owner[0] for stage, owner in gate_evidence.STAGE_INVOCATIONS.items()},
-            "dogfood_rehearsal": "dogfood-rehearsal-invocation",
+            **gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES,
             "archive_verification": "evidence-archive-verification",
         }
         receipts = {}
@@ -1149,7 +1148,7 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
     def preflight_owner(candidate_head: str, final_path: Path) -> tuple[dict[str, object] | None, dict[str, object]]:
         return gate.run_json_command(
             lambda directory, argv: bound_v11_runner("preflight", directory, argv),
-            run_directory / gate_evidence.PREFLIGHT_DIRECTORY,
+            run_directory / gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES["preflight"],
             (
                 str(gate.HARNESS), "preflight", "--validated-head", candidate_head,
                 "--final-artifact", str(final_path),
@@ -1157,19 +1156,21 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
         )
 
     def rehearsal_owner(candidate_head: str, final_path: Path):
-        output = run_directory / "dogfood-rehearsal"
-        execution = bound_v11_runner("dogfood_rehearsal", run_directory / "dogfood-rehearsal-invocation",
+        stage = "dogfood_rehearsal"
+        artifact_arg = gate_evidence.stage_artifact_argument(stage, run_directory)
+        execution = bound_v11_runner(stage, run_directory / gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES[stage],
             (str(gate.DOGFOOD_REHEARSAL), "--candidate-head", candidate_head,
-             "--final-artifact", str(final_path), "--output", str(output)))
-        return execution, output / "result.json"
+             "--final-artifact", str(final_path), *artifact_arg))
+        return execution, Path(artifact_arg[1]) / "result.json"
 
     def provider_owner(
         candidate_head: str,
     ) -> tuple[dict[str, object] | None, dict[str, object], Path]:
-        evidence_path = run_directory / "live-provider-qualification" / "evidence.json"
+        stage = "live_provider_qualification"
+        artifact_arg = gate_evidence.stage_artifact_argument(stage, run_directory)
         result, execution = gate.run_json_command(
-            lambda directory, argv: run_stage("live_provider_qualification", directory, argv),
-            run_directory / "live-provider-qualification",
+            lambda directory, argv: run_stage(stage, directory, argv),
+            run_directory / gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES[stage],
             (
                 str(PROVIDER_QUALIFICATION),
                 "--live",
@@ -1177,34 +1178,37 @@ def run_isolated_gate(arguments: Sequence[str], lifecycle: GateLifecycle) -> int
                 provider_authorization or "",
                 "--model",
                 provider_model or "",
-                "--evidence-output",
-                str(evidence_path),
+                *artifact_arg,
             ),
         )
         if isinstance(result, dict) and result.get("production_head") != candidate_head:
             result = None
-        return result, execution, evidence_path
+        return result, execution, Path(artifact_arg[1])
 
     def v11_owner(
         candidate_head: str,
         final_path: Path,
         output_directory: Path,
     ) -> dict[str, object]:
+        stage = "official_v11"
         return bound_v11_runner(
-            "official_v11",
-            run_directory / "official-v11-invocation",
+            stage,
+            run_directory / gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES[stage],
             (
                 str(gate.HARNESS), "run", "--validated-head", candidate_head,
-                "--final-artifact", str(final_path), "--output-dir", str(output_directory),
+                "--final-artifact", str(final_path),
+                gate_evidence.STAGE_ARTIFACT_ARGUMENTS[stage][0], str(output_directory),
                 "--model", provider_model or "",
             ),
         )
 
     def audit_owner(output_directory: Path) -> tuple[dict[str, object] | None, dict[str, object]]:
+        stage = "credential_retention_audit"
         return gate.run_json_command(
-            lambda directory, argv: run_stage("credential_retention_audit", directory, argv),
-            run_directory / "credential-retention-audit",
-            (str(gate.HARNESS), "credential-audit", "--artifact-dir", str(output_directory)),
+            lambda directory, argv: run_stage(stage, directory, argv),
+            run_directory / gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES[stage],
+            (str(gate.HARNESS), "credential-audit",
+             gate_evidence.STAGE_ARTIFACT_ARGUMENTS[stage][0], str(output_directory)),
         )
 
     capsule, invocation_counts = gate.orchestrate(

@@ -264,6 +264,101 @@ raise SystemExit(rehearsal.main())
                 self.assertEqual(receipt['cleanup'], {'complete': True, 'signals_sent': [15, 9], 'error_kinds': []})
 
 
+class TerminalPublicationTests(unittest.TestCase):
+    def test_atomic_publication_and_interruptions_keep_a_readable_terminal_verdict(self):
+        import os
+        import signal
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        candidate = 'a' * 40
+        sync, replace, atomic = os.fsync, os.replace, rehearsal.c.atomic_write_bytes
+        cases = (
+            ('normal', False, 0, 'passed', None),
+            ('before-replace', False, 1, 'failed', 'TerminationSignal'),
+            ('after-replace', False, 0, 'passed', None),
+            ('before-replace', True, 1, 'failed', 'LookupError'),
+            ('after-replace', True, 1, 'failed', 'LookupError'),
+            ('diagnostic-io', True, 1, 'failed', 'LookupError'),
+            ('terminal-io', True, None, None, None),
+            ('invalid-pipeline', False, 1, 'failed', 'ResultContractError'),
+            ('malformed-pipeline', False, 1, 'failed', 'ResultContractError'),
+        )
+        for fault, primary_failed, code, verdict, failure_kind in cases:
+            with self.subTest(fault=fault, primary_failed=primary_failed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                output = root / 'rehearsal'
+                destination = output / 'result.json'
+                signalled = False
+
+                def pipeline(_output, _candidate, _binary, logs):
+                    logs.run([sys.executable, '-c', 'print("captured process")'])
+                    if primary_failed:
+                        raise LookupError('first pipeline failure')
+                    positive = passed_result(candidate)
+                    logs.records.extend(positive['processes'])
+                    if fault == 'invalid-pipeline':
+                        positive['pipeline']['expected_inner_verdict'] = 'qualified'
+                    elif fault == 'malformed-pipeline':
+                        positive['pipeline']['temporal_evidence'] = {}
+                    return positive['pipeline']
+
+                def signal_during_sync(descriptor):
+                    nonlocal signalled
+                    sync(descriptor)
+                    if fault == 'terminal-io':
+                        raise OSError('terminal result storage failure')
+                    if not signalled:
+                        signalled = True
+                        os.kill(os.getpid(), signal.SIGTERM)
+
+                def replace_then_signal(source, target):
+                    nonlocal signalled
+                    replace(source, target)
+                    if Path(target) == destination and fault == 'after-replace':
+                        signalled = True
+                        os.kill(os.getpid(), signal.SIGTERM)
+
+                def write(path, body, **options):
+                    if fault == 'diagnostic-io' and path.name == 'failure.txt':
+                        raise OSError('private diagnostic storage failure')
+                    if path == destination and fault in ('before-replace', 'terminal-io'):
+                        with patch.object(os, 'fsync', side_effect=signal_during_sync):
+                            return atomic(path, body, **options)
+                    return atomic(path, body, **options)
+
+                with patch.object(rehearsal.sys, 'argv', ['rehearsal.py', '--candidate-head', candidate,
+                        '--bin-dir', str(root), '--output', str(output)]), \
+                        patch.object(rehearsal.c, 'require_current_candidate'), \
+                        patch.object(rehearsal.c.harness, 'sha256', return_value='b' * 64), \
+                        patch.object(rehearsal, 'pipeline', side_effect=pipeline), \
+                        patch.object(rehearsal.c, 'atomic_write_bytes', side_effect=write), \
+                        patch.object(os, 'replace', side_effect=replace_then_signal):
+                    if fault == 'terminal-io':
+                        with self.assertRaisesRegex(OSError, 'terminal result storage failure'):
+                            rehearsal.main()
+                    else:
+                        self.assertEqual(rehearsal.main(), code)
+                self.assertFalse(list(output.glob('.result.json.*')))
+                manifest = json.loads((output / 'processes/manifest.json').read_bytes())
+                contract.validate_processes(manifest, require_success=False)
+                if fault == 'terminal-io':
+                    self.assertEqual(contract.gate_evidence.read_artifact(destination).error, 'missing_result')
+                else:
+                    retained = contract.gate_evidence.read_artifact(destination)
+                    self.assertIsNone(retained.error)
+                    self.assertEqual(retained.sha256, contract.gate_evidence.evidence_sha256(retained.value))
+                    self.assertEqual(retained.value['status'], verdict)
+                    self.assertEqual(retained.value.get('failure_kind'), failure_kind)
+                    self.assertEqual(retained.value['processes'][:len(manifest)], manifest)
+                    contract.validate_retained_result(retained.value, candidate, contract.identities())
+                if primary_failed and fault != 'diagnostic-io':
+                    self.assertIn('LookupError: first pipeline failure', (output / 'failure.txt').read_text())
+                if fault in ('before-replace', 'after-replace'):
+                    self.assertTrue(signalled)
+
+
 class ObservationFailureTests(unittest.TestCase):
     def test_rejected_observation_is_retained_before_teardown_and_stops_the_session(self):
         import tempfile
