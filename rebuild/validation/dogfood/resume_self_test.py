@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 import campaign
 import harness as h
-from codex_events import EvidenceTransportIssue, command_is_repository_inspection
+import machine_findings
+import review_triage
+from codex_events import EvidenceTransportIssue, NativePathWriteCandidate, command_is_repository_inspection
 
 
 class ResumeTests(unittest.TestCase):
@@ -119,6 +121,30 @@ class ResumeTests(unittest.TestCase):
             executable_work_scope=None, descriptor_scope_paths=[])
         self.assertEqual(facts["mode"], "verified_state_continuation")
 
+    def test_unconfirmed_compound_target_does_not_establish_a_read_only_resume(self):
+        capture = self.completed_no_write()
+        target = NativePathWriteCandidate(self.verification.sequence, "native-python-edit",
+                                         self.verification.turn_id, ("src/pending.rs",))
+        capture = replace(capture, native_path_write_candidates=(target,))
+        facts = h.resume_continuation_facts(capture, capture.successful_calls("recall")[0],
+            checkpoint_work_state="completed", recalled_work_state="completed",
+            common_identity_and_freshness_ok=True, change_baseline_ok=False,
+            executable_work_scope=None, descriptor_scope_paths=[])
+        self.assertEqual(facts["failure_basis"], "resume_path_observation_gap")
+        self.assertEqual(facts["unconfirmed_path_targets"], ["src/pending.rs"])
+        self.assertTrue(facts["post_inspection_numeric_exit_validation"])
+        self.assertFalse(facts["verified_state_continuation_qualified"])
+        observation = {
+            "evaluation_contract": "naturalistic-observation-1",
+            "capture_sha256": {"work": self.capture.source_sha256},
+            "continuation_basis": facts,
+            "checks": {"meaningful_recalled_continuation": "failed",
+                       "resume_pre_work_repository_baseline": "failed"},
+        }
+        for finding in machine_findings.from_observation(observation):
+            self.assertEqual(finding["status"], "indeterminate")
+            self.assertEqual(review_triage.route(finding), ("capture_gap", "resume_path_observation_gap"))
+
     def test_reconciled_resume_validator_requires_execution_after_inspection(self):
         capture = self.completed_no_write()
         closing = replace(capture.successful_calls('recall')[0], sequence=1000, arguments={
@@ -141,6 +167,9 @@ class ResumeTests(unittest.TestCase):
             after_sequence=501), [])
         self.assertEqual(h.checkpoint_validator_executions(capture, closing,
             {**evidence, 'valid': False}, after_sequence=500), [])
+        self.assertEqual(h.checkpoint_validator_executions(capture, closing,
+            {**evidence, 'checkpoint_path_corroboration': [{'sequence': 502}]},
+            after_sequence=500), [])
 
     def test_scoped_resume_checks_require_an_exact_native_execution_and_passed_assertion(self):
         import codex_events as events

@@ -3484,6 +3484,10 @@ def resume_continuation_facts(
         if capture is not None and first_inspection is not None
         else []
     )
+    unconfirmed_paths = sorted({
+        path for item in (capture.native_path_write_candidates if capture else ())
+        for path in item.paths if path not in continuation_paths
+    })
     executable_scope_paths = (
         executable_work_scope.get("paths")
         if isinstance(executable_work_scope, dict)
@@ -3547,9 +3551,10 @@ def resume_continuation_facts(
         common
         and change_baseline_ok
         and relevant_paths
+        and not unconfirmed_paths
         and change_validation["qualified"]
     )
-    verified_ok = bool(
+    verified_scope = bool(
         common
         and checkpoint_work_state == "completed"
         and recalled_work_state == "completed"
@@ -3558,7 +3563,9 @@ def resume_continuation_facts(
         and not contradictory_behavior
     )
     exploration = exploratory_resume_evidence(capture, recall_call)
-    exploratory_ok = bool(common and not continuation_paths and exploration["qualified"])
+    exploratory_scope = bool(common and not continuation_paths and exploration["qualified"])
+    verified_ok = verified_scope and not unconfirmed_paths
+    exploratory_ok = exploratory_scope and not unconfirmed_paths
     mode = (
         "change_continuation"
         if change_ok
@@ -3574,6 +3581,8 @@ def resume_continuation_facts(
         else "pre_recall_repository_access_or_order_violation" if not ordering_ok
         else "baseline_invalid" if not common_identity_and_freshness_ok
         else "baseline_invalid" if last_change_sequence is not None and not change_baseline_ok
+        else "resume_path_observation_gap" if unconfirmed_paths and (
+            verified_scope or exploratory_scope or relevant_paths and change_validation["qualified"])
         else exploration["failure_basis"] if last_change_sequence is None and exploration["failure_basis"]
         else "terminal_validation_failed" if validation["unresolved_terminal_failure"]
         else "post_change_validation_missing" if validation["terminal_sequence"] is None
@@ -3587,6 +3596,7 @@ def resume_continuation_facts(
         "first_change_sequence": first_change_sequence,
         "ordering_ok": ordering_ok,
         "continuation_paths": continuation_paths,
+        "unconfirmed_path_targets": unconfirmed_paths,
         "relevant_paths": relevant_paths,
         "declared_scope_paths": declared_scope_paths or [],
         "path_correlation_basis": path_correlation_basis,
@@ -8810,7 +8820,8 @@ def checkpoint_validator_executions(capture, call, evidence, *, after_sequence=-
     if not capture or not call or not evidence.get("valid"):
         return []
     cutoff = max([after_sequence, capture.turn_lifecycle.last_interruption,
-                  *(item.sequence for item in meaningful_work_path_observations(capture))])
+                  *(item.sequence for item in meaningful_work_path_observations(capture)),
+                  *(item["sequence"] for item in evidence.get("checkpoint_path_corroboration", []))])
     claims = call.arguments["verification"]
     executions = []
     for fact in evidence["facts"]:
@@ -8871,6 +8882,39 @@ def checkpoint_changed_basis_matches(
     )
 
 
+def corroborate_checkpoint_paths(
+    work: CodexCapture,
+    call: ToolCall,
+    baseline: ToolCall | None,
+    missing_paths: set[str],
+) -> list[dict[str, Any]]:
+    """Join explicit host targets with the Product-computed snapshot delta.
+
+    This is Checkpoint path evidence. The compound shell exit does not
+    establish which command changed the file or when the write began.
+    """
+    if not missing_paths or baseline is None:
+        return []
+    before = call.result.get("baseline_repository_snapshot_id")
+    after = call.result.get("current_repository_snapshot_id")
+    dirty = checkpoint_pre_existing_dirty_paths(call)
+    if (dirty is None or before != baseline.result.get("repository_snapshot_id")
+        or before == after or not all(
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+            for value in (before, after)
+        ) or not nonempty_string(call.result.get("current_repository_source_id"))):
+        return []
+    eligible = missing_paths - set(dirty)
+    return [
+        {"sequence": item.sequence, "call_id": item.call_id, "turn_id": item.turn_id,
+         "raw_capture_sha256": work.source_sha256, "paths": sorted(eligible.intersection(item.paths)),
+         "baseline_repository_snapshot_id": before, "current_repository_snapshot_id": after,
+         "current_repository_source_id": call.result["current_repository_source_id"]}
+        for item in work.native_path_write_candidates
+        if baseline.completion_sequence < item.sequence < call.sequence and eligible.intersection(item.paths)
+    ]
+
+
 def checkpoint_facts(
     work: CodexCapture | None,
     bundle: CanonicalBundle | None,
@@ -8900,7 +8944,8 @@ def checkpoint_facts(
             "valid": False, "state": "missing", "facts": [],
             "conflicts": [{"kind": "canonical_checkpoint_missing"}],
         }
-    exploration = exploratory_no_write_evidence(work, selected_checkpoint_baseline_call(work, call))
+    baseline = selected_checkpoint_baseline_call(work, call)
+    exploration = exploratory_no_write_evidence(work, baseline)
     changed_paths = decode_string_blob(checkpoint.get("changed_paths"))
     observed_paths = work.paths_before(call.sequence)
     bounded_paths = (
@@ -8943,14 +8988,8 @@ def checkpoint_facts(
         work, bundle, call, str(checkpoint_id)
     )
     verification_ok = verification_evidence["valid"]
-    meaningful_changes = meaningful_work_path_observations(work)
-    terminal_after_last_meaningful_change = (
-        exploration.get("frontier_sequence") is not None or bool(meaningful_changes)
-        and max(item.sequence for item in meaningful_changes) < call.sequence
-    )
     checkpoint_structure_ok = (
         call.outcome == "succeeded"
-        and terminal_after_last_meaningful_change
         and bounded_paths is not None
         and checkpoint_changed_basis_matches(bundle, call, checkpoint_id, bounded_paths)
         and call.result.get("changed_paths") == bounded_paths
@@ -8966,6 +9005,19 @@ def checkpoint_facts(
         and call.arguments.get("next_step") == next_step
         and nonempty_string(next_step)
     )
+    meaningful_changes = meaningful_work_path_observations(work)
+    corroboration = []
+    if checkpoint_structure_ok:
+        corroboration = corroborate_checkpoint_paths(work, call, baseline, set(bounded_paths) - set(observed_paths))
+    terminal_after_last_meaningful_change = (
+        exploration.get("frontier_sequence") is not None
+        or bool(meaningful_changes or corroboration)
+        and all(item.sequence < call.sequence for item in meaningful_changes)
+    )
+    checkpoint_structure_ok = checkpoint_structure_ok and terminal_after_last_meaningful_change
+    if checkpoint_structure_ok and corroboration:
+        verification_evidence["checkpoint_path_corroboration"] = corroboration
+        observed_paths = sorted(set(observed_paths).union(*(item["paths"] for item in corroboration)))
     paths_match = checkpoint_structure_ok and set(bounded_paths) == set(observed_paths)
     valid = paths_match and verification_ok
     if paths_match and (missing_positions := execution_attribution_gap(verification_evidence)):
@@ -9935,13 +9987,17 @@ def real_session_evidence(
             identity = terminal.result.get("checkpoint_id")
             if bundle.one("checkpoints", id=identity, project_id=bundle.project_id, work_item_id=goal_context_id):
                 resumed_verification = checkpoint_verification_evidence(resume_capture, bundle, terminal, identity)
-                cutoff = max(first_inspection, continuation_facts["last_change_sequence"] or 0)
+                cutoff = max(
+                    first_inspection, continuation_facts["last_change_sequence"] or 0,
+                    *(item.sequence for item in resume_capture.native_path_write_candidates
+                      if item.sequence < terminal.sequence),
+                )
                 resumed_verification["fresh_pass_observed"] = resumed_verification["valid"] and any(
                     fact["state"] == "passed" and fact["raw_execution"]["sequence"] > cutoff
                     for fact in resumed_verification["facts"]
                 )
                 resumed_checkpoint_executions = checkpoint_validator_executions(
-                    resume_capture, terminal, resumed_verification, after_sequence=first_inspection)
+                    resume_capture, terminal, resumed_verification, after_sequence=cutoff)
     ordering_ok = resolution_ok and continuation_facts["ordering_ok"]
     change_continuation_ok = continuation_facts["change_continuation_qualified"]
     verified_state_continuation_ok = continuation_facts[
@@ -10173,6 +10229,7 @@ def real_session_evidence(
         "relevant_resume_paths": relevant_resume_paths,
         "continuation_basis": {
             "failure_basis": continuation_facts["failure_basis"],
+            "unconfirmed_path_targets": continuation_facts["unconfirmed_path_targets"],
             "last_material_change_sequence": continuation_facts["last_change_sequence"],
             "fresh_resume_session": fresh_ok,
             "repository_bound_project_resolution": resolution_ok,

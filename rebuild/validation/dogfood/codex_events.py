@@ -682,6 +682,15 @@ class PathObservation:
 
 
 @dataclass(frozen=True)
+class NativePathWriteCandidate:
+    """A literal target in a compound command with no per-command exit."""
+    sequence: int
+    call_id: str
+    turn_id: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class _PathObservationEvidence:
     sequence: int
     turn_id: str
@@ -2268,6 +2277,7 @@ class CodexCapture:
     native_scoped_source_receipts: tuple[NativeScopedSourceReceipt, ...] = ()
     exec_reactivation_sequences: tuple[int, ...] = ()
     inspection_completed_at_micros: dict[int, int] = field(default_factory=dict)
+    native_path_write_candidates: tuple[NativePathWriteCandidate, ...] = ()
 
     def execution_evidence(self) -> dict[str, Any]:
         observations = [dict(vars(item), raw_capture_sha256=self.source_sha256,
@@ -2608,6 +2618,30 @@ def literal_python_write_paths(invocation: str, directory: Path, repository: Pat
                 return ()
             paths.append(path)
     return tuple(dict.fromkeys(paths))
+
+
+def compound_python_write_paths(invocation: str, directory: Path, repository: Path) -> tuple[str, ...]:
+    """Read a leading quoted heredoc's targets when only inspection follows.
+
+    The last shell exit cannot witness the earlier script's result. Callers
+    need independent repository evidence before using these targets.
+    """
+    if len(invocation) > 16_384:
+        return ()
+    opening = re.match(
+        r"(?:[a-zA-Z0-9_./+-]*/)?python3(?:\.[0-9]+)? - <<'([a-zA-Z_][a-zA-Z0-9_]*)'\n",
+        invocation,
+    )
+    if opening is None:
+        return ()
+    closing = re.search(rf"(?m)^{re.escape(opening[1])}\n", invocation[opening.end():])
+    if closing is None:
+        return ()
+    end = opening.end() + closing.end()
+    tail = invocation[end:]
+    if not command_is_repository_inspection(tail):
+        return ()
+    return literal_python_write_paths(invocation[:end], directory, repository)
 
 
 def command_is_clean_git_status(value: Any) -> bool:
@@ -3824,6 +3858,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         | {sequence for sequence, _, _ in mcp_wrappers.values()},
     )
     repository_scoped_activation_observed = activation_state == "valid"
+    native_path_write_candidates = []
     if repository_scoped_activation_observed:
         native_paths = []
         for native in native_commands:
@@ -3831,10 +3866,15 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
                 continue
             payload = events[native.sequence]['payload']
             item = payload['item']
-            directory = Path(unquote(urlsplit(item['cwd']).path))
-            paths = literal_python_write_paths(item['command'][2], directory, cwd)
+            directory = native.cwd
+            invocation = item['command'][2]
+            paths = literal_python_write_paths(invocation, directory, cwd)
             if paths:
                 native_paths.append(PathObservation(native.sequence, payload['turn_id'], paths))
+            elif paths := compound_python_write_paths(invocation, directory, cwd):
+                native_path_write_candidates.append(
+                    NativePathWriteCandidate(native.sequence, native.call_id, payload['turn_id'], paths)
+                )
         path_observations = tuple(sorted((*path_observations, *native_paths), key=lambda item: item.sequence))
     unattributed_cli_receipts = []
     check_receipts = scoped_check_receipts(
@@ -3877,6 +3917,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         scoped_check_receipts=check_receipts,
         unattributed_scoped_check_receipts=tuple(unattributed_cli_receipts),
         native_command_completions=native_commands if repository_scoped_activation_observed else (),
+        native_path_write_candidates=tuple(native_path_write_candidates),
         native_scoped_source_receipts=native_sources if repository_scoped_activation_observed else (),
         exec_reactivation_sequences=exec_reactivations(events, turn_lifecycle, activation_states, user_turns),
         inspection_completed_at_micros=inspection_completed_at_micros,

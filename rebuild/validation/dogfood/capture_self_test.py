@@ -46,6 +46,90 @@ class CaptureProvenanceTests(unittest.TestCase):
                         command.replace('p.write_text("one")', 'q = p; q.write_text("one")')):
             self.assertEqual(literal_python_write_paths(invalid, repo / 'sub', repo), ())
 
+    def test_compound_python_targets_require_the_checkpoint_snapshot_delta(self):
+        from harness import checkpoint_facts, terminal_checkpoint_call
+        from codex_events import load_canonical_bundle
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = real_session_fixture("volicord", 1, "0" * 40, root)
+            evidence = fixture["evidence"]
+            raw = root / evidence["captures"]["work"]["file"]
+            events = [json.loads(line) for line in raw.read_text().splitlines()]
+            bundle = load_canonical_bundle(root / evidence["canonical_bundle"]["file"])
+            checkpoint = bundle.one("checkpoints", id="09" * 16)
+            source_id = "a6" * 16
+            relation = {"project_id": bundle.project_id, "checkpoint_id": checkpoint["id"],
+                        "source_id": source_id}
+            bundle = replace(bundle, tables={**bundle.tables,
+                "sources": (*bundle.rows("sources"),
+                    {"id": source_id, "project_id": bundle.project_id, "source_kind": "repository_snapshot",
+                     "actor_kind": "repository", "snapshot_basis": "observed-snapshot"}),
+                "checkpoint_source_relations": (
+                    *(row for row in bundle.rows("checkpoint_source_relations")
+                      if row.get("checkpoint_id") != checkpoint["id"] or row["relation_kind"] != "changed_basis"),
+                    dict(relation, relation_kind="changed_basis"), dict(relation, relation_kind="supported_by")),
+                })
+            patch_index = next(i for i, row in enumerate(events) if row["payload"].get("type") == "patch_apply_end")
+            path = "src/existing.rs"
+            del events[patch_index]["payload"]["changes"][f"/phase8/repository/{path}"]
+            turn = events[patch_index]["payload"]["turn_id"]
+            session = events[0]["payload"]["id"]
+            command = ("python3 - <<'PY'\nfrom pathlib import Path\n"
+                       f"p = Path('{path}')\np.write_text('new')\nPY\n"
+                       "head -5 src/existing.rs\nrg -n 'new' src/existing.rs | tail -4")
+            native = {"type": "CommandExecution", "id": "native-python-edit", "source": "unified_exec_startup",
+                      "command": ["/bin/zsh", "-lc", command], "cwd": "file:///phase8/repository",
+                      "exit_code": 0, "status": "completed", "aggregated_output": "new"}
+            input_path = root / "native-path.jsonl"
+
+            def assess(item=None, result_changes=None, *, after_checkpoint=False, alternative_bundle=bundle):
+                modified = events.copy()
+                if item is not None:
+                    modified.insert(len(events) - 1 if after_checkpoint else patch_index, {
+                        **events[patch_index], "payload": {"type": "item_completed",
+                            "thread_id": session, "turn_id": turn, "item": item}})
+                input_path.write_text("".join(json.dumps(row) + "\n" for row in modified))
+                capture = load_codex_capture(input_path)
+                call = terminal_checkpoint_call(capture)
+                updated = replace(call, result={**call.result, "current_repository_source_id": source_id,
+                                               **(result_changes or {})})
+                capture = replace(capture, tool_calls=tuple(updated if row is call else row for row in capture.tool_calls))
+                self.assertNotIn(path, capture.paths_before(call.sequence))
+                self.assertFalse(any(c.exit_code == 0 and "head -5" in str(c.parsed_command)
+                                     for c in capture.commands))
+                outcome = checkpoint_facts(capture, alternative_bundle, ["07" * 16], "08" * 16,
+                                           "03" * 16, "0b" * 32, checkpoint["goal"])
+                return capture, outcome
+
+            capture, outcome = assess(native)
+            self.assertEqual([item.paths for item in capture.native_path_write_candidates], [(path,)])
+            self.assertTrue(outcome[0], outcome[-1])
+            self.assertEqual(outcome[4], ["src/existing.rs", "tests/existing.rs"])
+            self.assertEqual(outcome[-1]["checkpoint_path_corroboration"][0]["call_id"], native["id"])
+            for label, item, changes, late in (
+                ("missing completion", None, None, False),
+                ("failed compound", {**native, "exit_code": 1, "status": "failed"}, None, False),
+                ("other repository", {**native, "cwd": "file:///elsewhere"}, None, False),
+                ("dynamic target", {**native, "command": ["/bin/zsh", "-lc",
+                    command.replace(f"Path('{path}')", "Path(input())")]}, None, False),
+                ("write in tail", {**native, "command": ["/bin/zsh", "-lc",
+                    command + "\ntouch extra"]}, None, False),
+                ("after checkpoint", native, None, True),
+                ("pre-existing path", native, {"pre_existing_dirty_paths": [path]}, False),
+                ("baseline mismatch", native, {"baseline_repository_snapshot_id": "5f" * 32}, False),
+                ("source mismatch", native, {"current_repository_source_id": "5e" * 16}, False),
+            ):
+                with self.subTest(label=label):
+                    _, outcome = assess(item, changes, after_checkpoint=late)
+                    self.assertFalse(outcome[0])
+                    self.assertNotIn("checkpoint_path_corroboration", outcome[-1])
+            without_source = replace(bundle, tables={**bundle.tables, "sources":
+                tuple(row for row in bundle.rows("sources") if row.get("id") != source_id)})
+            _, outcome = assess(native, alternative_bundle=without_source)
+            self.assertFalse(outcome[0])
+            self.assertNotIn("checkpoint_path_corroboration", outcome[-1])
+
     def test_native_clock_envelope_tolerates_late_rows_without_moving_the_invocation_forward(self):
         event = lambda seconds: {'timestamp': f'2026-01-01T00:00:0{seconds}Z'}
         events = [event(seconds) for seconds in (0, 1, 3, 2, 4, 5)]

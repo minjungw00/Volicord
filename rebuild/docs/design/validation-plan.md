@@ -2356,6 +2356,16 @@ For path observation, a successful native command may witness the exact local
 paths of explicit top-level Python `Path` writes in a literal command or quoted
 here-document. Each write uses the literal binding in effect at that statement.
 Computed, ambiguous, generated and out-of-repository paths do not supply a witness.
+If a quoted edit is followed by inspection, the native completion supplies
+only candidate targets. The evaluator reconciles missing Checkpoint paths using
+those targets and the Product-computed snapshot delta. Both observations must
+refer to the same repository and the native completion must fall between the
+bound baseline and the Checkpoint. Baseline-dirty paths require direct evidence.
+Record the original host coordinates and both snapshot identities. This
+corroboration supplies neither per-command success nor pre-write authority.
+Unconfirmed native targets in a resumed session do not establish a
+verification-only continuation. When the otherwise supported continuation is
+blocked by those targets, report an observation gap.
 Actual scoped check receipts can establish a prior Checkpoint, including receipts
 for failed checks. Use a validated invocation/completion window to order it
 against Recall and other writes. Missing ordering evidence does not establish
@@ -2405,7 +2415,7 @@ Compare the retained analysis inventories before attributing original difference
 to the product. Preserve the original outcomes and record any visible path or
 classification difference alongside the result from the shared boundary.
 When the sealed Checkpoint and Recall agree and the host observed only a strict
-subset of reported paths, retain the exact unobserved paths. Route dependent
+subset of reported paths after corroboration, retain the exact unobserved paths. Route dependent
 failures with no other known cause to one capture gap for that Work. Contradictory
 observed paths and independently supported failures retain their own findings.
 For a Work without a separate resume, exact terminal Checkpoint evidence can

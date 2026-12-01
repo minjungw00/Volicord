@@ -117,6 +117,7 @@ def from_observation(observation):
         and continuation.get("recalled_checkpoint_work_state") == "completed"
         and continuation.get("last_material_change_sequence", False) is None
         and continuation.get("final_behavior_contradicts_completed_state") is False
+        and not continuation.get("unconfirmed_path_targets")
     )
     reconciliation = observation.get("task_goal_basis", {}).get("checkpoint_verification_reconciliation", {})
     path_gap = reconciliation.get("path_observation_gap", {})
@@ -135,6 +136,10 @@ def from_observation(observation):
             status, reason = Status.INDETERMINATE, "checkpoint_path_observation_gap"
         elif naturalistic and observed == "failed" and check == "source_grounded_checkpoint" and execution_gap:
             status, reason = Status.INDETERMINATE, "checkpoint_execution_attribution_gap"
+        elif (naturalistic and observed == "failed"
+                and check in {"meaningful_recalled_continuation", "resume_pre_work_repository_baseline"}
+                and continuation.get("failure_basis") == "resume_path_observation_gap"):
+            status, reason = Status.INDETERMINATE, "resume_path_observation_gap"
         elif verification_only_resume and check == "resume_pre_work_repository_baseline" and observed == "failed":
             status, reason = Status.NOT_OBSERVED, "pre_write_baseline_outside_verification_only_resume"
         elif (verification_only_resume and check == "meaningful_recalled_continuation" and observed == "failed"
