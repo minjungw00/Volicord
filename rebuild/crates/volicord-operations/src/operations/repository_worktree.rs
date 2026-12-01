@@ -194,6 +194,8 @@ impl LocalOperations {
                 "core.fsmonitor=false",
                 "-c",
                 "core.filemode=true",
+                "-c",
+                "core.symlinks=true",
             ]
             .into_iter()
             .chain(arguments.iter().copied())
@@ -419,6 +421,15 @@ mod tests {
         assert!(analyze()?.0.repository_worktree.dirty_paths().is_empty());
         fs::remove_file(&link)?;
         std::os::unix::fs::symlink("unavailable.py", &link)?;
+        assert!(raw_status()?.is_empty());
+        assert_eq!(analyze()?.0.repository_worktree.dirty_paths(), ["alias.py"]);
+        git(
+            &repository,
+            &["update-index", "--no-assume-unchanged", "--", "alias.py"],
+        )?;
+        git(&repository, &["config", "core.symlinks", "false"])?;
+        fs::remove_file(&link)?;
+        fs::write(&link, b"tracked.py")?;
         assert!(raw_status()?.is_empty());
         assert_eq!(analyze()?.0.repository_worktree.dirty_paths(), ["alias.py"]);
         Ok(())

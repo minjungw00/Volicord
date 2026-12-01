@@ -93,8 +93,8 @@ mutation evidence. Missing/invalid/different values cannot establish equivalence
 observed writes never substitutes for this basis. This is equality evidence, not canonical Source
 identity, Decision applicability, or a second analysis path.
 
-The local Git observation uses Git's owner-executable mode even when repository
-configuration suppresses it in ordinary status output. For assume-unchanged and
+The local Git observation uses the physical file type and Git's owner-executable
+mode even when repository configuration suppresses these in ordinary status output. For assume-unchanged and
 skip-worktree entries it checks the physical file or link against the indexed mode
 and blob identity without running a conversion filter for this comparison.
 Confirmed differences join the snapshot's dirty paths. Missing files, possible

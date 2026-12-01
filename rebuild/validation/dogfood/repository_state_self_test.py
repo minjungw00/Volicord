@@ -701,6 +701,28 @@ class RepositoryStateTests(unittest.TestCase):
             self.assertIn(b"deleted file mode", archive.read("staged.patch"))
             self.assertEqual(archive.read("untracked/tracked.txt"), b"untracked replacement\n")
 
+    def test_replay_and_clean_checkout_see_link_replaced_by_regular_file(self):
+        from repository_replay import export
+
+        link = self.repo / "alias.txt"
+        link.symlink_to("tracked.txt")
+        self.git("add", "alias.txt")
+        self.git("commit", "-qm", "add link")
+        self.git("config", "core.symlinks", "false")
+        self.assertTrue(harness.git_clean(self.repo))
+        link.unlink()
+        link.write_bytes(b"tracked.txt")
+        self.assertEqual(self.git("status", "--porcelain=v1"), b"")
+        self.assertFalse(harness.git_clean(self.repo))
+        captured, patches = state.observe(self.repo)
+        self.assertFalse(captured["workspace_clean"])
+        self.assertEqual(captured["status"], [{"path": link.name, "index": " ", "worktree": "T"}])
+        state.verify_retained(captured, patches)
+        retained, output = self.replay_inputs(captured, patches)
+        export(retained, self.repo, output, [])
+        with zipfile.ZipFile(output) as archive:
+            self.assertIn(b"deleted file mode 120000", archive.read("unstaged.patch"))
+
     def test_replay_publishes_only_complete_stable_zip_and_allows_retry(self):
         import publication
         from repository_replay import export

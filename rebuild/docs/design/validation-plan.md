@@ -2069,9 +2069,9 @@ never create, merge or split Works. The pinned baseline and known session/final 
 remain repository-history-bound; absent raw Git metadata is explicitly unknown, and
 session revision chronology is observed rather than enforced as Work lifecycle.
 
-Repository qualification and journey collection check Git's owner-executable
-mode even when repository configuration suppresses it in ordinary Git status
-and diff output. It also checks index paths marked assume-unchanged or
+Repository qualification and journey collection check the physical file type and
+Git's owner-executable mode even when repository configuration suppresses these
+in ordinary Git status and diff output. Both also check index paths marked assume-unchanged or
 skip-worktree against their regular worktree or symlink observations and indexed
 blob identities. Only a verifiable clean checkout can pass initial activation.
 Journey collection records the reasons and byte comparison in the sealed state

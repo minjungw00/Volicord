@@ -1216,9 +1216,9 @@ rechecks the final target state and rolls back on change. Historical inspection 
 bytes without requiring the original workspace. This does not establish actor attribution or
 verification success. The Product candidate workspace remains strictly clean and exact-HEAD-bound.
 Assume-unchanged and skip-worktree entries are checked read-only against indexed
-blobs. Qualification and collection observe Git's owner-executable bit even
-where `core.filemode=false` suppresses it in user-issued status and diff
-commands. The retained Git observation preserves confirmed differences and
+blobs. Qualification and collection observe the physical file type and Git's
+owner-executable bit even when `core.symlinks=false` or `core.filemode=false`
+suppresses a change in user-issued status and diff commands. The retained Git observation preserves confirmed differences and
 unknown cleanliness when Git may normalize the bytes or a comparison is unavailable.
 
 For independent checkout reconstruction, `repository_replay.py --attestation DIR
