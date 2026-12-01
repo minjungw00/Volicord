@@ -303,6 +303,7 @@ class Processes:
 
     def run(self, argv, *, cwd=c.ROOT, input=None):
         label = f"process-{len(self.records):04d}"
+        command = [str(argument) for argument in argv]
         started = time.monotonic_ns()
         with (defer_interruptions() as interruption,
               (self.root / (label + ".stdout")).open("w+b") as captured_stdout,
@@ -311,7 +312,7 @@ class Processes:
             if input is not None:
                 stdin.write(input)
                 stdin.seek(0)
-            observation = capture_command([str(a) for a in argv], cwd=cwd, env=None,
+            observation = capture_command(command, cwd=cwd, env=None,
                 stdin=stdin,
                 stdout=captured_stdout, stderr=captured_stderr,
                 timeout=self.process_timeout, cleanup_grace_seconds=1.0, interruption=interruption)
@@ -324,6 +325,8 @@ class Processes:
             if interrupted is not None:
                 raise interrupted
             interruption.check()
+        if observation.timed_out:
+            raise subprocess.TimeoutExpired(command, self.process_timeout, output=stdout, stderr=stderr)
         require(receipt["outcome"] == "succeeded", "Product/support process failed; inspect retained streams")
         return stdout
 

@@ -1266,8 +1266,9 @@ if mode.startswith('timeout'):
                     self.assertEqual(retained[-1]['exit_code'], cli['exit_code'])
                     self.assertEqual(bool(retained[-1]['cleanup']['signals_sent']), label == 'forced')
 
-            with self.assertRaisesRegex(ValueError, 'Product/support process failed'):
+            with self.assertRaises(subprocess.TimeoutExpired) as timeout:
                 logs.run(['sh', '-c', 'printf "before timeout\\n"; sleep 15'], cwd=root)
+            self.assertEqual(timeout.exception.stdout, b'before timeout\n')
             retained = c.read_json(logs.root / 'manifest.json')
             validate_processes(retained)
             self.assertEqual((retained[-1]['termination'], retained[-1]['outcome']), ('timeout', 'terminated'))

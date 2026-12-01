@@ -471,7 +471,9 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(len(children), 1)
             self.assertIsNotNone(children[0].poll())
             with self.assertRaises(ChildProcessError): os.waitpid(children[0].pid, os.WNOHANG)
-            self.assertEqual(processes.records[0]['termination'], 'signal')
+            self.assertEqual(processes.records[0]['termination'], 'timeout')
+            self.assertEqual(processes.records[0]['outcome'], 'terminated')
+            self.assertTrue(processes.records[0]['cleanup']['complete'])
             self.assertLess(processes.records[0]['exit_code'], 0)
             for name in ('stdout', 'stderr'):
                 body = (processes.root / ('process-0000.' + name)).read_bytes()
