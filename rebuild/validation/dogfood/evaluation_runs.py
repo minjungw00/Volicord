@@ -13,7 +13,7 @@ EVALUATOR_FILES = (
     "campaign.py", "campaign_artifacts.py", "cli_observations.py", "codex_events.py", "collection_runs.py",
     "collector_provenance.py", "delivery_checks.py", "document_realization.py",
     "evaluation.json", "evaluation_runs.py", "evidence_paths.py", "evidence_purpose.py",
-    "explanation_evidence.py", "harness.py", "human_review.py", "identity_provenance.py", "live_reader_acceptance.py",
+    "explanation_evidence.py", "harness.py", "human_review.py", "identity_provenance.py",
     "interaction_diagnostics.py", "machine_findings.py", "machine-policy.json",
     "publication.py", "qualification_policy.py", "qualitative_review.py", "repository_state.py", "resource_observer.py",
     "review_captures.py", "review_explanations.py", "review_operations.py",

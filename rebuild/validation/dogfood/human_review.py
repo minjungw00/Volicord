@@ -522,7 +522,6 @@ def declare_reader_acceptance(review_root, locale, snapshot, result, response, *
         review.require(delivery.get("delivery_sha256") == read_snapshot(),
             "reviewed snapshot does not match the verified campaign delivery")
     else:
-        import live_reader_acceptance
         review.require(delivery, "no verified live reader delivery is prepared for that locale")
     draft_path = root / "draft.json"
     original = ops.draft_bytes(root, draft_path, package)
@@ -535,7 +534,7 @@ def declare_reader_acceptance(review_root, locale, snapshot, result, response, *
     }
     review.validate_value(preparation, sha, draft)
     if mode == "live":
-        live_reader_acceptance.recheck(ops.decode_review_json(snapshot_bytes[delivery["path"]]), live_url)
+        viewer_observation.recheck_live_delivery(ops.decode_review_json(snapshot_bytes[delivery["path"]]), live_url)
     review.require((mode == "live" or read_snapshot() == delivery["delivery_sha256"])
         and ops.bounded_read(response, 32 * 1024) == answer_bytes,
         "reader acceptance inputs changed during declaration")

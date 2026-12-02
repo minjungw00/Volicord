@@ -37,7 +37,7 @@ import codex_events
 import review_captures
 import review_explanations
 import reading_surfaces
-import live_reader_acceptance
+import viewer_observation
 
 MAX_FILES = 512
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
@@ -250,7 +250,7 @@ def verify_campaign_work_scope(index, manifest):
             "review target Work differs from campaign evidence")
     for entry in index["evidence"].values():
         origin = entry['origin']
-        if entry['surface'] == live_reader_acceptance.SURFACE:
+        if entry['surface'] == viewer_observation.LIVE_READER_DELIVERY:
             review.require(origin.get("viewer_sha256") == manifest["candidate_artifacts"]["volicord-viewer"]["sha256"],
                 "live reader delivery uses a different campaign executable")
         if origin.get('kind') == 'evidence_set_member':
@@ -996,22 +996,22 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
         sample = index["live_viewer_sample"]
         canonical = next(e for e in index["evidence"].values()
             if e["surface"] == "canonical_bundle" and e["sample_id"] == sample)
-        scope = live_reader_acceptance.scope(index, codex_events.parse_canonical_bundle(files[canonical["path"]]))
+        scope = viewer_observation.live_delivery_scope(index, codex_events.parse_canonical_bundle(files[canonical["path"]]))
         viewer_sha256 = manifest["candidate_artifacts"]["volicord-viewer"]["sha256"]
         for url in live_reader_urls:
             locale = parse_qs(local_url(url).query).get("locale", [None])[0]
             review.reader_locales([locale])
             identity_key = sample + "-reader-delivery-" + locale
             review.require(identity_key not in index["evidence"], "duplicate live reader locale")
-            delivery = live_reader_acceptance.capture(url, locale, scope, manifest["candidate_head"], viewer_sha256)
+            delivery = viewer_observation.capture_live_delivery(url, locale, scope, manifest["candidate_head"], viewer_sha256)
             body = encoded(delivery)
             name = "evidence/" + identity_key + ".json"
             _add_evidence_file(files, budget, name, body)
             pointers, count = locators(body)
             index["evidence"][identity_key] = {"path": name, "bytes": len(body), "sha256": digest(body),
-                "sample_id": sample, "sample_ids": [sample], "surface": live_reader_acceptance.SURFACE,
+                "sample_id": sample, "sample_ids": [sample], "surface": viewer_observation.LIVE_READER_DELIVERY,
                 "locale": locale, "locators": pointers, "line_count": count,
-                "origin": {"kind": live_reader_acceptance.SURFACE, "viewer_sha256": viewer_sha256, "url": delivery["url"]}}
+                "origin": {"kind": viewer_observation.LIVE_READER_DELIVERY, "viewer_sha256": viewer_sha256, "url": delivery["url"]}}
     if code_sources:
         attachments = RecordedCode.create(index, files, code_sources,
             manifest['candidate_head'], evidence_hash)
@@ -1040,7 +1040,6 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
         review.require(observed["observer"]["kind"] == "human", "agent authorship cannot claim direct human observation")
         responses = human_review.observation_responses(observed["observations"])
         import human_observation_plan
-        import viewer_observation
         review.require(observed["scope"]["subjects"] == viewer_observation.load_subjects(root, manifest),
             "human observation campaign subject inventory mismatch")
         human_observation_plan.validate_scope(observed["scope"],
@@ -1088,7 +1087,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
         "completion_obligations": review.completion_obligations(index, policy),
         "preparer_revision": c.harness.git_head(c.ROOT),
         "preparer_files": {name: c.harness.sha256(Path(__file__).parent / name) for name in
-            (("review_operations.py", "evidence_paths.py", "publication.py", "campaign_artifacts.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "live_reader_acceptance.py", "human_observation_plan.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py", "answer_projection.py", "explanation_evidence.py", "answer_observations.py", "codex_events.py", "qualitative_review.py", "cli_observations.py", "identity_provenance.py",
+            (("review_operations.py", "evidence_paths.py", "publication.py", "campaign_artifacts.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "human_observation_plan.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py", "answer_projection.py", "explanation_evidence.py", "answer_observations.py", "codex_events.py", "qualitative_review.py", "cli_observations.py", "identity_provenance.py",
               "authority_obligations.py", "interaction_diagnostics.py", "workload_intents.py", "evaluation.json")
              + (("collector_provenance.py",) if code_sources else ()))}}
     preparation_bytes = encoded(preparation)
@@ -1281,7 +1280,6 @@ def _load_package(root, *, read_member=None):
             review.require(entry['origin'].get('kind') in {'evidence_set_member',
                 'recorded_git_code_witness', 'recorded_git_code_body'}, 'unknown repository code origin')
         if entry["surface"] == "live_viewer_observation":
-            import viewer_observation
             observed = live_by_path[entry["path"]]
             review.require(set(observed) == {"binding", "sample_id", "surface", "locale", "control", "response", "contexts", "personally_observed", "answer_trace", "scope"}
                 and isinstance(observed.get("answer_trace"), list) and observed["answer_trace"]
@@ -1358,7 +1356,7 @@ def _load_package(root, *, read_member=None):
                 'Source detail projection differs from retained canonical bundle')
     verify_reader_snapshot_scope(index, contents, binding['candidate_head'])
     for entry in index["evidence"].values():
-        if entry["surface"] != live_reader_acceptance.SURFACE:
+        if entry["surface"] != viewer_observation.LIVE_READER_DELIVERY:
             continue
         sample = index["live_viewer_sample"]
         delivery = decode_json_object(contents[entry["path"]], entry["path"])
@@ -1366,18 +1364,17 @@ def _load_package(root, *, read_member=None):
         review.require(preparation["reviewer"]["kind"] == "human"
             and entry["sample_id"] == sample and entry["sample_ids"] == [sample]
             and entry["locale"] == delivery.get("locale")
-            and origin == {"kind": live_reader_acceptance.SURFACE, "url": delivery.get("url"),
+            and origin == {"kind": viewer_observation.LIVE_READER_DELIVERY, "url": delivery.get("url"),
                 "viewer_sha256": delivery.get("viewer_sha256")}
-            and live_reader_acceptance.hex_value(origin["viewer_sha256"]), "live delivery index binding changed")
-        scope = live_reader_acceptance.scope(index, canonical_bundles[sample])
-        live_reader_acceptance.validate(delivery, scope, binding["candidate_head"], origin["viewer_sha256"])
+            and viewer_observation.hex_value(origin["viewer_sha256"]), "live delivery index binding changed")
+        scope = viewer_observation.live_delivery_scope(index, canonical_bundles[sample])
+        viewer_observation.validate_live_delivery(delivery, scope, binding["candidate_head"], origin["viewer_sha256"])
     if any(e['origin'].get('kind') in {'recorded_git_code_witness', 'recorded_git_code_body'}
             for e in index['evidence'].values()):
         RecordedCode.validate(index, contents, binding)
     for value in index["machine_findings"].values():
         machine.validate_finding(value["finding"])
     if live:
-        import viewer_observation
         review.require(all(v["scope"] == live[0]["scope"] for v in live), "locale scope mismatch")
         journey_id = index["live_viewer_sample"]
         bundle = canonical_bundles[journey_id]

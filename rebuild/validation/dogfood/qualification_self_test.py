@@ -3467,7 +3467,7 @@ class FileBoundaryTests(unittest.TestCase):
         from urllib.parse import parse_qs, urlsplit
         import campaign
         import human_review
-        import live_reader_acceptance as live
+        import viewer_observation as live
         import review_operations as ops
         import result_lineage
         from viewer_observation_self_test import display_fixture
@@ -3495,7 +3495,7 @@ class FileBoundaryTests(unittest.TestCase):
         target = prefix / "review"
         statement = prefix / "statement.txt"
         statement.write_text("한국어 라이브 Viewer 화면을 확인했고 문제는 없었습니다.", encoding="utf-8")
-        with patch.object(live, "get", side_effect=authored_render), patch.object(live.resource_observer, "sample"):
+        with patch.object(live, "get_live_page", side_effect=authored_render), patch.object(live.resource_observer, "sample"):
             result = ops.prepare(self.root, target, reviewer_kind="human", evaluation_path=self.evaluation,
                 live_reader_urls=[volicord_url])
             self.assertEqual(set(result["live_reader_deliveries"]), {"ko"})
@@ -3508,7 +3508,7 @@ class FileBoundaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed since preparation"):
                     human_review.declare_reader_acceptance(target, "ko", None, "passed", statement,
                         live_url=volicord_url)
-            with patch.object(live, "get", side_effect=TimeoutError("read interrupted")):
+            with patch.object(live, "get_live_page", side_effect=TimeoutError("read interrupted")):
                 with self.assertRaises(TimeoutError):
                     human_review.declare_reader_acceptance(target, "ko", None, "passed", statement,
                         live_url=volicord_url)
@@ -3516,7 +3516,7 @@ class FileBoundaryTests(unittest.TestCase):
             human_review.declare_reader_acceptance(target, "ko", None, "passed", statement, live_url=volicord_url)
         ops.record(target, draft)
         qualification = prefix / "qualification"
-        with patch.object(live, "get", side_effect=AssertionError("qualification accessed live Viewer")):
+        with patch.object(live, "get_live_page", side_effect=AssertionError("qualification accessed live Viewer")):
             result = policy.qualify(self.root, self.evaluation, qualification,
                 candidate=manifest["candidate_head"], review_roots=[target])
             self.assertEqual(result["reader_acceptance"]["locales"], {"en": "not_observed", "ko": "passed"})
