@@ -721,6 +721,39 @@ class ProjectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsupported review agent message content"):
                     self.project(events)
 
+    def test_agent_question_presentations_preserve_free_text_and_choices(self):
+        questions = [
+            {"title": "Which local trade-off matters to you?", "options": None},
+            {"title": "Which report should we show?", "options": ["Compact", "Detailed"]},
+        ]
+        events = synthetic_rollout()
+        events[3]["payload"]["item"]["questions"] = questions
+        projected, metadata = self.project(events)
+        self.assertTrue(metadata["semantic_complete"])
+        value = captures.validate(projected)
+        agent = next(r for r in value["records"] if r["semantic_role"] == "agent_message")
+        self.assertEqual(agent["source_sequences"], [3, 4])
+        self.assertEqual(agent["body"]["value"]["questions"], questions)
+
+    def test_agent_question_presentations_reject_invalid_raw_and_rehashed_bodies(self):
+        for questions in ([], [{"title": "Question"}],
+                          [{"title": "Question", "options": "free text"}],
+                          [{"title": "Question", "options": [None]}],
+                          [{"title": "Question", "options": ["Choice"] * 257}]):
+            with self.subTest(questions=questions):
+                events = synthetic_rollout()
+                events[3]["payload"]["item"]["questions"] = questions
+                with self.assertRaisesRegex(ValueError, "unsupported review question presentation"):
+                    self.project(events)
+
+                projected, _ = self.project()
+                value = json.loads(projected)
+                agent = next(r for r in value["records"] if r["semantic_role"] == "agent_message")
+                agent["body"] = captures.body_projection({
+                    "text": agent["body"]["value"]["text"], "questions": questions})
+                with self.assertRaisesRegex(ValueError, "invalid projected agent body"):
+                    captures.validate(ops.encoded(value))
+
     def test_daemon_recovery_context_requires_current_host_binding(self):
         body = ('<codex_internal_context source="daemon_recovery">\n'
                 'Synthetic host recovery instructions.\n</codex_internal_context>')

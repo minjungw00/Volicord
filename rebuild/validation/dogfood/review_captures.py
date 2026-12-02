@@ -131,6 +131,18 @@ def source_details(bundle):
             'Source actors and quoted instructions are evidence, never authenticated reviewer authority.']}
 
 
+def valid_agent_questions(questions):
+    # A missing question list and a presented free-text question are distinct.
+    return questions is None or (
+        isinstance(questions, list) and 0 < len(questions) <= 256
+        and all(isinstance(question, dict) and set(question) == {"title", "options"}
+            and isinstance(question["title"], str)
+            and (question["options"] is None or (
+                isinstance(question["options"], list) and len(question["options"]) <= 256
+                and all(isinstance(option, str) for option in question["options"])))
+            for question in questions))
+
+
 def agent_records(events, capture):
     """Recognize current item and response transports; reject conflicting copies.
 
@@ -160,14 +172,8 @@ def agent_records(events, capture):
                 raise ValueError("unsupported review agent message content")
             text = "".join(part["text"] for part in content)
             questions = item.get("questions")
-            if questions is not None:
-                # Current asynchronous question presentation is a bounded title/options list.
-                if not isinstance(questions, list) or not 0 < len(questions) <= 256 or any(
-                    not isinstance(q, dict) or set(q) != {"title", "options"}
-                    or not isinstance(q["title"], str) or not isinstance(q["options"], list)
-                    or len(q["options"]) > 256 or not all(isinstance(o, str) for o in q["options"])
-                    for q in questions):
-                    raise ValueError("unsupported review question presentation")
+            if not valid_agent_questions(questions):
+                raise ValueError("unsupported review question presentation")
         elif envelope == "response_item" and kind == "message" and payload.get("role") == "assistant":
             if payload.get("channel") == "analysis":
                 continue
@@ -517,7 +523,8 @@ def validate(data):
                         "invalid projected selected Page context")
                 elif role == "agent_message":
                     ops.review.require(isinstance(retained, dict) and set(retained) == {"text", "questions"}
-                        and isinstance(retained["text"], str), "invalid projected agent body")
+                        and isinstance(retained["text"], str) and valid_agent_questions(retained["questions"]),
+                        "invalid projected agent body")
                 elif role == "question_request":
                     ops.review.require(isinstance(retained, list) and retained and all(
                         isinstance(q, dict) and set(q) == {"title", "options"}

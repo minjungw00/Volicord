@@ -331,6 +331,11 @@ Unknown typed fields do not erase a complete recorded result when the actual det
 is retained; missing required fields and actual transport omission, privacy withholding and size omission remain incomplete. This availability
 contract supplies no verdict and no authenticated reviewer or Source actor identity.
 
+Agent message presentations preserve a bounded question list, including a free-text
+prompt with `options: null` and a prompt with a list of offered options. A null
+question list means the message carried no question presentation. Review capture
+creation and readback apply the same validation to the retained presentations.
+
 `source_details` artifacts expose exact retained canonical Source rows with per-body privacy
 limits and the canonical bundle hash. Preparation and copied-package loading recompute them
 from the retained bundle, never from the current checkout. Missing file contents stay missing;
