@@ -385,7 +385,7 @@
       "purpose": "Review independently material outcomes observed in actual Work and coupled artifacts."
     },
     "qualification_authority": false,
-    "policy_revision": 20,
+    "policy_revision": 21,
     "reviewer_kinds": [
       "agent",
       "human"
@@ -499,7 +499,7 @@
       "cli_observations": "explicit_candidate_bound_raw_identity_and_path_safe_repository_class_process_observations",
       "qualification_authority": false
     },
-    "schema_version": 20
+    "schema_version": 21
   },
   "fixture_regression_command": [
     "python3",
@@ -969,11 +969,11 @@
     }
   },
   "qualification_policy": {
-    "revision": "replacement-qualification-17",
+    "revision": "replacement-qualification-18",
     "human_required": [
       "live_viewer/*"
     ],
-    "human_rationale": "Direct reader acceptance uses a human declaration tied to the verified delivery, or complete live human observation for the locale. Unreported detailed claims stay unobserved. Historical Decision fidelity uses the original conversation and the canonical Decision.",
+    "human_rationale": "Direct reader acceptance uses a human declaration tied to the verified live delivery, or complete live human observation for the locale. Offline fidelity is reviewed independently. Unreported detailed claims stay unobserved. Historical Decision fidelity uses the original conversation and the canonical Decision.",
     "agent_permitted": "All other rubric criteria with required evidence surfaces and valid references.",
     "conflicts": "A human assessment must explicitly resolve the conflicting review run IDs.",
     "insufficient": "Unresolved evidence gaps require stronger actual evidence and independent review; human routing is for direct experience and explicit review conflicts.",

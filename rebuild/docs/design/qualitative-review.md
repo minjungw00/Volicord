@@ -4,9 +4,9 @@ Status: active Phase 8 evaluation contract, subordinate to `validation-plan.md`.
 This contract owns review artifacts and operations, not Product behavior or final
 replacement policy. It grants neither reviewer kind Phase 9 approval authority.
 
-Current identities are qualitative review schema 20 / policy revision 20, machine evaluation
+Current identities are qualitative review schema 21 / policy revision 21, machine evaluation
 policy `evidence-evaluation-18`, human observation/receipt schema 7, qualification policy
-`replacement-qualification-17`, and result-lineage schema 2. Historical runs retain their old
+`replacement-qualification-18`, and result-lineage schema 2. Historical runs retain their old
 identities and are comparison inputs only; they are not silently upgraded.
 
 ## One rubric, explicit reviewers
@@ -551,7 +551,7 @@ identities include the changed producer/consumer hashes.
 
 Typed artifacts have nested JSON pointers into claim text, action, plan content and lifecycle
 stages (up to 8,192 per artifact); exact line locators always remain available. Package and record
-receipt schema 2 bind preparation schema 20. Copied result-lineage schema 2 rechecks typed shape,
+receipt schema 2 bind preparation schema 21. Copied result-lineage schema 2 rechecks typed shape,
 omissions, stage/receipt/readback consistency and observation-index meaning/stage/locator bindings without original
 Runtime Homes, response files or staging paths. New modules participate in preparer, evaluator
 and qualification dependency hashing. Fresh outer hashes cannot excuse inconsistent inner claims.
@@ -565,16 +565,21 @@ agent/model/session. Preparation returns the fixed reviewer run ID and exact
 preparation hash; retain that hash with the handoff. Identity verification remains
 unsupported, even if a model name or session ID looks plausible.
 
-For ordinary reader acceptance, deliver the unchanged retained Volicord Viewer HTML
-listed in the human preparation output under `reader_deliveries`. The reader confirms the
-scope they actually inspected and gives one pass or fail for that language. Record their
-statement with `declare-reader-acceptance --review-root ROOT --locale en|ko
---snapshot REVIEWED_HTML --result passed|failed --response READER_UTF8_FILE`.
-The command matches the delivered bytes against the verified campaign, Project, locale,
-reading language and publication inventory. Another export from the same build needs its own
-evidence. Moving or renaming the identical file is fine. The review preserves the verbatim
-reader statement, verdict and snapshot binding. Validate and record the draft with the normal
-operations.
+For ordinary reader acceptance, prepare a human review with `--live-reader-url` for the
+Volicord Overview the reader actually used. The local check binds the running executable,
+Project, canonical Project revision, interface and reading language, and routes for Overview,
+Repository explanation, Work list and each campaign Work. The same process and read basis must
+serve the routes. The preparation lists verified URLs in `live_reader_deliveries`.
+The reader confirms the scope they used and gives one pass or fail for that language.
+Use `declare-reader-acceptance --review-root ROOT --locale en|ko --live-url REVIEWED_URL
+--result passed|failed --response READER_UTF8_FILE`. It rechecks the process and read
+basis before storing the verbatim statement. Validate and record the draft with the normal
+operations. Copied verification rechecks the recorded route evidence against the preserved
+campaign candidate, canonical Project and works without a running Viewer.
+
+Independent review evaluates the exported HTML. An explicitly requested offline user
+observation can also be recorded against the exact retained HTML using `--snapshot`.
+It has its own delivery scope and does not supply live usage evidence.
 
 Use detailed live observation when reproducing a reported issue or making an exact claim
 about browser input, paint, focus or a live state change. The operator prepares the
@@ -747,8 +752,8 @@ errors roll back staged files; preflight never repairs or rewrites evidence.
 repository-class CLI assessments. The campaign freezes `required_reader_locales` in
 `repository-input.json` before execution. The default empty list accepts one actually
 observed locale. A nonempty list requires every locale in it. The chosen locales must
-be included in the selected delivery languages. A grouped reader declaration or complete
-direct live observations can satisfy acceptance for their exact locale. A confirmed reader failure
+be included in the selected delivery languages. A grouped live reader declaration or complete
+direct live observations can satisfy acceptance for their exact locale. A confirmed live reader failure
 blocks qualification, including in an optional locale. Detailed claims without reported
 observations stay unobserved. An explicitly reported but inconclusive detailed claim remains
 unresolved. English and Korean do not inherit each other's result.

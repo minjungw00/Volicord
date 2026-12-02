@@ -37,6 +37,7 @@ import codex_events
 import review_captures
 import review_explanations
 import reading_surfaces
+import live_reader_acceptance
 
 MAX_FILES = 512
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
@@ -249,6 +250,9 @@ def verify_campaign_work_scope(index, manifest):
             "review target Work differs from campaign evidence")
     for entry in index["evidence"].values():
         origin = entry['origin']
+        if entry['surface'] == live_reader_acceptance.SURFACE:
+            review.require(origin.get("viewer_sha256") == manifest["candidate_artifacts"]["volicord-viewer"]["sha256"],
+                "live reader delivery uses a different campaign executable")
         if origin.get('kind') == 'evidence_set_member':
             if entry['surface'] in review_captures.CAPTURE_SURFACES:
                 expected = {'bytes': origin.get('raw_bytes'), 'sha256': origin.get('raw_sha256')}
@@ -564,8 +568,8 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
 
 
 INSTRUCTIONS = b"""Read preparation.json for the maintained rubric, identity, evidence index and limits.
-For ordinary reader acceptance, use declare-reader-acceptance on the exact verified
-localized campaign delivery. It retains the reader's own verdict without asserting
+For ordinary reader acceptance, use declare-reader-acceptance on the verified
+local live delivery. Independent review checks the offline export. The command retains the reader's own verdict without asserting
 unreported live criteria. For specific live claims, prepare the displayed contexts,
 capture direct experience once,
 and apply supported formal mappings with apply-human-observation-assessments. Ask the
@@ -950,7 +954,7 @@ class RecordedCode:
 
 def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, evaluation_path=None,
             include_raw=False, run_id=None, human_observations=None, cli_observation_root=None,
-            code_sources=()):
+            code_sources=(), live_reader_urls=()):
     c = campaign_api()
     root, output = root.resolve(), output.absolute()
     review.require(not output.resolve().is_relative_to(root), "review run must be outside immutable campaign input")
@@ -984,6 +988,30 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
     budget = _EvidenceBudget()
     files, index, unavailable = select_evidence(root, manifest, evaluation, include_raw=include_raw,
         cli_observation_set=cli_observation_set, budget=budget)
+    if live_reader_urls:
+        review.require(reviewer_kind == "human" and len(live_reader_urls) <= len(review.READER_LOCALES),
+            "live reader delivery requires a human preparation with one URL per locale")
+        from urllib.parse import parse_qs
+        from viewer_observation import local_url
+        sample = index["live_viewer_sample"]
+        canonical = next(e for e in index["evidence"].values()
+            if e["surface"] == "canonical_bundle" and e["sample_id"] == sample)
+        scope = live_reader_acceptance.scope(index, codex_events.parse_canonical_bundle(files[canonical["path"]]))
+        viewer_sha256 = manifest["candidate_artifacts"]["volicord-viewer"]["sha256"]
+        for url in live_reader_urls:
+            locale = parse_qs(local_url(url).query).get("locale", [None])[0]
+            review.reader_locales([locale])
+            identity_key = sample + "-reader-delivery-" + locale
+            review.require(identity_key not in index["evidence"], "duplicate live reader locale")
+            delivery = live_reader_acceptance.capture(url, locale, scope, manifest["candidate_head"], viewer_sha256)
+            body = encoded(delivery)
+            name = "evidence/" + identity_key + ".json"
+            _add_evidence_file(files, budget, name, body)
+            pointers, count = locators(body)
+            index["evidence"][identity_key] = {"path": name, "bytes": len(body), "sha256": digest(body),
+                "sample_id": sample, "sample_ids": [sample], "surface": live_reader_acceptance.SURFACE,
+                "locale": locale, "locators": pointers, "line_count": count,
+                "origin": {"kind": live_reader_acceptance.SURFACE, "viewer_sha256": viewer_sha256, "url": delivery["url"]}}
     if code_sources:
         attachments = RecordedCode.create(index, files, code_sources,
             manifest['candidate_head'], evidence_hash)
@@ -1060,7 +1088,7 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
         "completion_obligations": review.completion_obligations(index, policy),
         "preparer_revision": c.harness.git_head(c.ROOT),
         "preparer_files": {name: c.harness.sha256(Path(__file__).parent / name) for name in
-            (("review_operations.py", "evidence_paths.py", "publication.py", "campaign_artifacts.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "human_observation_plan.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py", "answer_projection.py", "explanation_evidence.py", "answer_observations.py", "codex_events.py", "qualitative_review.py", "cli_observations.py", "identity_provenance.py",
+            (("review_operations.py", "evidence_paths.py", "publication.py", "campaign_artifacts.py", "reading_surfaces.py", "human_review.py", "viewer_observation.py", "live_reader_acceptance.py", "human_observation_plan.py", "fixtures/human-observation-surfaces.json", "review_captures.py", "review_explanations.py", "answer_projection.py", "explanation_evidence.py", "answer_observations.py", "codex_events.py", "qualitative_review.py", "cli_observations.py", "identity_provenance.py",
               "authority_obligations.py", "interaction_diagnostics.py", "workload_intents.py", "evaluation.json")
              + (("collector_provenance.py",) if code_sources else ()))}}
     preparation_bytes = encoded(preparation)
@@ -1082,10 +1110,12 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
         review.require(evaluation_runs.read_publication(evaluation_path, for_review=True) == publication,
             "machine run changed during preparation")
     deliveries = review.reader_deliveries(index) if reviewer_kind == "human" else {}
+    live_deliveries = review.reader_deliveries(index, "live") if reviewer_kind == "human" else {}
     publish_directory(output, files)
     return {"state": "prepared", "review_root": str(output), "package_id": package_id,
         "review_run_id": reviewer["run_id"], "reviewer_kind": reviewer_kind,
         "reader_deliveries": deliveries,
+        "live_reader_deliveries": live_deliveries,
         "preparation_sha256": digest(preparation_bytes), "qualification_state": "not_run"}
 
 
@@ -1327,6 +1357,20 @@ def _load_package(root, *, read_member=None):
                 and contents[entry['path']] == encoded(review_captures.source_details(bundle)),
                 'Source detail projection differs from retained canonical bundle')
     verify_reader_snapshot_scope(index, contents, binding['candidate_head'])
+    for entry in index["evidence"].values():
+        if entry["surface"] != live_reader_acceptance.SURFACE:
+            continue
+        sample = index["live_viewer_sample"]
+        delivery = decode_json_object(contents[entry["path"]], entry["path"])
+        origin = entry["origin"]
+        review.require(preparation["reviewer"]["kind"] == "human"
+            and entry["sample_id"] == sample and entry["sample_ids"] == [sample]
+            and entry["locale"] == delivery.get("locale")
+            and origin == {"kind": live_reader_acceptance.SURFACE, "url": delivery.get("url"),
+                "viewer_sha256": delivery.get("viewer_sha256")}
+            and live_reader_acceptance.hex_value(origin["viewer_sha256"]), "live delivery index binding changed")
+        scope = live_reader_acceptance.scope(index, canonical_bundles[sample])
+        live_reader_acceptance.validate(delivery, scope, binding["candidate_head"], origin["viewer_sha256"])
     if any(e['origin'].get('kind') in {'recorded_git_code_witness', 'recorded_git_code_body'}
             for e in index['evidence'].values()):
         RecordedCode.validate(index, contents, binding)

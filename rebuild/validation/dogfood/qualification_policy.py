@@ -12,7 +12,7 @@ import qualitative_review as review
 import review_operations as operations
 from publication import publish_directory
 
-REVISION = "replacement-qualification-17"
+REVISION = "replacement-qualification-18"
 COVERAGE_CRITERION = "campaign/campaign_interaction/interaction_coverage_adequacy"
 MULTI_WORK_CRITERION = "journey-volicord/live_viewer/en/multiple_work_comprehension"
 
@@ -52,7 +52,7 @@ STRUCTURAL_RULES = {
 
 def contract():
     return {"revision": REVISION, "human_required": sorted(HUMAN_CRITERIA),
-        "human_rationale": "Direct reader acceptance uses a human declaration tied to the verified delivery, or complete live human observation for the locale. Unreported detailed claims stay unobserved. Historical Decision fidelity uses the original conversation and the canonical Decision.",
+        "human_rationale": "Direct reader acceptance uses a human declaration tied to the verified live delivery, or complete live human observation for the locale. Offline fidelity is reviewed independently. Unreported detailed claims stay unobserved. Historical Decision fidelity uses the original conversation and the canonical Decision.",
         "agent_permitted": "All other rubric criteria with required evidence surfaces and valid references.",
         "conflicts": "A human assessment must explicitly resolve the conflicting review run IDs.",
         "insufficient": "Unresolved evidence gaps require stronger actual evidence and independent review; human routing is for direct experience and explicit review conflicts.",
@@ -204,8 +204,9 @@ def direct_reader_results(specs, reviews, resolved, violated, required_locales):
     for locale in review.READER_LOCALES:
         detailed = {s["criterion_id"] for s in specs
             if s["group"] == "live_viewer" and s.get("locale") == locale}
-        declared = [r["reader_acceptance"][locale]["result"] for r in reviews
-            if r["reviewer"]["kind"] == "human" and locale in r.get("reader_acceptance", {})]
+        declarations = [r.get("reader_acceptance", {}).get(locale, {}) for r in reviews
+            if r["reviewer"]["kind"] == "human"]
+        declared = [item["result"] for item in declarations if item.get("mode") == "live"]
         if "failed" in declared or detailed.intersection(violated):
             locales[locale] = "failed"
         elif "passed" in declared or (detailed and detailed.issubset(resolved)):

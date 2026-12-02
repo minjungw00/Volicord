@@ -13,11 +13,11 @@ EVALUATOR_FILES = (
     "campaign.py", "campaign_artifacts.py", "cli_observations.py", "codex_events.py", "collection_runs.py",
     "collector_provenance.py", "delivery_checks.py", "document_realization.py",
     "evaluation.json", "evaluation_runs.py", "evidence_paths.py", "evidence_purpose.py",
-    "explanation_evidence.py", "harness.py", "identity_provenance.py",
+    "explanation_evidence.py", "harness.py", "human_review.py", "identity_provenance.py", "live_reader_acceptance.py",
     "interaction_diagnostics.py", "machine_findings.py", "machine-policy.json",
     "publication.py", "qualification_policy.py", "qualitative_review.py", "repository_state.py", "resource_observer.py",
     "review_captures.py", "review_explanations.py", "review_operations.py",
-    "support_evidence.py", "verification_reconciliation.py", "work_scope.py", "workload_intents.py",
+    "support_evidence.py", "verification_reconciliation.py", "viewer_observation.py", "work_scope.py", "workload_intents.py",
     "../shared/architecture_owners.py", "../shared/recorded_action_evidence.py", "../shared/execution_evidence.py",
     "../shared/capsule_contract.py", "../shared/final_commands.py",
 )

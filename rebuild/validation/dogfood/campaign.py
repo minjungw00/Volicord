@@ -3446,10 +3446,12 @@ def parser() -> argparse.ArgumentParser:
     apply_human.add_argument("--review-root", required=True)
     apply_human.add_argument("--mapping", type=Path, required=True)
     declare_reader = sub.add_parser("declare-reader-acceptance",
-        help="Record the reader's scoped judgment on a verified campaign Viewer snapshot")
+        help="Record the reader's scoped judgment on a verified campaign Viewer delivery")
     declare_reader.add_argument("--review-root", required=True)
     declare_reader.add_argument("--locale", choices=("en", "ko"), required=True)
-    declare_reader.add_argument("--snapshot", type=Path, required=True)
+    reader_delivery = declare_reader.add_mutually_exclusive_group(required=True)
+    reader_delivery.add_argument("--live-url", help="The prepared local live Overview URL")
+    reader_delivery.add_argument("--snapshot", type=Path, help="An explicitly reviewed offline delivery")
     declare_reader.add_argument("--result", choices=("passed", "failed"), required=True)
     declare_reader.add_argument("--response", type=Path, required=True,
         help="UTF-8 file with the reader's own confirmation of the reviewed scope and judgment")
@@ -3462,6 +3464,8 @@ def parser() -> argparse.ArgumentParser:
     prepare_qualitative.add_argument("--output", required=True)
     prepare_qualitative.add_argument("--reviewer-kind", choices=("agent", "human"), required=True)
     prepare_qualitative.add_argument("--review-session-id")
+    prepare_qualitative.add_argument("--live-reader-url", action="append", default=[],
+        help="Verify a local live Overview for ordinary human usability acceptance (one per observed locale)")
     prepare_qualitative.add_argument("--reviewer-identity", help="JSON file with explicit unverified identity claims")
     prepare_qualitative.add_argument("--machine-evaluation")
     prepare_qualitative.add_argument("--include-raw-rollouts", action="store_true",
@@ -3667,7 +3671,7 @@ def main() -> int:
             include_raw=args.include_raw_rollouts,
             human_observations=Path(args.human_observations) if args.human_observations else None,
             cli_observation_root=Path(args.cli_observations) if args.cli_observations else None,
-            code_sources=args.code_source)
+            code_sources=args.code_source, live_reader_urls=args.live_reader_url)
     elif args.command == "inspect-agent-review":
         value = (review_operations.inspect_agent_batch(root, args.criterion_numbers)
             if args.criterion_numbers is not None or args.triaged else
@@ -3680,7 +3684,8 @@ def main() -> int:
     elif args.command == "apply-human-observation-assessments":
         value = human_review.apply_observation_assessments(root, args.mapping)
     elif args.command == "declare-reader-acceptance":
-        value = human_review.declare_reader_acceptance(root, args.locale, args.snapshot, args.result, args.response)
+        value = human_review.declare_reader_acceptance(root, args.locale, args.snapshot, args.result, args.response,
+            live_url=args.live_url)
     elif args.command == "converse-qualitative-review":
         value = human_review.converse_one(root, criterion_number=args.criterion_number,
             resolve_review_roots=[Path(path).resolve() for path in args.resolve_review_root])

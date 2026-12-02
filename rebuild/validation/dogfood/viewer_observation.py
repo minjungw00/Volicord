@@ -100,12 +100,9 @@ def require_subject_context(context, subjects):
             'displayed ' + key + ' is outside campaign subjects')
 
 
-def validate_capture(value, *, candidate_head, viewer_sha256, runtime_binding=None, project=None, locale=None, subjects=None):
-    require(isinstance(value,dict) and set(value)==CAPTURE_KEYS
-        and value['kind']=='dogfood_viewer_display_capture' and value['schema_version']==1
-        and value['evidence_class']=='browser_display_capture' and value['candidate_head']==candidate_head
-        and hex_value(value['dom_sha256']), 'invalid browser display capture binding')
-    c=value['context']; require(isinstance(c,dict) and set(c)==CONTEXT_KEYS, 'invalid Viewer context')
+def validate_context(c, url, *, viewer_sha256, runtime_binding=None, project=None, locale=None, subjects=None):
+    """Check the native Viewer context without requiring browser measurements."""
+    require(isinstance(c,dict) and set(c)==CONTEXT_KEYS, 'invalid Viewer context')
     require(c['kind']=='volicord_viewer_observation_context' and c['schema_version']==1
         and c['mode']=='live' and hex_value(c['render_id'],32) and hex_value(c['project_id'],32)
         and hex_value(c['runtime_binding']) and hex_value(c['source_state_sha256'])
@@ -123,7 +120,7 @@ def validate_capture(value, *, candidate_head, viewer_sha256, runtime_binding=No
         and isinstance(proc['executable_path'],str) and Path(proc['executable_path']).is_absolute(),
         'Viewer process/executable binding mismatch')
     view=c['view'];require(valid_view(view), 'invalid Viewer view')
-    parsed=local_url(value['url']);query=parse_qs(parsed.query,keep_blank_values=True)
+    parsed=local_url(url);query=parse_qs(parsed.query,keep_blank_values=True)
     require(parsed.path=='/' and not parsed.fragment and all(len(v)==1 for v in query.values())
         and set(query)<=set(view)|{'locale','language','project'}
         and all(query.get(k,[v])==[v] for k,v in view.items())
@@ -155,6 +152,16 @@ def validate_capture(value, *, candidate_head, viewer_sha256, runtime_binding=No
         else:
             require(all(e[k] is None for k in ['plan_fingerprint','generated_at_unix_micros','realization_sha256']),
                 'non-current explanation cannot supply a current realization')
+    return c
+
+
+def validate_capture(value, *, candidate_head, viewer_sha256, runtime_binding=None, project=None, locale=None, subjects=None):
+    require(isinstance(value,dict) and set(value)==CAPTURE_KEYS
+        and value['kind']=='dogfood_viewer_display_capture' and value['schema_version']==1
+        and value['evidence_class']=='browser_display_capture' and value['candidate_head']==candidate_head
+        and hex_value(value['dom_sha256']), 'invalid browser display capture binding')
+    validate_context(value['context'], value['url'], viewer_sha256=viewer_sha256,
+        runtime_binding=runtime_binding, project=project, locale=locale, subjects=subjects)
     screenshot=value['screenshot'];require(isinstance(screenshot,dict) and set(screenshot)=={'path','sha256','bytes'}
         and isinstance(screenshot['path'],str) and Path(screenshot['path']).name==screenshot['path']
         and screenshot['path'].endswith('.png') and hex_value(screenshot['sha256'])

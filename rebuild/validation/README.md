@@ -1603,11 +1603,12 @@ recommendation bases; Work and Decision retain 35 and 34 Source statuses respect
 The current boundary receipt requires at least 32, rather than substituting long actor
 metadata for a many-Source case. Prose and fixture Source observations remain authored support.
 
-For routine reader acceptance, deliver the exact campaign Viewer snapshot for the language
-the reader will inspect. Obtain one statement covering the inspected scope and verdict. In
-a human review preparation, run `declare-reader-acceptance --review-root ROOT --locale ko
---snapshot REVIEWED_HTML --result passed --response READER_UTF8_FILE`, then validate and record
-the draft. An absent or empty `required_reader_locales` in the initial repository input accepts
+For routine reader acceptance, prepare a human review with `--live-reader-url REVIEWED_URL`
+for the recent campaign's local Volicord Overview. Obtain one statement covering the
+inspected scope and judgment. Run `declare-reader-acceptance --review-root ROOT --locale ko
+--live-url REVIEWED_URL --result passed --response READER_UTF8_FILE`, then validate and record
+the draft. The operator verifies offline export quality independently. An absent or empty
+`required_reader_locales` in the initial repository input accepts
 one observed locale. Set it before campaign preparation if particular locales must be observed.
 Other locales and detailed live behaviors remain unobserved unless supported separately.
 For a reported live issue or detailed browser claim, use the maintained live capture and

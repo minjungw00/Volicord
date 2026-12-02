@@ -3738,8 +3738,8 @@ attempts remain failed evidence; supporting browser checks do not establish Huma
 
 ### Retained qualitative evidence access
 
-Current review capture schema 5, review schema/policy 20, evaluation policy
-`evidence-evaluation-18` and qualification policy `replacement-qualification-17`
+Current review capture schema 5, review schema/policy 21, evaluation policy
+`evidence-evaluation-18` and qualification policy `replacement-qualification-18`
 preserve supported exact invocations, numeric signal/exit completion, available
 combined process output, wrapper source/completion, normalized operation detail,
 and readable retained canonical Source rows. These remain local untrusted evidence.

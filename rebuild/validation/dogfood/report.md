@@ -389,7 +389,7 @@ remain distinct; semantic omissions require evidence insufficiency under the cur
    evidence-bound agent `prepare-qualitative-review` with `--include-raw-rollouts`.
    Inspect actual task, Work/resume, source authority and diagnostic evidence before
    recording judgments. Counts are facts, never numeric pass/fail quotas.
-6. Deliver the verified Viewer HTML and record the reader's judgment with
+6. Verify the live Viewer delivery and record the reader's judgment with
    `declare-reader-acceptance` for the campaign's required locale scope.
    Request detailed human observations only for claims that need them. Compare historical
    Decision fidelity with the original conversation and canonical Decision. High-impact
@@ -489,8 +489,8 @@ factual diagnostics, pinned source authority, bundles, documents, Viewer snapsho
 and selected observations enter
 the package. The package assigns no semantic expected-answer profiles.
 
-For a human preparation, `reader_deliveries` identifies the archived HTML to share with
-the reader. Use `declare-reader-acceptance` to preserve their one scoped verdict and response
+In a human preparation, `--live-reader-url` verifies the local live URL the reader used.
+Use `declare-reader-acceptance --live-url` to preserve their scoped verdict and response
 for each observed locale. The reviewer calls `validate-qualitative-review --review-root ...
 --draft ...` for read-only preflight, and uses `record-qualitative-review` with the
 same arguments to publish exact immutable review bytes and their receipt.

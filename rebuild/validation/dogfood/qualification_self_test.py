@@ -301,7 +301,7 @@ class PolicyTests(unittest.TestCase):
         self.human["assessments"] = [review.observation(a["criterion_id"])
             for a in self.human["assessments"]]
         self.human["reader_acceptance"] = {"ko": {"result": "passed", "statement": "Reviewed the Korean delivery.",
-            "snapshot_sha256": "f" * 64, "evidence_id": "viewer-ko"}}
+            "mode": "live", "delivery_sha256": "f" * 64, "evidence_id": "viewer-ko"}}
         result = self.result()
         self.assertEqual(result["replacement_qualification"], "qualified")
         self.assertEqual(result["reader_acceptance"]["locales"], {"en": "not_observed", "ko": "passed"})
@@ -313,7 +313,7 @@ class PolicyTests(unittest.TestCase):
         self.human["assessments"] = [review.observation(a["criterion_id"])
             for a in self.human["assessments"]]
         self.human["reader_acceptance"] = {"ko": {"result": "passed", "statement": "Reviewed the Korean delivery.",
-            "snapshot_sha256": "f" * 64, "evidence_id": "viewer-ko"}}
+            "mode": "live", "delivery_sha256": "f" * 64, "evidence_id": "viewer-ko"}}
         result = policy.combine(self.evaluation, self.specs, [self.agent, self.human], self.technical,
             required_reader_locales=["en", "ko"])
         self.assertEqual(result["replacement_qualification"], "unresolved")
@@ -3434,7 +3434,7 @@ class FileBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "select an exact criterion"):
             human_review.converse_one(target, input_fn=lambda: self.fail("unexpected follow-up question"))
         forged = copy.deepcopy(declared)
-        forged["reader_acceptance"]["ko"]["snapshot_sha256"] = "f" * 64
+        forged["reader_acceptance"]["ko"]["delivery_sha256"] = "f" * 64
         with self.assertRaisesRegex(ValueError, "lacks the verified delivery"):
             review.validate_value(prep, sha, forged)
         with self.assertRaisesRegex(ValueError, "already exists"):
@@ -3446,7 +3446,7 @@ class FileBoundaryTests(unittest.TestCase):
         result = policy.qualify(self.root, self.evaluation, prefix / "qualification",
             candidate=prep["binding"]["candidate_head"], review_roots=[target])
         self.assertEqual(result["reader_acceptance"], policy.reader_acceptance_state(
-            {"en": "not_observed", "ko": "passed"}, ["ko"]))
+            {"en": "not_observed", "ko": "not_observed"}, ["ko"]))
         self.assertIn(policy.MULTI_WORK_CRITERION, result["qualitative_review"]["not_observed_criteria"])
         self.assertEqual(result["naturalistic_evidence"]["multi_work_viewer_comprehension"]["state"], "unresolved")
         qualified = prefix / "qualification/qualification.json"
@@ -3457,10 +3457,75 @@ class FileBoundaryTests(unittest.TestCase):
             result_lineage.verify(lineage)
         changed = copy.deepcopy(result)
         changed["reader_acceptance"] = policy.reader_acceptance_state(
-            {"en": "not_observed", "ko": "passed"}, [])
+            {"en": "not_observed", "ko": "not_observed"}, [])
         rehash_lineage_qualification(lineage, changed)
         with self.assertRaisesRegex(ValueError, "contradicts evaluation and recorded reviews"):
             result_lineage.verify(lineage)
+
+    def test_live_reader_declaration_rechecks_delivery_and_replays_without_server(self):
+        from html import escape
+        from urllib.parse import parse_qs, urlsplit
+        import campaign
+        import human_review
+        import live_reader_acceptance as live
+        import review_operations as ops
+        import result_lineage
+        from viewer_observation_self_test import display_fixture
+
+        manifest = campaign.load_evidence_set(self.root)
+        project = manifest["journeys"]["journey-volicord"]["project_id"]
+        final = next(row for row in manifest["journey_final_evidence"] if row["journey_id"] == "journey-volicord")
+        bundle = harness.load_canonical_bundle(self.root / final["artifact_inventory"]["canonical_bundle"]["file"])
+        revision = bundle.one("projects", id=project)["revision"]
+        volicord_url = f"http://127.0.0.1:4321/?view=overview&project={project}&locale=ko&language=ko"
+        view_context = display_fixture(manifest, "ko")["context"]
+
+        def authored_render(url):
+            query = parse_qs(urlsplit(url).query)
+            view = {key: query[key][0] for key in ("view", "work") if key in query}
+            if view == {"view": "work"}:
+                view.update(page="0", q="", sort="recent")
+            context = {**view_context, "view": view, "selected_work": view.get("work")}
+            return (f'<html lang="ko"><meta name="volicord-observation" content="{escape(json.dumps(context), quote=True)}">'
+                f'<body data-viewer-mode="live" data-project-id="{project}" data-requested-language="ko">'
+                f'<span data-project-revision>{revision}</span></body></html>').encode()
+
+        prefix = self.parent / self._testMethodName
+        prefix.mkdir()
+        target = prefix / "review"
+        statement = prefix / "statement.txt"
+        statement.write_text("한국어 라이브 Viewer 화면을 확인했고 문제는 없었습니다.", encoding="utf-8")
+        with patch.object(live, "get", side_effect=authored_render), patch.object(live.resource_observer, "sample"):
+            result = ops.prepare(self.root, target, reviewer_kind="human", evaluation_path=self.evaluation,
+                live_reader_urls=[volicord_url])
+            self.assertEqual(set(result["live_reader_deliveries"]), {"ko"})
+            draft = target / "draft.json"
+            before = draft.read_bytes()
+            with self.assertRaisesRegex(ValueError, "URL differs"):
+                human_review.declare_reader_acceptance(target, "ko", None, "passed", statement,
+                    live_url=volicord_url.replace(":4321", ":4312"))
+            with patch.dict(view_context, {"canonical_read_fingerprint": "e" * 64}):
+                with self.assertRaisesRegex(ValueError, "changed since preparation"):
+                    human_review.declare_reader_acceptance(target, "ko", None, "passed", statement,
+                        live_url=volicord_url)
+            with patch.object(live, "get", side_effect=TimeoutError("read interrupted")):
+                with self.assertRaises(TimeoutError):
+                    human_review.declare_reader_acceptance(target, "ko", None, "passed", statement,
+                        live_url=volicord_url)
+            self.assertEqual(draft.read_bytes(), before)
+            human_review.declare_reader_acceptance(target, "ko", None, "passed", statement, live_url=volicord_url)
+        ops.record(target, draft)
+        qualification = prefix / "qualification"
+        with patch.object(live, "get", side_effect=AssertionError("qualification accessed live Viewer")):
+            result = policy.qualify(self.root, self.evaluation, qualification,
+                candidate=manifest["candidate_head"], review_roots=[target])
+            self.assertEqual(result["reader_acceptance"]["locales"], {"en": "not_observed", "ko": "passed"})
+            self.assertIn(policy.MULTI_WORK_CRITERION, result["qualitative_review"]["not_observed_criteria"])
+            copied = prefix / "lineage"
+            result_lineage.publish(self.root, self.evaluation, [target],
+                qualification / "qualification.json", output=copied)
+            target.rename(prefix / "detached-review")
+            self.assertFalse(result_lineage.verify(copied)["external_staging_paths_used"])
 
     def test_changed_surface_answers_survive_recorded_package_qualification_and_copied_lineage(self):
         import campaign

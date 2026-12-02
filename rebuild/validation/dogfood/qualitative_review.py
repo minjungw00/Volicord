@@ -13,7 +13,7 @@ import authority_obligations as authority
 import identity_provenance
 import machine_findings as machine
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 READER_LOCALES = ("en", "ko")
 # Shared by completion/handoff reporting and replacement qualification.
 HIGH_IMPACT_INSUFFICIENCY_GROUPS = ("authority", "context_recovery", "campaign_interaction")
@@ -276,17 +276,23 @@ def reader_locales(value):
     return sorted(value)
 
 
-def reader_deliveries(index):
+def reader_deliveries(index, mode="snapshot"):
     deliveries = {}
     for identity, entry in index["evidence"].items():
         origin = entry.get("origin", {})
         locale = entry.get("locale")
-        if (entry["surface"] == "viewer_snapshot" and entry["sample_id"] == index["live_viewer_sample"]
-                and locale in READER_LOCALES and origin.get("kind") == "evidence_set_member"
+        if entry["sample_id"] != index["live_viewer_sample"] or locale not in READER_LOCALES:
+            continue
+        static = (entry["surface"] == "viewer_snapshot" and origin.get("kind") == "evidence_set_member"
                 and origin.get("requested_language") == origin.get("ui_locale") == locale
-                and origin.get("publication_ids")):
+                and origin.get("publication_ids"))
+        if ((mode == "snapshot" and static)
+                or (mode == "live" and entry["surface"] == "live_reader_delivery")):
             require(locale not in deliveries, "duplicate verified delivery for reader locale")
-            deliveries[locale] = {"evidence_id": identity, "path": entry["path"], "snapshot_sha256": entry["sha256"]}
+            deliveries[locale] = {"evidence_id": identity, "path": entry["path"],
+                "delivery_sha256": entry["sha256"]}
+            if mode == "live":
+                deliveries[locale]["url"] = origin["url"]
     return deliveries
 
 
@@ -296,16 +302,16 @@ def validate_reader_acceptance(preparation, value):
     reader_locales(list(acceptance))
     require(not acceptance or value["reviewer"]["kind"] == "human",
         "reader acceptance requires a human declaration")
-    deliveries = reader_deliveries(preparation["index"]) if acceptance else {}
     for locale, item in acceptance.items():
-        require(isinstance(item, dict) and set(item) == {"evidence_id", "snapshot_sha256", "result", "statement"}
+        require(isinstance(item, dict) and set(item) == {"mode", "evidence_id", "delivery_sha256", "result", "statement"}
+            and item["mode"] in ("live", "snapshot")
             and isinstance(item["evidence_id"], str)
-            and isinstance(item["snapshot_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", item["snapshot_sha256"])
+            and isinstance(item["delivery_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", item["delivery_sha256"])
             and item["result"] in ("passed", "failed")
             and authority.bounded_text(item["statement"]), "invalid reader acceptance declaration")
-        delivery = deliveries.get(locale, {})
+        delivery = reader_deliveries(preparation["index"], item["mode"]).get(locale, {})
         require(delivery.get("evidence_id") == item["evidence_id"]
-            and delivery.get("snapshot_sha256") == item["snapshot_sha256"],
+            and delivery.get("delivery_sha256") == item["delivery_sha256"],
             "reader acceptance lacks the verified delivery for its locale")
 
 

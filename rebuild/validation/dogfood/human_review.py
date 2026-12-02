@@ -506,34 +506,42 @@ def _store_draft(root, draft_path, draft, *, snapshot, original_draft):
     return data
 
 
-def declare_reader_acceptance(review_root, locale, snapshot, result, response):
-    """Preserve the reader's own scoped verdict on an exact delivered snapshot."""
+def declare_reader_acceptance(review_root, locale, snapshot, result, response, *, live_url=None):
+    """Preserve the reader's own verdict on the verified delivery they used."""
     ops = _ops()
     root = review_root.resolve()
     preparation, sha, package, snapshot_bytes = ops.verified_package_bytes(root)
     review.require(preparation["reviewer"]["kind"] == "human" and not (root / "recorded").exists(),
         "reader acceptance requires an unrecorded human preparation")
     review.reader_locales([locale])
-    delivery = review.reader_deliveries(preparation["index"]).get(locale, {})
-    snapshot_sha256 = ops.digest(ops.bounded_read(snapshot, ops.MAX_FILE_BYTES))
-    review.require(delivery.get("snapshot_sha256") == snapshot_sha256,
-        "reviewed snapshot does not match the verified campaign delivery")
+    review.require((snapshot is None) != (live_url is None), "select one reader delivery")
+    mode = "live" if live_url is not None else "snapshot"
+    delivery = review.reader_deliveries(preparation["index"], mode).get(locale, {})
+    if mode == "snapshot":
+        read_snapshot = lambda: ops.digest(ops.bounded_read(snapshot, ops.MAX_FILE_BYTES))
+        review.require(delivery.get("delivery_sha256") == read_snapshot(),
+            "reviewed snapshot does not match the verified campaign delivery")
+    else:
+        import live_reader_acceptance
+        review.require(delivery, "no verified live reader delivery is prepared for that locale")
     draft_path = root / "draft.json"
     original = ops.draft_bytes(root, draft_path, package)
     draft = ops.decode_review_json(original)
     review.require(locale not in draft["reader_acceptance"], "reader acceptance already exists for this locale")
     answer_bytes = ops.bounded_read(response, 32 * 1024)
     draft["reader_acceptance"][locale] = {
-        "evidence_id": delivery["evidence_id"], "snapshot_sha256": snapshot_sha256,
+        "mode": mode, "evidence_id": delivery["evidence_id"], "delivery_sha256": delivery["delivery_sha256"],
         "result": result, "statement": answer_bytes.decode("utf-8"),
     }
     review.validate_value(preparation, sha, draft)
-    review.require(ops.digest(ops.bounded_read(snapshot, ops.MAX_FILE_BYTES)) == snapshot_sha256
+    if mode == "live":
+        live_reader_acceptance.recheck(ops.decode_review_json(snapshot_bytes[delivery["path"]]), live_url)
+    review.require((mode == "live" or read_snapshot() == delivery["delivery_sha256"])
         and ops.bounded_read(response, 32 * 1024) == answer_bytes,
         "reader acceptance inputs changed during declaration")
     data = _store_draft(root, draft_path, draft, snapshot=snapshot_bytes, original_draft=original)
     return {"state": "draft_updated", "locale": locale, "result": result,
-        "snapshot_sha256": snapshot_sha256, "draft_sha256": ops.digest(data)}
+        "mode": mode, "delivery_sha256": delivery["delivery_sha256"], "draft_sha256": ops.digest(data)}
 
 
 def apply_observation_assessments(review_root, mapping_path):
