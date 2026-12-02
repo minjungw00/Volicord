@@ -190,7 +190,7 @@ class ConsumerTests(unittest.TestCase):
                 'journeys': {}, 'works': {},
                 'candidate_artifacts': {'volicord-mcp': {'sha256': 'a' * 64}},
                 'naturalistic_memory_evidence': resource}
-            value['live_evidence_obligations']['naturalistic_resource'] = resource
+            value['live_evidence_obligations'] = c.live_evidence_obligations(value['candidate_artifacts'], resource)
             c.write_json(root / 'campaign.json', value)
             c.load_campaign(root)
             omit(resource)

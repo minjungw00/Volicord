@@ -33,9 +33,9 @@ absent Learning behavior cannot silently become `not_observed`. Campaign-level
 leaves qualification unresolved, and substantive observed Product violation blocks.
 Review consumes bounded projected actual interactions, factual diagnostics, source authority and independent
 agent semantic judgment. Optional opportunities outside required intent coverage may
-still be `not_observed`. Exact-candidate
-technical and evidence-integrity failures remain hard; direct human Viewer,
-browser and applicable Decision comprehension cannot be supplied by agents.
+still be `not_observed`. Exact-candidate technical and evidence-integrity failures
+remain hard. Reader acceptance and detailed live Viewer claims require human observation.
+Historical Decision fidelity can be reviewed from the original conversation and canonical Decision.
 Qualification never grants Phase 9 readiness. Only explicit
 `approve-phase-9` authorization can do so. Result-lineage publication and
 verification preserve the exact evidence and decision chain.
@@ -389,8 +389,11 @@ remain distinct; semantic omissions require evidence insufficiency under the cur
    evidence-bound agent `prepare-qualitative-review` with `--include-raw-rollouts`.
    Inspect actual task, Work/resume, source authority and diagnostic evidence before
    recording judgments. Counts are facts, never numeric pass/fail quotas.
-6. Perform targeted direct human review for human-only criteria and high-impact
-   conflict or insufficiency. High-impact insufficiency groups are `authority`,
+6. Deliver the verified Viewer HTML and record the reader's judgment with
+   `declare-reader-acceptance` for the campaign's required locale scope.
+   Request detailed human observations only for claims that need them. Compare historical
+   Decision fidelity with the original conversation and canonical Decision. High-impact
+   insufficiency groups are `authority`,
    `context_recovery` and `campaign_interaction`; insufficient
    `interaction_coverage_adequacy` leaves qualification unresolved. Human resolution
    must name the other review run IDs for that exact criterion through
@@ -446,8 +449,8 @@ Follow the current next-campaign rule after independently verifying exact-candid
 technical evidence. Prepare one wholly fresh 3/5/3/8 workload-intent campaign, grant
 trust directly, activate all three journeys, and execute the eight frozen tasks in
 supported fresh Codex sessions. Collect the complete raw rollout batch once, append
-factual diagnostics, record independent agent qualitative review, and obtain targeted
-direct human observations and resolutions. Qualify with that candidate's verified
+factual diagnostics, record independent agent qualitative review, and obtain scoped
+reader acceptance and any needed detailed observations or resolutions. Qualify with that candidate's verified
 capsule/archive and publish the durable result lineage. Any later Phase 9 approval
 requires a separate explicit operator action; it is not granted by this report.
 
@@ -486,7 +489,9 @@ factual diagnostics, pinned source authority, bundles, documents, Viewer snapsho
 and selected observations enter
 the package. The package assigns no semantic expected-answer profiles.
 
-The reviewer edits `draft.json`, calls `validate-qualitative-review --review-root ...
+For a human preparation, `reader_deliveries` identifies the archived HTML to share with
+the reader. Use `declare-reader-acceptance` to preserve their one scoped verdict and response
+for each observed locale. The reviewer calls `validate-qualitative-review --review-root ...
 --draft ...` for read-only preflight, and uses `record-qualitative-review` with the
 same arguments to publish exact immutable review bytes and their receipt.
 `package-review --review-root ... --output ...` archives that reviewer package,
@@ -504,14 +509,14 @@ check authority/owner/rationale audit; procedural and quality observations retai
 basis without claiming direct human usability or terminal failure.
 
 `qualify` reuses the exact-candidate technical gate capsule/archive, combines hard facts
-and common qualitative reviews, and retains unresolved criteria and targeted human
-escalations. Only the separate explicit operator `approve-phase-9` action can authorize
+and common qualitative reviews, and reports reader acceptance, unresolved criteria and
+targeted human escalations. Only the separate explicit operator `approve-phase-9` action can authorize
 readiness after complete qualification. Historical results above remain history and do
 not supply the new candidate's naturalistic evidence. Incomplete historical campaigns
 use the shared observation engine's `diagnose` inventory view without qualification.
 
-Current campaign preparation freezes ordinary task bytes and deterministic
-identity only. The post-hoc review package contains observed Work and journey
+Current campaign preparation freezes ordinary task bytes, deterministic identity and
+any explicitly required reader locales. The post-hoc review package contains observed Work and journey
 evidence, without evaluator-private semantic assignments. Additional material
 outcomes discovered during actual work remain reviewable. A later Product
 candidate needs a fresh campaign and new exact-candidate technical evidence.
