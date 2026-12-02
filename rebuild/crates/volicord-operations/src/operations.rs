@@ -5252,9 +5252,25 @@ fn publish_analysis(
     let project_directory = destination
         .parent()
         .ok_or_else(|| Error::new("Analysis destination has no Project directory"))?;
-    let base_values =
-        crate::analysis_io::reusable_base_values(project_directory, analysis.project.identity())?;
-    let encoded = encode_analysis(analysis, base_values)?;
+    // Both encoders read the same immutable snapshot. The optional cache is
+    // staged privately while the durable graph is encoded. Its name only
+    // becomes visible after all mandatory blobs have been published.
+    let (encoded, staged_cache) = std::thread::scope(|scope| {
+        let cache_worker = std::thread::Builder::new()
+            .name("analysis-read-cache".into())
+            .spawn_scoped(scope, || stage_analysis_cache(project_directory, analysis));
+        let encoded = crate::analysis_io::reusable_base_values(
+            project_directory,
+            analysis.project.identity(),
+        )
+        .and_then(|base_values| encode_analysis(analysis, base_values));
+        let cache = match cache_worker {
+            Ok(worker) => worker.join().ok().and_then(Result::ok),
+            Err(_) if encoded.is_ok() => stage_analysis_cache(project_directory, analysis).ok(),
+            Err(_) => None,
+        };
+        Ok::<_, Error>((encoded?, cache))
+    })?;
     let blob_directory = crate::analysis_io::blob_dir(destination)?;
     volicord_local_platform::ensure_private_directory(&blob_directory).map_err(|error| {
         Error::with_source("cannot create private Analysis blob directory", error)
@@ -5277,14 +5293,16 @@ fn publish_analysis(
         quarantine,
     )?;
     let mut manifest = encoded.into_manifest();
-    manifest.cache_sha256 = publish_analysis_cache(project_directory, analysis).ok();
+    manifest.cache_sha256 = staged_cache.and_then(|(stage, file)| {
+        install_analysis_cache(project_directory, analysis.identity, stage, file).ok()
+    });
     publish_bytes_no_replace(destination, &manifest.encode()?)
 }
 
-fn publish_analysis_cache(
+fn stage_analysis_cache(
     project_directory: &Path,
     analysis: &AnalysisSnapshot,
-) -> Result<String, Error> {
+) -> Result<(PublicationStage, fs::File), Error> {
     let cache_directory = project_directory.join("cache");
     volicord_local_platform::ensure_private_directory(&cache_directory).map_err(|error| {
         Error::with_source("cannot create private Analysis cache directory", error)
@@ -5292,12 +5310,22 @@ fn publish_analysis_cache(
     let (stage, mut file) = PublicationStage::create_file(&cache_directory)?;
     write_analysis_cache(&mut file, analysis)?;
     file.sync_all()
-        .and_then(|_| file.rewind())
         .map_err(|error| Error::with_source("cannot synchronize Analysis read cache", error))?;
+    Ok((stage, file))
+}
+
+fn install_analysis_cache(
+    project_directory: &Path,
+    identity: AnalysisSnapshotId,
+    stage: PublicationStage,
+    mut file: fs::File,
+) -> Result<String, Error> {
+    file.rewind()
+        .map_err(|error| Error::with_source("cannot rewind Analysis read cache", error))?;
     let hash = digest_reader(&mut file)
         .map_err(|error| Error::with_source("cannot hash Analysis read cache", error))?;
     drop(file);
-    let destination = analysis_cache_path(project_directory, analysis.identity, &hash);
+    let destination = analysis_cache_path(project_directory, identity, &hash);
     if stage.install_outcome(&destination)? == NoReplacePublicationOutcome::DestinationExists
         && digest_file(&destination)? != hash
     {

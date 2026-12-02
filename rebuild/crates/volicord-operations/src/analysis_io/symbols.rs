@@ -3,7 +3,6 @@
 use super::{DenormalizingReader, Error, PendingValues};
 use std::{
     collections::{HashMap, VecDeque},
-    io::{BufReader, BufWriter, Read, Write},
     rc::Rc,
 };
 
@@ -197,7 +196,7 @@ impl Dictionary {
         })
     }
 
-    pub(super) fn apply(mut self, current: PendingValues) -> Result<PendingValues, Error> {
+    pub(super) fn plan_slots(mut self, current: PendingValues) -> Result<PendingValues, Error> {
         let mut reserved = vec![false; self.symbols.len()];
         for symbol in &current.symbols {
             if let Some(&index) = self.index.get(symbol.as_ref()) {
@@ -235,68 +234,11 @@ impl Dictionary {
             };
             mapping.push(slot);
         }
-        drop((self.index, self.positions, holes, reserved));
-        let packed_references = if let Some(packed) = current.packed_references {
-            let mut reader = BufReader::with_capacity(
-                64 * 1024,
-                zstd::stream::read::Decoder::new(packed.as_slice()).map_err(|error| {
-                    Error::with_source("cannot open Analysis references for slot planning", error)
-                })?,
-            );
-            let mut writer = BufWriter::with_capacity(
-                64 * 1024,
-                zstd::stream::write::Encoder::new(Vec::new(), 1).map_err(|error| {
-                    Error::with_source("cannot encode planned Analysis references", error)
-                })?,
-            );
-            let mut remaining = current
-                .scalar_count
-                .checked_mul(4)
-                .ok_or_else(|| Error::new("Analysis reference length is unsupported"))?;
-            let mut chunk = [0; 64 * 1024];
-            while remaining != 0 {
-                let length = remaining.min(chunk.len() as u64) as usize;
-                reader.read_exact(&mut chunk[..length]).map_err(|error| {
-                    Error::with_source("Analysis references are truncated", error)
-                })?;
-                for raw in chunk[..length].chunks_exact_mut(4) {
-                    let index = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
-                    let slot = mapping
-                        .get(index)
-                        .ok_or_else(|| Error::new("Analysis reference is invalid"))?;
-                    raw.copy_from_slice(&slot.to_le_bytes());
-                }
-                writer.write_all(&chunk[..length]).map_err(|error| {
-                    Error::with_source("cannot write planned references", error)
-                })?;
-                remaining -= length as u64;
-            }
-            let mut tail = [0];
-            if reader
-                .read(&mut tail)
-                .map_err(|error| Error::with_source("cannot finish Analysis references", error))?
-                != 0
-            {
-                return Err(Error::new("Analysis references have trailing bytes"));
-            }
-            Some(
-                writer
-                    .into_inner()
-                    .map_err(|error| {
-                        Error::with_source("cannot flush planned references", error.into_error())
-                    })?
-                    .finish()
-                    .map_err(|error| {
-                        Error::with_source("cannot finish planned references", error)
-                    })?,
-            )
-        } else {
-            None
-        };
         Ok(PendingValues {
             symbols: self.symbols,
             positions: Vec::new(),
-            packed_references,
+            packed_references: current.packed_references,
+            reference_slots: Some(mapping),
             scalar_count: current.scalar_count,
         })
     }
@@ -307,6 +249,7 @@ mod tests {
     use super::*;
     use crate::analysis_io::NormalizingWriter;
     use serde_json::json;
+    use std::io::{Read, Write};
 
     #[test]
     fn new_file_hash_does_not_displace_observation_identity_slots(
@@ -338,7 +281,13 @@ mod tests {
             writer.write_all(chunk)?;
         }
         let parts = writer.finish_parts()?;
-        let planned = dictionary.apply(parts.values)?.finish()?;
+        let original_references = parts.values.packed_references.clone();
+        let planned = dictionary.plan_slots(parts.values)?;
+        assert!(
+            planned.packed_references == original_references,
+            "slot planning should retain the original compressed references"
+        );
+        let planned = planned.finish()?;
         let mut reader = DenormalizingReader::new(parts.shape, planned, parts.scalar_count)?;
         let raw_id = serde_json::to_vec(&new_id)?;
         assert_eq!(
@@ -351,6 +300,45 @@ mod tests {
         let mut decoded = Vec::new();
         reader.read_to_end(&mut decoded)?;
         assert_eq!(decoded, serde_json::to_vec(&current)?);
+        Ok(())
+    }
+
+    #[test]
+    fn planned_references_validate_count_and_ordinals_across_blocks() -> Result<(), Error> {
+        let count = 16_385_u64;
+        let mut references = [0_u32, 1]
+            .into_iter()
+            .cycle()
+            .take(count as usize)
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let restore =
+            |bytes: &[u8]| -> Result<Vec<u8>, Error> {
+                PendingValues {
+                    symbols: vec![Rc::from(&b"false"[..]), Rc::from(&b"true"[..])],
+                    positions: Vec::new(),
+                    packed_references: Some(zstd::stream::encode_all(bytes, 1).map_err(
+                        |error| Error::with_source("cannot encode test references", error),
+                    )?),
+                    reference_slots: Some(vec![1, 0]),
+                    scalar_count: count,
+                }
+                .finish()
+            };
+        let restored = restore(&references)?;
+        let offset = restored.len() - references.len();
+        assert!(restored[offset..]
+            .chunks_exact(4)
+            .zip(references.chunks_exact(4))
+            .all(|(new, old)| new == [1 - old[0], 0, 0, 0]));
+        assert!(restore(&references[..references.len() - 1]).is_err());
+        references.push(0);
+        assert!(restore(&references).is_err());
+        references.pop();
+        *references
+            .last_mut()
+            .ok_or_else(|| Error::new("missing test reference"))? = 1;
+        assert!(restore(&references).is_err());
         Ok(())
     }
 }

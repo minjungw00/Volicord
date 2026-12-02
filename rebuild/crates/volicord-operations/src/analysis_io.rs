@@ -239,7 +239,7 @@ pub(crate) fn encode_analysis(
     #[cfg(test)]
     trace_analysis_memory("shapes_packed");
     let pending = match base_values.as_mut().and_then(|base| base.dictionary.take()) {
-        Some(dictionary) => dictionary.apply(normalized.values)?,
+        Some(dictionary) => dictionary.plan_slots(normalized.values)?,
         None => normalized.values,
     };
     let uncompressed_values = pending.finish()?;
@@ -1733,6 +1733,7 @@ impl NormalizingWriter {
                 symbols: self.symbols,
                 positions: self.positions,
                 packed_references,
+                reference_slots: None,
                 scalar_count,
             },
             logical_bytes: self.logical_bytes,
@@ -1763,6 +1764,7 @@ struct PendingValues {
     symbols: Vec<Rc<[u8]>>,
     positions: Vec<Option<symbols::Position>>,
     packed_references: Option<Vec<u8>>,
+    reference_slots: Option<Vec<u32>>,
     scalar_count: u64,
 }
 
@@ -1802,15 +1804,36 @@ impl PendingValues {
             return Err(Error::new("Analysis value prefix length differs"));
         }
         if let Some(packed) = self.packed_references {
-            let decoder = zstd::stream::read::Decoder::new(packed.as_slice())
+            let mut decoder = zstd::stream::read::Decoder::new(packed.as_slice())
                 .map_err(|error| Error::with_source("cannot open Analysis references", error))?;
-            let limit = (reference_length as u64)
-                .checked_add(1)
-                .ok_or_else(|| Error::new("Analysis reference length is unsupported"))?;
-            let copied = std::io::copy(&mut decoder.take(limit), &mut values)
-                .map_err(|error| Error::with_source("cannot restore Analysis references", error))?;
-            if copied != reference_length as u64 {
-                return Err(Error::new("Analysis reference length differs"));
+            // Slot planning changes ordinals, not the compressed scratch.
+            // Apply it while restoring references directly to the final stream.
+            let mut block = [0; 64 * 1024];
+            let mut remaining = reference_length;
+            while remaining != 0 {
+                let length = remaining.min(block.len());
+                let block = &mut block[..length];
+                decoder.read_exact(block).map_err(|error| {
+                    Error::with_source("cannot restore Analysis references", error)
+                })?;
+                if let Some(slots) = &self.reference_slots {
+                    for raw in block.chunks_exact_mut(4) {
+                        let ordinal = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+                        let slot = slots
+                            .get(ordinal)
+                            .ok_or_else(|| Error::new("Analysis reference is invalid"))?;
+                        raw.copy_from_slice(&slot.to_le_bytes());
+                    }
+                }
+                values.extend_from_slice(block);
+                remaining -= length;
+            }
+            if decoder
+                .read(&mut [0])
+                .map_err(|error| Error::with_source("cannot finish Analysis references", error))?
+                != 0
+            {
+                return Err(Error::new("Analysis references have trailing bytes"));
             }
         }
         if values.len() != value_length {
@@ -2614,6 +2637,76 @@ mod tests {
         assert!(read_repository_change_basis(&outcome.stored_at).is_err());
         assert!(read_analysis(&outcome.stored_at).is_err());
         assert_eq!(operations.canonical_basis(project)?, original_canonical);
+        Ok(())
+    }
+
+    #[test]
+    fn analysis_publication_survives_cache_failure_and_retry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use volicord_repository_intelligence::RepositoryChangeView;
+
+        let home = tempfile::tempdir()?;
+        let repository = home.path().join("repository");
+        std::fs::create_dir(&repository)?;
+        std::fs::write(repository.join("lib.rs"), "pub fn value() -> u8 { 7 }\n")?;
+        let layout = crate::RuntimeLayout::new(home.path().join("runtime"))?;
+        let operations = crate::LocalOperations::new(layout.clone());
+        let project = operations
+            .initialize_project("Analysis cache publication", Some(&repository))?
+            .project
+            .id;
+        let first = operations
+            .analyze(project, Vec::new())?
+            .value
+            .ok_or("first analysis")?;
+        let directory = first.stored_at.parent().ok_or("analysis directory")?;
+        let cache = directory.join("cache");
+        let saved_cache = directory.join("saved-cache");
+        std::fs::rename(&cache, &saved_cache)?;
+        std::fs::write(&cache, b"cache path is unavailable")?;
+
+        let restarted = crate::LocalOperations::new(layout);
+        let durable = restarted
+            .analyze(project, Vec::new())?
+            .value
+            .ok_or("durable analysis")?;
+        let original = std::fs::read(&durable.stored_at)?;
+        assert!(read_manifest(&durable.stored_at)?.cache_sha256.is_none());
+        assert_eq!(read_analysis(&durable.stored_at)?, durable.analysis);
+        assert_eq!(
+            read_repository_change_basis(&durable.stored_at)?,
+            durable.analysis.change_basis().into_owned()
+        );
+        assert_eq!(std::fs::read(&cache)?, b"cache path is unavailable");
+
+        std::fs::remove_file(&cache)?;
+        std::fs::rename(saved_cache, &cache)?;
+        let blobs = blob_dir(&first.stored_at)?;
+        let saved_blobs = directory.join("saved-blobs");
+        std::fs::rename(&blobs, &saved_blobs)?;
+        std::fs::write(&blobs, b"durable blob path is unavailable")?;
+        let manifests = analysis_manifest_paths(directory)?;
+        let cache_names = || -> std::io::Result<HashSet<_>> {
+            std::fs::read_dir(&cache)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect()
+        };
+        let previous_cache = cache_names()?;
+        assert!(restarted.analyze(project, Vec::new()).is_err());
+        assert_eq!(analysis_manifest_paths(directory)?, manifests);
+        assert_eq!(cache_names()?, previous_cache);
+        std::fs::remove_file(&blobs)?;
+        std::fs::rename(saved_blobs, blobs)?;
+
+        std::fs::write(repository.join("lib.rs"), "pub fn value() -> u8 { 9 }\n")?;
+        let changed = restarted
+            .analyze(project, Vec::new())?
+            .value
+            .ok_or("retried analysis")?;
+        assert!(read_manifest(&changed.stored_at)?.cache_sha256.is_some());
+        assert_eq!(read_analysis(&changed.stored_at)?, changed.analysis);
+        assert_eq!(read_analysis(&durable.stored_at)?, durable.analysis);
+        assert_eq!(std::fs::read(&durable.stored_at)?, original);
         Ok(())
     }
 

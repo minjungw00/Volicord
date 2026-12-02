@@ -772,6 +772,14 @@ formatting/임시 allocation을 줄여도 JSON 및 MessagePack bytes, identity�
 string 안의 quote/escape 없는 fragment를 한 번에 복사할 수 있으며 임의의 write
 분할에서도 escapes, UTF-8, exact token stream과 corruption 검사를 보존해야 한다.
 
+기존 symbol slot에 맞추는 경우 ordinal 매핑을 계산해 두고 최종 value stream을 복원할
+때 64 KiB 블록 단위로 적용한다. 처음 작성한 압축 reference scratch를 한 번 해제하면서
+정확한 길이, ordinal 범위와 EOF를 검사한다. Graph 인코딩과 선택적 읽기 캐시의 임시
+파일 준비는 동일한 immutable snapshot을 읽으며 최대 하나의 보조 스레드에서 함께
+진행할 수 있다. 캐시 파일은 필수 blob 게시 이후에만 설치하고, 마지막에 게시되는
+manifest에 검증된 캐시 hash를 기록한다. 필수 blob 게시가 실패하면 임시 캐시를 정리한다.
+캐시를 준비할 수 없으면 같은 검증을 거친 durable graph로 읽는다.
+
 Bounded Work의 Discovery, Materiality Review/revision, executable scope와 Checkpoint는
 exact retained snapshot의 `RepositoryChangeBasis`를 사용할 수 있다. 이 ephemeral typed
 view는 Project/Analysis/Repository/Source identity, complete inventory, original Git/worktree
