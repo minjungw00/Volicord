@@ -3146,7 +3146,7 @@ class FileBoundaryTests(unittest.TestCase):
         result = policy.qualify(self.root,self.evaluation,prefix/'qualification',candidate=manifest['candidate_head'],review_roots=[target])
         self.assertFalse(result['phase_9_ready'])
         self.assertIn(specs[meaning['criterion_number']-1]['criterion_id'],result['qualitative_review']['unresolved_criteria'])
-        self.assertIn('journey-volicord/live_viewer/en/work_meaning_comprehension',result['qualitative_review']['unresolved_criteria'])
+        self.assertIn('journey-volicord/live_viewer/en/work_meaning_comprehension',result['qualitative_review']['not_observed_criteria'])
         published=result_lineage.publish(self.root,self.evaluation,[target],prefix/'qualification/qualification.json',output=prefix/'lineage')
         copied=prefix/'copied';shutil.copytree(published['lineage_root'],copied)
         with patch.object(campaign,'load_evidence_set',side_effect=AssertionError('original campaign read')):
