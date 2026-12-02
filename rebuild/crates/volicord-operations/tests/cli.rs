@@ -894,3 +894,21 @@ fn viewer_help_exposes_only_the_three_reader_destinations() {
         assert!(error.contains("invalid value"), "{error}");
     }
 }
+
+#[test]
+fn viewer_help_distinguishes_reading_language_and_interface_locale() {
+    for action in ["open", "export"] {
+        let (exit, help, error) = cli(["viewer", action, "--help"]);
+        assert_eq!(exit, CliExit::SUCCESS);
+        assert!(error.is_empty());
+        assert!(
+            help.contains("Language of published reading content"),
+            "{help}"
+        );
+        assert!(help.contains("--language ko --locale ko"), "{help}");
+        assert!(
+            help.contains("Viewer interface and HTML default language"),
+            "{help}"
+        );
+    }
+}

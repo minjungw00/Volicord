@@ -7,12 +7,15 @@ explanation / Work**. The shared project sidebar contains the brand and the thre
 ```sh
 volicord viewer open --view overview
 volicord viewer open --view repository --language en
-volicord viewer open --view work --language ko
-volicord viewer export --output /absolute/new/viewer.html --language en
+volicord viewer open --view work --language ko --locale ko
+volicord viewer export --output /absolute/new/viewer.html --language ko --locale ko
 ```
 
 Run these from a bound repository, or supply global `--runtime` and `--project`
-options. The standalone executable supports `--runtime`, `--project`, `--locale`,
+options. `--language` selects the published reading language. `--locale` sets
+the fixed Viewer interface language and the HTML document's default language.
+Both options default to English and can be selected independently.
+The standalone executable supports `--runtime`, `--project`, `--locale`,
 `--language`, `--bind` and `--view overview|repository|work`. `--snapshot` exports
 one complete bounded publication without opening a listener; it cannot be combined
 with `--view`, `--bind` or `--guarded`.

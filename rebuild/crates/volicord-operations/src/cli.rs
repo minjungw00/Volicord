@@ -812,6 +812,10 @@ fn document_command() -> Command {
         )
 }
 
+const VIEWER_LANGUAGE_HELP: &str =
+    "Use --language ko --locale ko for Korean reading content and interface. \
+     --locale sets the Viewer interface and HTML default language.";
+
 fn viewer_command() -> Command {
     Command::new("viewer")
         .about("Open or locate the local Project Understanding Viewer")
@@ -820,6 +824,7 @@ fn viewer_command() -> Command {
         .subcommand(
             Command::new("open")
                 .about("Run the local Viewer until interrupted")
+                .after_help(VIEWER_LANGUAGE_HELP)
                 .arg(Arg::new("bind").long("bind").value_name("LOOPBACK_ADDRESS"))
                 .arg(viewer_view())
                 .arg(viewer_language()),
@@ -827,6 +832,7 @@ fn viewer_command() -> Command {
         .subcommand(
             Command::new("export")
                 .about("Export a self-contained read-only Viewer snapshot")
+                .after_help(VIEWER_LANGUAGE_HELP)
                 .arg(path_arg("output", "output", "Absolute snapshot destination").required(true))
                 .arg(viewer_language()),
         )
@@ -845,6 +851,7 @@ fn viewer_language() -> Arg {
         .long("language")
         .value_name("LANGUAGE")
         .default_value("en")
+        .help("Language of published reading content")
 }
 
 fn context_command() -> Command {
