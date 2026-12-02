@@ -57,8 +57,8 @@ fn publication_metadata_keeps_comparison_states_and_calendar_dates_distinct() {
                 if state == C::Changed {
                     assert!(summary.contains(text(
                         locale,
-                        "Explanation snapshot differs",
-                        "이 설명의 스냅샷 다름"
+                        "Explanation repository evidence differs",
+                        "설명의 저장소 근거 다름"
                     )));
                     assert!(html.contains(text(
                         locale,
@@ -69,8 +69,8 @@ fn publication_metadata_keeps_comparison_states_and_calendar_dates_distinct() {
                 if state == C::VerifiedAtRead {
                     assert!(summary.contains(text(
                         locale,
-                        "Explanation snapshot matches",
-                        "이 설명의 스냅샷 일치"
+                        "Explanation repository evidence matches",
+                        "설명의 저장소 근거 일치"
                     )));
                 }
             }
@@ -299,6 +299,18 @@ mod learning_tests {
                             let (opening, originals) = body
                                 .split_once("class=\"record-box learning-originals\"")
                                 .ok_or("supporting learning records")?;
+                            assert!(opening.contains(text(
+                                locale,
+                                "The question, choice and rationale below are original quotations.",
+                                "아래 질문과 선택, 근거는 기록된 언어로 제공합니다."
+                            )));
+                            if let Some((_, link)) =
+                                opening.split_once("class=\"learning-work-context\" href=\"#")
+                            {
+                                let (anchor, _) =
+                                    link.split_once('"').ok_or("Work context fragment")?;
+                                assert!(html.contains(&format!("id=\"{anchor}\"")));
+                            }
                             assert!(opening.contains("&lt;tagged&gt;"));
                             assert!(opening.contains("Recorded tagged alternative"));
                             assert!(opening.contains("I can follow the invariant"));

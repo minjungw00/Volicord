@@ -129,18 +129,18 @@ pub(in crate::render) fn repository_comparison_label(
     match state {
         C::VerifiedAtRead => text(
             locale,
-            "Explanation snapshot matches",
-            "이 설명의 스냅샷 일치",
+            "Explanation repository evidence matches",
+            "설명의 저장소 근거 일치",
         ),
         C::Changed => text(
             locale,
-            "Explanation snapshot differs",
-            "이 설명의 스냅샷 다름",
+            "Explanation repository evidence differs",
+            "설명의 저장소 근거 다름",
         ),
         C::Unavailable => text(
             locale,
-            "Explanation snapshot comparison unavailable",
-            "이 설명의 스냅샷 비교 불가",
+            "Explanation repository comparison unavailable",
+            "설명의 저장소 근거 비교 불가",
         ),
         C::NotChecked => text(
             locale,

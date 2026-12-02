@@ -299,6 +299,24 @@ impl<'a> ReaderAnswers<'a> {
             references: ReferenceTargets::default(),
         }
     }
+    fn article(
+        answers: &'a volicord_projections::QuestionAnswers,
+        request: &ViewerRequest,
+        work: Option<&UnderstandingWork>,
+    ) -> Self {
+        let subject = work.map_or_else(
+            || "repository".into(),
+            |work| format!("work:{}", work.work_item_id),
+        );
+        Self::new(
+            answers,
+            request.project_id,
+            &subject,
+            &request.requested_language,
+            "article",
+        )
+    }
+
     fn with_references(mut self, references: ReferenceTargets<'a>) -> Self {
         self.references = references;
         self
@@ -714,8 +732,23 @@ fn work_detail(
             reader.with_references(references),
         );
     }
-    for (candidate, basis) in learning {
-        learning_card(&mut related, r, w.work_item_id, candidate, basis);
+    if !learning.is_empty() {
+        let article = ReaderAnswers::article(&answers, r, Some(w));
+        let context = article
+            .provenance
+            .as_ref()
+            .filter(|publication| publication.language == r.requested_language)
+            .map(|_| document_anchor(&article, "reading"));
+        for (candidate, basis) in learning {
+            learning_card(
+                &mut related,
+                r,
+                w.work_item_id,
+                candidate,
+                basis,
+                context.as_deref(),
+            );
+        }
     }
     for q in p
         .resume

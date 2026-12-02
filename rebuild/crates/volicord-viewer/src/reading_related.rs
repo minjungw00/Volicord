@@ -441,6 +441,7 @@ pub(super) fn learning_card(
     work: ContextItemId,
     candidate: &volicord_projections::CandidateInspection,
     basis: &volicord_projections::LearningExplanationBasis,
+    work_explanation: Option<&str>,
 ) {
     let RelatedReading {
         body: html,
@@ -501,6 +502,25 @@ pub(super) fn learning_card(
     html.push_str(&format!(
         "<div class=\"learning-candidate-inspection\" id=\"{body_id}\" tabindex=\"-1\">"
     ));
+    html.push_str(&format!(
+        "<p class=\"source-note\">{}</p>",
+        text(
+            r.locale,
+            "The question, choice and rationale below are original quotations.",
+            "아래 질문과 선택, 근거는 기록된 언어로 제공합니다."
+        )
+    ));
+    if let Some(anchor) = work_explanation {
+        html.push_str(&format!(
+            "<p><a class=\"learning-work-context\" href=\"#{}\">{}</a></p>",
+            escape(anchor),
+            text(
+                r.locale,
+                "Read the Work explanation for context",
+                "작업 설명에서 배경 읽기"
+            )
+        ));
+    }
     if let Some(problem) = &basis.problem {
         html.push_str(&format!(
             "<blockquote class=\"related-opening-question\" lang=\"\">{}</blockquote>",

@@ -46,18 +46,7 @@ pub(super) fn render_document(
     work: Option<&UnderstandingWork>,
     attachments: DocumentAttachments<'_>,
 ) {
-    let subject = work.map_or_else(
-        || "repository".into(),
-        |w| format!("work:{}", w.work_item_id),
-    );
-    let answers = ReaderAnswers::new(
-        answers,
-        r.project_id,
-        &subject,
-        &r.requested_language,
-        "article",
-    )
-    .with_references(attachments.references);
+    let answers = ReaderAnswers::article(answers, r, work).with_references(attachments.references);
     render_document_body(html, r, &answers, work, attachments);
 }
 

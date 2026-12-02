@@ -1875,8 +1875,10 @@ actual related Decisions and permitted Learning Deliberations for the exact Work
 are peer disclosure cards. Either kind can supply the section on its own. Each
 initially collapsed card shows its title, kind and recorded state. A Learning
 card shows the recorded problem, selection and response rationale in the
-original language when available. Alternatives, feedback and retained rounds
-remain available for inspection. The card
+original language when available, with a localized notice. When an admitted
+Work article is available in the requested language, the card links to its
+explanation for context. Alternatives, feedback and retained rounds remain
+available for inspection. The card
 keeps the Session Candidate role and its original fragment target. The Work
 outline links directly to each card's body. Outline labels can show an authored
 reference's text, with the outline entry itself pointing to the document heading.
