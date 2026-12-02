@@ -80,7 +80,8 @@ PLACEHOLDER_VALUES = {
 }
 def workflow_contract():
     return {"operations": ["capture-human-viewer-observations", "prepare-qualitative-review",
-        "inspect-agent-review", "apply-human-observation-assessments", "converse-qualitative-review", "validate-qualitative-review",
+        "inspect-agent-review", "declare-reader-acceptance", "apply-human-observation-assessments",
+        "converse-qualitative-review", "validate-qualitative-review",
         "record-qualitative-review", "package-review"],
         "input": "immutable_evidence_set_and_optional_machine_run", "campaign_mutation": False,
         "review_root": "separate_from_campaign", "draft": "draft.json", "recorded": "recorded/review.json",
@@ -563,7 +564,10 @@ def select_evidence(root, manifest, evaluation, *, include_raw, cli_observation_
 
 
 INSTRUCTIONS = b"""Read preparation.json for the maintained rubric, identity, evidence index and limits.
-Human operators prepare changed-display contexts first, capture direct experience once,
+For ordinary reader acceptance, use declare-reader-acceptance on the exact verified
+localized campaign delivery. It retains the reader's own verdict without asserting
+unreported live criteria. For specific live claims, prepare the displayed contexts,
+capture direct experience once,
 and apply supported formal mappings with apply-human-observation-assessments. Ask the
 person only for ambiguity, contradiction or genuinely missing experience, never schema
 fields. Rubric not_reviewed counts are not remaining questions. Preserve not_reported;
@@ -1077,9 +1081,11 @@ def prepare(root, output, *, reviewer_kind, session_id=None, identity=None, eval
     if evaluation_path is not None:
         review.require(evaluation_runs.read_publication(evaluation_path, for_review=True) == publication,
             "machine run changed during preparation")
+    deliveries = review.reader_deliveries(index) if reviewer_kind == "human" else {}
     publish_directory(output, files)
     return {"state": "prepared", "review_root": str(output), "package_id": package_id,
         "review_run_id": reviewer["run_id"], "reviewer_kind": reviewer_kind,
+        "reader_deliveries": deliveries,
         "preparation_sha256": digest(preparation_bytes), "qualification_state": "not_run"}
 
 
@@ -1364,8 +1370,11 @@ def validate(root, draft):
 def record(root, draft):
     preparation, sha, package, snapshot = verified_package_bytes(root)
     data = draft_bytes(root, draft, package)
-    result = review.validate_value(preparation, sha, decode_review_json(data))
-    review.require(result["counts"]["not_reviewed"] < sum(result["counts"].values()), "empty draft is not a completed review effort")
+    value = decode_review_json(data)
+    result = review.validate_value(preparation, sha, value)
+    review.require(value["reader_acceptance"]
+        or result["counts"]["not_reviewed"] < sum(result["counts"].values()),
+        "empty draft is not a completed review effort")
     receipt = {"kind": "dogfood_qualitative_review_receipt", "schema_version": 2,
         "review_run_id": preparation["reviewer"]["run_id"], "reviewer_kind": preparation["reviewer"]["kind"],
         "preparation_sha256": sha, "review_sha256": digest(data), "result": result}

@@ -289,11 +289,14 @@ def prepare(
     source_root: Path,
     binary: Path,
     reader_languages=None,
+    required_reader_locales=None,
     **preparation_options,
 ) -> None:
     source = repository_input(root.parent / f"{root.name}-repositories.json", source_root)
     configuration = json.loads(source.read_text())
     configuration['reader_languages'] = ['en'] if reader_languages is None else reader_languages
+    if required_reader_locales is not None:
+        configuration["required_reader_locales"] = required_reader_locales
     campaign.write_json(source, configuration)
     original_clean = harness.git_clean
     original_identity = harness.repository_identity
@@ -470,7 +473,9 @@ def snapshotter(
     assert locale in {'en', 'ko'}
     assert isinstance(language, str) and language.strip()
     destination.write_text(
-        f'<!doctype html><html lang="{locale}"><body data-viewer-mode="snapshot" data-project-id="{project_id}" data-requested-language="{html.escape(language, quote=True)}">fixture {html.escape(language)}</body></html>\n',
+        f'<!doctype html><html lang="{locale}"><body data-viewer-mode="snapshot" '
+        f'data-project-id="{project_id}" data-requested-language="{html.escape(language, quote=True)}">'
+        f'<article data-reader-publication="fixture">{html.escape(language)}</article></body></html>\n',
         encoding="utf-8",
     )
     return {"status": "passed"}

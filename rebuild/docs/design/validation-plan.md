@@ -445,7 +445,7 @@ continues to evaluate each session's observed decisions and reader experience.
 | Optional Naturalistic telemetry | Only actual candidate-bound per-instance samples and lifecycle/coverage in selected windows | Retain valid observation within its actual candidate/Runtime/window; never reuse V11 RSS as user-run telemetry | Default not selected retains initialized `not_observed` and null/unmeasured values. Selected but not started remains unmeasured; attempts preserve partial/failed facts. Malformed submission is rejected, never reset | None on default user-experience path; operator explicitly selects and runs characterization when desired |
 | Raw integrity | Frozen task/session/activation/candidate, inventory, privacy and source binding of exact submitted bytes | Immutable same evidence set passes maintained integrity checks | Tampering, candidate/binary mismatch, malformed raw/resource evidence or changed binding rejects processing; fresh campaign needs fresh raw sessions | Perform actual authorized sessions and provide original captures; never edit historical evidence |
 | Agent review | Independent evidence-grounded semantic judgment over exact evidence/rubric/policy identities | Same recorded judgment remains applicable to its bound inputs; preparation does not pre-award quality | New evidence or applicable policy/rubric change needs new append-only review; conflicts/high-impact gaps retain escalation | No substitute user judgment; actual independent agent assesses Learning, grounding and interaction coverage |
-| Human observation | Personally inspected en/ko live displays, accessibility/responsiveness, multi-Work and applicable Decision comprehension | Same captured display/evidence and recorded human scope; bounded reuse only as allowed by qualitative-review owner | New displayed state, changed evidence, required omission or conflict needs actual personal observation/resolution | Personally inspect required surfaces and give judgments; agent-authored support cannot satisfy this |
+| Human observation | Scoped reader acceptance of a verified Viewer delivery and any detailed live claims actually assessed | Exact delivered evidence or captured live context and recorded human scope | Changed delivery, missing required locale or material conflict needs scoped observation or resolution | Confirm the inspected language and judgment once; use detailed captures for exact live claims |
 | Final qualification | Exact candidate technical evidence plus immutable campaign, evaluation, reviews, topology and required human criteria | Maintained consumer verifies original inputs; copied lineage replays only packaged claims | Missing technical evidence stays `not_provided`/unresolved; verified failed evidence blocks; invalid/inapplicable evidence rejects. Required Learning/human/coverage gaps and hard findings remain effective | Explicit replacement/Phase 9 approval only after complete qualification; no such approval is implied by preparation |
 
 After an original live campaign has been collected, a separate explanation-only
@@ -2457,9 +2457,11 @@ violation. `insufficient_evidence` means an opportunity may matter but the
 available evidence cannot establish a judgment. `not_applicable` requires a
 permitted structural reason. Genuinely optional opportunities outside required workload-intent coverage
 may be `not_observed`. Explicit learning/collaboration requires a recognition
-and meaningful-fork judgment, and campaign interaction coverage is always required. Direct human Viewer/browser and applicable Decision-comprehension
-observations remain required and cannot be supplied by agent prose or static
-markup. Review runs preserve identity, inspected evidence, reasoning,
+and meaningful-fork judgment, and campaign interaction coverage is always required.
+Scoped acceptance requires a reader's own judgment of a verified Viewer delivery for the
+required locale scope. Detailed live Viewer claims need their own direct observations.
+Historical Decision fidelity can be reviewed using the measured conversation and
+canonical Decision. Review runs preserve identity, inspected evidence, reasoning,
 uncertainty, counterevidence and machine relationships; later runs are
 append-only. Substantive disagreement is review evidence and high-impact
 authority/context-recovery disagreement may require targeted human resolution.
@@ -3089,10 +3091,10 @@ consequence attribution을 각각 검사한다. 이 구조는 phrase별 verdict�
 근거가 부족하면 `insufficient_evidence`를 유지한다.
 Technical result의 `qualitative_review = not_recorded`는 review publication과 독립이며 기존
 qualification은 `qualification_policy.py`가 결정한다. Volicord one-Project/three-Work continuity는
-main-campaign journey의 immutable structural finding이 소유한다. Live accessibility, browser input/paint
-responsiveness, 그 Viewer organization의 human comprehension과 실제 사용자 Decision comprehension은
-human observation을 요구하고 나머지 semantic criteria는 evidence-backed agent
-review로 해결할 수 있다. Conflict는 해당 criterion만 human에게 escalate한다. Authority/context-recovery
+main-campaign journey의 immutable structural finding이 소유한다. 일반 Viewer 수락은 검증된 배포본과
+실제 관찰 언어를 확인한 사용자 판정으로 기록한다. 세부 live accessibility, browser input/paint 및
+Viewer 조작 지표를 판정할 때는 해당 행동의 직접 관찰이 필요하다. 과거 Decision 충실도는
+실제 대화와 정본을 근거로 독립 판정할 수 있다. Conflict는 해당 criterion만 human에게 escalate한다. Authority/context-recovery
 insufficiency는 stronger actual evidence와 independent review 전까지 unresolved다. Human은 `resolves_review_runs`로 충돌한 review ID를
 명시하며 무관한 criterion을 재검토할 필요가 없다. 어떤 hard violation도 override하지 못한다.
 Human conversational capture는 multi-line observation과 limit을 한 response로 보존하고,
@@ -3736,8 +3738,8 @@ attempts remain failed evidence; supporting browser checks do not establish Huma
 
 ### Retained qualitative evidence access
 
-Current review capture schema 5, review schema/policy 19, evaluation policy
-`evidence-evaluation-16` and qualification policy `replacement-qualification-16`
+Current review capture schema 5, review schema/policy 20, evaluation policy
+`evidence-evaluation-18` and qualification policy `replacement-qualification-17`
 preserve supported exact invocations, numeric signal/exit completion, available
 combined process output, wrapper source/completion, normalized operation detail,
 and readable retained canonical Source rows. These remain local untrusted evidence.

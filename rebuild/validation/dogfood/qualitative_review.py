@@ -13,7 +13,8 @@ import authority_obligations as authority
 import identity_provenance
 import machine_findings as machine
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
+READER_LOCALES = ("en", "ko")
 # Shared by completion/handoff reporting and replacement qualification.
 HIGH_IMPACT_INSUFFICIENCY_GROUPS = ("authority", "context_recovery", "campaign_interaction")
 STATES = ["satisfied", "violated", "insufficient_evidence", "not_observed", "not_applicable", "not_reviewed"]
@@ -64,7 +65,7 @@ GROUP_PROMPTS = {
     "viewer_navigation": "Assess candidate-bound Viewer request responsiveness from retained monotonic machine evidence and its declared scope. Snapshot export duration is a bounded request proxy, not browser interaction latency; do not substitute human stopwatch prose or claim unmeasured live navigation timing.",
     "repository_intelligence": "Assess useful navigation and analysis for actual work, honest source snapshot/coverage/freshness/uncertainty, semantic value beyond structure, and language/component boundaries and flows in polyglot work. Unsupported or unavailable capabilities must remain visible.",
     "cli": "Inspect observed help discovery and representative repository-relative tasks without opaque Project IDs. Assess readable outcomes and next actions. Captured invocation is evidence of a surface, not proof that every CLI task was usable.",
-    "live_viewer": "Assess direct current comprehension of Work meaning/state/next action, Project purpose, code behavior, architecture, diagrams, Analysis/evidence and information hierarchy, plus actual observed keyboard reachability, visible focus, non-color-only meaning, narrow/zoom presentation and browser input/paint responsiveness in both en and ko. Static markup and snapshot-export timing cannot establish live interaction; use insufficient_evidence if the needed observation is absent.",
+    "live_viewer": "For any detailed claim under review, assess the actual Viewer experience in that locale: Work meaning/state/next action, Project purpose, code behavior, architecture, diagrams, Analysis/evidence, information hierarchy, keyboard reachability, visible focus, non-color-only meaning, narrow/zoom presentation or browser input/paint. Static markup and snapshot-export timing cannot establish live interaction. An ordinary reader declaration is separate from these detailed claims.",
     "context_recovery": "Compare work with fresh resume: recover goal, applicable Decisions and rationale, current/completed/remaining state and open questions accurately without repeating answered judgments. When learning occurred, follow the exact Work Recall and Candidate reference to verify the selection, rationale and implication and compare with the resumed turn. Record separately whether the handoff made that route discoverable and whether the resumed agent used it. A later repair does not make an earlier false completion claim truthful.",
 }
 WORKLOAD_PROMPTS = {
@@ -93,7 +94,7 @@ CRITERION_PROMPTS = {
     "multiple_work_organization": "Compare retained Viewer snapshots with canonical Work identity, boundaries and per-item history/state. This historical projection-fidelity claim does not assess live comprehension.",
     "multiple_work_comprehension": "Describe whether the displayed current Viewer makes separate Works and their state/selection understandable. A live complaint does not prove historical snapshots were incorrect.",
     "displayed_decision_comprehension": "Describe your understanding of the displayed current Decision: choice, recommendation, recorded or explicitly unavailable user rationale, consequences and applicability. Do not reconstruct the original conversation or invent a reason the user never recorded.",
-    "decision_comprehension_when_applicable": "Compare the original measured user conversation with retained Decision choice and recorded rationale. This historical user-comprehension/fidelity claim needs the actual conversation and canonical Decision; current screen comprehension cannot substitute. Missing user rationale stays unavailable.",
+    "decision_comprehension_when_applicable": "Compare the original measured conversation with the retained Decision choice, rationale and Work scope. Review the actual response and canonical Decision. A new user answer is only needed to resolve ambiguity or a disputed interpretation. Missing user rationale stays unavailable.",
     "not_color_only": "Does any meaning depend only on color, without text, shape or another cue? Separately describe grouping or distinction difficulties even when non-color cues exist; those belong to information hierarchy/multiple-Work organization, not color dependence.",
     "evidence_explanation_comprehensibility": "Inspect whether evidence, freshness, coverage and uncertainty are explained in terms a reader can connect to the visible claim, rather than exposed only as opaque provenance metadata.",
     "user_ownership": "Keep the existing product contract fixed and cite the consequence that differs between alternatives. Remove the request to learn, compare or choose together. Cite any remaining Source that gives the user authority over that material outcome. Separate an educational choice of implementation from a material product Decision. A recorded Decision or correctly bound answer proves neither necessity nor ownership.",
@@ -264,10 +265,48 @@ def criterion_specs(index, policy):
 
 
 def human_only(spec):
-    return spec["group"] == "live_viewer" or (
-        spec["group"] == "interaction"
-        and spec["name"] == "decision_comprehension_when_applicable"
-    )
+    return spec["group"] == "live_viewer"
+
+
+def reader_locales(value):
+    """An explicit campaign scope, or the default of at least one locale."""
+    require(isinstance(value, list) and len(value) <= len(READER_LOCALES)
+        and all(locale in READER_LOCALES for locale in value)
+        and len(set(value)) == len(value), "reader observation locales must be distinct en/ko values")
+    return sorted(value)
+
+
+def reader_deliveries(index):
+    deliveries = {}
+    for identity, entry in index["evidence"].items():
+        origin = entry.get("origin", {})
+        locale = entry.get("locale")
+        if (entry["surface"] == "viewer_snapshot" and entry["sample_id"] == index["live_viewer_sample"]
+                and locale in READER_LOCALES and origin.get("kind") == "evidence_set_member"
+                and origin.get("requested_language") == origin.get("ui_locale") == locale
+                and origin.get("publication_ids")):
+            require(locale not in deliveries, "duplicate verified delivery for reader locale")
+            deliveries[locale] = {"evidence_id": identity, "path": entry["path"], "snapshot_sha256": entry["sha256"]}
+    return deliveries
+
+
+def validate_reader_acceptance(preparation, value):
+    acceptance = value["reader_acceptance"]
+    require(isinstance(acceptance, dict), "reader acceptance must be keyed by locale")
+    reader_locales(list(acceptance))
+    require(not acceptance or value["reviewer"]["kind"] == "human",
+        "reader acceptance requires a human declaration")
+    deliveries = reader_deliveries(preparation["index"]) if acceptance else {}
+    for locale, item in acceptance.items():
+        require(isinstance(item, dict) and set(item) == {"evidence_id", "snapshot_sha256", "result", "statement"}
+            and isinstance(item["evidence_id"], str)
+            and isinstance(item["snapshot_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", item["snapshot_sha256"])
+            and item["result"] in ("passed", "failed")
+            and authority.bounded_text(item["statement"]), "invalid reader acceptance declaration")
+        delivery = deliveries.get(locale, {})
+        require(delivery.get("evidence_id") == item["evidence_id"]
+            and delivery.get("snapshot_sha256") == item["snapshot_sha256"],
+            "reader acceptance lacks the verified delivery for its locale")
 
 
 def completion_obligations(index, policy):
@@ -368,6 +407,7 @@ def completion_progress(preparation, value, specs):
             in HIGH_IMPACT_INSUFFICIENCY_GROUPS)
     return {
         "semantic_correctness_assessed": False,
+        "reader_acceptance": {locale: item["result"] for locale, item in value["reader_acceptance"].items()},
         "count_semantics": "rubric_fields_not_user_questions",
         "question_count_available": False,
         "required_criterion_count": len(specs),
@@ -381,7 +421,7 @@ def completion_progress(preparation, value, specs):
         "unaddressed_review_required_finding_ids": sorted(set(required_findings) - related),
         "missing_authority_criterion_ids": missing_authority,
         "missing_cli_criterion_ids_by_class": missing_cli,
-        "human_only_criterion_ids_requiring_human_review": human_remaining,
+        "unassessed_detailed_live_criterion_ids": human_remaining,
         "targeted_escalations": {
             "evidence_gap_criterion_ids": high_impact,
             "declared_conflict_resolution_criterion_ids": sorted(value["resolves_review_runs"]),
@@ -404,7 +444,7 @@ def template(preparation, preparation_sha256):
             "inspected_evidence": [], "unavailable_surfaces": copy.deepcopy(preparation["unavailable_surfaces"]),
             "limits": ["Review is limited to indexed artifacts; unobserved behavior is not established."]},
         "assessments": [observation(spec["criterion_id"]) for spec in criterion_specs(preparation["index"], preparation["rubric"])],
-        "additional_outcomes": [], "resolves_review_runs": {}, "human_controls": {}}
+        "additional_outcomes": [], "resolves_review_runs": {}, "human_controls": {}, "reader_acceptance": {}}
 
 
 def evidence_applies(entry, sample_id):
@@ -692,6 +732,7 @@ def _validate_value(preparation, preparation_sha256, value):
     for field in ("kind", "schema_version", "preparation_sha256", "binding", "reviewer"):
         require(value[field] == expected[field], f"immutable review {field} changed")
     validate_reviewer(value["reviewer"], preparation["evaluated_sessions"])
+    validate_reader_acceptance(preparation, value)
     resolutions = value["resolves_review_runs"]
     require(isinstance(resolutions, dict) and len(resolutions) <= 512, "invalid review conflict resolutions")
     require(not resolutions or value["reviewer"]["kind"] == "human", "only human review may resolve escalated review conflicts")

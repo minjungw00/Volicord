@@ -506,6 +506,36 @@ def _store_draft(root, draft_path, draft, *, snapshot, original_draft):
     return data
 
 
+def declare_reader_acceptance(review_root, locale, snapshot, result, response):
+    """Preserve the reader's own scoped verdict on an exact delivered snapshot."""
+    ops = _ops()
+    root = review_root.resolve()
+    preparation, sha, package, snapshot_bytes = ops.verified_package_bytes(root)
+    review.require(preparation["reviewer"]["kind"] == "human" and not (root / "recorded").exists(),
+        "reader acceptance requires an unrecorded human preparation")
+    review.reader_locales([locale])
+    delivery = review.reader_deliveries(preparation["index"]).get(locale, {})
+    snapshot_sha256 = ops.digest(ops.bounded_read(snapshot, ops.MAX_FILE_BYTES))
+    review.require(delivery.get("snapshot_sha256") == snapshot_sha256,
+        "reviewed snapshot does not match the verified campaign delivery")
+    draft_path = root / "draft.json"
+    original = ops.draft_bytes(root, draft_path, package)
+    draft = ops.decode_review_json(original)
+    review.require(locale not in draft["reader_acceptance"], "reader acceptance already exists for this locale")
+    answer_bytes = ops.bounded_read(response, 32 * 1024)
+    draft["reader_acceptance"][locale] = {
+        "evidence_id": delivery["evidence_id"], "snapshot_sha256": snapshot_sha256,
+        "result": result, "statement": answer_bytes.decode("utf-8"),
+    }
+    review.validate_value(preparation, sha, draft)
+    review.require(ops.digest(ops.bounded_read(snapshot, ops.MAX_FILE_BYTES)) == snapshot_sha256
+        and ops.bounded_read(response, 32 * 1024) == answer_bytes,
+        "reader acceptance inputs changed during declaration")
+    data = _store_draft(root, draft_path, draft, snapshot=snapshot_bytes, original_draft=original)
+    return {"state": "draft_updated", "locale": locale, "result": result,
+        "snapshot_sha256": snapshot_sha256, "draft_sha256": ops.digest(data)}
+
+
 def apply_observation_assessments(review_root, mapping_path):
     """Operator maps already captured experience; no verdict or user prose is generated.
 
@@ -605,13 +635,10 @@ def converse_one(review_root, *, criterion_number=None, resolve_review_roots=(),
     draft = ops.decode_review_json(original_draft)
     specs = review.criterion_specs(preparation["index"], preparation["rubric"])
     if criterion_number is None:
+        review.require(not draft["reader_acceptance"],
+            "reader acceptance is already recorded in the draft; select an exact criterion for additional observation")
         positions = [number for number, item in enumerate(draft["assessments"])
                      if item["assessment"] == "not_reviewed" and review.human_only(specs[number])]
-        review.require(positions, "all prepared criteria already have a judgment")
-        positions = [n for n in positions if not (
-            specs[n]["name"] == "decision_comprehension_when_applicable"
-            and (states := _resolution_runs(resolve_review_roots, specs[n]["criterion_id"]))
-            and all(state == "not_applicable" for _, state in states))]
         review.require(positions, "no targeted human question remains; other rubric gaps are not a question queue")
         position = positions[0]
     else:

@@ -594,9 +594,9 @@ absent Learning behavior cannot silently become `not_observed`. Campaign-level
 leaves qualification unresolved, and substantive observed Product violation blocks.
 Review consumes raw interactions, factual diagnostics, source authority and independent
 agent semantic judgment. Optional opportunities outside required intent coverage may
-still be `not_observed`. Exact-candidate
-technical and evidence-integrity failures remain hard; direct human Viewer,
-browser and applicable Decision comprehension cannot be supplied by agents.
+still be `not_observed`. Exact-candidate technical and evidence-integrity failures
+remain hard. Reader acceptance and detailed live Viewer claims require human observation.
+Historical Decision fidelity can be reviewed from the original conversation and canonical Decision.
 Qualification never grants Phase 9 readiness. Only explicit
 `approve-phase-9` authorization can do so. Result-lineage publication and
 verification preserve the exact evidence and decision chain.
@@ -1603,12 +1603,17 @@ recommendation bases; Work and Decision retain 35 and 34 Source statuses respect
 The current boundary receipt requires at least 32, rather than substituting long actor
 metadata for a many-Source case. Prose and fixture Source observations remain authored support.
 
-Human review captures direct experience once per locale after local contexts are prepared.
-The operator can use `apply-human-observation-assessments --review-root ROOT --mapping FILE`
-to bind several supported live assessments to that exact answer without asking the person
-for schema fields. Original conversation/snapshot fidelity and high-impact execution
-escalations retain their own evidence paths. Unreviewed rubric counts are not remaining
-human questions. Procedure and current identities are owned by
+For routine reader acceptance, deliver the exact campaign Viewer snapshot for the language
+the reader will inspect. Obtain one statement covering the inspected scope and verdict. In
+a human review preparation, run `declare-reader-acceptance --review-root ROOT --locale ko
+--snapshot REVIEWED_HTML --result passed --response READER_UTF8_FILE`, then validate and record
+the draft. An absent or empty `required_reader_locales` in the initial repository input accepts
+one observed locale. Set it before campaign preparation if particular locales must be observed.
+Other locales and detailed live behaviors remain unobserved unless supported separately.
+For a reported live issue or detailed browser claim, use the maintained live capture and
+`apply-human-observation-assessments --review-root ROOT --mapping FILE`. Use the original
+conversation and canonical Decision for historical fidelity, seeking additional user input
+only when needed to resolve a material ambiguity. Procedure and current identities are owned by
 [qualitative review](../docs/design/qualitative-review.md) and
 [display observation](dogfood/viewer-observation.md).
 

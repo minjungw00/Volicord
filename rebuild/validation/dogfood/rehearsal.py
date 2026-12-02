@@ -134,7 +134,8 @@ def controls(root, campaign_root, manifest, evaluation_path, review_root, qualif
     projected["records"] = []
     rejected(lambda: review_captures.validate(review.encoded(projected)))
     checks["review_projection_omission"] = "passed"
-    require(qualified["qualitative_review"]["human_escalations"]
+    require(qualified["reader_acceptance"]["state"] == "unresolved"
+        and set(qualified["reader_acceptance"]["locales"].values()) == {"not_observed"}
         and all(r["kind"] == "agent" for r in qualified["qualitative_review_runs"]), "fabricated human observations")
     checks["absent_human_observations"] = "passed"
     rejected(lambda: review.prepare(campaign_root, root / "forbidden-human", reviewer_kind="human"))
@@ -960,7 +961,7 @@ def pipeline(root, candidate, binary, logs):
     expected = json.loads(FIXTURE.read_bytes())["expected_inner"]
     require(qualified["replacement_qualification"] == expected["replacement_qualification"]
         and qualified["qualitative_review"]["unresolved_criteria"]
-        and qualified["qualitative_review"]["human_escalations"]
+        and qualified["reader_acceptance"]["state"] == "unresolved"
         and not qualified["replacement_pass_candidate"] and not qualified["phase_9_ready"],
         "missing observations were promoted")
     rejected(lambda: purpose.require_measured(qualified))

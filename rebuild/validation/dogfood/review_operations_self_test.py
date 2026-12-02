@@ -158,7 +158,7 @@ def assert_review_workflow(root, parent):
     assert len(completion["missing_criterion_ids"]) == obligations["criterion_coverage"]["required_count"]
     assert set(completion["missing_cli_criterion_ids_by_class"]) == set(c.CLASSES)
     assert completion["missing_authority_criterion_ids"]
-    assert completion["human_only_criterion_ids_requiring_human_review"] == obligations["human_only_criteria"]
+    assert completion["unassessed_detailed_live_criterion_ids"] == obligations["human_only_criteria"]
     copy_target = parent / "review-safe-repeat"
     repeated = ops.prepare(root, copy_target, reviewer_kind="agent", session_id="review-session", run_id="a" * 32)
     assert repeated["package_id"] == result["package_id"]
@@ -1345,7 +1345,8 @@ class WorkflowTests(unittest.TestCase):
         binary = cls.parent / "bin/volicord"
         fixtures.write_fake_binary(binary)
         with patch.object(harness, "git_clean", return_value=True):
-            cls.root, raw, bundles = fixtures.prepared_batch(cls.parent, "campaign", binary, reader_languages=['en','ko','ja'])
+            cls.root, raw, bundles = fixtures.prepared_batch(cls.parent, "campaign", binary,
+                reader_languages=['en', 'ko', 'ja'], required_reader_locales=['ko'])
             import hashlib
             import explanation_evidence as explanations
             from explanation_evidence_self_test import publish_fixture
@@ -2113,9 +2114,9 @@ class WorkflowTests(unittest.TestCase):
             result["qualitative_review"]["violated_criteria"])
         for locale in ("en", "ko"):
             self.assertIn(f"journey-volicord/live_viewer/{locale}/displayed_decision_comprehension",
-                result["qualitative_review"]["unresolved_criteria"])
+                result["qualitative_review"]["not_observed_criteria"])
 
-    def test_default_conversation_targets_human_scope_and_skips_resolved_inapplicability(self):
+    def test_default_conversation_targets_only_detailed_live_scope(self):
         target = self.target()
         ops.prepare(self.root, target, reviewer_kind="human", include_raw=True)
         p, _, _ = ops.load_package(target)

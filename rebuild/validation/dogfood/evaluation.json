@@ -385,7 +385,7 @@
       "purpose": "Review independently material outcomes observed in actual Work and coupled artifacts."
     },
     "qualification_authority": false,
-    "policy_revision": 19,
+    "policy_revision": 20,
     "reviewer_kinds": [
       "agent",
       "human"
@@ -469,6 +469,7 @@
         "capture-human-viewer-observations",
         "prepare-qualitative-review",
         "inspect-agent-review",
+        "declare-reader-acceptance",
         "apply-human-observation-assessments",
         "converse-qualitative-review",
         "validate-qualitative-review",
@@ -498,7 +499,7 @@
       "cli_observations": "explicit_candidate_bound_raw_identity_and_path_safe_repository_class_process_observations",
       "qualification_authority": false
     },
-    "schema_version": 19
+    "schema_version": 20
   },
   "fixture_regression_command": [
     "python3",
@@ -968,12 +969,11 @@
     }
   },
   "qualification_policy": {
-    "revision": "replacement-qualification-16",
+    "revision": "replacement-qualification-17",
     "human_required": [
-      "interaction/decision_comprehension_when_applicable",
       "live_viewer/*"
     ],
-    "human_rationale": "Current Viewer comprehension, accessibility and input/paint experience, plus original user Decision comprehension, require direct human observation. Historical artifact fidelity remains separate.",
+    "human_rationale": "Direct reader acceptance uses a human declaration tied to the verified delivery, or complete live human observation for the locale. Unreported detailed claims stay unobserved. Historical Decision fidelity uses the original conversation and the canonical Decision.",
     "agent_permitted": "All other rubric criteria with required evidence surfaces and valid references.",
     "conflicts": "A human assessment must explicitly resolve the conflicting review run IDs.",
     "insufficient": "Unresolved evidence gaps require stronger actual evidence and independent review; human routing is for direct experience and explicit review conflicts.",

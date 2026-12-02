@@ -511,9 +511,13 @@ def _verify(root):
     resource_observer.validate(evidence_set["naturalistic_memory_evidence"],
         evidence_set["candidate_artifacts"]["volicord-mcp"]["sha256"])
     resource_observer.validate_bindings(evidence_set["naturalistic_memory_evidence"], evidence_set["journeys"])
+    repository_input = decode_json_object(members.read(root / "source/repository-input.json"),
+        "copied repository input")
     replayed = qualification_policy.combine(evaluation, specs, review_values,
         qualification["technical_gate"], evidence_validity=qualification["evidence_validity"],
-        naturalistic_resource=evidence_set.get("naturalistic_memory_evidence"))
+        naturalistic_resource=evidence_set.get("naturalistic_memory_evidence"),
+        required_reader_locales=qualification_policy.reader_locale_scope(repository_input,
+            evidence_set["live_evidence_obligations"]))
     review.require(operations.encoded(replayed) == operations.encoded({
         key: qualification[key] for key in replayed}),
         "result lineage qualification contradicts evaluation and recorded reviews")

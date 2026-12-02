@@ -195,8 +195,13 @@ def load_campaign(root: Path, *, validate_private: bool = True) -> dict[str, Any
             value.get("candidate_artifacts", {}).get("volicord-mcp", {}).get("sha256"))
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise CampaignError("invalid naturalistic MCP resource evidence") from error
-    if value.get("live_evidence_obligations") != live_evidence_obligations(
-            value.get("candidate_artifacts", {}), value["naturalistic_memory_evidence"]):
+    obligations = value["live_evidence_obligations"]
+    reader_acceptance = obligations.get("reader_acceptance", {})
+    if not isinstance(reader_acceptance, dict):
+        raise CampaignError("invalid reader acceptance scope")
+    reader_scope = reader_acceptance.get("required_locales")
+    if obligations != live_evidence_obligations(value["candidate_artifacts"],
+            value["naturalistic_memory_evidence"], reader_scope=reader_scope):
         raise CampaignError("live evidence obligation classification changed")
     return value
 
@@ -232,10 +237,10 @@ def naturalistic_memory_evidence(
 
 
 def live_evidence_obligations(
-    candidate_artifacts: dict[str, dict[str, str]], resource=None,
+    candidate_artifacts: dict[str, dict[str, str]], resource=None, *, reader_scope=None,
 ) -> dict[str, Any]:
-    """Keep deterministic support distinct from required live/naturalistic evidence."""
-    return {
+    """Describe the observed scope and preserve historical metadata for old runs."""
+    obligations = {
         "kind": "dogfood_live_evidence_obligations",
         "schema_version": 1,
         "live_viewer": {
@@ -256,6 +261,22 @@ def live_evidence_obligations(
         },
         "naturalistic_resource": resource if resource is not None else naturalistic_memory_evidence(candidate_artifacts),
     }
+    if reader_scope is not None:
+        from qualitative_review import reader_locales
+        obligations["schema_version"] = 2
+        obligations["reader_acceptance"] = {
+            "status": "required_human_declaration",
+            "required_locales": reader_locales(reader_scope),
+            "minimum_observed_locales": 1,
+            "verified_delivery_or_detailed_live_observations": True,
+        }
+        obligations["live_viewer"] = {
+            "status": "additional_scope_for_detailed_claims",
+            "locales": ["en", "ko"],
+            "static_html_may_substitute": False,
+            "agent_review_may_substitute": False,
+        }
+    return obligations
 
 
 def verify_candidate_artifacts(
@@ -1228,12 +1249,15 @@ def prepare_campaign(
     require_current_candidate(candidate_head)
     evidence_purpose.validate(purpose)
     import qualification_policy
+    import qualitative_review
     technical_evidence = qualification_policy.read_technical(candidate_head, capsule_path, archive_path)
     technical = technical_evidence.observation
     if technical["state"] == "failed":
         raise CampaignError("campaign technical prerequisite failed")
     definition = harness.load_definition()
     raw_input = read_json(repository_input)
+    required_reader_locales = qualitative_review.reader_locales(
+        raw_input.get("required_reader_locales", []))
     specs = repository_spec_map(raw_input)
     specs["volicord"]["revision"] = candidate_head
     for spec in specs.values():
@@ -1249,6 +1273,8 @@ def prepare_campaign(
         raise CampaignError("campaign Viewer locale must be en or ko")
     reader_languages = reading_surfaces.languages(document_language, raw_input.get('reader_languages'),
         definition['qualitative_review_contract']['reader_languages'])
+    if not set(required_reader_locales) <= set(reader_languages):
+        raise CampaignError("required direct reader locales must be included in the verified delivery languages")
     identities = [harness.repository_identity(kind, specs[kind], definition) for kind in CLASSES]
     if any(item["status"] != "passed" for item in identities):
         raise CampaignError("one or more source repository identities do not qualify")
@@ -1324,7 +1350,7 @@ def prepare_campaign(
         "candidate_artifacts": candidate_artifacts,
         "naturalistic_memory_evidence": resource_observer.initial(candidate_artifacts, purpose=purpose),
         "live_evidence_obligations": live_evidence_obligations(candidate_artifacts,
-            resource_observer.initial(candidate_artifacts, purpose=purpose)),
+            resource_observer.initial(candidate_artifacts, purpose=purpose), reader_scope=required_reader_locales),
         "document_language": document_language, "viewer_locale": viewer_locale,
         "reader_languages": reader_languages,
         "document_realization_route": realization_route,
@@ -1333,7 +1359,8 @@ def prepare_campaign(
         "evaluation_state": "not_run", "qualification_state": "not_run",
         "evidence_set": None, "journeys": journeys, "works": works,
     }
-    write_json(root / "repository-input.json", {**raw_input, "repositories": list(specs.values())})
+    write_json(root / "repository-input.json", {**raw_input, "repositories": list(specs.values()),
+        "required_reader_locales": required_reader_locales})
     save_campaign(root, campaign)
     write_json(inventory_path(root), load_inventory(root))
     preparation = {
@@ -1345,10 +1372,10 @@ def prepare_campaign(
         "session_count": BATCH_CAPTURE_COUNT, "candidate_local_install": str(binary),
         "candidate_artifacts": candidate_artifacts,
         "technical_gate": technical,
+        "required_reader_locales": required_reader_locales,
         "resource_observation": "selected" if observe_resources else "not_selected",
         "naturalistic_memory_evidence": resource_observer.initial(candidate_artifacts, purpose=purpose),
-        "live_evidence_obligations": live_evidence_obligations(candidate_artifacts,
-            resource_observer.initial(candidate_artifacts, purpose=purpose)),
+        "live_evidence_obligations": campaign["live_evidence_obligations"],
         "repository_trust": "user_controlled_not_automated",
         "workload_intents": workload_intents.WORKLOAD_INTENTS,
         "task_sha256_by_session_slot": {
@@ -2865,7 +2892,7 @@ def record_resources(root: Path, source: Path) -> dict[str, Any]:
     baseline = {name: (root / name).read_bytes() for name in
                 ("campaign.json", "evidence-inventory.json")}
     campaign["naturalistic_memory_evidence"] = value
-    campaign["live_evidence_obligations"] = live_evidence_obligations(campaign["candidate_artifacts"], value)
+    campaign["live_evidence_obligations"]["naturalistic_resource"] = value
     with campaign_stage(root) as stage:
         write_json(inventory_path(stage), load_inventory(root))
         atomic_write_bytes(stage / name, data)
@@ -3418,6 +3445,14 @@ def parser() -> argparse.ArgumentParser:
         help="Apply operator-authored mappings from already captured direct experience")
     apply_human.add_argument("--review-root", required=True)
     apply_human.add_argument("--mapping", type=Path, required=True)
+    declare_reader = sub.add_parser("declare-reader-acceptance",
+        help="Record the reader's scoped judgment on a verified campaign Viewer snapshot")
+    declare_reader.add_argument("--review-root", required=True)
+    declare_reader.add_argument("--locale", choices=("en", "ko"), required=True)
+    declare_reader.add_argument("--snapshot", type=Path, required=True)
+    declare_reader.add_argument("--result", choices=("passed", "failed"), required=True)
+    declare_reader.add_argument("--response", type=Path, required=True,
+        help="UTF-8 file with the reader's own confirmation of the reviewed scope and judgment")
     converse_human = sub.add_parser("converse-qualitative-review",
         help="Capture one human-owned criterion without hand-authoring review JSON")
     collect_cli = sub.add_parser("collect-cli-observations", help="Collect isolated repository-class CLI usability evidence")
@@ -3644,6 +3679,8 @@ def main() -> int:
             locales=tuple(args.locale or ("en", "ko")), block_ids=tuple(args.observation_block))
     elif args.command == "apply-human-observation-assessments":
         value = human_review.apply_observation_assessments(root, args.mapping)
+    elif args.command == "declare-reader-acceptance":
+        value = human_review.declare_reader_acceptance(root, args.locale, args.snapshot, args.result, args.response)
     elif args.command == "converse-qualitative-review":
         value = human_review.converse_one(root, criterion_number=args.criterion_number,
             resolve_review_roots=[Path(path).resolve() for path in args.resolve_review_root])

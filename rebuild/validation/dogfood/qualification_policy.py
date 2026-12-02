@@ -12,7 +12,7 @@ import qualitative_review as review
 import review_operations as operations
 from publication import publish_directory
 
-REVISION = "replacement-qualification-16"
+REVISION = "replacement-qualification-17"
 COVERAGE_CRITERION = "campaign/campaign_interaction/interaction_coverage_adequacy"
 MULTI_WORK_CRITERION = "journey-volicord/live_viewer/en/multiple_work_comprehension"
 
@@ -23,7 +23,7 @@ def multi_work_criteria():
         for locale in locales]
 
 # Direct human/user observations cannot be inferred from an agent's artifact review.
-HUMAN_CRITERIA = {"live_viewer/*", "interaction/decision_comprehension_when_applicable"}
+HUMAN_CRITERIA = {"live_viewer/*"}
 TOPOLOGY = {
     "repository_journeys": 3,
     "work_items": 5,
@@ -52,7 +52,7 @@ STRUCTURAL_RULES = {
 
 def contract():
     return {"revision": REVISION, "human_required": sorted(HUMAN_CRITERIA),
-        "human_rationale": "Current Viewer comprehension, accessibility and input/paint experience, plus original user Decision comprehension, require direct human observation. Historical artifact fidelity remains separate.",
+        "human_rationale": "Direct reader acceptance uses a human declaration tied to the verified delivery, or complete live human observation for the locale. Unreported detailed claims stay unobserved. Historical Decision fidelity uses the original conversation and the canonical Decision.",
         "agent_permitted": "All other rubric criteria with required evidence surfaces and valid references.",
         "conflicts": "A human assessment must explicitly resolve the conflicting review run IDs.",
         "insufficient": "Unresolved evidence gaps require stronger actual evidence and independent review; human routing is for direct experience and explicit review conflicts.",
@@ -177,8 +177,46 @@ def nonblocking_not_observed(spec):
             and spec["name"] in review.LEARNING_OPPORTUNITIES))
 
 
+def reader_acceptance_state(locales, required_locales):
+    required = review.reader_locales(required_locales)
+    review.require(isinstance(locales, dict) and set(locales) == set(review.READER_LOCALES)
+        and all(state in ("passed", "failed", "not_observed") for state in locales.values()),
+        "invalid reader acceptance locale results")
+    passed = {locale for locale, state in locales.items() if state == "passed"}
+    missing = sorted(set(required) - passed)
+    state = ("failed" if "failed" in locales.values()
+        else "passed" if passed and not missing else "unresolved")
+    return {"state": state, "locales": locales, "required_locales": required,
+        "missing_required_locales": missing}
+
+
+def reader_locale_scope(repository_input, obligations):
+    if obligations["schema_version"] == 1:
+        return []  # The historical producer did not establish a required locale scope.
+    scope = review.reader_locales(repository_input.get("required_reader_locales"))
+    review.require(scope == obligations["reader_acceptance"]["required_locales"],
+        "reader acceptance locale scope differs from preparation")
+    return scope
+
+
+def direct_reader_results(specs, reviews, resolved, violated, required_locales):
+    locales = {}
+    for locale in review.READER_LOCALES:
+        detailed = {s["criterion_id"] for s in specs
+            if s["group"] == "live_viewer" and s.get("locale") == locale}
+        declared = [r["reader_acceptance"][locale]["result"] for r in reviews
+            if r["reviewer"]["kind"] == "human" and locale in r.get("reader_acceptance", {})]
+        if "failed" in declared or detailed.intersection(violated):
+            locales[locale] = "failed"
+        elif "passed" in declared or (detailed and detailed.issubset(resolved)):
+            locales[locale] = "passed"
+        else:
+            locales[locale] = "not_observed"
+    return reader_acceptance_state(locales, required_locales)
+
+
 def combine(evaluation, specs, reviews, technical, *, evidence_validity="valid",
-            naturalistic_resource=None):
+            naturalistic_resource=None, required_reader_locales=None):
     """Inputs have been identity/hash validated by the file boundary below.
 
     Every required criterion remains explicit, including those with no review.
@@ -199,7 +237,6 @@ def combine(evaluation, specs, reviews, technical, *, evidence_validity="valid",
                 criteria[a["criterion_id"]] = {"criterion_id": a["criterion_id"], "group": "authority", "name": "additional"}
             assessments.setdefault(a["criterion_id"], []).append((value, a))
     resolved, unresolved, escalated, violated, not_observed = [], [], [], [], []
-    accepted = {}
     for cid, spec in sorted(criteria.items()):
         entries = [(r, a) for r, a in assessments.get(cid, []) if a["assessment"] != "not_reviewed"]
         humans = [(r, a) for r, a in entries if r["reviewer"]["kind"] == "human"]
@@ -226,8 +263,9 @@ def combine(evaluation, specs, reviews, technical, *, evidence_validity="valid",
             violated.append(cid)
         elif states & {"satisfied", "not_applicable"}:
             resolved.append(cid)
-            accepted[cid] = [(r, a) for r, a in eligible if a["assessment"] in {"satisfied", "not_applicable"}]
         elif "not_observed" in states and nonblocking_not_observed(spec) and not requires_human:
+            not_observed.append(cid)
+        elif spec["group"] == "live_viewer" and not humans and not conflict:
             not_observed.append(cid)
         else:
             unresolved.append(cid)
@@ -238,8 +276,12 @@ def combine(evaluation, specs, reviews, technical, *, evidence_validity="valid",
     review_support_findings = sorted(fid for fid, finding in findings.items()
         if finding["disposition"] == "qualitative_review_required")
     unresolved_findings = []
-    complete = not unresolved and not unresolved_findings and not violated
-    blocked = evidence_validity != "valid" or bool(hard) or technical["state"] in {"failed", "candidate_mismatch", "invalid"} or bool(violated)
+    acceptance = direct_reader_results(criteria.values(), reviews, set(resolved), set(violated),
+        [] if required_reader_locales is None else required_reader_locales)
+    complete = not unresolved and not unresolved_findings and not violated and acceptance["state"] == "passed"
+    blocked = (evidence_validity != "valid" or bool(hard)
+        or technical["state"] in {"failed", "candidate_mismatch", "invalid"} or bool(violated)
+        or acceptance["state"] == "failed")
     status = "blocked" if blocked else "qualified" if complete and technical["state"] == "passed" and purpose == evidence_purpose.NATURALISTIC else "unresolved"
     result = {"evidence_purpose": purpose, "evidence_validity": evidence_validity, "campaign_topology": topology,
         "technical_gate": technical,
@@ -248,6 +290,7 @@ def combine(evaluation, specs, reviews, technical, *, evidence_validity="valid",
             "unresolved_findings": unresolved_findings},
         "qualitative_review": {"state": "complete" if complete else "incomplete", "resolved_criteria": resolved,
             "violated_criteria": violated, "not_observed_criteria": not_observed, "unresolved_criteria": unresolved, "human_escalations": escalated},
+        "reader_acceptance": acceptance,
         "operator_approval": {"state": "not_provided"}, "replacement_qualification": status,
         "replacement_pass_candidate": status == "qualified", "phase_9_ready": False}
     result["naturalistic_evidence"] = naturalistic_summary(result, evaluation, naturalistic_resource)
@@ -358,12 +401,15 @@ def qualify(root, evaluation_path, output, *, candidate, review_roots=(), capsul
             "human resolution references an unconsumed review run")
     technical = verify_technical(candidate, capsule_path, archive_path,
         candidate_artifacts=manifest["candidate_artifacts"])
+    reader_scope = reader_locale_scope(campaign.read_prepared_repository_input(root, manifest),
+        manifest["live_evidence_obligations"])
     result = {"kind": "phase8_dogfood_result", "schema_version": 3, "candidate_head": candidate,
         "evidence_set": evaluation["evidence_set"], "evaluator_revision": campaign.harness.git_head(campaign.ROOT),
         "policy": identity(), "evaluation_run": evaluation_ref,
         "qualitative_review_runs": sorted(references, key=lambda v: v["run_id"]), "run_nonce": secrets.token_hex(16),
         **combine(evaluation, specs, reviews, technical,
-            naturalistic_resource=manifest.get("naturalistic_memory_evidence"))}
+            naturalistic_resource=manifest.get("naturalistic_memory_evidence"),
+            required_reader_locales=reader_scope)}
     result["run_id"] = machine.digest(result)
     validate_result(result)
     for path, snapshot, recorded in review_snapshots:
@@ -426,12 +472,17 @@ def validate_result(value, *, for_archive=False):
         "naturalistic evidence scope or qualification relationship changed")
     if naturalistic["naturalistic_resource"].get("status") != "not_provided":
         resource_observer.validate(naturalistic["naturalistic_resource"])
-    complete = not (q["unresolved_criteria"] or q["violated_criteria"] or q["human_escalations"] or m["unresolved_findings"])
+    acceptance = value.get("reader_acceptance")
+    review.require(isinstance(acceptance, dict) and acceptance == reader_acceptance_state(
+        acceptance.get("locales"), acceptance.get("required_locales")),
+        "reader acceptance scope or result changed")
+    complete = not (q["unresolved_criteria"] or q["violated_criteria"] or q["human_escalations"] or m["unresolved_findings"]) and acceptance["state"] == "passed"
     review.require("campaign_control_coverage" not in value
         and isinstance(q.get("not_observed_criteria"), list)
         and not set(q["not_observed_criteria"]) & (set(q["resolved_criteria"]) | set(q["violated_criteria"]) | set(q["unresolved_criteria"])),
         "qualitative not-observed state is not distinct")
-    blocked = value["evidence_validity"] != "valid" or bool(m["hard_findings"]) or bool(q["violated_criteria"]) or t["state"] in {"failed", "invalid", "candidate_mismatch"}
+    blocked = (value["evidence_validity"] != "valid" or bool(m["hard_findings"]) or bool(q["violated_criteria"])
+        or t["state"] in {"failed", "invalid", "candidate_mismatch"} or acceptance["state"] == "failed")
     expected = "blocked" if blocked else "qualified" if complete and t["state"] == "passed" and purpose == evidence_purpose.NATURALISTIC else "unresolved"
     review.require(value["replacement_qualification"] == expected and value["replacement_pass_candidate"] is (expected == "qualified")
         and q["state"] == ("complete" if complete else "incomplete"), "qualification state contradicts mandatory evidence")

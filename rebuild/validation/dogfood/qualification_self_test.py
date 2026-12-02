@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -72,6 +73,8 @@ def promote_lineage_qualification(value, evaluation):
     for field in ("unresolved_criteria", "violated_criteria", "human_escalations"):
         qualitative[field] = []
     qualitative["state"] = "complete"
+    value["reader_acceptance"] = policy.reader_acceptance_state(
+        {"en": "passed", "ko": "passed"}, value["reader_acceptance"]["required_locales"])
     value["machine_summary"]["hard_findings"] = []
     value["technical_gate"] = {"state": "passed", "candidate_head": value["candidate_head"], "rehearsal": {"contract": rehearsal_contract.CONTRACT, "status": "passed", "result_sha256": "8" * 64}}
     value.update(evidence_validity="valid", replacement_qualification="qualified",
@@ -294,6 +297,37 @@ class PolicyTests(unittest.TestCase):
     def result(self, reviews=None, technical=None):
         return policy.combine(self.evaluation, self.specs, reviews if reviews is not None else [self.agent, self.human], technical or self.technical)
 
+    def test_scoped_reader_acceptance_keeps_detailed_browser_claims_unobserved(self):
+        self.human["assessments"] = [review.observation(a["criterion_id"])
+            for a in self.human["assessments"]]
+        self.human["reader_acceptance"] = {"ko": {"result": "passed", "statement": "Reviewed the Korean delivery.",
+            "snapshot_sha256": "f" * 64, "evidence_id": "viewer-ko"}}
+        result = self.result()
+        self.assertEqual(result["replacement_qualification"], "qualified")
+        self.assertEqual(result["reader_acceptance"]["locales"], {"en": "not_observed", "ko": "passed"})
+        self.assertNotIn(policy.MULTI_WORK_CRITERION, result["qualitative_review"]["resolved_criteria"])
+        self.assertIn(policy.MULTI_WORK_CRITERION, result["qualitative_review"]["not_observed_criteria"])
+        self.assertEqual(result["naturalistic_evidence"]["live_browser_input_and_paint"]["state"], "unresolved")
+
+    def test_explicit_reader_locale_and_negative_observations_are_preserved(self):
+        self.human["assessments"] = [review.observation(a["criterion_id"])
+            for a in self.human["assessments"]]
+        self.human["reader_acceptance"] = {"ko": {"result": "passed", "statement": "Reviewed the Korean delivery.",
+            "snapshot_sha256": "f" * 64, "evidence_id": "viewer-ko"}}
+        result = policy.combine(self.evaluation, self.specs, [self.agent, self.human], self.technical,
+            required_reader_locales=["en", "ko"])
+        self.assertEqual(result["replacement_qualification"], "unresolved")
+        self.assertEqual(result["reader_acceptance"]["missing_required_locales"], ["en"])
+        self.human["reader_acceptance"]["ko"]["result"] = "failed"
+        self.assertEqual(self.result()["replacement_qualification"], "blocked")
+
+    def test_historical_decision_fidelity_is_reviewable_without_user_repetition(self):
+        decisions = {s["criterion_id"] for s in self.specs
+            if s["name"] == "decision_comprehension_when_applicable"}
+        result = self.result([self.agent])
+        self.assertTrue(decisions <= set(result["qualitative_review"]["resolved_criteria"]))
+        self.assertTrue(decisions.isdisjoint(result["qualitative_review"]["human_escalations"]))
+
     def test_qualification_rehash_cannot_normalize_missing_instance_sample(self):
         import qualification_policy as policy
         import machine_findings as m
@@ -348,7 +382,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn(cid, result['qualitative_review']['resolved_criteria'])
         self.assertNotIn(cid, result['qualitative_review']['human_escalations'])
         # Human-only experience still requires its own direct observation.
-        self.assertTrue(self.result([self.agent, stronger])['qualitative_review']['human_escalations'])
+        self.assertEqual(self.result([self.agent, stronger])['reader_acceptance']['state'], 'unresolved')
         # A human assessment cannot supply the separate independent agent inspection.
         self.agent["assessments"][self.agent["assessments"].index(criterion)] = review.observation(cid)
         review.validate_value(self.prep, "d" * 64, self.agent)
@@ -383,7 +417,7 @@ class PolicyTests(unittest.TestCase):
             "unresolved")
         self.assertEqual(value["replacement_qualification"], "unresolved")
         self.assertFalse(value["phase_9_ready"])
-        required = set(value["qualitative_review"]["human_escalations"])
+        required = {s["criterion_id"] for s in self.specs if review.human_only(s)}
         for i, a in enumerate(self.human["assessments"]):
             if a["criterion_id"] not in required:
                 self.human["assessments"][i] = review.observation(a["criterion_id"])
@@ -538,7 +572,8 @@ class PolicyTests(unittest.TestCase):
                 fixtures.fill(a, self.prep, "insufficient_evidence")
                 a["applicability_reason"] = None
         result = self.result([missing, human])
-        self.assertTrue(set(ids) <= set(result["qualitative_review"]["unresolved_criteria"]))
+        self.assertTrue(set(ids) <= set(result["qualitative_review"]["not_observed_criteria"]))
+        self.assertEqual(result["reader_acceptance"]["state"], "unresolved")
         # Even an independently legitimate display absence cannot waive required authority.
         authority = next(a for a in agent["assessments"] if "/authority/" in a["criterion_id"])
         authority["assessment"] = "violated"
@@ -2568,7 +2603,7 @@ class GateTechnicalBoundaryTests(unittest.TestCase):
         self.assertEqual(value['naturalistic_evidence']['naturalistic_resource']['measurement']['peak_rss_bytes'], None)
         self.assertFalse(value['replacement_pass_candidate'])
         self.assertIn(policy.COVERAGE_CRITERION, value['qualitative_review']['unresolved_criteria'])
-        self.assertTrue(value['qualitative_review']['human_escalations'])
+        self.assertEqual(value['reader_acceptance']['state'], 'unresolved')
         with patch.object(subprocess, 'run', side_effect=read_only_git), \
              patch.object(subprocess, 'Popen', side_effect=read_only_spawn):
             published = entry('publish-result-lineage', '--campaign-root', root,
@@ -2940,9 +2975,7 @@ class FileBoundaryTests(unittest.TestCase):
                     candidate=prep['binding']['candidate_head'], review_roots=[target])
                 self.assertIn(policy.COVERAGE_CRITERION, result['qualitative_review']['unresolved_criteria'])
                 self.assertNotIn(policy.COVERAGE_CRITERION, result['qualitative_review']['human_escalations'])
-                self.assertTrue(result['qualitative_review']['human_escalations'])
-                self.assertTrue(all(policy.human_required(spec) for spec in review.criterion_specs(prep['index'], prep['rubric'])
-                    if spec['criterion_id'] in result['qualitative_review']['human_escalations']))
+                self.assertEqual(result['reader_acceptance']['state'], 'unresolved')
                 self.assertEqual(result['technical_gate'], {'state': 'not_provided'})
                 self.assertEqual(result['replacement_qualification'], baseline['replacement_qualification'])
                 self.assertEqual(result['machine_summary']['hard_findings'], baseline['machine_summary']['hard_findings'])
@@ -3360,6 +3393,74 @@ class FileBoundaryTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()
+
+    def test_scoped_reader_declaration_survives_recording_and_copied_qualification(self):
+        import campaign
+        import human_review
+        import review_operations as ops
+        import result_lineage
+
+        prefix = self.parent / self._testMethodName
+        prefix.mkdir()
+        target = prefix / "review"
+        prepared = ops.prepare(self.root, target, reviewer_kind="human", evaluation_path=self.evaluation)
+        prep, sha, _ = ops.load_package(target)
+        snapshots = {locale: target / entry["path"] for locale, entry in prepared["reader_deliveries"].items()}
+        response = prefix / "reader.txt"
+        response.write_text("한국어로 확인한 화면을 수락합니다.\n", encoding="utf-8")
+        draft = target / "draft.json"
+        original = draft.read_bytes()
+        changed_snapshot = prefix / "different.html"
+        changed_snapshot.write_bytes(snapshots["ko"].read_bytes() + b" ")
+        for path in (snapshots["en"], changed_snapshot):
+            with self.assertRaisesRegex(ValueError, "does not match the verified campaign delivery"):
+                human_review.declare_reader_acceptance(target, "ko", path, "passed", response)
+        read = ops.bounded_read
+        response_reads = iter([response.read_bytes()])
+        def remove_before_confirmation(path, *args):
+            return next(response_reads, b"") if path == response else read(path, *args)
+        with patch.object(ops, "bounded_read", side_effect=remove_before_confirmation):
+            with self.assertRaisesRegex(ValueError, "inputs changed during declaration"):
+                human_review.declare_reader_acceptance(target, "ko", snapshots["ko"], "passed", response)
+        self.assertEqual(draft.read_bytes(), original)
+
+        command = [sys.executable, "-B", str(Path(campaign.__file__)), "declare-reader-acceptance",
+            "--review-root", str(target), "--locale", "ko", "--snapshot", str(snapshots["ko"]),
+            "--result", "passed", "--response", str(response)]
+        attempted = subprocess.run(command, check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(attempted.stdout)["state"], "draft_updated")
+        declared = json.loads(draft.read_bytes())
+        self.assertEqual(declared["reader_acceptance"]["ko"]["statement"], response.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(ValueError, "select an exact criterion"):
+            human_review.converse_one(target, input_fn=lambda: self.fail("unexpected follow-up question"))
+        forged = copy.deepcopy(declared)
+        forged["reader_acceptance"]["ko"]["snapshot_sha256"] = "f" * 64
+        with self.assertRaisesRegex(ValueError, "lacks the verified delivery"):
+            review.validate_value(prep, sha, forged)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            human_review.declare_reader_acceptance(target, "ko", snapshots["ko"], "failed", response)
+        ops.record(target, draft)
+        with self.assertRaisesRegex(ValueError, "unrecorded human preparation"):
+            human_review.declare_reader_acceptance(target, "en", snapshots["en"], "passed", response)
+        response.unlink()
+        result = policy.qualify(self.root, self.evaluation, prefix / "qualification",
+            candidate=prep["binding"]["candidate_head"], review_roots=[target])
+        self.assertEqual(result["reader_acceptance"], policy.reader_acceptance_state(
+            {"en": "not_observed", "ko": "passed"}, ["ko"]))
+        self.assertIn(policy.MULTI_WORK_CRITERION, result["qualitative_review"]["not_observed_criteria"])
+        self.assertEqual(result["naturalistic_evidence"]["multi_work_viewer_comprehension"]["state"], "unresolved")
+        qualified = prefix / "qualification/qualification.json"
+        lineage = prefix / "lineage"
+        result_lineage.publish(self.root, self.evaluation, [target], qualified, output=lineage)
+        target.rename(prefix / "detached-review")
+        with patch.object(campaign, "load_evidence_set", side_effect=AssertionError("original Campaign access")):
+            result_lineage.verify(lineage)
+        changed = copy.deepcopy(result)
+        changed["reader_acceptance"] = policy.reader_acceptance_state(
+            {"en": "not_observed", "ko": "passed"}, [])
+        rehash_lineage_qualification(lineage, changed)
+        with self.assertRaisesRegex(ValueError, "contradicts evaluation and recorded reviews"):
+            result_lineage.verify(lineage)
 
     def test_changed_surface_answers_survive_recorded_package_qualification_and_copied_lineage(self):
         import campaign
@@ -3965,8 +4066,7 @@ class FileBoundaryTests(unittest.TestCase):
                     promote_lineage_qualification(changed, json.loads(self.evaluation.read_bytes()))
                 else:
                     cid = policy.MULTI_WORK_CRITERION
-                    changed['qualitative_review']['unresolved_criteria'].remove(cid)
-                    changed['qualitative_review']['human_escalations'].remove(cid)
+                    changed['qualitative_review']['not_observed_criteria'].remove(cid)
                     changed['qualitative_review']['resolved_criteria'].append(cid)
                     changed['qualitative_review']['resolved_criteria'].sort()
                     changed['naturalistic_evidence']['multi_work_viewer_comprehension']['state'] = policy._criterion_state(changed, policy.multi_work_criteria())

@@ -4,9 +4,9 @@ Status: active Phase 8 evaluation contract, subordinate to `validation-plan.md`.
 This contract owns review artifacts and operations, not Product behavior or final
 replacement policy. It grants neither reviewer kind Phase 9 approval authority.
 
-Current identities are qualitative review schema 19 / policy revision 19, machine evaluation
+Current identities are qualitative review schema 20 / policy revision 20, machine evaluation
 policy `evidence-evaluation-18`, human observation/receipt schema 7, qualification policy
-`replacement-qualification-16`, and result-lineage schema 2. Historical runs retain their old
+`replacement-qualification-17`, and result-lineage schema 2. Historical runs retain their old
 identities and are comparison inputs only; they are not silently upgraded.
 
 ## One rubric, explicit reviewers
@@ -551,7 +551,7 @@ identities include the changed producer/consumer hashes.
 
 Typed artifacts have nested JSON pointers into claim text, action, plan content and lifecycle
 stages (up to 8,192 per artifact); exact line locators always remain available. Package and record
-receipt schema 2 bind preparation schema 19. Copied result-lineage schema 2 rechecks typed shape,
+receipt schema 2 bind preparation schema 20. Copied result-lineage schema 2 rechecks typed shape,
 omissions, stage/receipt/readback consistency and observation-index meaning/stage/locator bindings without original
 Runtime Homes, response files or staging paths. New modules participate in preparer, evaluator
 and qualification dependency hashing. Fresh outer hashes cannot excuse inconsistent inner claims.
@@ -565,10 +565,21 @@ agent/model/session. Preparation returns the fixed reviewer run ID and exact
 preparation hash; retain that hash with the handoff. Identity verification remains
 unsupported, even if a model name or session ID looks plausible.
 
-The primary Human workflow prepares the required local display contexts before asking
-for experience. The operator opens the actual views, binds candidate/executable/Runtime/
-Project/subject and each locale through the maintained capture, and explains the bounded
-interaction path. Captures alone never assert personal inspection.
+For ordinary reader acceptance, deliver the unchanged retained Volicord Viewer HTML
+listed in the human preparation output under `reader_deliveries`. The reader confirms the
+scope they actually inspected and gives one pass or fail for that language. Record their
+statement with `declare-reader-acceptance --review-root ROOT --locale en|ko
+--snapshot REVIEWED_HTML --result passed|failed --response READER_UTF8_FILE`.
+The command matches the delivered bytes against the verified campaign, Project, locale,
+reading language and publication inventory. Another export from the same build needs its own
+evidence. Moving or renaming the identical file is fine. The review preserves the verbatim
+reader statement, verdict and snapshot binding. Validate and record the draft with the normal
+operations.
+
+Use detailed live observation when reproducing a reported issue or making an exact claim
+about browser input, paint, focus or a live state change. The operator prepares the
+actual views and binds candidate, executable, Runtime, Project, subject and locale with
+the maintained capture. Captures alone never assert personal inspection.
 
 `capture-human-viewer-observations` receives `--viewer-context` for every inspected view.
 It asks for personal inspection and one direct experience block per locale, without
@@ -598,9 +609,10 @@ answer. Correction after immutable recording needs a supplemental new run.
 Inspect the generated draft, validate and explicitly record it with the existing operations.
 The explicit `converse-qualitative-review --criterion-number N` manual path remains
 available for bounded clarification and historical/escalated claims. Without N it selects
-only human-owned criteria, skipping conflict-free agent no-user-Decision inapplicability
-from the supplied `--resolve-review-root` records. Do not reconfirm four nonexistent
-Decision experiences already resolved by qualification policy. A high-impact authority,
+only detailed live criteria before a grouped declaration. Use an explicit criterion number
+for additional observations or conflicts, and `--resolve-review-root` for disputed review
+records. Do not request a new explanation of a historical Decision
+that can be assessed from the measured conversation and canonical Decision. A high-impact authority,
 context-recovery or interaction insufficiency needs stronger execution/context evidence and
 independent review; another Viewer inspection cannot fix it.
 
@@ -732,12 +744,20 @@ errors roll back staged files; preflight never repairs or rewrites evidence.
 ## Qualification, targeted escalation and human observations
 
 `qualification_policy.py` consumes recorded runs using this rubric, including all 21 required
-repository-class CLI assessments. All criteria except
-direct current Viewer comprehension, live accessibility, browser input/paint responsiveness
-and original user Decision comprehension
-permit agent review with the
-required evidence. Missing surfaces remain insufficient, and a static HTML proxy never
-establishes human-observed usability. Human review may resolve only the remaining criteria.
+repository-class CLI assessments. The campaign freezes `required_reader_locales` in
+`repository-input.json` before execution. The default empty list accepts one actually
+observed locale. A nonempty list requires every locale in it. The chosen locales must
+be included in the selected delivery languages. A grouped reader declaration or complete
+direct live observations can satisfy acceptance for their exact locale. A confirmed reader failure
+blocks qualification, including in an optional locale. Detailed claims without reported
+observations stay unobserved. An explicitly reported but inconclusive detailed claim remains
+unresolved. English and Korean do not inherit each other's result.
+
+Independent reviewers can assess historical Decision fidelity from the measured user
+conversation and canonical Decision, including the choice, recorded rationale and scope.
+An absent rationale or an ambiguous interpretation stays explicit. Request another user
+response only when these materials cannot resolve a material question. Only genuinely
+direct human experience can establish a detailed live Viewer claim.
 Evidence insufficiency stays unresolved and requests stronger actual evidence for independent
 review; it does not itself require a person to reconstruct execution or context. A conflicting
 review requires an explicit human assessment whose `resolves_review_runs` maps the criterion ID to the other
@@ -747,9 +767,9 @@ judgment, not voting or statistical independence.
 Naturalistic summaries use exact criterion identities. Multi-Work Viewer comprehension
 requires both `journey-volicord/live_viewer/{en,ko}/multiple_work_comprehension`; browser input/paint
 requires every locale listed in the maintained definition's `live_viewer_locales`.
-A required violation makes the summary violated, all required criteria resolved makes it
-satisfied, and any remaining required gap keeps it unresolved. Result validation uses
-the same aggregation rule.
+A detailed violation makes the summary violated, all listed criteria resolved makes it
+satisfied, and any remaining gap keeps it unresolved. These detailed summaries remain
+distinct from grouped reader acceptance. Result validation uses the same aggregation rules.
 
 For a fresh campaign's direct Viewer observation, use the candidate-local launch
 and whole-snapshot export procedures in the [Viewer README](../../crates/volicord-viewer/README.md).
@@ -877,7 +897,8 @@ or an explicit insufficiency. Reviewers add independently observed material
 outcomes and assess actual authority/commitment chronology without relying on
 a frozen evaluator concern. Agent disagreement is preserved; conflict requires
 targeted human resolution, while insufficiency remains an unresolved evidence gap. Direct live
-Viewer/browser and applicable Decision comprehension remain human-owned.
+Viewer/browser claims remain human-owned. Historical Decision fidelity can be independently
+reviewed against retained evidence.
 
 Journey-final `repository_state` is an additional immutable, bounded reviewer surface shared by
 that journey's Works. It exposes status, modes and content/diff hashes without copying private
