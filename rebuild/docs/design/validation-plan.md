@@ -2356,11 +2356,15 @@ For path observation, a successful native command may witness the exact local
 paths of explicit top-level Python `Path` writes in a literal command or quoted
 here-document. Each write uses the literal binding in effect at that statement.
 Computed, ambiguous, generated and out-of-repository paths do not supply a witness.
-If a quoted edit is followed by inspection, the native completion supplies
-only candidate targets. The evaluator reconciles missing Checkpoint paths using
-those targets and the Product-computed snapshot delta. Both observations must
-refer to the same repository and the native completion must fall between the
-bound baseline and the Checkpoint. Baseline-dirty paths require direct evidence.
+A compound completion supplies candidate targets for literal Path writes and
+literal scoped append operations. Following inspection or formatting restricted
+to those targets does not prove that an earlier command succeeded. The evaluator
+reconciles missing Checkpoint paths using the candidates and the Product-computed
+snapshot delta. A previously observed path can stay in the historical write
+sequence and be absent from the terminal delta when a later candidate explicitly
+identifies it. Both observations must refer to the same repository and the
+native completion must fall between the bound baseline and the Checkpoint.
+Baseline-dirty paths require direct evidence.
 Record the original host coordinates and both snapshot identities. This
 corroboration supplies neither per-command success nor pre-write authority.
 Unconfirmed native targets in a resumed session do not establish a

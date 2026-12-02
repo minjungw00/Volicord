@@ -9007,17 +9007,37 @@ def checkpoint_facts(
     )
     meaningful_changes = meaningful_work_path_observations(work)
     corroboration = []
+    historical_touches = []
     if checkpoint_structure_ok:
-        corroboration = corroborate_checkpoint_paths(work, call, baseline, set(bounded_paths) - set(observed_paths))
+        reported = set(bounded_paths)
+        observed = set(observed_paths)
+        corroboration = corroborate_checkpoint_paths(work, call, baseline, reported - observed)
+        # A path can have been written during the Work and be absent from the
+        # exact Product-computed delta. Keep the observed chronology and require
+        # a later native target witness before reconciling an extra path.
+        extra = observed - reported
+        latest = {path: row.sequence
+                  for row in work.path_observations if row.sequence < call.sequence
+                  for path in row.paths if path in extra}
+        for item in corroborate_checkpoint_paths(work, call, baseline, extra):
+            paths = [path for path in item["paths"] if latest[path] < item["sequence"]]
+            if paths:
+                historical_touches.append({**item, "paths": paths})
     terminal_after_last_meaningful_change = (
         exploration.get("frontier_sequence") is not None
         or bool(meaningful_changes or corroboration)
         and all(item.sequence < call.sequence for item in meaningful_changes)
     )
     checkpoint_structure_ok = checkpoint_structure_ok and terminal_after_last_meaningful_change
-    if checkpoint_structure_ok and corroboration:
-        verification_evidence["checkpoint_path_corroboration"] = corroboration
-        observed_paths = sorted(set(observed_paths).union(*(item["paths"] for item in corroboration)))
+    if checkpoint_structure_ok:
+        if corroboration:
+            verification_evidence["checkpoint_path_corroboration"] = corroboration
+        if historical_touches:
+            verification_evidence["historical_paths_outside_snapshot_delta"] = historical_touches
+        observed_paths = sorted(
+            set(observed_paths).union(*(item["paths"] for item in corroboration))
+            .difference(*(item["paths"] for item in historical_touches))
+        )
     paths_match = checkpoint_structure_ok and set(bounded_paths) == set(observed_paths)
     valid = paths_match and verification_ok
     if paths_match and (missing_positions := execution_attribution_gap(verification_evidence)):

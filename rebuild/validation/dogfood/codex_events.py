@@ -2546,7 +2546,9 @@ def literal_shell_argv(invocation: str) -> tuple[str, ...] | None:
     return commands[0] if len(commands) == 1 and commands[0] else None
 
 
-def literal_python_write_paths(invocation: str, directory: Path, repository: Path) -> tuple[str, ...]:
+def literal_python_write_paths(
+    invocation: str, directory: Path, repository: Path, *, candidate_only: bool = False,
+) -> tuple[str, ...]:
     """Recognize explicit top-level Path writes in one closed Python command."""
     if len(invocation) > 16_384:
         return ()
@@ -2571,6 +2573,35 @@ def literal_python_write_paths(invocation: str, directory: Path, repository: Pat
     except (SyntaxError, ValueError, RecursionError):
         return ()
 
+    if candidate_only:
+        normalized = []
+        for statement in body:
+            if isinstance(statement, ast.With):
+                # A single literal append has an explicit target. Retain only
+                # a candidate because it can be preceded by a failed statement.
+                if len(statement.items) != 1 or len(statement.body) != 1:
+                    return ()
+                item = statement.items[0]
+                opened, handle, write = item.context_expr, item.optional_vars, statement.body[0]
+                if not (
+                    isinstance(opened, ast.Call) and isinstance(opened.func, ast.Attribute)
+                    and opened.func.attr == 'open' and isinstance(opened.func.value, ast.Name)
+                    and len(opened.args) == 1 and isinstance(opened.args[0], ast.Constant)
+                    and opened.args[0].value in ('a', 'ab') and not opened.keywords
+                    and isinstance(handle, ast.Name) and handle.id != 'Path'
+                    and not any(isinstance(node, ast.Name) and node.id == handle.id
+                                for other in body if other is not statement for node in ast.walk(other))
+                    and isinstance(write, ast.Expr) and isinstance(write.value, ast.Call)
+                    and isinstance(write.value.func, ast.Attribute) and write.value.func.attr == 'write'
+                    and isinstance(write.value.func.value, ast.Name)
+                    and write.value.func.value.id == handle.id
+                ):
+                    return ()
+                write.value.func = ast.Attribute(opened.func.value, 'write_text', ast.Load())
+                statement = write
+            normalized.append(statement)
+        body = normalized
+
     methods = {'write_text', 'write_bytes'}
     writes = {statement: statement.value.func for statement in body
         if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
@@ -2588,7 +2619,10 @@ def literal_python_write_paths(invocation: str, directory: Path, repository: Pat
     watched = names | {'Path'}
     assignments = {statement.targets[0]: statement.value for statement in body
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1
-        and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id in names}
+        and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id != 'Path'
+        and (candidate_only or statement.targets[0].id in names)}
+    watched.update(target.id for target in assignments)
     nodes = list(ast.walk(ast.Module(body, [])))
     if len(nodes) > 1024 or any(
             isinstance(node, ast.Name) and (
@@ -2610,6 +2644,12 @@ def literal_python_write_paths(invocation: str, directory: Path, repository: Pat
                     and not value.keywords and len(value.args) == 1 and isinstance(value.args[0], ast.Constant)
                     and isinstance(value.args[0].value, str) and value.args[0].value):
                 literals[target.id] = bounded_path(str(directory / value.args[0].value), repository)
+            elif (candidate_only and isinstance(value, ast.BinOp) and isinstance(value.op, ast.Div)
+                  and isinstance(value.left, ast.Name) and literals.get(value.left.id)
+                  and isinstance(value.right, ast.Constant) and isinstance(value.right.value, str)
+                  and value.right.value and not Path(value.right.value).is_absolute()):
+                literals[target.id] = bounded_path(
+                    str(repository / literals[value.left.id] / value.right.value), repository)
             else:
                 literals.pop(target.id, None)
         if statement in writes:
@@ -2621,10 +2661,10 @@ def literal_python_write_paths(invocation: str, directory: Path, repository: Pat
 
 
 def compound_python_write_paths(invocation: str, directory: Path, repository: Path) -> tuple[str, ...]:
-    """Read a leading quoted heredoc's targets when only inspection follows.
+    """Collect candidates from a bounded quoted edit and its static tail.
 
-    The last shell exit cannot witness the earlier script's result. Callers
-    need independent repository evidence before using these targets.
+    The enclosing exit cannot witness individual writes. Callers need
+    independent repository evidence before using these targets.
     """
     if len(invocation) > 16_384:
         return ()
@@ -2634,14 +2674,30 @@ def compound_python_write_paths(invocation: str, directory: Path, repository: Pa
     )
     if opening is None:
         return ()
-    closing = re.search(rf"(?m)^{re.escape(opening[1])}\n", invocation[opening.end():])
+    closing = re.search(rf"(?m)^{re.escape(opening[1])}(?:\n|$)", invocation[opening.end():])
     if closing is None:
         return ()
     end = opening.end() + closing.end()
     tail = invocation[end:]
-    if not command_is_repository_inspection(tail):
+    candidates = literal_python_write_paths(invocation[:end], directory, repository, candidate_only=True)
+    if not candidates:
         return ()
-    return literal_python_write_paths(invocation[:end], directory, repository)
+    if not tail.strip() or command_is_repository_inspection(tail):
+        return candidates
+    formatter, _, inspections = tail.partition("\n")
+    argv = literal_shell_argv(formatter)
+    if not argv or argv[0] != "rustfmt":
+        return ()
+    args = argv[1:]
+    if args[:1] == ("--edition",) and len(args) >= 2 and args[1] in {"2015", "2018", "2021", "2024"}:
+        args = args[2:]
+    if (args[:2] == ("--config", "skip_children=true")
+            and len(args) > 2 and all(
+                not path.startswith('-')
+                and bounded_path(str(directory / path), repository) in candidates for path in args[2:])
+            and (not inspections.strip() or command_is_repository_inspection(inspections))):
+        return candidates
+    return ()
 
 
 def command_is_clean_git_status(value: Any) -> bool:

@@ -46,6 +46,34 @@ class CaptureProvenanceTests(unittest.TestCase):
                         command.replace('p.write_text("one")', 'q = p; q.write_text("one")')):
             self.assertEqual(literal_python_write_paths(invalid, repo / 'sub', repo), ())
 
+    def test_compound_python_transfer_retains_both_paths_as_candidates(self):
+        from codex_events import compound_python_write_paths, literal_python_write_paths
+
+        repository = Path('/repo')
+        command = """python3 - <<'PYTHON'
+from pathlib import Path
+root = Path('src')
+previous = root / 'old.rs'
+suite = root / 'new.rs'
+text = previous.read_text()
+previous.write_text('')
+with suite.open('a') as dest:
+    dest.write(text)
+PYTHON
+rustfmt --edition 2021 --config skip_children=true src/new.rs
+git diff --check
+ls -l /tmp/local-library*
+"""
+        expected = ('src/old.rs', 'src/new.rs')
+        self.assertEqual(compound_python_write_paths(command, repository, repository), expected)
+        self.assertEqual(literal_python_write_paths(command, repository, repository), ())
+        for unsafe in (command.replace("'new.rs'", 'input()'),
+                       command.replace("dest.write(text)", "dest = other; dest.write(text)"),
+                       command.replace('src/new.rs', 'src/unrelated.rs'),
+                       command.replace('git diff --check', 'touch outside')):
+            with self.subTest(command=unsafe):
+                self.assertEqual(compound_python_write_paths(unsafe, repository, repository), ())
+
     def test_compound_python_targets_require_the_checkpoint_snapshot_delta(self):
         from harness import checkpoint_facts, terminal_checkpoint_call
         from codex_events import load_canonical_bundle
@@ -83,10 +111,16 @@ class CaptureProvenanceTests(unittest.TestCase):
                       "exit_code": 0, "status": "completed", "aggregated_output": "new"}
             input_path = root / "native-path.jsonl"
 
-            def assess(item=None, result_changes=None, *, after_checkpoint=False, alternative_bundle=bundle):
-                modified = events.copy()
+            def assess(item=None, result_changes=None, *, after_checkpoint=False, alternative_bundle=bundle,
+                       temporary_path=None):
+                modified = deepcopy(events)
+                insertion = patch_index
+                if temporary_path:
+                    changes = modified[patch_index]["payload"]["changes"]
+                    changes[f"/phase8/repository/{temporary_path}"] = deepcopy(next(iter(changes.values())))
+                    insertion += 1
                 if item is not None:
-                    modified.insert(len(events) - 1 if after_checkpoint else patch_index, {
+                    modified.insert(len(events) - 1 if after_checkpoint else insertion, {
                         **events[patch_index], "payload": {"type": "item_completed",
                             "thread_id": session, "turn_id": turn, "item": item}})
                 input_path.write_text("".join(json.dumps(row) + "\n" for row in modified))
@@ -124,6 +158,17 @@ class CaptureProvenanceTests(unittest.TestCase):
                     _, outcome = assess(item, changes, after_checkpoint=late)
                     self.assertFalse(outcome[0])
                     self.assertNotIn("checkpoint_path_corroboration", outcome[-1])
+            temporary = "src/temporary.rs"
+            # The same compound completion can witness the new net target
+            # and a later touch of a previously observed temporary path.
+            transfer = {**native, "command": ["/bin/zsh", "-lc",
+                command.replace("\nPY\n", f"\np=Path('{temporary}'); p.write_text('restored')\nPY\n")]}
+            _, outcome = assess(transfer, temporary_path=temporary)
+            self.assertTrue(outcome[0], outcome[-1])
+            self.assertEqual(outcome[-1]["historical_paths_outside_snapshot_delta"][0]["paths"], [temporary])
+            _, outcome = assess(native, temporary_path=temporary)
+            self.assertFalse(outcome[0])
+            self.assertNotIn("historical_paths_outside_snapshot_delta", outcome[-1])
             without_source = replace(bundle, tables={**bundle.tables, "sources":
                 tuple(row for row in bundle.rows("sources") if row.get("id") != source_id)})
             _, outcome = assess(native, alternative_bundle=without_source)
