@@ -9,6 +9,21 @@ use volicord_context::{CanonicalReadBasis, ContextItemId, ProjectId};
 use volicord_privacy::PrivacyStore;
 use volicord_projections::*;
 
+fn recent_key(entry: &WorkCatalogueEntry) -> (bool, Reverse<Option<i64>>, ContextItemId) {
+    (
+        entry.updated_at.is_none(),
+        Reverse(entry.updated_at),
+        entry.id,
+    )
+}
+
+fn current_work(entries: &[WorkCatalogueEntry]) -> Option<WorkCatalogueEntry> {
+    entries
+        .iter()
+        .find(|e| e.state == UnderstandingWorkState::InProgress)
+        .cloned()
+}
+
 impl LocalOperations {
     pub fn query_work_catalogue(
         &self,
@@ -39,7 +54,6 @@ impl LocalOperations {
         exported_works: Option<&BTreeSet<ContextItemId>>,
     ) -> Result<WorkCataloguePage, Error> {
         let project = canonical.project.id;
-        let invalidations = self.incomplete_committed_invalidations(project)?;
         let canonical_read = CanonicalExplanationRead::new(canonical);
         let mut entries = canonical_read.work_catalogue_metadata();
         if let Some(exported) = exported_works {
@@ -55,11 +69,43 @@ impl LocalOperations {
             })
             .map(|subject| purpose(subject, language))
             .collect::<Vec<_>>();
-        let records = PrivacyStore::open(self.layout().privacy_store())
-            .and_then(|s| {
-                s.inspect_work_catalogue_with_invalidations(project, &card_purposes, &invalidations)
-            })
-            .map_err(|e| Error::with_source("catalogue authority unavailable", e))?;
+        let records = self
+            .incomplete_committed_invalidations(project)
+            .and_then(|invalidations| {
+                PrivacyStore::open(self.layout().privacy_store())
+                    .and_then(|s| {
+                        s.inspect_work_catalogue_with_invalidations(
+                            project,
+                            &card_purposes,
+                            &invalidations,
+                        )
+                    })
+                    .map_err(|e| Error::with_source("catalogue authority unavailable", e))
+            });
+        let records = match records {
+            Ok(records) => records,
+            Err(error) if exported_works.is_none() => return Err(error),
+            // The same offline rows can display canonical identities and states
+            // even when their authored publications cannot be inspected.
+            Err(_) => {
+                entries.sort_by_key(recent_key);
+                for entry in &mut entries {
+                    entry.article = CatalogueArticle::Unavailable;
+                }
+                return Ok(WorkCataloguePage {
+                    query: query.clone(),
+                    basis: String::new(),
+                    refreshed: false,
+                    matched_count: entries.len(),
+                    current: current_work(&entries),
+                    cost: WorkCatalogueCost {
+                        classified_works: entries.len(),
+                        ..Default::default()
+                    },
+                    entries,
+                });
+            }
+        };
         let read = PublicationRead::new(canonical_read, &records);
         let read_publication = |subject| {
             read.latest(&purpose(subject, language))
@@ -113,11 +159,8 @@ impl LocalOperations {
         // query scope. Forbidden prose and article bytes never affect this token.
         let visible = entries.iter().map(|e| serde_json::json!({"id":e.id.to_string(),"name":e.name,"summary":e.summary,"publications":e.publications.iter().map(|p| (&p.publication_id,&p.realization_fingerprint)).collect::<Vec<_>>(),"state":format!("{:?}",e.state),"created":e.created_at,"updated":e.updated_at,"checkpoints":e.checkpoint_count,"unresolved_failed_reports":e.unresolved_failed_reports,"article":format!("{:?}",e.article)})).collect::<Vec<_>>();
         let basis = explanation_text_hash(&serde_json::json!({"project":project.to_string(),"language":language,"term":query.term.trim().to_lowercase(),"state":format!("{:?}",query.state),"order":format!("{:?}",query.order),"entries":visible}).to_string());
-        entries.sort_by_key(|e| (e.updated_at.is_none(), Reverse(e.updated_at), e.id));
-        let mut current = entries
-            .iter()
-            .find(|e| e.state == UnderstandingWorkState::InProgress)
-            .cloned();
+        entries.sort_by_key(recent_key);
+        let mut current = current_work(&entries);
         let term = query.term.trim().to_lowercase();
         entries.retain(|e| {
             query.state.is_none_or(|s| s == e.state)

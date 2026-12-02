@@ -376,7 +376,7 @@ fn overview_uses_purpose_and_recent_cards_without_empty_legacy_sections(
                     .split("id=\"overview\"")
                     .nth(1)
                     .ok_or("overview")?
-                    .split("id=\"overview-issues\"")
+                    .split("<section class=\"snapshot-page catalogue-page\" id=\"works\"")
                     .next()
                     .ok_or("overview end")?;
                 let card = overview.find("data-work-id=").ok_or("available Work")?;
@@ -393,31 +393,23 @@ fn overview_uses_purpose_and_recent_cards_without_empty_legacy_sections(
                     "Purpose-only controls cannot acquire a synthesized synopsis"
                 );
                 let card = overview
-                    .split(if mode == "live" {
-                        "class=\"work-row\""
-                    } else {
-                        "class=\"work-card\""
-                    })
+                    .split("class=\"work-row\"")
                     .nth(1)
                     .ok_or("Work entry")?
-                    .split(if mode == "live" { "</a>" } else { "</article>" })
+                    .split("</a>")
                     .next()
                     .ok_or("Work entry end")?;
                 assert!(!card.contains(f["goal"].as_str().ok_or("original Goal")?));
-                if mode == "snapshot" {
-                    assert!(card.contains("content-unavailable"));
+                let missing = if key == "en" {
+                    "Work summary is unavailable"
                 } else {
-                    let missing = if key == "en" {
-                        "Work summary is unavailable"
-                    } else {
-                        "작업 요약을 사용할 수 없습니다"
-                    };
-                    assert_eq!(overview.matches(missing).count(), 2);
-                    assert!(
-                        card.contains(missing),
-                        "the Recent Work entry gives the same summary state as the card"
-                    );
-                }
+                    "작업 요약을 사용할 수 없습니다"
+                };
+                assert_eq!(overview.matches(missing).count(), 2);
+                assert!(
+                    card.contains(missing),
+                    "the Recent Work entry gives the same summary state as the card"
+                );
                 assert!(overview.contains("data-work-state=\"open\""));
                 assert!(!overview.contains("data-work-state=\"completed\""));
                 assert!(page.contains(if mode == "live" {
