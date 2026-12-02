@@ -28,7 +28,9 @@ pub use canonical::{
 };
 pub use grounding::grounded_explanation_basis;
 pub use identity::{AnalysisSnapshotId, RepositorySnapshotId};
-pub use inventory::{inventory_repository, InventoryError, InventoryRequest};
+pub use inventory::{
+    inventory_repository, InventoryError, InventoryRequest, ReaderInventoryObservation,
+};
 pub use model::{
     canonical_json, AdapterIdentity, AgentInterpretation, AnalysisDiagnostic, AnalysisMetadata,
     AnalysisProvenance, AnalysisSnapshot, AnalysisSnapshotAudit, AnalyzerIdentity, AreaId,

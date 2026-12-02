@@ -4622,6 +4622,32 @@ impl LocalOperations {
         source: SourceId,
         entries: &[InventoryEntry],
     ) -> Result<volicord_repository_intelligence::RepositorySnapshot, Error> {
+        self.observe_projection_inventory(canonical, source, entries)
+            .map(|(repository, _)| repository)
+    }
+
+    pub(crate) fn observe_reader_inventory(
+        &self,
+        canonical: &CanonicalReadBasis,
+        source: SourceId,
+        entries: &[InventoryEntry],
+    ) -> Result<volicord_repository_intelligence::ReaderInventoryObservation, Error> {
+        self.observe_projection_inventory(canonical, source, entries)
+            .map(|(repository, current)| repository.reader_observation(&current))
+    }
+
+    pub(crate) fn observe_projection_inventory(
+        &self,
+        canonical: &CanonicalReadBasis,
+        source: SourceId,
+        entries: &[InventoryEntry],
+    ) -> Result<
+        (
+            volicord_repository_intelligence::RepositorySnapshot,
+            Vec<InventoryEntry>,
+        ),
+        Error,
+    > {
         let store = Store::open_read_only(self.layout.canonical_store())
             .map_err(|error| Error::with_source("cannot inspect repository binding", error))?;
         let binding = store
@@ -4657,7 +4683,7 @@ impl LocalOperations {
         }) {
             return Err(Error::new("current repository inventory is incomplete"));
         }
-        Ok(repository)
+        Ok((repository, inventory.inventory.entries))
     }
 
     fn load_projection_analyses(
@@ -4793,13 +4819,17 @@ impl LocalOperations {
                 ));
             }
             let observation = self
-                .observe_projection_repository(
+                .observe_reader_inventory(
                     canonical,
                     value.repository_source.identity(),
                     &value.inventory.entries,
                 )
                 .ok();
-            value.observe_repository_freshness(observation.as_ref());
+            value.observe_repository_freshness(
+                observation
+                    .as_ref()
+                    .map(|observation| &observation.repository),
+            );
             if let Some(comparisons) = comparisons {
                 comparisons.observe(&value, observation);
             }

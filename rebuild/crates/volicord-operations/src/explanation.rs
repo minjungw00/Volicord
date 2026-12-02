@@ -13,7 +13,9 @@ use volicord_privacy::{
     SourceObservationDeadlines,
 };
 use volicord_projections::*;
-use volicord_repository_intelligence::{AnalysisMetadata, CanonicalGrounding, RepositorySnapshot};
+use volicord_repository_intelligence::{
+    AnalysisMetadata, CanonicalGrounding, ReaderInventoryObservation, RepositorySnapshot,
+};
 
 /// Exact realization/unit/citation selection; offset is relative to that cited
 /// range, never an arbitrary file interval. Each read returns at most 4096 bytes.
@@ -126,7 +128,7 @@ impl<'a> PublicationRead<'a> {
 #[derive(Default)]
 pub(crate) struct ExplanationRepositoryComparisons {
     by_snapshot: BTreeMap<AnalysisSnapshotId, RepositoryComparison>,
-    by_exclusions: BTreeMap<Vec<String>, RepositorySnapshot>,
+    by_exclusions: BTreeMap<Vec<String>, ReaderInventoryObservation>,
 }
 
 #[derive(Clone, Copy)]
@@ -139,14 +141,12 @@ impl ExplanationRepositoryComparisons {
     pub(crate) fn observe(
         &mut self,
         metadata: &AnalysisMetadata,
-        current: Option<RepositorySnapshot>,
+        current: Option<ReaderInventoryObservation>,
     ) {
         let comparison = match current {
             Some(current) => {
-                let comparison = RepositoryComparison::observed(
-                    current.identity == metadata.repository_snapshot,
-                    &current,
-                );
+                let comparison =
+                    RepositoryComparison::observed(current.matches(metadata), &current.repository);
                 let exclusions =
                     crate::operations::projection_exclusions(&metadata.inventory.entries);
                 self.by_exclusions.insert(exclusions, current);
@@ -175,17 +175,19 @@ impl ExplanationRepositoryComparisons {
                     .ok()
                     .and_then(|grounding| {
                         observation
+                            .repository
                             .identity_for_source(&grounding, metadata.repository_source.identity())
                     })
                     .map_or_else(RepositoryComparison::unavailable, |identity| {
                         RepositoryComparison::observed(
-                            identity == metadata.repository_snapshot,
-                            observation,
+                            identity == metadata.repository_snapshot
+                                || observation.matches(&metadata),
+                            &observation.repository,
                         )
                     })
             } else {
                 let current = operations
-                    .observe_projection_repository(
+                    .observe_reader_inventory(
                         canonical,
                         metadata.repository_source.identity(),
                         &metadata.inventory.entries,

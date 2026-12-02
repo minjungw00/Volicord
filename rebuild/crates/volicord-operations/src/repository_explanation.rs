@@ -391,18 +391,18 @@ impl LocalOperations {
         canonical: &CanonicalReadBasis,
         analysis: &AnalysisMetadata,
     ) -> Result<volicord_repository_intelligence::RepositorySnapshot, Error> {
-        let repository = self.observe_projection_repository(
+        self.observe_reader_inventory(
             canonical,
             analysis.repository_source.identity(),
             &analysis.inventory.entries,
-        )?;
-        if repository.identity != analysis.repository_snapshot {
-            return Err(Error::new(
+        )?
+        .verified_snapshot(analysis)
+        .ok_or_else(|| {
+            Error::new(
                 "repository differs from the selected Analysis Snapshot; analyze explicitly again",
             )
-            .with_reading_failure(volicord_projections::ExplanationFailureReason::Changed));
-        }
-        Ok(repository)
+            .with_reading_failure(volicord_projections::ExplanationFailureReason::Changed)
+        })
     }
     pub fn observe_repository_file(
         &self,

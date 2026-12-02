@@ -1,12 +1,12 @@
 mod content;
 
 use crate::model::{
-    AdapterIdentity, AnalysisDiagnostic, AnalysisSnapshot, AreaId, AreaKind, CandidateKind,
-    CanonicalProjectRef, CanonicalSourceBasis, CanonicalSourceRef, Capability, CapabilityReport,
-    CapabilityState, Coverage, DiagnosticSeverity, Ecosystem, EcosystemObservation,
-    EcosystemObservationKind, EntryKind, EvidenceCandidate, FreshnessBasis, FreshnessState,
-    GitObservation, InventoryClassification, InventoryEntry, InventorySnapshot, Language,
-    ObservationBasis, ProvenanceClass, RepositorySnapshot, RepositoryWorktreeObservation,
+    AdapterIdentity, AnalysisDiagnostic, AnalysisMetadata, AnalysisSnapshot, AreaId, AreaKind,
+    CandidateKind, CanonicalProjectRef, CanonicalSourceBasis, CanonicalSourceRef, Capability,
+    CapabilityReport, CapabilityState, Coverage, DiagnosticSeverity, Ecosystem,
+    EcosystemObservation, EcosystemObservationKind, EntryKind, EvidenceCandidate, FreshnessBasis,
+    FreshnessState, GitObservation, InventoryClassification, InventoryEntry, InventorySnapshot,
+    Language, ObservationBasis, ProvenanceClass, RepositorySnapshot, RepositoryWorktreeObservation,
     Uncertainty, UncertaintyLevel, ANALYSIS_SNAPSHOT_FORMAT_VERSION, ANALYSIS_SNAPSHOT_KIND,
 };
 use crate::{
@@ -1176,7 +1176,7 @@ fn partition_areas(entries: &[InventoryEntry]) -> (Vec<AreaId>, Vec<AreaId>, Vec
     (included, excluded, unavailable)
 }
 
-fn inventory_fingerprint(entries: &[InventoryEntry]) -> String {
+fn inventory_fingerprint<'a>(entries: impl IntoIterator<Item = &'a InventoryEntry>) -> String {
     let mut hasher = Sha256::new();
     for entry in entries {
         hash_part(&mut hasher, entry.area.path.as_bytes());
@@ -1207,7 +1207,103 @@ fn inventory_fingerprint(entries: &[InventoryEntry]) -> String {
     hex_digest(hasher.finalize().as_slice())
 }
 
+// Keep directory observations with children, explicit exclusions, diagnostics,
+// and all file observations in the reader comparison.
+fn reader_inventory_fingerprint(entries: &[InventoryEntry]) -> String {
+    let eligible = |entry: &InventoryEntry| {
+        entry.entry_kind == EntryKind::Directory
+            && entry.area.path != "."
+            && entry.diagnostic_ids.is_empty()
+            && entry.classifications.len() == 1
+            && entry.classifications.iter().any(|kind| {
+                matches!(
+                    kind,
+                    InventoryClassification::Included | InventoryClassification::Ignored
+                )
+            })
+    };
+    let mut parents = BTreeSet::new();
+    for entry in entries.iter().filter(|entry| !eligible(entry)) {
+        let mut path = entry.area.path.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            if !parents.insert(parent) {
+                break;
+            }
+            path = parent;
+        }
+    }
+    inventory_fingerprint(
+        entries
+            .iter()
+            .filter(|entry| !eligible(entry) || parents.contains(entry.area.path.as_str())),
+    )
+}
+
+/// A request-local observation for explanation readiness. Snapshot identity
+/// still binds the exact inventory, while the comparison digest allows empty
+/// directory observations without material evidence to vary by host.
+pub struct ReaderInventoryObservation {
+    pub repository: RepositorySnapshot,
+    fingerprint: String,
+}
+
+impl ReaderInventoryObservation {
+    pub fn matches(&self, baseline: &AnalysisMetadata) -> bool {
+        self.repository.identity == baseline.repository_snapshot
+            || self.comparable_baseline(baseline).is_some()
+    }
+
+    // Reconstruct the original exact basis using the newly observed Git
+    // coordinate. The retained identity must agree, including Git HEAD and ref.
+    fn comparable_baseline(&self, baseline: &AnalysisMetadata) -> Option<String> {
+        if self.repository.project != baseline.project || self.repository.source_boundary != "." {
+            return None;
+        }
+        let expected = &baseline.inventory.entries;
+        let fingerprint = inventory_fingerprint(expected);
+        let identity = repository_snapshot_identity(
+            baseline.project,
+            &baseline.repository_source,
+            &fingerprint,
+            self.repository.observation_basis.git.as_ref(),
+        );
+        (baseline.repository_snapshot == identity
+            && self.fingerprint == reader_inventory_fingerprint(expected))
+        .then_some(fingerprint)
+    }
+
+    /// The historical scope used to prepare and bind authored explanations.
+    /// The same approved reading scope yields the same plan across hosts.
+    pub fn verified_snapshot(&self, baseline: &AnalysisMetadata) -> Option<RepositorySnapshot> {
+        if self.repository.identity == baseline.repository_snapshot {
+            return Some(self.repository.clone());
+        }
+        let fingerprint = self.comparable_baseline(baseline)?;
+        let (included_areas, excluded_areas, unavailable_areas) =
+            partition_areas(&baseline.inventory.entries);
+        Some(RepositorySnapshot {
+            identity: baseline.repository_snapshot,
+            repository_source: baseline.repository_source.clone(),
+            observation_basis: ObservationBasis {
+                content_fingerprint_sha256: fingerprint,
+                git: self.repository.observation_basis.git.clone(),
+            },
+            included_areas,
+            excluded_areas,
+            unavailable_areas,
+            ..self.repository.clone()
+        })
+    }
+}
+
 impl RepositorySnapshot {
+    pub fn reader_observation(self, entries: &[InventoryEntry]) -> ReaderInventoryObservation {
+        ReaderInventoryObservation {
+            repository: self,
+            fingerprint: reader_inventory_fingerprint(entries),
+        }
+    }
+
     /// Compute the identity of this observation for a second exact canonical
     /// repository Source in the same Project. The caller must use the same
     /// observed repository root and exclusion scope.

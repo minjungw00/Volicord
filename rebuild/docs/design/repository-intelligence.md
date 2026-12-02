@@ -138,6 +138,14 @@ fingerprint. An unreadable file, incomplete directory enumeration, or unavailabl
 ignore rules retain unavailable scope so file-change consumers can withhold a
 complete comparison. Observed symlinks remain outside regular-file content coverage.
 
+Explanation admission and reader comparison reuse the exact stored Analysis
+Snapshot and check the current Git observation, file identities and included
+content. An empty ignored or included directory with no diagnostics may appear
+only in one host's filesystem view. These directory-only differences do not
+make the explanation stale. Explicit exclusions, diagnostic-bearing areas and
+directories containing material observations remain part of the comparison.
+Exact Repository and Analysis Snapshot identities still retain every observation.
+
 Inventory failure는 해당 observation scope에 표시한다. Structural adapter가
 `unavailable`, `unsupported` 또는 `failed`여도 이미 성공한 inventory를 삭제하거나
 빈 결과로 바꾸지 않는다. 반대로 inventory만으로 parser-confirmed entity나 semantic

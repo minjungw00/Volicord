@@ -1962,6 +1962,75 @@ fn independent_publication_expiry_and_damaged_admission_links_remain_blocking(
 }
 
 #[test]
+fn publication_comparison_ignores_empty_directories_and_checks_their_content(
+) -> Result<(), Box<dyn Error>> {
+    let mut f = fixture()?;
+    let git = |args: &[&str]| -> Result<(), Box<dyn Error>> {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .current_dir(&f.root)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    };
+    git(&["init", "--quiet"])?;
+    git(&["commit", "--quiet", "--allow-empty", "-m", "baseline"])?;
+    f.analysis = f
+        .ops
+        .analyze(f.project, vec!["secret.py".into()])?
+        .value
+        .ok_or("analysis")?
+        .analysis
+        .identity;
+    let id = source(&observe(&f, "main.py", None)?)?;
+    let realization = response(&f, id)?;
+    fs::create_dir_all(f.root.join("host-view/nested"))?;
+    assert_eq!(
+        f.ops
+            .prepare_explanation(f.project, ExplanationSubject::Repository(f.analysis), "en")?
+            .fingerprint,
+        realization.plan_fingerprint,
+    );
+    f.ops.record_explanation(
+        f.project,
+        ExplanationSubject::Repository(f.analysis),
+        "en",
+        realization,
+    )?;
+    let comparison = || -> Result<_, Box<dyn Error>> {
+        Ok(f.ops
+            .read_repository_explanation(f.project, "en", FixedLocale::English)?
+            .applicability
+            .repository_comparison)
+    };
+    assert_eq!(comparison()?, RepositoryComparisonState::VerifiedAtRead);
+
+    fs::write(f.root.join("host-view/nested/new.py"), "print(1)\n")?;
+    assert_eq!(comparison()?, RepositoryComparisonState::Changed);
+    fs::remove_dir_all(f.root.join("host-view"))?;
+    assert_eq!(comparison()?, RepositoryComparisonState::VerifiedAtRead);
+    let main = f.root.join("main.py");
+    let before = fs::read(&main)?;
+    fs::write(&main, "print(2)\n")?;
+    assert_eq!(comparison()?, RepositoryComparisonState::Changed);
+    fs::write(&main, before)?;
+    assert_eq!(comparison()?, RepositoryComparisonState::VerifiedAtRead);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "new Git basis"])?;
+    assert_eq!(comparison()?, RepositoryComparisonState::Changed);
+    Ok(())
+}
+
+#[test]
 fn repository_documents_keep_verified_publication_basis_after_analysis_refresh(
 ) -> Result<(), Box<dyn Error>> {
     let f = fixture()?;

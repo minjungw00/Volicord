@@ -422,32 +422,24 @@ impl LocalOperations {
                                 // Work and Repository articles claim inspected Source
                                 // meaning, not graph completeness. Verify metadata,
                                 // included hashes and the fresh repository comparison.
-                                let (repository_source, repository_snapshot, entries) = if matches!(
+                                let owned_metadata;
+                                let metadata = if matches!(
                                     subject,
                                     ExplanationSubject::Repository(_)
                                 ) {
-                                    let metadata = repository_metadata.ok_or_else(|| {
-                                            Error::new("repository Source metadata unavailable").with_reading_failure(volicord_projections::ExplanationFailureReason::Unavailable)
-                                        })?;
-                                    (
-                                        metadata.repository_source.clone(),
-                                        metadata.repository_snapshot,
-                                        metadata.inventory.entries.clone(),
-                                    )
+                                    repository_metadata.ok_or_else(|| {
+                                        Error::new("repository Source metadata unavailable").with_reading_failure(volicord_projections::ExplanationFailureReason::Unavailable)
+                                    })?
                                 } else {
-                                    let analysis = self.repository_source_metadata(
+                                    owned_metadata = self.repository_source_metadata(
                                         basis.project.id,
                                         analysis_id,
                                     )?;
-                                    (
-                                        analysis.repository_source,
-                                        analysis.repository_snapshot,
-                                        analysis.inventory.entries,
-                                    )
+                                    &owned_metadata
                                 };
-                                if repository_source.identity().to_string()
+                                if metadata.repository_source.identity().to_string()
                                     != citation.repository_source_id
-                                    || repository_snapshot.to_string()
+                                    || metadata.repository_snapshot.to_string()
                                         != citation.repository_snapshot_id
                                 {
                                     return Err(Error::new(
@@ -457,11 +449,12 @@ impl LocalOperations {
                                         volicord_projections::ExplanationFailureReason::Changed,
                                     ));
                                 }
-                                let comparison = self.observe_projection_repository(basis,repository_source.identity(),&entries)
-                            .map_err(|e|e.with_reading_failure(volicord_projections::ExplanationFailureReason::ComparisonUnavailable))?;
-                                if comparison.identity != repository_snapshot {
+                                let observation = self
+                                    .observe_reader_inventory(basis, metadata.repository_source.identity(), &metadata.inventory.entries)
+                                    .map_err(|e|e.with_reading_failure(volicord_projections::ExplanationFailureReason::ComparisonUnavailable))?;
+                                if !observation.matches(metadata) {
                                     return Err(Error::new("explanation repository changed; analyze, observe and generate again")
-                                .with_reading_failure(volicord_projections::ExplanationFailureReason::Changed));
+                                        .with_reading_failure(volicord_projections::ExplanationFailureReason::Changed));
                                 }
                                 current_snapshots.insert(
                                     analysis_id,
