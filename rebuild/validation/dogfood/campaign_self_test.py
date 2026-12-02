@@ -411,6 +411,8 @@ def fixture_for(
         .replace("08" * 16, work_item_id)
     )
     payload = envelope["payload"]
+    payload["tables"].append({"name": "projects", "columns": ["id", "revision"],
+        "rows": [[{"type": "bytes", "value": project_id}, {"type": "integer", "value": 1}]]})
     semantic = {"project_id": payload["project_id"], "tables": payload["tables"]}
     history_basis = hashlib.sha256(
         json.dumps(semantic, ensure_ascii=False, separators=(",", ":")).encode()
