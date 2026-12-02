@@ -260,7 +260,24 @@ pub(super) fn start(
             continue;
         }
         let label = super::understanding_work_state_label(state, r.locale);
-        html.push_str(&format!("<a class=\"status-side-link\" data-state=\"{}\" href=\"{}\"{}><span class=\"state-dot\" aria-hidden=\"true\"></span>{}<span class=\"nav-count\">{count}</span></a>",work_state_key(state),escape(&href(r,&ViewerView::WorkFilter {state,page:0},snapshot)),if selected_state==Some(state){" aria-current=\"true\""}else{""},escape(label)));
+        let contents = format!("<span class=\"state-dot\" aria-hidden=\"true\"></span>{}<span class=\"nav-count\">{count}</span>", escape(label));
+        if snapshot {
+            html.push_str(&format!(
+                "<span class=\"status-side-link\" data-state=\"{}\">{contents}</span>",
+                work_state_key(state)
+            ));
+        } else {
+            html.push_str(&format!(
+                "<a class=\"status-side-link\" data-state=\"{}\" href=\"{}\"{}>{contents}</a>",
+                work_state_key(state),
+                escape(&href(r, &ViewerView::WorkFilter { state, page: 0 }, false)),
+                if selected_state == Some(state) {
+                    " aria-current=\"true\""
+                } else {
+                    ""
+                }
+            ));
+        }
     }
     html.push_str("</div></div><footer class=\"rail-bottom\">");
     html.push_str(&format!(

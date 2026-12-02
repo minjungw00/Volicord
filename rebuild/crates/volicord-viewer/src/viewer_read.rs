@@ -39,6 +39,8 @@ pub(super) fn read_requirements(view: &ViewerView) -> ProjectionReadRequirements
     }
 }
 
+const OVERVIEW_LIMIT: usize = 32;
+
 pub(super) fn prepare(
     operations: &LocalOperations,
     request: &ViewerRequest,
@@ -46,6 +48,11 @@ pub(super) fn prepare(
 ) -> Result<PreparedRead, ViewerError> {
     let selection = request.view.read_selection();
     let projection_result = match (&selection, snapshot) {
+        (_, true) => operations.project_viewer_snapshot_profiled(
+            request.project_id,
+            &request.requested_language,
+            OVERVIEW_LIMIT,
+        ),
         (ReadSelection::Overview, false) => operations.project_overview_projection_profiled(
             request.project_id,
             &WorkCatalogueQuery::default(),
@@ -57,22 +64,12 @@ pub(super) fn prepare(
                 query,
                 &request.requested_language,
             ),
-        _ => {
-            let mut requirements = read_requirements(&request.view);
-            requirements.inspection |= snapshot;
-            let read = if snapshot {
-                LocalOperations::project_projection_read_profiled
-            } else {
-                LocalOperations::project_live_reader_projection_profiled
-            };
-            read(
-                operations,
-                request.project_id,
-                selection.work_selector(),
-                Default::default(),
-                requirements,
-            )
-        }
+        _ => operations.project_live_reader_projection_profiled(
+            request.project_id,
+            selection.work_selector(),
+            Default::default(),
+            read_requirements(&request.view),
+        ),
     };
     let (projection, projection_profile) = projection_result.map_err(|error| {
         let mut result = ViewerError::new(format!("cannot build Project view: {error}"));
@@ -85,7 +82,7 @@ pub(super) fn prepare(
             let understanding = build_project_understanding(
                 &projection,
                 UnderstandingBound {
-                    max_items_per_section: 32,
+                    max_items_per_section: OVERVIEW_LIMIT,
                 },
             );
             (Some(understanding), started.elapsed())

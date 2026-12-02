@@ -303,6 +303,65 @@ fn selected_work_keeps_project_navigation_totals_without_other_work_bodies(
 }
 
 #[test]
+fn snapshot_reuses_overview_and_catalogue_rows_with_native_work_links(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let f = reading_fixture::fixture()?;
+    let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+    for locale in [ViewerLocale::English, ViewerLocale::Korean] {
+        let mut request = ViewerRequest {
+            project_id: f.project,
+            locale,
+            requested_language: "en".into(),
+            view: ViewerView::Overview,
+            guarded_request: None,
+        };
+        let overview = viewer.render(&request, "test")?.html;
+        let offline = viewer
+            .render_snapshot(&request, TimestampMicros::from_unix_micros(123))?
+            .html;
+        request.view = ViewerView::Work { work: None };
+        let list = viewer.render(&request, "test")?.html;
+        for pair in [
+            (&overview, "class=\"overview-grid\""),
+            (&overview, "class=\"continue-card\""),
+            (&list, "class=\"work-list-header\""),
+            (&list, "class=\"work-row\""),
+        ] {
+            assert!(
+                pair.0.contains(pair.1) && offline.contains(pair.1),
+                "shared surface {}",
+                pair.1
+            );
+        }
+        for id in f.goals.values() {
+            let work = format!("data-work-id=\"{id}\"");
+            let row = |text: &str, id: &str| {
+                let anchor = format!("id=\"row-{id}\"");
+                text.split_once(&anchor)
+                    .and_then(|(_, row)| row.split_once("<div class=\"work-main\">"))
+                    .and_then(|(_, row)| row.split_once("</div>"))
+                    .map(|(body, _)| body.to_owned())
+            };
+            assert!(list.contains(&work));
+            assert!(offline.contains(&format!("href=\"#work-{id}\"")));
+            assert_eq!(offline.matches(&format!("id=\"row-{id}\"")).count(), 1);
+            assert_eq!(offline.matches(&format!("id=\"work-{id}\"")).count(), 1);
+            assert_eq!(
+                row(&list, &id.to_string()).ok_or("live Work row")?,
+                row(&offline, &id.to_string()).ok_or("offline Work row")?
+            );
+        }
+        assert!(offline.contains("catalogue-offline-note"));
+        assert!(
+            !offline.contains("<form")
+                && !offline.contains("<script")
+                && !offline.contains("href=\"/?")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn native_snapshot_context_is_independent_of_the_export_request(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let f = reading_fixture::fixture()?;

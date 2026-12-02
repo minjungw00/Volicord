@@ -1,8 +1,11 @@
 //! Authorized catalogue selection, before search, counts, sorting and paging.
 use crate::explanation::{purpose, ExplanationRepositoryComparisons, PublicationRead};
 use crate::{Error, LocalOperations};
-use std::{cmp::Reverse, collections::BTreeMap};
-use volicord_context::{CanonicalReadBasis, ProjectId};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
+use volicord_context::{CanonicalReadBasis, ContextItemId, ProjectId};
 use volicord_privacy::PrivacyStore;
 use volicord_projections::*;
 
@@ -23,6 +26,7 @@ impl LocalOperations {
             query,
             language,
             &mut ExplanationRepositoryComparisons::default(),
+            None,
         )
     }
 
@@ -32,11 +36,15 @@ impl LocalOperations {
         query: &WorkCatalogueQuery,
         language: &str,
         comparisons: &mut ExplanationRepositoryComparisons,
+        exported_works: Option<&BTreeSet<ContextItemId>>,
     ) -> Result<WorkCataloguePage, Error> {
         let project = canonical.project.id;
         let invalidations = self.incomplete_committed_invalidations(project)?;
         let canonical_read = CanonicalExplanationRead::new(canonical);
         let mut entries = canonical_read.work_catalogue_metadata();
+        if let Some(exported) = exported_works {
+            entries.retain(|entry| exported.contains(&entry.id));
+        }
         let card_purposes = entries
             .iter()
             .flat_map(|entry| {
@@ -141,11 +149,13 @@ impl LocalOperations {
             effective.page = 0;
         }
         effective.expected_basis = Some(basis.clone());
-        let mut entries: Vec<_> = entries
-            .into_iter()
-            .skip(effective.page.saturating_mul(WORK_CATALOGUE_PAGE_SIZE))
-            .take(WORK_CATALOGUE_PAGE_SIZE)
-            .collect();
+        if exported_works.is_none() {
+            entries = entries
+                .into_iter()
+                .skip(effective.page.saturating_mul(WORK_CATALOGUE_PAGE_SIZE))
+                .take(WORK_CATALOGUE_PAGE_SIZE)
+                .collect();
+        }
         // Compare only visible publications, after filtering and paging. Reuse
         // the same admitted publication and inventory comparison as detail;
         // neither article production nor Source-body reading is requested.

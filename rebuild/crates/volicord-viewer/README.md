@@ -62,6 +62,9 @@ disclosures work without JavaScript or Runtime access. Native page-kind and
 current-destination cues follow the fragment's owning document, including figure,
 citation, shared-code and return targets. Unknown fragments show Overview with an
 unavailable-link notice. Live no-JS pages retain their request-owned context.
+The export shares the live Overview and Work catalogue layout, including the featured
+Work, recent rows, record dates and reading-state cues. Its rows link only to Work
+included in the file. Search, filtering and sorting are available on live pages.
 It includes no management
 forms, authenticity token, live endpoints, document previews, bulk Code/diagnostic
 catalog or Tools fragments. Atomic publication refuses relative/existing targets

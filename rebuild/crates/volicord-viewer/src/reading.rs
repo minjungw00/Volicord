@@ -95,60 +95,6 @@ pub(super) fn contextual_limits(
     ));
     html.push_str("</p></aside>");
 }
-fn overview(
-    html: &mut String,
-    r: &ViewerRequest,
-    p: &ProjectProjection,
-    u: &ProjectUnderstanding,
-    snapshot: bool,
-) {
-    if let Some(catalogue) = &p.work_catalogue {
-        super::catalogue::overview(html, r, p, u, catalogue);
-        return;
-    }
-    html.push_str("<section id=\"overview\" class=\"snapshot-page\"><p class=\"eyebrow\">PROJECT OVERVIEW</p>");
-    heading(html, 1, &p.overview.project_name);
-    if snapshot {
-        html.push_str(&format!("<p class=\"snapshot-link-help source-note\">{}</p>",text(r.locale,
-        "Choose a page above. If a saved section link brought you here, that section is unavailable in this snapshot.",
-        "위에서 읽을 문서를 선택하세요. 저장한 문단 링크로 이곳에 왔다면 이 스냅샷에서 해당 문단을 사용할 수 없습니다.")));
-    }
-    project_purpose(html, r, u);
-    repository_introduction(html, r, p, snapshot);
-
-    html.push_str(&format!("<div class=\"section-heading\"><div><h2>{}</h2></div><a class=\"button secondary\" href=\"{}\">{} →</a></div>",
-        text(r.locale,"Recent Work","최근 작업"),
-        if snapshot { "#works".into() } else { escape(&url(r,&ViewerView::Work {work:None})) },
-        text(r.locale,"All Work","전체 작업 보기")));
-    html.push_str(&format!("<p class=\"source-note\">{}</p><div class=\"work-list\">",text(r.locale,"Interpretations are based on Sources; verification, review and acceptance follow the original records.","Source에 근거한 해석 · 검증·검토·수락 상태는 원래 기록을 따릅니다.")));
-    let mut recent = p
-        .work_history
-        .iter()
-        .chain(&u.work_overview.current.items)
-        .chain(&u.work_overview.completed.items)
-        .chain(&u.work_overview.remaining.items)
-        .collect::<Vec<_>>();
-    recent.sort_by_key(|w| std::cmp::Reverse(w.observed_at));
-    let mut seen = std::collections::BTreeSet::new();
-    for w in recent
-        .into_iter()
-        .filter(|w| seen.insert(w.work_item_id))
-        .take(3)
-    {
-        work_summary(html, r, w, snapshot);
-    }
-    if p.work_count == 0 {
-        empty_state(
-            html,
-            text(
-                r.locale,
-                "No Work has been recorded.",
-                "기록된 작업이 없습니다.",
-            ),
-        );
-    }
-    html.push_str("</div></section>");
-}
 pub(super) fn project_purpose(html: &mut String, r: &ViewerRequest, u: &ProjectUnderstanding) {
     if u.project_purpose.is_empty() {
         html.push_str(&format!(
@@ -210,76 +156,6 @@ pub(super) fn repository_introduction(
     };
     html.push_str(&format!("<section class=\"repository-card\"><p class=\"card-topline\">{}</p><h2>{}</h2><p lang=\"{}\"{}>{}</p><div class=\"card-bottom\"><a class=\"button primary repository-reading-link\" href=\"{}\">{} →</a></div></section>",text(r.locale,"Repository explanation","저장소 설명"),text(r.locale,"Repository introduction","저장소 소개"),escape(&content_language_tag(&r.requested_language)),publication,introduction,escape(&target),text(r.locale,"Read repository explanation","저장소 설명 읽기")));
 }
-fn work_summary(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork, snapshot: bool) {
-    let answers = volicord_projections::work_answers(w, &r.requested_language, r.locale.fixed());
-    let publication_attributes = answers
-        .work_name
-        .iter()
-        .map(|scope| ("name", scope))
-        .chain(answers.work_summary.iter().map(|scope| ("summary", scope)))
-        .map(|(name, scope)| {
-            format!(
-                " data-{name}-state=\"{:?}\" data-{name}-realization=\"{}\"",
-                scope.explanation_state,
-                scope
-                    .provenance
-                    .as_ref()
-                    .map(|p| p.realization_fingerprint.as_str())
-                    .unwrap_or_default()
-            )
-        })
-        .collect::<String>();
-    let (title, basis, language) = work_reading_heading(w, r);
-    let href = if snapshot {
-        format!("#work-{}", w.work_item_id)
-    } else {
-        url(
-            r,
-            &ViewerView::Work {
-                work: Some(w.work_item_id),
-            },
-        )
-    };
-    html.push_str(&format!("<article class=\"work-card\" data-work-id=\"{}\" data-work-state=\"{}\"{}><div class=\"work-card-heading\"><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{}</div>",w.work_item_id,work_state_key(w.state),publication_attributes,escape(&language),basis,escape(&title),work_state_badge(w.state,r.locale)));
-    if let Some(synopsis) = answers.card_summary() {
-        html.push_str(&format!("<p class=\"work-summary\" data-question=\"Synopsis\" lang=\"{}\" data-content-language=\"{}\">{}</p>",escape(&content_language_tag(&r.requested_language)),escape(&r.requested_language),crate::authored_text::code_only(&synopsis.text)));
-        if answers.card_name().is_none() {
-            html.push_str(&format!(
-                "<p class=\"content-unavailable\">{}</p>",
-                text(
-                    r.locale,
-                    "Work name production is incomplete.",
-                    "작업 이름 생산이 미완료입니다."
-                )
-            ));
-        }
-    } else {
-        html.push_str(&format!("<p class=\"work-summary content-unavailable\">{}</p>",text(r.locale,
-            "Work summary is unavailable. Read the original instructions and available records in Work detail.",
-            "작업 요약을 사용할 수 없습니다. 작업 상세에서 원래 지시와 사용 가능한 기록을 읽을 수 있습니다.")));
-    }
-    if answers.explanation_state != volicord_projections::ExplanationState::Current {
-        html.push_str(&format!("<p class=\"content-unavailable\" data-publication-scope=\"article\" data-publication-state=\"{:?}\">{}</p>",answers.explanation_state,text(r.locale,"Technical detail is unavailable; valid card content remains readable.","상세 설명을 사용할 수 없습니다. 유효한 카드 내용은 계속 읽을 수 있습니다.")));
-    }
-    html.push_str("<div class=\"work-card-footer\">");
-    html.push_str(&failed_report_badge(
-        r.locale,
-        w.work_item_id,
-        w.reading
-            .verification_report
-            .warnings()
-            .unresolved_failures()
-            .map(|(_, check)| &check.original),
-        None,
-    ));
-    work_event_times(html, r, w);
-    html.push_str(&format!(
-        "<a class=\"button secondary card-action\" href=\"{}\">{} →</a></div></article>",
-        escape(&href),
-        text(r.locale, "Read Work", "작업 읽기")
-    ));
-}
-
 pub(super) fn work_state_badge(state: UnderstandingWorkState, locale: ViewerLocale) -> String {
     format!("<span class=\"work-badge work-state-badge\" data-state=\"{}\"><span class=\"state-dot\" aria-hidden=\"true\"></span>{}</span>",work_state_key(state),understanding_work_state_label(state,locale))
 }
@@ -327,6 +203,7 @@ fn work_event_times(html: &mut String, r: &ViewerRequest, w: &UnderstandingWork)
 
 /// A permitted authored heading is derived wording, never canonical title
 /// authority. Missing headings retain the full Goal and exact basis in detail.
+#[cfg(test)]
 pub(super) fn work_reading_heading(
     w: &UnderstandingWork,
     r: &ViewerRequest,
@@ -904,7 +781,11 @@ pub(super) fn surface(
         ReadSelection::Overview => {
             let understanding =
                 overview_read.ok_or_else(|| ViewerError::new("Overview read unavailable"))?;
-            overview(html, r, p, understanding, false);
+            let catalogue = p
+                .work_catalogue
+                .as_ref()
+                .ok_or_else(|| ViewerError::new("Overview catalogue unavailable"))?;
+            super::catalogue::overview(html, r, p, understanding, catalogue, false);
         }
         ReadSelection::Work(_) => {
             if let Some(w) = &p.selected_work {
@@ -923,9 +804,13 @@ pub(super) fn snapshot(
     r: &ViewerRequest,
     p: &ProjectProjection,
     u: &ProjectUnderstanding,
-) {
-    overview(html, r, p, u, true);
-    snapshot_work_index(html, r, p);
+) -> Result<(), ViewerError> {
+    let catalogue = p
+        .work_catalogue
+        .as_ref()
+        .ok_or_else(|| ViewerError::new("Snapshot catalogue unavailable"))?;
+    super::catalogue::overview(html, r, p, u, catalogue, true);
+    super::catalogue::snapshot_index(html, r, p, catalogue);
     let mut included = BTreeSet::new();
     let works = crate::projected_readings::works(p, &u.work_overview)
         .filter(|w| included.insert(w.work_item_id))
@@ -939,26 +824,7 @@ pub(super) fn snapshot(
         &p.for_repository_reading(),
         ReadingDelivery::Snapshot(&included),
     );
-}
-fn snapshot_work_index(html: &mut String, r: &ViewerRequest, p: &ProjectProjection) {
-    html.push_str(
-        "<section class=\"snapshot-page\" id=\"works\"><p class=\"eyebrow\">VOLICORD / WORK</p>",
-    );
-    html.push_str(&format!("<h1 class=\"index-title\">{}</h1><p class=\"intro index-intro\">{}</p><div class=\"work-list\">",text(r.locale,"Work","작업"),text(r.locale,"Read the work and its recorded progress.","작업의 내용과 진행 현황을 확인합니다.")));
-    for w in &p.work_history {
-        work_summary(html, r, w, true);
-    }
-    if p.work_count == 0 {
-        empty_state(
-            html,
-            text(
-                r.locale,
-                "No Work has been recorded.",
-                "기록된 작업이 없습니다.",
-            ),
-        );
-    }
-    html.push_str("</div></section>");
+    Ok(())
 }
 
 #[cfg(test)]

@@ -82,7 +82,7 @@ button,input,select {font:inherit}
 .nav-link[aria-current] .nav-count {background:#cde9fb;color:#096da3}
 .rail-states {border-top:1px solid var(--line);margin:24px 11px 0;padding-top:24px}
 .status-side-link {display:flex;align-items:center;gap:9px;font-size:12px;min-height:34px;padding:7px 0;color:#698194;text-decoration:none;border-radius:6px}
-.status-side-link:hover,.status-side-link[aria-current] {color:var(--accent);background:var(--wash)}
+a.status-side-link:hover,.status-side-link[aria-current] {color:var(--accent);background:var(--wash)}
 .state-dot {width:6px;height:6px;border-radius:50%;background:#7d97a8;flex:none}
 [data-state=in_progress] .state-dot {background:#0097d3}
 [data-state=paused] .state-dot {background:#b67a12}

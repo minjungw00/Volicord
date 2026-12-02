@@ -501,7 +501,7 @@ fn render_project_html(
         ViewerRenderMode::Snapshot { generated_at } => {
             let understanding =
                 understanding.ok_or_else(|| ViewerError::new("Snapshot Overview unavailable"))?;
-            reading::snapshot(&mut html, request, projection, understanding);
+            reading::snapshot(&mut html, request, projection, understanding)?;
             html.push_str("<section class=\"snapshot-page\" id=\"snapshot-support\">");
             render_snapshot_basis(&mut html, request, projection, generated_at);
             html.push_str("</section>");

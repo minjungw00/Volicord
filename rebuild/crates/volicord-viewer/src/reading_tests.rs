@@ -308,10 +308,6 @@ mod learning_tests {
                             assert!(html.contains("data-statement-role=\"session-candidate\""));
                         }
                     }
-                    let mut summary = String::new();
-                    work_summary(&mut summary, &r, w, true);
-                    assert!(!summary.contains("learning-inspection-reference"));
-                    assert!(!summary.contains("tagged provenance costs an allocation"));
                 }
             }
         }

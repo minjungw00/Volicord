@@ -122,6 +122,19 @@ struct PreparedAnalysisBasis {
     repository_worktree: RepositoryWorktreeObservation,
 }
 
+enum ReaderCatalogue<'a> {
+    None,
+    Live {
+        query: &'a volicord_projections::WorkCatalogueQuery,
+        language: &'a str,
+        repository_introduction: bool,
+    },
+    Snapshot {
+        language: &'a str,
+        overview_limit: usize,
+    },
+}
+
 /// Monotonic stage timings for one construction of a Project projection.
 ///
 /// These measurements describe local request work only. They are diagnostic
@@ -2889,7 +2902,7 @@ impl LocalOperations {
             selection,
             detail,
             requirements,
-            None,
+            ReaderCatalogue::None,
             false,
         )
     }
@@ -2908,8 +2921,31 @@ impl LocalOperations {
             selection,
             detail,
             requirements,
-            None,
+            ReaderCatalogue::None,
             true,
+        )
+    }
+
+    /// Prepare the bounded offline articles and their catalogue from one canonical read.
+    pub fn project_viewer_snapshot_profiled(
+        &self,
+        project_id: ProjectId,
+        language: &str,
+        overview_limit: usize,
+    ) -> Result<(ProjectProjection, ProjectProjectionProfile), Error> {
+        self.project_reader_projection_profiled(
+            project_id,
+            volicord_projections::WorkSelector::LatestWork,
+            Default::default(),
+            volicord_projections::ProjectionReadRequirements {
+                code: false,
+                inspection: true,
+            },
+            ReaderCatalogue::Snapshot {
+                language,
+                overview_limit,
+            },
+            false,
         )
     }
 
@@ -2957,7 +2993,11 @@ impl LocalOperations {
                 code: false,
                 inspection: false,
             },
-            Some((query, language, repository_introduction)),
+            ReaderCatalogue::Live {
+                query,
+                language,
+                repository_introduction,
+            },
             false,
         )
     }
@@ -2968,7 +3008,7 @@ impl LocalOperations {
         selection: volicord_projections::WorkSelector,
         detail: volicord_projections::ProjectionDetail,
         requirements: volicord_projections::ProjectionReadRequirements,
-        catalogue: Option<(&volicord_projections::WorkCatalogueQuery, &str, bool)>,
+        catalogue: ReaderCatalogue<'_>,
         citation_pages: bool,
     ) -> Result<(ProjectProjection, ProjectProjectionProfile), Error> {
         let total_started = Instant::now();
@@ -2980,6 +3020,7 @@ impl LocalOperations {
         let canonical_read = canonical_started.elapsed();
         let analysis_started = Instant::now();
         let mut comparisons = crate::explanation::ExplanationRepositoryComparisons::default();
+        let read_catalogue = !matches!(catalogue, ReaderCatalogue::None);
         let (
             analyses,
             metadata,
@@ -2993,7 +3034,7 @@ impl LocalOperations {
             let (result, decodes) = self.load_recall_metadata_profiled(
                 project_id,
                 &canonical,
-                catalogue.map(|_| &mut comparisons),
+                read_catalogue.then_some(&mut comparisons),
             );
             let (metadata, issues) = match result {
                 Ok(values) => (values, Vec::new()),
@@ -3032,12 +3073,20 @@ impl LocalOperations {
         })
         .map_err(|error| Error::with_source("Work selection failed", error))?;
         self.attach_analysis_attempt(project_id, &mut projection.repository_analysis);
-        let explanation_basis_preparations = if let Some((query, language, introduction)) =
-            catalogue
+        let explanation_basis_preparations = if let ReaderCatalogue::Live {
+            query,
+            language,
+            repository_introduction,
+        } = catalogue
         {
-            projection.work_catalogue =
-                Some(self.work_catalogue_from(&canonical, query, language, &mut comparisons)?);
-            if introduction {
+            projection.work_catalogue = Some(self.work_catalogue_from(
+                &canonical,
+                query,
+                language,
+                &mut comparisons,
+                None,
+            )?);
+            if repository_introduction {
                 self.attach_repository_introduction(
                     &canonical,
                     &mut projection,
@@ -3050,7 +3099,39 @@ impl LocalOperations {
             }
         } else {
             self.attach_work_verification(&canonical, &mut projection);
-            self.attach_explanations(&canonical, &mut projection, citation_pages)
+            let preparations =
+                self.attach_explanations(&canonical, &mut projection, citation_pages);
+            if let ReaderCatalogue::Snapshot {
+                language,
+                overview_limit,
+            } = catalogue
+            {
+                let overview = &projection.work_overview;
+                let exported = projection
+                    .work_history
+                    .iter()
+                    .chain(projection.selected_work.iter())
+                    .chain(
+                        [
+                            &overview.current.items,
+                            &overview.completed.items,
+                            &overview.remaining.items,
+                            &overview.next_steps.items,
+                        ]
+                        .into_iter()
+                        .flat_map(|items| items.iter().take(overview_limit)),
+                    )
+                    .map(|work| work.work_item_id)
+                    .collect();
+                projection.work_catalogue = Some(self.work_catalogue_from(
+                    &canonical,
+                    &Default::default(),
+                    language,
+                    &mut comparisons,
+                    Some(&exported),
+                )?);
+            }
+            preparations
         };
         let projection_build = projection_started.elapsed();
         let work_read_cost = projection.work_read_cost;
@@ -3061,7 +3142,7 @@ impl LocalOperations {
                 repository_analysis_read,
                 analysis_snapshot_decodes,
                 analysis_metadata_decodes,
-                catalogue_inventory_observations: if catalogue.is_some() {
+                catalogue_inventory_observations: if read_catalogue {
                     comparisons.inventory_observations()
                 } else {
                     0

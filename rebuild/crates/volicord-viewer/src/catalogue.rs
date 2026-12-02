@@ -69,16 +69,26 @@ fn row(
     r: &ViewerRequest,
     e: &WorkCatalogueEntry,
     origin: Option<&WorkCatalogueQuery>,
+    snapshot: bool,
 ) {
-    let target = reader_url(
-        r,
-        &origin.map_or(ViewerView::Work { work: Some(e.id) }, |query| {
-            ViewerView::WorkContext {
-                work: e.id,
-                query: query.clone(),
-            }
-        }),
-    );
+    let target = if snapshot {
+        format!("#work-{}", e.id)
+    } else {
+        reader_url(
+            r,
+            &origin.map_or(ViewerView::Work { work: Some(e.id) }, |query| {
+                ViewerView::WorkContext {
+                    work: e.id,
+                    query: query.clone(),
+                }
+            }),
+        )
+    };
+    let anchor = if snapshot && origin.is_none() {
+        "recent-row"
+    } else {
+        "row"
+    };
     let article = match e.article {
         CatalogueArticle::Missing => text(r.locale, "Records only", "진행 기록만"),
         CatalogueArticle::Recorded => text(r.locale, "Explanation recorded", "설명 기록 있음"),
@@ -96,7 +106,7 @@ fn row(
         escape(&summary_text.language),
         crate::authored_text::code_only(summary_text.value)
     );
-    html.push_str(&format!("<a class=\"work-row\" id=\"row-{}\" data-work-link=\"{}\" data-work-id=\"{}\" data-work-state=\"{}\" href=\"{}\"><div class=\"work-main\"><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{summary}</div><div class=\"work-row-state\">{}<span class=\"catalogue-reading-status\"><span class=\"catalogue-status-icon\" data-article-state=\"{:?}\" title=\"{article}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M6 3h8l4 4v14H6zM14 3v5h4M8 12h7m-7 4h5\"/></svg><span>{article}</span></span><span class=\"catalogue-status-icon\" data-comparison-state=\"{comparison_state}\" title=\"{comparison}\">{}<span>{comparison}</span></span></span>{warning}</div><div class=\"work-row-date\">",e.id,e.id,e.id,work_state_key(e.state),escape(&target),escape(&name.language),name_basis(e),escape(name.value),reading::work_state_badge(e.state,r.locale),e.article,reading::publication::repository_comparison_icon()));
+    html.push_str(&format!("<a class=\"work-row\" id=\"{anchor}-{}\" data-work-link=\"{}\" data-work-id=\"{}\" data-work-state=\"{}\" href=\"{}\"><div class=\"work-main\"><h3 lang=\"{}\" data-title-basis=\"{}\">{}</h3>{summary}</div><div class=\"work-row-state\">{}<span class=\"catalogue-reading-status\"><span class=\"catalogue-status-icon\" data-article-state=\"{:?}\" title=\"{article}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M6 3h8l4 4v14H6zM14 3v5h4M8 12h7m-7 4h5\"/></svg><span>{article}</span></span><span class=\"catalogue-status-icon\" data-comparison-state=\"{comparison_state}\" title=\"{comparison}\">{}<span>{comparison}</span></span></span>{warning}</div><div class=\"work-row-date\">",e.id,e.id,e.id,work_state_key(e.state),escape(&target),escape(&name.language),name_basis(e),escape(name.value),reading::work_state_badge(e.state,r.locale),e.article,reading::publication::repository_comparison_icon()));
     date(html, r, e.updated_at);
     html.push_str(&format!(
         "<small>{} {}</small></div><span class=\"row-arrow\" aria-hidden=\"true\">›</span></a>",
@@ -137,9 +147,9 @@ pub(super) fn index(
         c.query.page * WORK_CATALOGUE_PAGE_SIZE + 1
     };
     html.push_str(&format!("<div class=\"result-summary\" role=\"status\" data-result-count=\"{}\"><span>{}: {} · {}–{} {}</span><a href=\"{}\">{}</a></div>",c.matched_count,text(r.locale,"Results","검색 결과"),c.matched_count,start,start.saturating_sub(1)+c.entries.len(),text(r.locale,"shown","표시"),escape(&href(r,WorkCatalogueQuery::default())),text(r.locale,"Reset","조건 초기화")));
-    html.push_str(&format!("<div class=\"work-list-header\" aria-hidden=\"true\"><span>{}</span><span>{}</span><span>{}</span></div><div class=\"work-list\">",text(r.locale,"Work · summary","작업 · 요약"),text(r.locale,"State","상태"),text(r.locale,"Latest record","최근 기록")));
+    start_rows(html, r.locale);
     for entry in &c.entries {
-        row(html, r, entry, Some(&c.query));
+        row(html, r, entry, Some(&c.query), false);
     }
     if c.entries.is_empty() {
         html.push_str(&format!(
@@ -194,6 +204,60 @@ pub(super) fn index(
     }
     html.push_str("</div></section>");
     Ok(())
+}
+
+fn start_rows(html: &mut String, locale: ViewerLocale) {
+    html.push_str(&format!("<div class=\"work-list-header\" aria-hidden=\"true\"><span>{}</span><span>{}</span><span>{}</span></div><div class=\"work-list\">",text(locale,"Work · summary","작업 · 요약"),text(locale,"State","상태"),text(locale,"Latest record","최근 기록")));
+}
+
+pub(super) fn snapshot_index(
+    html: &mut String,
+    r: &ViewerRequest,
+    p: &ProjectProjection,
+    c: &WorkCataloguePage,
+) {
+    html.push_str("<section class=\"snapshot-page catalogue-page\" id=\"works\">");
+    catalogue_header(
+        html,
+        r.locale,
+        Some((&p.overview.project_name, p.work_count)),
+    );
+    html.push_str(&format!(
+        "<p class=\"source-note catalogue-offline-note\">{}</p>",
+        text(
+            r.locale,
+            "Search, filters and sorting are available in the live Viewer.",
+            "검색, 필터, 정렬은 라이브 Viewer에서 사용할 수 있습니다."
+        )
+    ));
+    if c.entries.len() < p.work_count {
+        html.push_str(&format!(
+            "<p class=\"source-note\">{} {}/{}</p>",
+            text(
+                r.locale,
+                "Work included in this export",
+                "내보내기에 포함된 작업"
+            ),
+            c.entries.len(),
+            p.work_count
+        ));
+    }
+    html.push_str("<div class=\"catalogue-results\">");
+    start_rows(html, r.locale);
+    for entry in &c.entries {
+        row(html, r, entry, Some(&c.query), true);
+    }
+    if c.entries.is_empty() {
+        html.push_str(&format!(
+            "<div class=\"catalogue-empty\"><h2>{}</h2></div>",
+            text(
+                r.locale,
+                "No Work has been recorded.",
+                "기록된 작업이 없습니다."
+            )
+        ));
+    }
+    html.push_str("</div></div></section>");
 }
 
 pub(super) fn rejected_search(
@@ -363,10 +427,16 @@ pub(super) fn overview(
     p: &ProjectProjection,
     u: &ProjectUnderstanding,
     c: &WorkCataloguePage,
+    snapshot: bool,
 ) {
     html.push_str("<section id=\"overview\" class=\"snapshot-page overview-page\">");
     overview_header(html, r.locale, Some(&p.overview.project_name));
     reading::project_purpose(html, r, u);
+    if snapshot {
+        html.push_str(&format!("<p class=\"snapshot-link-help source-note\">{}</p>", text(r.locale,
+            "Choose a page above. If a saved section link brought you here, that section is unavailable in this snapshot.",
+            "위에서 읽을 문서를 선택하세요. 저장한 문단 링크로 이곳에 왔다면 이 스냅샷에서 해당 문단을 사용할 수 없습니다.")));
+    }
     html.push_str("</header><div class=\"overview-grid\"><section class=\"continue-card\">");
     let featured = c.current.as_ref().or(c.entries.first());
     if let Some(work) = featured {
@@ -397,15 +467,20 @@ pub(super) fn overview(
             work.unresolved_failure_references.iter(),
             None,
         ));
+        let target = if snapshot {
+            format!("#work-{}", work.id)
+        } else {
+            reader_url(
+                r,
+                &ViewerView::Work {
+                    work: Some(work.id),
+                },
+            )
+        };
         html.push_str(&format!(
             "<a class=\"button primary\" data-work-link=\"{}\" href=\"{}\">{} →</a></div>",
             work.id,
-            escape(&reader_url(
-                r,
-                &ViewerView::Work {
-                    work: Some(work.id)
-                }
-            )),
+            escape(&target),
             text(r.locale, "Read Work", "작업 읽기")
         ));
     } else {
@@ -424,17 +499,29 @@ pub(super) fn overview(
         ));
     }
     html.push_str("</section>");
-    reading::repository_introduction(html, r, p, false);
+    reading::repository_introduction(html, r, p, snapshot);
     html.push_str("</div>");
+    let all_work = if snapshot {
+        "#works".into()
+    } else {
+        href(r, WorkCatalogueQuery::default())
+    };
     html.push_str(&format!(
         "<div class=\"work-stats\"><a href=\"{}\">{} <b>{}</b></a>",
-        escape(&href(r, WorkCatalogueQuery::default())),
+        escape(&all_work),
         text(r.locale, "Project Work", "프로젝트 작업"),
         p.work_count
     ));
     for state in crate::work_state::ORDER {
         let count = p.work_state_counts.get(&state).copied().unwrap_or(0);
         if count > 0 {
+            if snapshot {
+                html.push_str(&format!(
+                    "<span>{} <b>{count}</b></span>",
+                    understanding_work_state_label(state, r.locale)
+                ));
+                continue;
+            }
             html.push_str(&format!(
                 "<a href=\"{}\">{} <b>{count}</b></a>",
                 escape(&href(
@@ -448,9 +535,9 @@ pub(super) fn overview(
             ));
         }
     }
-    html.push_str(&format!("</div><div class=\"list-section-heading\"><div><h2>{}</h2></div><a href=\"{}\">{} →</a></div><div class=\"work-list recent\">",text(r.locale,"Recent Work","최근 작업"),escape(&href(r,WorkCatalogueQuery::default())),text(r.locale,"All Work","전체 작업 보기")));
+    html.push_str(&format!("</div><div class=\"list-section-heading\"><div><h2>{}</h2></div><a href=\"{}\">{} →</a></div><div class=\"work-list recent\">",text(r.locale,"Recent Work","최근 작업"),escape(&all_work),text(r.locale,"All Work","전체 작업 보기")));
     for entry in c.entries.iter().take(5) {
-        row(html, r, entry, None);
+        row(html, r, entry, None, snapshot);
     }
     html.push_str("</div></section>");
 }
