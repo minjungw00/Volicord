@@ -112,7 +112,7 @@ def insufficient_draft(root):
         finding.update(assessment="insufficient_evidence", reasoning="Only the bounded evidence availability inventory was inspected.",
             inspected_evidence=([spec["sample_id"] + "-availability"] if spec["sample_id"] is not None else []),
             evidence=[],
-            criterion_observations=dimensions(p["rubric"]["criterion_observations"].get(spec["name"], []), "insufficient_evidence"),
+            criterion_observations=dimensions(q.criterion_dimensions(spec, p), "insufficient_evidence"),
             uncertainty="No substantive judgment has been established from actual observations.",
             counterevidence={"state": "not_observable", "reasoning": "Missing inspection limits both positive and contrary observations.", "evidence": []},
             human_answer_trace=([{"prompt": "What is your bounded judgment?",

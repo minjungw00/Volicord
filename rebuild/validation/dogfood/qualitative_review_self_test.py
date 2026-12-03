@@ -81,11 +81,13 @@ def dimensions(names, state="violated"):
 
 
 def fill(value, p, state="satisfied"):
-    scope = None if value["criterion_id"].startswith("campaign/") else value["criterion_id"].split("/", 1)[0]
-    criterion = value["criterion_id"].rsplit("/", 1)[-1]
+    parts = value["criterion_id"].split("/")
+    scope = None if parts[0] == "campaign" else parts[0]
+    criterion = parts[-1]
+    spec = {"sample_id": scope, "group": parts[1], "name": criterion}
     value.update(assessment=state, reasoning=f"Synthetic reviewer independently inspected {criterion} in the cited artifact.",
         uncertainty="Fixture-only judgment; no actual Product qualification.",
-        criterion_observations=(dimensions(p["rubric"]["criterion_observations"].get(criterion, []), state)
+        criterion_observations=(dimensions(q.criterion_dimensions(spec, p), state)
                                 if state in {"satisfied", "violated", "insufficient_evidence"} else []),
         counterevidence={"state": "none_found", "reasoning": "No contrary evidence in the inspected synthetic case.", "evidence": []},
         human_answer_trace=([{"prompt": "What is your bounded judgment?",
