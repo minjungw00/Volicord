@@ -1873,6 +1873,12 @@ Pages contain up to 8,192 UTF-8 bytes of compact JSON; units may span pages.
 When the normal Repository MCP article exceeds the envelope, the host returns
 `read_status: publication_page` with the first page of the selected managed
 publication. `continuation` carries the next `explanation_read` arguments.
+The focused Repository explanation read also starts paging if the complete
+MCP result encoded as a JSON string would exceed 40 KiB. This accounts for
+hosts that preserve that result as escaped text in the session record.
+The response carries the same language, handoff state and current analysis
+identity. The continuation identifies the exact publication subject and
+fingerprint.
 Consumers join chunks in `next_offset` order, check the same fingerprint and
 decode only after explicit `complete`. Overall supported compact content is
 1,048,576 bytes; excess is an explicit unsupported-size failure, never truncated

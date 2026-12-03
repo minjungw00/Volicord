@@ -3609,15 +3609,37 @@ fn explanation_tool_result(value: Value) -> Result<Value, HostError> {
     let result = json!({"content":[{"type":"text","text":"Exact Product explanation result is in structuredContent."}],"structuredContent":value,"isError":false});
     let measured_bytes = result.to_string().len();
     if measured_bytes > limit {
-        return Err(HostError::with_details(
-            "complete explanation result exceeds MCP transport budget; inspect scoped Source metadata through canonical_inspect or use explicit local explanation commands; no grounding was truncated",
-            json!({"diagnostic":"explanation_transport_budget_exceeded",
-                "measured_result_bytes":measured_bytes,
-                "limit_bytes":limit,
-                "complete_publication_read":{"tool":"explanation_read","action":"page","offset":0,
-                    "selectors":"Use the exact Project, subject kind/identity and language of this publication. tools/list describes continuation."},
-                "truncated":false}),
-        ));
+        return Err(explanation_size_error(measured_bytes, limit, "mcp_result"));
+    }
+    Ok(result)
+}
+
+fn explanation_size_error(measured_bytes: usize, limit: usize, size_basis: &str) -> HostError {
+    HostError::with_details(
+        "complete explanation result exceeds MCP transport budget; inspect scoped Source metadata through canonical_inspect or use explicit local explanation commands; no grounding was truncated",
+        json!({"diagnostic":"explanation_transport_budget_exceeded",
+            "measured_result_bytes":measured_bytes,
+            "limit_bytes":limit,"size_basis":size_basis,
+            "complete_publication_read":{"tool":"explanation_read","action":"page","offset":0,
+                "selectors":"Use the exact Project, subject kind/identity and language of this publication. tools/list describes continuation."},
+            "truncated":false}),
+    )
+}
+
+fn captured_repository_tool_result(value: Value, focused: bool) -> Result<Value, HostError> {
+    let result = explanation_tool_result(value)?;
+    if focused {
+        // Interactive hosts can re-encode the MCP envelope as the text of a
+        // recorded result. Budget that escaped form before sending the article.
+        const ESCAPED_RESULT_LIMIT: usize = 40 * 1024;
+        let measured = Value::String(result.to_string()).to_string().len();
+        if measured > ESCAPED_RESULT_LIMIT {
+            return Err(explanation_size_error(
+                measured,
+                ESCAPED_RESULT_LIMIT,
+                "escaped_mcp_result",
+            ));
+        }
     }
     Ok(result)
 }
@@ -3636,9 +3658,14 @@ fn repository_read_tool_result(
         && publication_id.is_string();
     let handoff = value["handoff_readback"].clone();
     let authoring_handoff = value.get("authoring_handoff").cloned();
+    let analysis_snapshot_id = value
+        .get("analysis_snapshot_id")
+        .unwrap_or(&subject)
+        .clone();
     let analysis_state = value["analysis_state"].clone();
     let language = arguments["requested_language"].as_str().unwrap_or("en");
-    let mut error = match explanation_tool_result(value) {
+    let focused = arguments["reading_focus"] == "repository_explanation";
+    let mut error = match captured_repository_tool_result(value, focused) {
         Ok(result) => return Ok(result),
         Err(error) => error,
     };
@@ -3658,7 +3685,7 @@ fn repository_read_tool_result(
         });
         let mut response = json!({
             "project_id":project.to_string(),"reading_focus":"repository_explanation",
-            "analysis_snapshot_id":subject,"analysis_state":analysis_state,"read_only":true,
+            "analysis_snapshot_id":analysis_snapshot_id,"analysis_state":analysis_state,"read_only":true,
             "read_status":"publication_page","handoff_readback":handoff,
             "publication_read":page,"continuation":continuation,
             "transport_budget":error.details,
@@ -3666,7 +3693,7 @@ fn repository_read_tool_result(
         if let Some(authoring_handoff) = authoring_handoff {
             response["authoring_handoff"] = authoring_handoff;
         }
-        return explanation_tool_result(response);
+        return captured_repository_tool_result(response, focused);
     }
     if let Some(details) = error.details.as_mut() {
         let project = &arguments["project_id"];
@@ -9532,6 +9559,48 @@ mod draft_budget_tests {
             Ok(json!({"publication_id":"replacement","state":"complete","chunk":"{}"}))
         })
         .is_err());
+    }
+
+    #[test]
+    fn focused_repository_read_pages_before_the_host_can_shorten_the_envelope() {
+        let project = ProjectId::from_bytes([7; 16]);
+        let analysis = "ab".repeat(32);
+        let arguments = json!({"project_id":project.to_string(),"requested_language":"ko",
+            "reading_focus":"repository_explanation"});
+        let article = json!({"handoff_readback":{"language":"ko","reading_complete":true,
+                "publication_id":"bound-publication"},
+            "analysis_state":"partial","analysis_snapshot_id":"cd".repeat(32),
+            "repository_explanation":{"explanation_state":"current",
+                "provenance":{"subject":{"kind":"repository","identity":analysis},"publication_id":"bound-publication"},
+                "prose":"인용된 결과를 읽습니다. \\\"quoted\\\"\n".repeat(1800)}});
+        let inline = explanation_tool_result(article.clone()).unwrap();
+        assert!(inline.to_string().len() < volicord_operations::HOST_READ_RESULT_BYTE_BUDGET);
+        let result = repository_read_tool_result(article, &arguments, |id, snapshot, language| {
+            assert_eq!(id, project);
+            assert_eq!(snapshot.to_string(), analysis);
+            assert_eq!(language, "ko");
+            Ok(
+                json!({"publication_id":"bound-publication","offset":0,"chunk":"{",
+                "fingerprint":"bound-fingerprint","next_offset":1,"state":"partial"}),
+            )
+        })
+        .unwrap();
+        let payload = &result["structuredContent"];
+        assert_eq!(payload["read_status"], "publication_page");
+        assert_eq!(payload["handoff_readback"]["reading_complete"], true);
+        assert_eq!(payload["handoff_readback"]["language"], "ko");
+        assert_eq!(payload["analysis_state"], "partial");
+        assert_eq!(payload["analysis_snapshot_id"], "cd".repeat(32));
+        assert_eq!(
+            payload["continuation"]["arguments"]["expected_fingerprint"],
+            "bound-fingerprint"
+        );
+        assert_eq!(payload["continuation"]["arguments"]["subject_id"], analysis);
+        assert_eq!(
+            payload["transport_budget"]["size_basis"],
+            "escaped_mcp_result"
+        );
+        assert!(payload.get("repository_explanation").is_none());
     }
 
     #[test]
