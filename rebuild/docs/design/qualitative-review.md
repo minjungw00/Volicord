@@ -107,8 +107,13 @@ separate dimensions rather than one global score. Viewer navigation uses retaine
 machine evidence when available; qualitative stopwatch prose does not become timing evidence,
 and snapshot-export duration does not establish browser input/paint latency. Document usefulness inspects primary
 semantic content rather than placeholders or audit/integrity material; and document
-fidelity separately inspects user choice, recommended alternative, their respective
-rationales, and alternative-specific consequences. Each required dimension records `observed_support`, `observed_failure` or `unobserved`,
+fidelity with retained Decisions separately inspects user choice, recommended alternative,
+their respective rationales, and alternative-specific consequences. An empty Decision
+inventory verified from the exact journey's bound canonical bundle selects the
+`decision_absence_preserved` dimension. Inspect all four documents against that inventory.
+Record support when they preserve the absence and failure when they introduce a
+Decision or associated choice, recommendation, or rationale. Missing canonical evidence
+leaves a judgment without the required basis. Each required dimension records `observed_support`, `observed_failure` or `unobserved`,
 bounded reasoning and zero-based `evidence_indexes` into the assessment citations.
 `satisfied` requires support for every required dimension. `violated` requires at least
 one observed failure; unrelated dimensions may remain unobserved. `insufficient_evidence`

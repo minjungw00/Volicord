@@ -673,7 +673,7 @@ def _inspect_agent_criterion(preparation, sha, specs, draft, criterion_number):
         "group_prompt": preparation["rubric"]["group_prompts"].get(spec["group"]),
         "criterion_prompt": preparation["rubric"]["criterion_prompts"].get(spec["name"]),
         "workload_prompt": preparation["rubric"]["workload_prompts"].get(spec.get("workload_intent")),
-        "required_semantic_dimensions": preparation["rubric"]["criterion_observations"].get(spec["name"], []),
+        "required_semantic_dimensions": review.criterion_dimensions(spec, preparation),
         "required_surfaces": required, "evidence": evidence,
         "review_authority": "direct_human_observation_required" if review.human_only(spec)
             else "independent_semantic_review",

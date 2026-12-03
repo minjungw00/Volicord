@@ -435,6 +435,54 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "criterion-specific relevance"):
             q.validate_value(p, "d" * 64, value)
 
+    def test_document_fidelity_can_assess_proven_decision_absence(self):
+        p = preparation()
+        index = p["index"]
+        journey = index["journey_samples"][0]["sample_id"]
+        bundle = index["evidence"]["canonical_bundle"]
+        bundle["sample_id"] = journey
+        spec = next(spec for spec in q.criterion_specs(index, p["rubric"])
+                    if spec["name"] == "fidelity")
+        value = fill(q.observation(spec["criterion_id"]), p)
+        value["criterion_observations"] = dimensions(["decision_absence_preserved"], "satisfied")
+        value["criterion_observations"][0]["evidence_indexes"] = list(range(len(value["evidence"])))
+
+        def check(prepared, assessment):
+            return q.validate_assessment(assessment, spec, prepared, set(assessment["inspected_evidence"]))
+
+        self.assertEqual(check(p, value), "satisfied")
+        fabricated = copy.deepcopy(value)
+        fabricated["assessment"] = "violated"
+        fabricated["criterion_observations"][0]["state"] = "observed_failure"
+        self.assertEqual(check(p, fabricated), "violated")
+
+        for change in ("retained", "unknown", "unscoped"):
+            with self.subTest(canonical_scope=change):
+                other = copy.deepcopy(p)
+                entry = other["index"]["evidence"]["canonical_bundle"]
+                if change == "retained":
+                    entry["decision_ids"] = ["3" * 32]
+                elif change == "unknown":
+                    entry.pop("decision_scopes")
+                else:
+                    entry["sample_id"] = index["samples"][0]["sample_id"]
+                with self.assertRaisesRegex(ValueError, "dimension"):
+                    check(other, value)
+
+        missing_document = copy.deepcopy(value)
+        missing_document["evidence"] = [r for r in value["evidence"]
+                                        if r["evidence_id"] != "document-decision-report"]
+        missing_document["criterion_observations"][0]["evidence_indexes"] = [0]
+        with self.assertRaisesRegex(ValueError, "all four required documents"):
+            check(p, missing_document)
+
+        missing_bundle = copy.deepcopy(value)
+        missing_bundle["evidence"] = [r for r in value["evidence"]
+                                      if r["evidence_id"] != "canonical_bundle"]
+        missing_bundle["criterion_observations"][0]["evidence_indexes"] = [0]
+        with self.assertRaisesRegex(ValueError, "required observation surface"):
+            check(p, missing_bundle)
+
     def test_later_repair_does_not_erase_work_judgment(self):
         self.assertEqual(compatibility_review_result(), "failed")
 

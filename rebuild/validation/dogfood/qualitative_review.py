@@ -105,7 +105,7 @@ CRITERION_PROMPTS = {
     "navigation_responsiveness": "Inspect the candidate-bound monotonic Viewer request duration, completion state and measurement scope. Treat missing timing as insufficient evidence and snapshot-export timing as a limited proxy, never as measured browser input latency.",
     "browser_input_and_paint_responsiveness": "Inspect direct live-browser observation of input response and resulting paint in the named locale. Snapshot generation, request completion and server/export duration are not browser input or paint measurements.",
     "usefulness": "Inspect each document's primary user-facing semantic sections for readable project meaning and handoff value. Locate directions, Work results and complete scoped verification limits in the requested language. Follow included Work references offline and verify that each reaches the exact Work. Where a later scoped execution is shown, read its original receipt, declared scope, environment and chronology beside the published summary. Where a localized limit is unavailable, require an honest availability label and check the original behind its named disclosure. Follow the Work Recall route if a learning episode affected resumption. A digest, byte count, bounded-source placeholder, audit appendix or valid artifact hash is not meaningful primary content.",
-    "fidelity": "Compare the Decision Report and other affected documents with canonical Decision meaning. Explicitly distinguish user choice, recommended alternative, user rationale, recommendation rationale and alternative-specific consequences.",
+    "fidelity": "Compare all four documents with the verified journey's canonical Decision inventory. If it is empty, judge whether all four preserve that absence. If Decisions are recorded, distinguish user choice, recommended alternative, user rationale, recommendation rationale and alternative-specific consequences.",
 }
 CRITERION_OBSERVATIONS = {
     'work_state_and_next_action_comprehension': ['completed_current_remaining_work', 'verification_state', 'next_action', 'observation_limits'],
@@ -170,6 +170,7 @@ def rubric(definition):
         "criteria": criteria_contract(contract), "group_prompts": GROUP_PROMPTS,
         "criterion_prompts": CRITERION_PROMPTS, "workload_prompts": WORKLOAD_PROMPTS,
         "criterion_observations": CRITERION_OBSERVATIONS,
+        "document_fidelity_without_decisions": ["decision_absence_preserved"],
         "dimension_observation_contract": {
             "states": ["observed_support", "observed_failure", "unobserved"],
             "evidence_indexes": "Zero-based indexes into this assessment's evidence references.",
@@ -266,6 +267,16 @@ def criterion_specs(index, policy):
 
 def human_only(spec):
     return spec["group"] == "live_viewer"
+
+
+def criterion_dimensions(spec, preparation):
+    policy = preparation["rubric"]
+    if spec["group"] == "documents" and spec["name"] == "fidelity":
+        bundles = [e for e in preparation["index"]["evidence"].values()
+                   if e["surface"] == "canonical_bundle" and e["sample_id"] == spec["sample_id"]]
+        if len(bundles) == 1 and bundles[0].get("decision_ids") == [] and bundles[0].get("decision_scopes") == []:
+            return policy["document_fidelity_without_decisions"]
+    return policy["criterion_observations"].get(spec["name"], [])
 
 
 def reader_locales(value):
@@ -484,7 +495,7 @@ def validate_dimension_observations(value, spec, preparation):
     aggregate. The caller still enforces every existing decisive-context guard.
     """
     state, observations = value["assessment"], value["criterion_observations"]
-    required = preparation["rubric"]["criterion_observations"].get(spec["name"], [])
+    required = criterion_dimensions(spec, preparation)
     require(isinstance(observations, list), "criterion observations must be a list")
     if state in {"not_applicable", "not_observed"}:
         require(not observations, "inapplicable or absent opportunity cannot claim dimension observations")
@@ -805,7 +816,7 @@ def _validate_value(preparation, preparation_sha256, value):
             quotes = bound["dimension_answer_quotes"]
             observed_dimensions = {item["dimension"] for item in assessment["criterion_observations"]
                 if item["state"] != "unobserved"}
-            if not preparation["rubric"]["criterion_observations"].get(spec["name"], []) and assessment["evidence"]:
+            if not criterion_dimensions(spec, preparation) and assessment["evidence"]:
                 observed_dimensions = {"criterion"}
             require(isinstance(quotes, dict) and set(quotes) == observed_dimensions
                 and all(authority.bounded_text(quote) and quote in entry.get("observation_text", "")

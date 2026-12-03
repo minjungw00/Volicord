@@ -715,7 +715,7 @@ def converse_one(review_root, *, criterion_number=None, resolve_review_roots=(),
             "assessment": "insufficient_evidence", "reasoning": reasoning,
             "criterion_observations": [{"dimension": name, "state": "unobserved",
                 "reasoning": reasoning, "evidence_indexes": []}
-                for name in preparation["rubric"]["criterion_observations"].get(spec["name"], [])],
+                for name in review.criterion_dimensions(spec, preparation)],
             "uncertainty": reasoning,
             "counterevidence": {"state": "not_observable", "reasoning": reasoning, "evidence": []},
             "human_answer_trace": trace}
@@ -755,7 +755,7 @@ def converse_one(review_root, *, criterion_number=None, resolve_review_roots=(),
         applicability = {"code": rule, "reasoning": reasoning}
     observations = []
     if state in {"satisfied", "violated", "insufficient_evidence"}:
-        dimensions = preparation["rubric"]["criterion_observations"].get(spec["name"], [])
+        dimensions = review.criterion_dimensions(spec, preparation)
         if dimensions:
             answer = _ask("For each dimension enter name=observed_support, name=observed_failure "
                 "or name=unobserved, separated by commas: " + ", ".join(dimensions),

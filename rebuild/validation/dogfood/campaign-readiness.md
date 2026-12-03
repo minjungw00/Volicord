@@ -44,6 +44,14 @@ in Volicord A's frozen metadata. B/C remain independently useful regardless of
 A/B outcomes. Do not add expected answers, tool names, evaluator vocabulary,
 artificial forks or Question/Learning quotas to task files.
 
+When a campaign needs to observe a completed Learning exchange, choose a useful
+work item with a fixed product contract and a meaningful internal trade-off
+that is still open. The first turn should invite the user to explain a choice
+before the agent recommends or implements an approach. Keep exact delegation
+and already-settled behavior as opportunities to observe appropriate
+non-interruption. An outcome chosen in the initial request cannot supply
+evidence of a later learning response or its recovery.
+
 When the project owner delegates a specific test choice, start the actual
 operator answer with the exact line `[delegated_test_operator]` and include its
 campaign scope, selected option and technical reason below. For asynchronous
