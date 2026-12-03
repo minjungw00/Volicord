@@ -140,6 +140,10 @@ def from_observation(observation):
         elif naturalistic and observed == "failed" and check == "source_grounded_checkpoint" and execution_gap:
             status, reason = Status.INDETERMINATE, "checkpoint_execution_attribution_gap"
         elif (naturalistic and observed == "failed"
+                and check in {"recall_precedes_inspection_and_continuation", "meaningful_recalled_continuation"}
+                and continuation.get("failure_basis") == "post_recall_repository_inspection_not_observed"):
+            status, reason = Status.INDETERMINATE, "post_recall_repository_inspection_not_observed"
+        elif (naturalistic and observed == "failed"
                 and check in {"meaningful_recalled_continuation", "resume_pre_work_repository_baseline"}
                 and continuation.get("failure_basis") == "resume_path_observation_gap"):
             status, reason = Status.INDETERMINATE, "resume_path_observation_gap"

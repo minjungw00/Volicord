@@ -3769,9 +3769,12 @@ The closed source-reader form requires an explicit repository path scope,
 corresponding retained output, numeric zero and bound start/completion times in the
 observed turn. Record the native invocation coordinate for Recall ordering and the
 conservative completion time for comparison with the start of the Work Source run.
-A status-guarded numbered search through a bounded output filter may supply that
-read when retained path-and-line output identifies repository text inside the
-explicit search scope. A shell exit is not the exit of its constituent commands.
+A native batch can supply that read when its source reads all name explicit
+in-repository paths and retained numbered output corroborates a path in the
+search scope. Approval covers read evidence for the observed batch. A shell
+exit does not establish the exit of any constituent. Status lines, externally
+scoped producers and uncorroborated numbers cannot establish the read. Distinguish
+an unobserved read after Recall from confirmed repository access before Recall.
 A later proven read can supply timing when an earlier observed read lacks it.
 The scoped check must originate after the last interruption and be followed by a
 matching canonical assertion receipt. This proves the specific check and its

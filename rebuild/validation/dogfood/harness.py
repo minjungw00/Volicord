@@ -3449,7 +3449,7 @@ def resume_continuation_facts(
     prior_inspections = []
     if capture is not None and recall_call is not None:
         prior_inspections = [sequence for sequence in capture.inspection_sequences()
-                             if sequence < recall_call.sequence]
+                             if sequence <= recall_call.completion_sequence]
     first_change_sequence = (
         min(
             (
@@ -3572,6 +3572,8 @@ def resume_continuation_facts(
     validation = change_validation if last_change_sequence is not None else inspection_validation
     failure_basis = (
         None if mode is not None
+        else "post_recall_repository_inspection_not_observed" if recall_call is not None
+            and first_inspection is None and not prior_inspections
         else "pre_recall_repository_access_or_order_violation" if not ordering_ok
         else "baseline_invalid" if not common_identity_and_freshness_ok
         else "baseline_invalid" if last_change_sequence is not None and not change_baseline_ok

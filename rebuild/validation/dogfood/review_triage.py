@@ -37,7 +37,8 @@ def route(finding):
     hard_blocking = finding['disposition'] == machine.Disposition.HARD
     if hard_blocking and status == machine.Status.VIOLATION:
         return 'blocking_evidence', kind
-    if reason in {'checkpoint_path_observation_gap', 'resume_path_observation_gap'}:
+    if reason in {'checkpoint_path_observation_gap', 'resume_path_observation_gap',
+                  'post_recall_repository_inspection_not_observed'}:
         return 'capture_gap', reason
     if reason in {'resume_validation_execution_transport', 'checkpoint_execution_attribution_gap'}:
         return 'capture_gap', 'execution_transport'

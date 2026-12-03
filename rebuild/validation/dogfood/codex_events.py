@@ -2991,84 +2991,105 @@ def bounded_repository_observation(command: CommandObservation, cwd: Path) -> bo
         raw, value.get("workdir", str(cwd)), command.output, cwd)
 
 
-def bounded_repository_read(raw: str, workdir_value: str, output: str, cwd: Path,
-                            *, native: bool = False) -> bool:
-    # A guarded status/numbered-search pipeline is a common native command
-    # shape. Its exit only describes the shell as a whole. Corroborate the read
-    # using actual path:line output emitted by the sole source reader.
-    status_prefix = re.match(r"git status (?:--short|-s)[ \t]+&&[ \t]+", raw) if native else None
-    if status_prefix is not None:
-        raw = raw[status_prefix.end():]
-    if not command_is_repository_inspection(raw):
-        return False
-    argvs = command_argvs(raw)
-    if not argvs or len(argvs) > 2 or any(c in raw for c in (";", "&", "\n", "\r", "\0", "<", ">")):
-        return False
-    if native and (status_prefix is not None or len(argvs) == 2) and argvs[0][:2] != ("rg", "-n"):
-        return False
-    if len(argvs) == 2:
-        left, separator, right = raw.rpartition("|")
-        if (not separator or left.endswith("|")
-                or (split_command(left), split_command(right)) != tuple(argvs)):
-            return False
-        filter_argv = argvs[1]
-        if not (len(filter_argv) == 2 and filter_argv[0] == "head" and re.fullmatch(r"-[1-9][0-9]{0,3}", filter_argv[1])
-            or len(filter_argv) == 3 and filter_argv[:2] == ("sed", "-n")
-            and re.fullmatch(r"[0-9]+,[0-9]+p", filter_argv[2])):
-            return False
-    argv = argvs[0]
+def bounded_source_reader_paths(argv: tuple[str, ...]) -> list[str]:
     program = argv[0]
     if program in {"cat", "nl"}:
-        paths = list(argv[2:] if program == "nl" else argv[1:])
-    elif program == "sed" and len(argv) >= 4:
-        paths = list(argv[3:])
-    elif program == "rg" and len(argv) >= 4 and argv[1] == "-n":
-        if argv[2].startswith("-"):
-            return False
-        paths = []
-        scopes_and_globs = iter(argv[3:])
-        for token in scopes_and_globs:
-            if token != "-g":
-                paths.append(token)
-            elif not next(scopes_and_globs, ""):
-                return False
-    else:
-        return False
-    if not isinstance(workdir_value, str):
+        return list(argv[2:] if program == "nl" else argv[1:])
+    if program == "sed" and len(argv) >= 4:
+        return list(argv[3:])
+    if program != "rg" or len(argv) < 4 or argv[1] not in {"-n", "-ni", "-in"}:
+        return []
+    if argv[2].startswith("-"):
+        return []
+    paths = []
+    scopes_and_globs = iter(argv[3:])
+    for token in scopes_and_globs:
+        if token != "-g":
+            paths.append(token)
+        elif not next(scopes_and_globs, ""):
+            return []
+    return paths
+
+
+def bounded_read_output_filter(argv: tuple[str, ...]) -> bool:
+    return bool(len(argv) == 2 and argv[0] == "head" and re.fullmatch(r"-[1-9][0-9]{0,3}", argv[1])
+                or len(argv) == 3 and argv[:2] == ("sed", "-n")
+                and re.fullmatch(r"[0-9]+,[0-9]+p", argv[2]))
+
+
+def bounded_repository_read(raw: str, workdir_value: str, output: str, cwd: Path,
+                            *, native: bool = False) -> bool:
+    if not command_is_repository_inspection(raw) or not isinstance(workdir_value, str):
         return False
     workdir = Path(workdir_value)
     if not workdir.is_absolute() or ".." in workdir.parts or not workdir.is_relative_to(cwd):
         return False
+
     def repository_path(path: str) -> Path | None:
         candidate = Path(path)
-        if not path or path.startswith("-") or any(part in {"..", ".git", ".local", "target", "__pycache__"} for part in candidate.parts):
+        if (not path or path.startswith("-")
+                or any(token in path for token in ("*", "?", "[", "]", "{", "}", "~"))
+                or any(part in {"..", ".git", ".local", "target", "__pycache__"} for part in candidate.parts)):
             return None
         candidate = candidate if candidate.is_absolute() else workdir / candidate
         return candidate if candidate.is_relative_to(cwd) else None
-    scopes = [repository_path(path) for path in paths]
-    if not scopes or any(path is None for path in scopes):
+
+    argvs = command_argvs(raw)
+    if not argvs or any(mark in raw for mark in ("\r", "\0", "<", ">", "||")):
+        return False
+    compound_native = native and len(argvs) > 1
+    status = ("git", "status", "--short")
+    status_short = ("git", "status", "-s")
+    # For a native batch, every output producer other than a recognized
+    # status command must be a source reader scoped to this repository or
+    # a filter with no file operands. Attribute a repository observation
+    # to the batch, never a numeric exit to an individual source reader.
+    if not compound_native:
+        if len(argvs) > 2 or any(c in raw for c in (";", "&", "\n")):
+            return False
+        if len(argvs) == 2:
+            left, separator, right = raw.rpartition("|")
+            if (not separator or (split_command(left), split_command(right)) != tuple(argvs)
+                    or not bounded_read_output_filter(argvs[1])):
+                return False
+        producers = argvs[:1]
+    else:
+        producers = [argv for argv in argvs if argv not in (status, status_short)
+                     and not bounded_read_output_filter(argv)]
+    numbered_scopes = []
+    single_scope_search = False
+    for argv in producers:
+        scopes = [repository_path(path) for path in bounded_source_reader_paths(argv)]
+        if not scopes or any(path is None for path in scopes):
+            return False
+        if argv[0] == "rg":
+            numbered_scopes.extend(scopes)
+            single_scope_search |= len(scopes) == 1
+    if not producers or (compound_native and not numbered_scopes):
         return False
     lines = [line for line in output.splitlines() if line.strip()]
-    if program == "rg":
+    if numbered_scopes:
         matched = []
+        status_present = status in argvs or status_short in argvs
         for line in lines:
-            if status_prefix is not None and re.match(r"^[ MTADRCU?!]{2} ", line):
-                # Status rows can contain ':' and digits in a path. Their
-                # prefix does not belong to the numbered search output.
+            if status_present and re.match(r"^[ MTADRCU?!]{2} ", line):
+                # Status rows can contain ':' and digits in a path.
                 continue
             match = re.fullmatch(r"(.+?):([1-9][0-9]*):(.+)", line)
             if not match:
                 continue
             path = repository_path(match[1])
-            if path is not None and any(path == scope or path.is_relative_to(scope) for scope in scopes):
+            if path is not None and any(path == scope or path.is_relative_to(scope) for scope in numbered_scopes):
                 matched.append(match[3])
+        if matched and compound_native and single_scope_search:
+            # A search of one explicit file emits bare numbered rows.
+            # Retain them as supporting output once another row has
+            # corroborated a path within this same repository batch.
+            matched.extend(match[1] for line in lines if (match := re.fullmatch(r"[1-9][0-9]*:(.+)", line)))
         lines = matched
-        if native and (status_prefix is not None or len(argvs) == 2):
-            return any(len(line.strip()) >= 64 for line in lines) or (
-                len(lines) >= 2 and sum(len(line.strip()) for line in lines) >= 64)
     elif any(re.match(r"(?:cat|sed|nl):|Warning:|.*No such file or directory", line) for line in lines):
         return False
-    return len(lines) >= 2 and sum(len(line.strip()) for line in lines) >= 64
+    return len(lines) >= (1 if compound_native else 2) and sum(len(line.strip()) for line in lines) >= 64
 
 
 def native_repository_inspection(event, native, timestamps, turn, cwd):

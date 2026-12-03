@@ -49,7 +49,7 @@ import resource_observer
 import collection_runs
 import reading_surfaces
 from publication import PublicationDurabilityError, publish_directory, publish_file, serialized_mutation, sync_directory
-from codex_events import EvidenceError, command_is_repository_inspection, load_codex_capture
+from codex_events import EvidenceError, load_codex_capture
 
 
 CLASSES = harness.CLASSES
@@ -107,6 +107,7 @@ RESUME_FAILURE_DOMAINS = {
     "recall_identity_or_project_invalid": "evidence",
     "recall_operation_failed": "product_integration",
     "pre_recall_repository_access_or_order_violation": "behavior_contract",
+    "post_recall_repository_inspection_not_observed": "evidence",
     "baseline_invalid": "behavior_contract",
     "scope_or_authority_missing": "behavior_contract",
     "post_change_validation_missing": "behavior_contract",
@@ -1523,13 +1524,11 @@ def inspect_resume(capture: Any, descriptor: dict[str, Any], state: dict[str, An
     if state.get("work_item_id") is not None and resumed_work_ids != [state["work_item_id"]]:
         raise ResumeContractError("recall_identity_or_project_invalid")
     if any(
-        command.sequence <= recall.completion_sequence and command_is_repository_inspection(command.parsed_command)
-        for command in capture.commands
+        sequence <= recall.completion_sequence for sequence in capture.inspection_sequences()
     ) or any(
         call.sequence <= recall.completion_sequence
         for call in capture.tool_calls
-        if harness.repository_operation_is_inspection(call)
-        or call.operation in {"inquiry_frontier", "checkpoint_record"}
+        if call.operation in {"inquiry_frontier", "checkpoint_record"}
     ) or any(item.sequence <= recall.completion_sequence for item in capture.path_observations):
         raise ResumeContractError("pre_recall_repository_access_or_order_violation")
     meaningful_changes = harness.meaningful_work_path_observations(capture)

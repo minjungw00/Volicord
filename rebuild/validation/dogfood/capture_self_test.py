@@ -67,6 +67,12 @@ class CaptureProvenanceTests(unittest.TestCase):
                 'aggregated_output': 'rg: missing-other-scope (os error 2)\n' + output.splitlines()[0] + ' ' + 'one ' * 10,
             }
             self.assertIn(sequence - 1, inspect(changed_item=piped).inspection_completed_at_micros)
+            grouped = {
+                'command': ['/bin/zsh', '-lc',
+                    "rg -ni 'one|two' src/earlier.rs; rg -n 'one|two' src; cat README.md"],
+                'aggregated_output': '82:' + 'earlier result ' * 6 + '\nsrc/main.rs:8:short match\nRepository instructions',
+            }
+            self.assertIn(sequence - 1, inspect(changed_item=grouped).inspection_completed_at_micros)
             for change in (
                 {'command': ['/bin/zsh', '-lc', 'cat /outside/repository.txt']},
                 {'command': ['/bin/zsh', '-lc', command + ' && true']},
@@ -79,6 +85,10 @@ class CaptureProvenanceTests(unittest.TestCase):
                 {**piped, 'command': ['/bin/zsh', '-lc', piped['command'][2] + '; printf fabricated']},
                 {'command': ['/bin/zsh', '-lc', "git status --short && rg -n 'never matches' . | head -90"],
                  'aggregated_output': '?? note:1:' + 'x' * 80},
+                {**grouped, 'command': ['/bin/zsh', '-lc', grouped['command'][2].replace('README.md', '/outside/README.md')]},
+                {**grouped, 'command': ['/bin/zsh', '-lc', grouped['command'][2].replace('README.md', '{../outside.md,README.md}')]},
+                {**grouped, 'command': ['/bin/zsh', '-lc', grouped['command'][2].replace('cat README.md', 'printf forged')]},
+                {**grouped, 'aggregated_output': grouped['aggregated_output'].replace('src/main.rs:8:short match\n', '')},
             ):
                 with self.subTest(change=change):
                     self.assertNotIn(sequence - 1, inspect(changed_item=change).inspection_completed_at_micros)

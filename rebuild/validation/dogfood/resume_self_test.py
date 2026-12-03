@@ -121,6 +121,31 @@ class ResumeTests(unittest.TestCase):
             executable_work_scope=None, descriptor_scope_paths=[])
         self.assertEqual(facts["mode"], "verified_state_continuation")
 
+    def test_missing_repository_inspection_does_not_claim_pre_recall_access(self):
+        capture = self.completed_no_write()
+        recall = capture.successful_calls("recall")[0]
+        capture = replace(capture, tool_calls=tuple(
+            call for call in capture.tool_calls if not h.repository_operation_is_inspection(call)),
+            commands=(self.verification,), inspection_completed_at_micros={})
+        self.failure(capture, "post_recall_repository_inspection_not_observed", "evidence")
+        facts = h.resume_continuation_facts(capture, recall,
+            checkpoint_work_state="completed", recalled_work_state="completed",
+            common_identity_and_freshness_ok=True, change_baseline_ok=False,
+            executable_work_scope=None, descriptor_scope_paths=[])
+        observation = {
+            "evaluation_contract": "naturalistic-observation-1",
+            "capture_sha256": {"work": capture.source_sha256},
+            "continuation_basis": facts,
+            "checks": {"recall_precedes_inspection_and_continuation": "failed",
+                       "meaningful_recalled_continuation": "failed"},
+        }
+        for finding in machine_findings.from_observation(observation):
+            self.assertEqual(finding["status"], "indeterminate")
+            self.assertEqual(review_triage.route(finding),
+                             ("capture_gap", "post_recall_repository_inspection_not_observed"))
+        early = replace(capture, inspection_completed_at_micros={recall.sequence - 1: 42})
+        self.failure(early, "pre_recall_repository_access_or_order_violation", "behavior_contract")
+
     def test_unconfirmed_compound_target_does_not_establish_a_read_only_resume(self):
         capture = self.completed_no_write()
         target = NativePathWriteCandidate(self.verification.sequence, "native-python-edit",
