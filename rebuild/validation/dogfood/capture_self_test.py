@@ -67,6 +67,13 @@ class CaptureProvenanceTests(unittest.TestCase):
                 'aggregated_output': 'rg: missing-other-scope (os error 2)\n' + output.splitlines()[0] + ' ' + 'one ' * 10,
             }
             self.assertIn(sequence - 1, inspect(changed_item=piped).inspection_completed_at_micros)
+            for argv in (
+                "git status --short && rg -n 'one|two' src --glob '*.rs'",
+                "rg --glob='*.rs' --line-number --ignore-case 'one|two' src",
+            ):
+                with self.subTest(argv=argv):
+                    self.assertIn(sequence - 1, inspect(changed_item={
+                        'command': ['/bin/zsh', '-lc', argv]}).inspection_completed_at_micros)
             grouped = {
                 'command': ['/bin/zsh', '-lc',
                     "rg -ni 'one|two' src/earlier.rs; rg -n 'one|two' src; cat README.md"],

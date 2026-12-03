@@ -3775,6 +3775,8 @@ search scope. Approval covers read evidence for the observed batch. A shell
 exit does not establish the exit of any constituent. Status lines, externally
 scoped producers and uncorroborated numbers cannot establish the read. Distinguish
 an unobserved read after Recall from confirmed repository access before Recall.
+Short and long spellings for numbered searches and glob filters share the same
+explicit repository-scope and retained-output checks.
 A later proven read can supply timing when an earlier observed read lacks it.
 The scoped check must originate after the last interruption and be followed by a
 matching canonical assertion receipt. This proves the specific check and its

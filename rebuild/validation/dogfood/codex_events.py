@@ -2997,18 +2997,30 @@ def bounded_source_reader_paths(argv: tuple[str, ...]) -> list[str]:
         return list(argv[2:] if program == "nl" else argv[1:])
     if program == "sed" and len(argv) >= 4:
         return list(argv[3:])
-    if program != "rg" or len(argv) < 4 or argv[1] not in {"-n", "-ni", "-in"}:
-        return []
-    if argv[2].startswith("-"):
+    if program != "rg":
         return []
     paths = []
-    scopes_and_globs = iter(argv[3:])
-    for token in scopes_and_globs:
-        if token != "-g":
-            paths.append(token)
-        elif not next(scopes_and_globs, ""):
+    numbered = False
+    pattern_seen = False
+    arguments = iter(argv[1:])
+    for token in arguments:
+        if token in {"-n", "-ni", "-in", "--line-number"}:
+            numbered = True
+        elif token in {"-i", "--ignore-case", "-H", "--with-filename", "--no-heading"}:
+            continue
+        elif token in {"-g", "--glob"}:
+            glob = next(arguments, "")
+            if not glob or glob.startswith("-"):
+                return []
+        elif token.startswith("--glob=") and token.removeprefix("--glob="):
+            continue
+        elif token.startswith("-"):
             return []
-    return paths
+        elif pattern_seen:
+            paths.append(token)
+        else:
+            pattern_seen = True
+    return paths if numbered else []
 
 
 def bounded_read_output_filter(argv: tuple[str, ...]) -> bool:
