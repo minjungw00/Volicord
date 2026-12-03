@@ -4312,7 +4312,7 @@ fn learning_value_schema() -> Value {
         object_schema(
             vec![
                 ("state", enum_schema("Independent learning-value assessment", &["deliberation_worthy"])),
-                ("rationale", text_schema("Why pre-work user reasoning is worthwhile", 1, 4096)),
+                ("rationale", text_schema("Why the user needs to participate before work for this exact choice. Use routine if an explanation or comparison can meet the learning request while you proceed within the delegated scope.", 1, 4096)),
                 ("consequence_significance", nonempty_string_array_schema("Significant consequences worth understanding")),
                 ("transferable_principles", nonempty_string_array_schema("Principles transferable to future engineering work")),
                 ("non_obvious_trade_offs", nonempty_string_array_schema("Non-obvious trade-offs between credible alternatives")),
@@ -4426,7 +4426,7 @@ fn learning_deliberation_schemas() -> Vec<Value> {
             vec![
                 (
                     "action",
-                    enum_schema("Learning Deliberation action", &["begin"]),
+                    enum_schema("Begin only when the current request calls for user participation before work on this exact choice. If the requested understanding can be delivered through comparison and later feedback, explain it and proceed within the authorized scope.", &["begin"]),
                 ),
                 ("project_id", identity_schema("Project identity")),
                 (

@@ -525,6 +525,12 @@ Checkpoint merely to author prose. It neither clears that blocker nor authorizes
 repository implementation writes; existing evidence, retention and publication
 guards still apply. Both SessionStart and MCP guidance must preserve this boundary.
 
+When the Work article and summary are both unavailable, the live reader and
+script-free export show the original recorded Goal alongside the Work heading.
+The quotation retains its original wording and carries no publication identity or
+translated-edition claim. It provides context while the Work awaits a choice or
+reading publication, and does not change Work state or publication availability.
+
 `produce` persists a content-minimal intent in the existing managed CachedSummary
 store under `explanation-production:SUBJECT:LANGUAGE`, then returns an ordinary
 request-local plan awaiting host interpretation. It invokes no model, collects no

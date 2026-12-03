@@ -198,7 +198,8 @@ def verify(root: Path, languages):
                 or summary['project_id'] != journey['project_id']):
             raise CampaignError('reader snapshot summary has the wrong candidate or Project')
         for language in languages:
-            row = {'journey': journey['journey_id'], 'project': journey['project_id'], 'language': language}
+            row = {'journey': journey['journey_id'], 'project': journey['project_id'], 'language': language,
+                   'repository_revision': journey['repository_revision_lineage']['final_revision']}
             snapshot = summary.get('reader_snapshots', {}).get(language)
             if not snapshot or snapshot.get('status') != 'passed':
                 rows.append(row | {'missing': [{'work': None, 'scope': 'localized_snapshot'}]})
@@ -217,6 +218,7 @@ def verify(root: Path, languages):
                 raise CampaignError('reader snapshot locale, language or Project differs from its binding')
             rows.append(row | {'snapshot_sha256': snapshot['sha256'], 'missing': paths.missing()})
     return {'kind': 'campaign_reader_delivery', 'candidate_head': evidence['candidate_head'],
+            'viewer_sha256': evidence['candidate_artifacts']['volicord-viewer']['sha256'],
             'collection_run_id': publication['collection_run_id'],
             'collection_publication': publication['publication_id'], 'rows': rows,
             'state': 'incomplete' if any(row['missing'] for row in rows) else 'complete',

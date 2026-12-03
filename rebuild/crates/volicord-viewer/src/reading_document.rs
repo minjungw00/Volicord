@@ -144,6 +144,17 @@ fn render_document_body(
         if let Some(summary) = &answers.work_summary {
             render_card_publication(html, r, &answers.publication(summary, "summary"), "summary");
         }
+        if let Some(goal) = work.and_then(|w| w.reading.goal.original_text.as_deref()) {
+            if !goal.is_empty()
+                && answers
+                    .work_summary
+                    .as_ref()
+                    .is_none_or(|s| s.provenance.is_none())
+            {
+                html.push_str(&format!("<details open class=\"recorded-reading\" data-reading-fallback=\"original-goal\"><summary>{}</summary><blockquote lang=\"\" data-statement-role=\"verified-canonical\">{}</blockquote></details>",
+                    text(r.locale, "Original instructions · quotation", "원래 지시 · 인용"), escape(goal)));
+            }
+        }
     }
     if let Some(w) = work {
         if let Some(check) = followup {

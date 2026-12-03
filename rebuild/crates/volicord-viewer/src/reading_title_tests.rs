@@ -120,6 +120,48 @@ fn assert_goal(w: &UnderstandingWork, r: &ViewerRequest) {
 }
 
 #[test]
+fn unadmitted_reading_shows_the_recorded_goal_before_the_explanation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut work, mut request) = fixture()?;
+    work.reading.name_explanations.clear();
+    work.reading.summary_explanations.clear();
+    work.reading.goal.original_text = Some("Review <original> behavior.".into());
+    for (locale, language, label) in [
+        (
+            ViewerLocale::English,
+            "en",
+            "Original instructions · quotation",
+        ),
+        (ViewerLocale::Korean, "ko", "원래 지시 · 인용"),
+    ] {
+        request.locale = locale;
+        request.requested_language = language.into();
+        let answers = work_answers(&work, language, locale.fixed());
+        for snapshot in [false, true] {
+            let mut html = String::new();
+            render_answers(&mut html, &request, &answers, Some(&work), snapshot);
+            let opening = html
+                .split_once("</header>")
+                .ok_or("missing document header")?
+                .0;
+            assert!(opening.contains(
+                "<details open class=\"recorded-reading\" data-reading-fallback=\"original-goal\">"
+            ));
+            assert!(opening.contains(&format!("<summary>{label}</summary>")));
+            assert!(opening.contains("<blockquote lang=\"\" data-statement-role=\"verified-canonical\">Review &lt;original&gt; behavior.</blockquote>"));
+            assert!(!opening.contains("data-publication-scope=\"name\""));
+        }
+    }
+    work.reading.explanations = vec![reading(&work, &request, "Admitted Work explanation.")];
+    request.requested_language = "en".into();
+    let answers = work_answers(&work, "en", request.locale.fixed());
+    let mut html = String::new();
+    render_answers(&mut html, &request, &answers, Some(&work), false);
+    assert!(!html.contains("data-reading-fallback=\"original-goal\""));
+    Ok(())
+}
+
+#[test]
 fn independent_record_basis_keeps_missing_comparison_time_explicit(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut w, mut r) = fixture()?;
