@@ -1,10 +1,7 @@
 //! Authorized catalogue selection, before search, counts, sorting and paging.
 use crate::explanation::{purpose, ExplanationRepositoryComparisons, PublicationRead};
 use crate::{Error, LocalOperations};
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::{cmp::Reverse, collections::BTreeMap};
 use volicord_context::{CanonicalReadBasis, ContextItemId, ProjectId};
 use volicord_privacy::PrivacyStore;
 use volicord_projections::*;
@@ -22,6 +19,14 @@ fn current_work(entries: &[WorkCatalogueEntry]) -> Option<WorkCatalogueEntry> {
         .iter()
         .find(|e| e.state == UnderstandingWorkState::InProgress)
         .cloned()
+}
+
+fn card_text(retained: &RetainedExplanation, question: ExplanationQuestion) -> Option<String> {
+    retained
+        .realization
+        .generated_units()
+        .find(|unit| unit.question == question)
+        .map(|unit| unit.text.clone())
 }
 
 impl LocalOperations {
@@ -51,16 +56,17 @@ impl LocalOperations {
         query: &WorkCatalogueQuery,
         language: &str,
         comparisons: &mut ExplanationRepositoryComparisons,
-        exported_works: Option<&BTreeSet<ContextItemId>>,
+        snapshot_works: Option<&BTreeMap<ContextItemId, &UnderstandingWork>>,
     ) -> Result<WorkCataloguePage, Error> {
         let project = canonical.project.id;
         let canonical_read = CanonicalExplanationRead::new(canonical);
         let mut entries = canonical_read.work_catalogue_metadata();
-        if let Some(exported) = exported_works {
-            entries.retain(|entry| exported.contains(&entry.id));
+        if let Some(exported) = snapshot_works {
+            entries.retain(|entry| exported.contains_key(&entry.id));
         }
         let card_purposes = entries
             .iter()
+            .filter(|_| snapshot_works.is_none())
             .flat_map(|entry| {
                 [
                     ExplanationSubject::WorkName(entry.id),
@@ -84,7 +90,7 @@ impl LocalOperations {
             });
         let records = match records {
             Ok(records) => records,
-            Err(error) if exported_works.is_none() => return Err(error),
+            Err(error) if snapshot_works.is_none() => return Err(error),
             // The same offline rows can display canonical identities and states
             // even when their authored publications cannot be inspected.
             Err(_) => {
@@ -130,20 +136,38 @@ impl LocalOperations {
                 ),
             ] {
                 cost.card_publications_validated += 1;
-                if let Some(Ok((retained, _))) = read_publication(subject) {
-                    let value = retained
-                        .realization
-                        .generated_units()
-                        .find(|u| u.question == question)
-                        .map(|u| u.text.clone());
+                let card = if let Some(exported) = snapshot_works {
+                    // Snapshot cards reuse the detail's exact Source-read
+                    // authority, including unavailable editions.
+                    exported.get(&entry.id).and_then(|work| {
+                        let readings = if question == ExplanationQuestion::Heading {
+                            &work.reading.name_explanations
+                        } else {
+                            &work.reading.summary_explanations
+                        };
+                        let reading = readings
+                            .iter()
+                            .find(|reading| reading.language == language)?;
+                        let provenance = reading.provenance()?;
+                        Some((card_text(reading.content.as_ref()?, question), provenance))
+                    })
+                } else {
+                    read_publication(subject)
+                        .and_then(Result::ok)
+                        .map(|(retained, _)| {
+                            (
+                                card_text(&retained, question),
+                                ExplanationProvenance::from(&retained),
+                            )
+                        })
+                };
+                if let Some((value, provenance)) = card {
                     if question == ExplanationQuestion::Heading {
                         entry.name = value;
                     } else {
                         entry.summary = value;
                     }
-                    entry
-                        .publications
-                        .push(ExplanationProvenance::from(&retained));
+                    entry.publications.push(provenance);
                 }
             }
             let article = purpose(ExplanationSubject::Work(entry.id), language);
@@ -192,7 +216,7 @@ impl LocalOperations {
             effective.page = 0;
         }
         effective.expected_basis = Some(basis.clone());
-        if exported_works.is_none() {
+        if snapshot_works.is_none() {
             entries = entries
                 .into_iter()
                 .skip(effective.page.saturating_mul(WORK_CATALOGUE_PAGE_SIZE))

@@ -3107,7 +3107,8 @@ impl LocalOperations {
             } = catalogue
             {
                 let overview = &projection.work_overview;
-                let exported = projection
+                let mut exported = BTreeMap::new();
+                for work in projection
                     .work_history
                     .iter()
                     .chain(projection.selected_work.iter())
@@ -3121,8 +3122,9 @@ impl LocalOperations {
                         .into_iter()
                         .flat_map(|items| items.iter().take(overview_limit)),
                     )
-                    .map(|work| work.work_item_id)
-                    .collect();
+                {
+                    exported.entry(work.work_item_id).or_insert(work);
+                }
                 projection.work_catalogue = Some(self.work_catalogue_from(
                     &canonical,
                     &Default::default(),

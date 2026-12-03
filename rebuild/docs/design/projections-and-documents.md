@@ -1737,7 +1737,11 @@ Snapshot export keeps its existing self-contained deterministic contract and has
 no live process/render context.
 Live observations and export receipts share selection of projected publication
 subjects. Live observations describe the materialized scope and its states.
-Export receipts use current publication provenance for the snapshot read.
+Export receipts use current publication provenance for the snapshot read. The
+offline catalogue reuses the name and summary from the same Work detail
+projection, including its Source-read fingerprint. Thin live catalogue cards
+continue to use the metadata-only route. Publication still revalidates the
+canonical and Source state under the existing mutation lock.
 
 The maintained [browser display capture](../../validation/dogfood/viewer-observation.md)
 combines this renderer basis with actual stable DOM, URL, geometry and screenshot

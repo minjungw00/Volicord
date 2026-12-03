@@ -447,20 +447,23 @@ fn cited_summary_has_its_own_exact_http_authority_and_cannot_borrow_article_iden
     // A summary can remain readable independently of article availability.
     // Its Source pane must escape the article that becomes inert on narrow
     // screens; a focused descendant of an inert article is not interactive.
+    let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
+    let request = ViewerRequest {
+        project_id: f.project,
+        locale: ViewerLocale::English,
+        view: ViewerView::Work { work: Some(id) },
+        requested_language: "en".into(),
+        guarded_request: None,
+    };
+    let generated_at = TimestampMicros::from_unix_micros(123);
+    let before_delete = viewer.render_snapshot(&request, generated_at)?;
+    let directory = tempfile::tempdir()?;
     {
-        let viewer = ViewerAdapter::new(LocalOperations::new(f.operations.layout().clone()));
-        let request = ViewerRequest {
-            project_id: f.project,
-            locale: ViewerLocale::English,
-            view: ViewerView::Work { work: Some(id) },
-            requested_language: "en".into(),
-            guarded_request: None,
-        };
+        let snapshot = directory.path().join("cited-summary.html");
+        viewer.export_snapshot_at(&request, generated_at, &snapshot)?;
         for html in [
             get(&f, &format!("/?view=work&work={id}&language=en&locale=en"))?,
-            viewer
-                .render_snapshot(&request, TimestampMicros::from_unix_micros(123))?
-                .html,
+            std::fs::read_to_string(snapshot)?,
         ] {
             let selected = html
                 .split(&format!(
@@ -482,6 +485,24 @@ fn cited_summary_has_its_own_exact_http_authority_and_cannot_borrow_article_iden
     assert!(!unsupported.contains("The report describes an unchanged input return"));
     f.operations
         .delete_work_source_observation(f.project, id, source)?;
+    let stale = directory.path().join("stale-render.html");
+    assert!(f
+        .operations
+        .publish_viewer_snapshot(
+            &before_delete.html,
+            &stale,
+            f.project,
+            &before_delete.canonical_read_fingerprint,
+            &before_delete.explanations,
+            &before_delete.verification_basis,
+        )
+        .is_err());
+    assert!(!stale.exists());
+    let after = directory.path().join("after-delete.html");
+    viewer.export_snapshot_at(&request, generated_at, &after)?;
+    assert!(
+        !std::fs::read_to_string(after)?.contains("The report describes an unchanged input return")
+    );
     let denied = read("work_summary")?;
     assert!(!denied.starts_with("HTTP/1.1 200"));
     assert!(!denied.contains("return value"));
