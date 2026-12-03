@@ -37,6 +37,13 @@ pub(super) struct DocumentAttachments<'a> {
     pub(super) related_outline: Outline,
     pub(super) references: ReferenceTargets<'a>,
     pub(super) work_has_delegated_response: bool,
+    pub(super) snapshot_return: Option<SnapshotWorkReturn>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SnapshotWorkReturn {
+    Row(ContextItemId),
+    Catalogue,
 }
 
 pub(super) fn render_document(
@@ -157,6 +164,16 @@ fn render_document_body(
         }
     }
     if let Some(w) = work {
+        if attachments.snapshot_return.is_some() {
+            html.push_str(&format!(
+                "<p class=\"source-note\" data-snapshot-work-scope>{}</p>",
+                text(
+                    r.locale,
+                    "The behavior and checks described here apply to the recorded repository and environment.",
+                    "설명의 동작과 검증 결과는 기록된 저장소와 실행 환경을 기준으로 합니다.",
+                )
+            ));
+        }
         if let Some(check) = followup {
             verification::render_followup(html, r, answers, check);
         }
@@ -243,7 +260,27 @@ fn render_document_body(
         text(r.locale, "Original records and evidence", "원문과 근거"),
     );
     render_document_records(html, r, answers, work, attachments.records, snapshot);
-    html.push_str("</section></article>");
+    html.push_str("</section>");
+    if let Some(return_to) = attachments.snapshot_return {
+        let (target, label) = match return_to {
+            SnapshotWorkReturn::Row(work) => (
+                format!("#row-{work}"),
+                text(
+                    r.locale,
+                    "Back to this Work in the list",
+                    "목록의 이 작업으로 돌아가기",
+                ),
+            ),
+            SnapshotWorkReturn::Catalogue => (
+                "#works".into(),
+                text(r.locale, "Back to Work list", "작업 목록으로 돌아가기"),
+            ),
+        };
+        html.push_str(&format!(
+            "<footer class=\"work-list-return\"><a class=\"button\" href=\"{target}\">{label}</a></footer>"
+        ));
+    }
+    html.push_str("</article>");
     html.insert_str(contents_offset, &outline.render(r, answers, work.is_some()));
     // Every Source pane is a sibling of the reading article. On narrow
     // screens the article becomes inert while its selected pane is open.

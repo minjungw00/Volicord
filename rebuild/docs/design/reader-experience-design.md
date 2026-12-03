@@ -1713,7 +1713,12 @@ The Work Viewer uses the admitted section order and original unit positions from
 [the Projection contract](projections-and-documents.md#authored-order-across-explanation-figures-and-verification).
 The live and offline renderers share the same division into Work explanation,
 Verification and limits, and Original records and evidence. Figures and citations
-follow their own units and keep their exact navigation. When a typed supporting
+follow their own units and keep their exact navigation. The offline Work header
+identifies the scope of its authored behavior and checks as the recorded
+repository and environment. At the end of the Work, a native link returns to
+its row when that row is present in the exported catalogue. If the row was
+omitted, the link opens the exported Work list at its heading. The existing
+Work fragment and top breadcrumb retain their targets. When a typed supporting
 heading repeats the reserved checks label, display its specific
 Verification report or Explanation limits label. Preserve the authored unit,
 claim anchor, evidence controls, and caption associations. Short inline command tokens wrap as units when they

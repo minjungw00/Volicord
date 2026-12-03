@@ -39,6 +39,7 @@ main.shell { padding-top:24px; padding-bottom:80px; }
 .index-title { font-size:2.2rem; }
 .doc,.tool-page { max-width:900px; margin:0 auto; }
 .breadcrumb { margin-bottom:28px; font-size:.85rem; }
+.work-list-return { margin-block:24px 0; }
 .doc-head { margin-bottom:32px; }
 .work-identifier { display:flex; flex-wrap:wrap; gap:4px 8px; margin-bottom:10px; font-size:11px; line-height:1.7; color:var(--body,var(--muted)); }
 .work-identifier code { font:inherit; font-family:ui-monospace,"DejaVu Sans Mono",monospace; overflow-wrap:anywhere; }

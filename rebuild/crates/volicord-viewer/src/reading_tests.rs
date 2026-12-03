@@ -11,6 +11,111 @@ mod reading_fixture;
 mod reading_title_tests;
 
 #[test]
+fn exported_work_returns_to_its_catalogue_row_or_list_heading(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::super::{render_project_html, viewer_read, ViewerRenderMode};
+    use crate::ViewerAdapter;
+    use volicord_projections::WorkCatalogueQuery;
+
+    let fixture = reading_fixture::fixture()?;
+    let viewer = ViewerAdapter::new(LocalOperations::new(fixture.operations.layout().clone()));
+    let work = fixture.goals["older"];
+    let row = format!("row-{work}");
+    let generated_at = TimestampMicros::from_unix_micros(123);
+    let request = ViewerRequest {
+        project_id: fixture.project,
+        locale: ViewerLocale::English,
+        requested_language: "en".into(),
+        view: ViewerView::WorkContext {
+            work,
+            query: WorkCatalogueQuery::default(),
+        },
+        guarded_request: None,
+    };
+    let assert_export = |html: &str,
+                         target: &str,
+                         locale: ViewerLocale|
+     -> Result<(), Box<dyn std::error::Error>> {
+        let detail_start = format!("<section class=\"snapshot-page\" id=\"work-{work}\">");
+        assert_eq!(html.matches(&detail_start).count(), 1);
+        let detail = html
+            .split_once(&detail_start)
+            .and_then(|(_, detail)| detail.split_once("</article>"))
+            .ok_or("exported Work article")?
+            .0;
+        let scope = match locale {
+            ViewerLocale::Korean => "설명의 동작과 검증 결과는 기록된 저장소와 실행 환경을 기준으로 합니다.",
+            ViewerLocale::English => "The behavior and checks described here apply to the recorded repository and environment.",
+        };
+        let header = detail.split_once("</header>").ok_or("Work header")?.0;
+        assert!(header.contains(scope));
+        assert!(detail.contains("class=\"breadcrumb\"><a href=\"#works\""));
+        let end =
+            format!("<footer class=\"work-list-return\"><a class=\"button\" href=\"#{target}\">");
+        let (before, link) = detail.split_once(&end).ok_or("end-of-Work return link")?;
+        let expected_label = match (locale, target == "works") {
+            (ViewerLocale::English, false) => "Back to this Work in the list",
+            (ViewerLocale::English, true) => "Back to Work list",
+            (ViewerLocale::Korean, false) => "목록의 이 작업으로 돌아가기",
+            (ViewerLocale::Korean, true) => "작업 목록으로 돌아가기",
+        };
+        assert!(link.starts_with(expected_label));
+        assert!(before.contains("data-reading-group=\"records\""));
+        let (_, catalogue) = html
+            .split_once("<section class=\"snapshot-page catalogue-page\" id=\"works\">")
+            .ok_or("exported Work list")?;
+        let (catalogue, _) = catalogue.split_once("</section>").ok_or("Work list end")?;
+        if target == "works" {
+            assert!(catalogue.contains("<h1 class=\"index-title\">Work</h1>"));
+            assert!(!html.contains(&format!("id=\"{row}\"")));
+        } else {
+            assert!(catalogue.contains(&format!("id=\"{row}\"")));
+            assert!(catalogue.contains(&format!("href=\"#work-{work}\"")));
+        }
+        assert_eq!(html.matches(&format!("id=\"{target}\"")).count(), 1);
+        assert!(!html.contains("<script"));
+        Ok(())
+    };
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("work.html");
+    viewer.export_snapshot_at(&request, generated_at, &path)?;
+    assert_export(&std::fs::read_to_string(&path)?, &row, request.locale)?;
+    let korean = ViewerRequest {
+        locale: ViewerLocale::Korean,
+        requested_language: "ko".into(),
+        ..request.clone()
+    };
+    let path = directory.path().join("work-ko.html");
+    viewer.export_snapshot_at(&korean, generated_at, &path)?;
+    assert_export(&std::fs::read_to_string(&path)?, &row, korean.locale)?;
+
+    // Exercise a bounded export with a retained detail but no matching catalogue row.
+    let mut read = viewer_read::prepare(&fixture.operations, &request, true)?;
+    let catalogue = read
+        .projection
+        .work_catalogue
+        .as_mut()
+        .ok_or("snapshot catalogue")?;
+    catalogue.entries.retain(|entry| entry.id != work);
+    let fallback =
+        render_project_html(&request, ViewerRenderMode::Snapshot { generated_at }, &read)?;
+    assert_export(&fallback, "works", request.locale)?;
+
+    let live = viewer.render(&request, "live-return-test")?.html;
+    let breadcrumb = live
+        .split_once("class=\"breadcrumb\"><a href=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .ok_or("live return link")?
+        .0;
+    assert!(breadcrumb.starts_with("/?view=work"));
+    assert!(breadcrumb.ends_with(&format!("#{row}")));
+    assert!(!live.contains("class=\"work-list-return\""));
+    assert!(!live.contains("data-snapshot-work-scope"));
+    Ok(())
+}
+
+#[test]
 fn publication_metadata_keeps_comparison_states_and_calendar_dates_distinct() {
     use volicord_projections::RepositoryComparisonState as C;
     for locale in [ViewerLocale::English, ViewerLocale::Korean] {
@@ -261,6 +366,7 @@ mod learning_tests {
                                 .as_ref()
                                 .map(ReadingDelivery::Snapshot)
                                 .unwrap_or_default(),
+                            None,
                         );
                         let learning_visible = learning_present && mode == 0;
                         assert_eq!(html.contains("data-candidate-id="), learning_visible);
@@ -600,6 +706,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
                     .as_ref()
                     .map(ReadingDelivery::Snapshot)
                     .unwrap_or_default(),
+                None,
             );
             let warning = html
                 .split("data-warning=\"failure\"")
@@ -684,7 +791,14 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
             guarded_request: None,
         };
         let mut html = String::new();
-        work_detail(&mut html, &request, &p, &later_pass, ReadingDelivery::Live);
+        work_detail(
+            &mut html,
+            &request,
+            &p,
+            &later_pass,
+            ReadingDelivery::Live,
+            None,
+        );
         assert!(html.contains(text(
             locale,
             "Retest comparison not established",
@@ -747,6 +861,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
                 .as_ref()
                 .map(ReadingDelivery::Snapshot)
                 .unwrap_or_default(),
+            None,
         );
         assert!(html.contains(text(locale, "Work complete.", "작업 완료.")));
         assert!(html.contains("data-warning=\"failure\" data-severity=\"caution\""));
@@ -786,6 +901,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         &p,
         &historical,
         ReadingDelivery::Live,
+        None,
     );
     assert!(!historical_html.contains("class=\"verification-status-badge\""));
     assert!(!historical_html.contains("data-warning=\"history\""));
@@ -839,7 +955,7 @@ fn failure_notices_own_actions_and_preserve_exact_report_targets(
         guarded_request: None,
     };
     let mut quoted = String::new();
-    work_detail(&mut quoted, &r, &p, &w, ReadingDelivery::Live);
+    work_detail(&mut quoted, &r, &p, &w, ReadingDelivery::Live, None);
     let warning = quoted
         .split("data-warning=\"failure\"")
         .nth(1)
@@ -944,6 +1060,7 @@ fn related_decisions_share_work_outline_and_keep_canonical_meaning(
                         .as_ref()
                         .map(ReadingDelivery::Snapshot)
                         .unwrap_or_default(),
+                    None,
                 );
                 assert_eq!(
                     html.matches("class=\"document-nav\"").count(),

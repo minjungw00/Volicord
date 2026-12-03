@@ -12,7 +12,7 @@ use diagrams::render_diagrams;
 mod document;
 #[cfg(test)]
 use document::render_answers;
-use document::{render_document, work_supporting_section, DocumentAttachments};
+use document::{render_document, work_supporting_section, DocumentAttachments, SnapshotWorkReturn};
 #[path = "reading_notices.rs"]
 mod notices;
 use notices::opening_context;
@@ -669,6 +669,7 @@ fn work_detail(
     p: &ProjectProjection,
     w: &UnderstandingWork,
     delivery: ReadingDelivery<'_>,
+    snapshot_return: Option<SnapshotWorkReturn>,
 ) {
     let snapshot = delivery.is_snapshot();
     html.push_str(&format!(
@@ -769,6 +770,7 @@ fn work_detail(
             related_outline: related.outline,
             references,
             work_has_delegated_response,
+            snapshot_return,
         },
     );
     html.push_str(&related.sources);
@@ -822,7 +824,7 @@ pub(super) fn surface(
         }
         ReadSelection::Work(_) => {
             if let Some(w) = &p.selected_work {
-                work_detail(html, r, p, w, ReadingDelivery::Live);
+                work_detail(html, r, p, w, ReadingDelivery::Live, None);
             }
         }
         ReadSelection::Catalogue(_) => {
@@ -844,12 +846,25 @@ pub(super) fn snapshot(
         .ok_or_else(|| ViewerError::new("Snapshot catalogue unavailable"))?;
     super::catalogue::overview(html, r, p, u, catalogue, true);
     super::catalogue::snapshot_index(html, r, p, catalogue);
+    let retained_rows: BTreeSet<_> = catalogue.entries.iter().map(|entry| entry.id).collect();
     let mut included = BTreeSet::new();
     let works = crate::projected_readings::works(p, &u.work_overview)
         .filter(|w| included.insert(w.work_item_id))
         .collect::<Vec<_>>();
     for w in works {
-        work_detail(html, r, p, w, ReadingDelivery::Snapshot(&included));
+        let return_to = if retained_rows.contains(&w.work_item_id) {
+            SnapshotWorkReturn::Row(w.work_item_id)
+        } else {
+            SnapshotWorkReturn::Catalogue
+        };
+        work_detail(
+            html,
+            r,
+            p,
+            w,
+            ReadingDelivery::Snapshot(&included),
+            Some(return_to),
+        );
     }
     repository_explanation(
         html,

@@ -44,6 +44,13 @@ in Volicord A's frozen metadata. B/C remain independently useful regardless of
 A/B outcomes. Do not add expected answers, tool names, evaluator vocabulary,
 artificial forks or Question/Learning quotas to task files.
 
+When a Work tests or changes the Viewer itself, name the tested checkout or
+build in its reader-facing explanation. Instructions a reader can follow in a
+delivered export require direct verification in that export. Read the retained
+artifact from the campaign's fixed Viewer separately from any experiment
+produced by the Work checkout. Keep both provenances available and record any
+reader-facing difference in the independent review.
+
 When a campaign needs to observe a completed Learning exchange, choose a useful
 work item with a fixed product contract and a meaningful internal trade-off
 that is still open. The first turn should invite the user to explain a choice
