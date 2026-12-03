@@ -418,6 +418,20 @@ ls -l /tmp/local-library*
         self.assertEqual((sources[0].project_id, sources[0].source_id), (project, source))
         self.assertEqual(sources[0].command_label, "focused test")
         self.assertEqual(sources[0].invocation_fingerprint, "sha256:" + hashlib.sha256(b'["cargo",["test"]]').hexdigest())
+        for prefix, expected in (
+            ("CFLAGS=-g0 CARGO_TARGET_DIR='/tmp/build cache' ", True),
+            ("CARGO_BUILD_JOBS=2 RUST_BACKTRACE=1 ", True),
+            ("CFLAGS=-g0 CFLAGS=-O0 ", False),
+            ("'CFLAGS=-g0' ", False),
+            ("LD_PRELOAD=/tmp/other.so ", False),
+            ("VOLICORD_HOME=/tmp/different ", False),
+            ("CFLAGS=\"$FLAGS\" ", False),
+            ("CFLAGS=-g0; ", False),
+        ):
+            with self.subTest(prefix=prefix):
+                changed = deepcopy(events)
+                changed[2]["payload"]["item"]["command"][2] = prefix + scoped
+                self.assertEqual(inspect(changed)[1], sources if expected else ())
         interrupted = TurnLifecycle("terminal_incomplete", (WorkTurn("turn", 0, 3, "interrupted"),), ())
         self.assertEqual(native_execution_receipts(events, "thread", Path("/repo"), interrupted, route),
                          ((), sources))

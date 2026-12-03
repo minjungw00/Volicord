@@ -51,6 +51,20 @@ artifact from the campaign's fixed Viewer separately from any experiment
 produced by the Work checkout. Keep both provenances available and record any
 reader-facing difference in the independent review.
 
+Keep each retained command capture and assertion report in its own invocation.
+When the host emits a native completion for the installed `work source run`,
+the collector can use its exact Source receipt to verify a resumed check even
+when the surrounding assistant tool cell is opaque. The native invocation must
+match the activated CLI and Runtime route. Literal build-variable prefixes
+are supported; the Source identity, validator arguments and numeric outcome
+still reconcile to the canonical execution and assertion. Unsupported wrapper
+coverage remains visible. It supplies no success evidence of its own.
+
+For a long focused Repository explanation, follow its fingerprint-bound pages
+to the end before claiming that the article was read. If a host has already
+shortened a recorded result, keep that observation incomplete and use the
+exact publication reader for another attempt.
+
 When a campaign needs to observe a completed Learning exchange, choose a useful
 work item with a fixed product contract and a meaningful internal trade-off
 that is still open. The first turn should invite the user to explain a choice

@@ -1951,11 +1951,31 @@ def native_invocation_boundary(timestamps, turn, sequence, payload):
                 if timestamps[index] >= start)
 
 
-def direct_receipt_arguments(invocation, cli_route):
+SCOPED_CAPTURE_BUILD_VARIABLES = {
+    "CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CFLAGS", "CXXFLAGS", "RUST_BACKTRACE",
+    "RUSTFLAGS", "RUSTDOCFLAGS",
+}
+LITERAL_BUILD_ASSIGNMENT = re.compile(
+    r"""([A-Za-z_][A-Za-z_0-9]*)=(?:[^\s'"\\]|'[^'\x00]*'|"[^"\\\x00]*")*[ \t]+"""
+)
+
+
+def direct_receipt_arguments(invocation, cli_route, *, allow_build_environment=False):
     """Read static CLI arguments while preserving the activation's exact path scope."""
     if (not isinstance(invocation, str) or cli_route is None
-            or re.search(r"[\n\r;&|<>`$*?\[\]{}~#()]", invocation)):
+            or re.search(r"[\x00\n\r;&|<>`$*?\[\]{}~#()]", invocation)):
         return None
+    if allow_build_environment:
+        # A literal build setting can configure the wrapped validator while the
+        # absolute Product route and Runtime remain bound by trusted activation.
+        invocation = invocation.lstrip(" \t")
+        variables = set()
+        while assignment := LITERAL_BUILD_ASSIGNMENT.match(invocation):
+            name = assignment[1]
+            if name not in SCOPED_CAPTURE_BUILD_VARIABLES or name in variables:
+                return None
+            variables.add(name)
+            invocation = invocation[assignment.end():]
     try:
         arguments = tuple(shlex.split(invocation))
     except ValueError:
@@ -1989,7 +2009,7 @@ def scoped_source_receipt(invocation, output, cli_route, sequence, call_id, wind
     """Bind only a direct installed Product capture and its exact returned identity."""
     if not isinstance(output, str) or len(output) > 4096:
         return None
-    parsed = direct_receipt_arguments(invocation, cli_route)
+    parsed = direct_receipt_arguments(invocation, cli_route, allow_build_environment=True)
     if parsed is None:
         return None
     suffix, explicit_project, json_output = parsed
