@@ -3052,6 +3052,10 @@ def bounded_repository_read(raw: str, workdir_value: str, output: str, cwd: Path
     if program == "rg":
         matched = []
         for line in lines:
+            if status_prefix is not None and re.match(r"^[ MTADRCU?!]{2} ", line):
+                # Status rows can contain ':' and digits in a path. Their
+                # prefix does not belong to the numbered search output.
+                continue
             match = re.fullmatch(r"(.+?):([1-9][0-9]*):(.+)", line)
             if not match:
                 continue

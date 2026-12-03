@@ -105,6 +105,21 @@ class MachineFindingTests(unittest.TestCase):
         unverified["continuation_basis"]["canonical_terminal_verification"]["fresh_pass_observed"] = False
         self.assertEqual(m.from_observation(unverified)[0]["status"], "confirmed_violation")
 
+    def test_verification_only_start_makes_only_the_change_criterion_inapplicable(self):
+        observation = {"evaluation_contract": "naturalistic-observation-1",
+            "capture_sha256": {"work": "a" * 64},
+            "checks": dict(meaningful_ordinary_changes="passed", source_grounded_checkpoint="passed"),
+            "task_goal_basis": {"checkpoint_verification_reconciliation": {
+                "verification_only_completion": {"report_sequence": 14}}}}
+        statuses = {f["check"]: f["status"] for f in m.from_observation(observation)}
+        self.assertEqual(statuses, {"meaningful_ordinary_changes": "not_applicable",
+                                    "source_grounded_checkpoint": "confirmed_pass"})
+        observation["checks"]["meaningful_ordinary_changes"] = "failed"
+        self.assertEqual(m.from_observation(observation)[0]["status"], "confirmed_violation")
+        observation["checks"]["meaningful_ordinary_changes"] = "passed"
+        del observation["task_goal_basis"]["checkpoint_verification_reconciliation"]["verification_only_completion"]
+        self.assertEqual(m.from_observation(observation)[0]["status"], "confirmed_pass")
+
     def test_verification_only_resume_does_not_certify_unobserved_prewrite_steps(self):
         observation = {"evaluation_contract": "naturalistic-observation-1",
             "capture_sha256": {"work": "a" * 64},

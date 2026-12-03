@@ -77,6 +77,8 @@ class CaptureProvenanceTests(unittest.TestCase):
                 {**piped, 'command': ['/bin/zsh', '-lc', piped['command'][2].replace('status --short', 'add src')]},
                 {**piped, 'command': ['/bin/zsh', '-lc', piped['command'][2].replace(' && ', ' || ')]},
                 {**piped, 'command': ['/bin/zsh', '-lc', piped['command'][2] + '; printf fabricated']},
+                {'command': ['/bin/zsh', '-lc', "git status --short && rg -n 'never matches' . | head -90"],
+                 'aggregated_output': '?? note:1:' + 'x' * 80},
             ):
                 with self.subTest(change=change):
                     self.assertNotIn(sequence - 1, inspect(changed_item=change).inspection_completed_at_micros)

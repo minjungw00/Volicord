@@ -10157,6 +10157,8 @@ def real_session_evidence(
             if checks[check] == "failed":
                 checks[check] = "partial"
     validation = continuation_facts["change_validation"] if continuation_facts["last_change_sequence"] is not None else continuation_facts["post_inspection_validation"]
+    if not resume_required and verification_only_completion is not None:
+        validation = {**validation, "scoped_check_executions": [verification_only_completion]}
     checkpoint_executions = (resumed_checkpoint_executions if resume_required else checkpoint_validator_executions(
         work_capture, terminal_checkpoint_call(work_capture), checkpoint_verification_evidence_basis))
     validation_basis = {
