@@ -3372,8 +3372,10 @@ def scoped_resume_check_executions(capture, bundle, work_id, after_sequence):
     """Corroborate the reported assertion with this session's exact execution Source."""
     if capture is None or bundle is None or after_sequence is None:
         return []
-    inspected_at = capture.inspection_completed_at_micros.get(after_sequence)
-    if inspected_at is None:
+    inspections = [(sequence, completed)
+        for sequence, completed in capture.inspection_completed_at_micros.items()
+        if sequence >= after_sequence]
+    if not inspections:
         return []
     sources = defaultdict(list)
     for source in capture.native_scoped_source_receipts:
@@ -3389,7 +3391,8 @@ def scoped_resume_check_executions(capture, bundle, work_id, after_sequence):
             continue
         source, = candidates
         if ((source.project_id, source.work_item_id) != (bundle.project_id, work_id)
-                or not after_sequence < source.sequence < receipt.invocation_sequence <= receipt.sequence):
+                or not max(after_sequence, capture.turn_lifecycle.last_interruption)
+                    < source.sequence < receipt.invocation_sequence <= receipt.sequence):
             continue
         command = bundle.one("sources", id=source.source_id, project_id=bundle.project_id,
             source_kind="command_execution")
@@ -3407,15 +3410,20 @@ def scoped_resume_check_executions(capture, bundle, work_id, after_sequence):
             continue
         began, ended = run.get("started_at_unix_micros"), run.get("ended_at_unix_micros")
         if (type(began) is not int or type(ended) is not int
-                or began <= inspected_at
                 or not source.capture_window_micros[0] <= began <= ended <= source.capture_window_micros[1]
                 or source.observed_at_micros != ended or run.get("work_item_id") != work_id
                 or run.get("invocation_fingerprint") != source.invocation_fingerprint
                 or run.get("assertion_state") != "passed" or not run.get("assertion_evidence")
                 or run.get("target_unchanged_during_run") is not True or not run.get("artifacts")):
             continue
+        read = max(((sequence, completed) for sequence, completed in inspections
+                    if sequence < source.sequence and completed < began), default=None)
+        if read is None:
+            continue
         executions.append({"source_id": source.source_id, "checkpoint_id": receipt.checkpoint_id,
-            "execution_sequence": source.sequence, "report_sequence": receipt.sequence})
+            "inspection_sequence": read[0], "inspection_completed_at_micros": read[1],
+            "execution_sequence": source.sequence, "report_sequence": receipt.sequence,
+            "invocation_fingerprint": source.invocation_fingerprint})
     return executions
 
 
@@ -3440,22 +3448,8 @@ def resume_continuation_facts(
     )
     prior_inspections = []
     if capture is not None and recall_call is not None:
-        prior_inspections = [
-            sequence
-            for sequence in [
-                *(
-                    call.sequence
-                    for call in capture.tool_calls
-                    if repository_operation_is_inspection(call)
-                ),
-                *(
-                    command.sequence
-                    for command in capture.commands
-                    if command_is_repository_inspection(command.parsed_command)
-                ),
-            ]
-            if sequence < recall_call.sequence
-        ]
+        prior_inspections = [sequence for sequence in capture.inspection_sequences()
+                             if sequence < recall_call.sequence]
     first_change_sequence = (
         min(
             (

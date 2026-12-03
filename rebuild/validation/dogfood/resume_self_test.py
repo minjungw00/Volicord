@@ -197,12 +197,23 @@ class ResumeTests(unittest.TestCase):
         capture = replace(capture, native_scoped_source_receipts=(observed,), scoped_check_receipts=(recorded,),
             inspection_completed_at_micros={29: 105, 30: 105})
         self.assertEqual(h.scoped_resume_check_executions(capture, bundle, work, 29), [
-            {'source_id': source, 'checkpoint_id': checkpoint, 'execution_sequence': 30, 'report_sequence': 40}])
+            {'source_id': source, 'checkpoint_id': checkpoint, 'execution_sequence': 30, 'report_sequence': 40,
+             'inspection_sequence': 29, 'inspection_completed_at_micros': 105, 'invocation_fingerprint': fingerprint}])
+        # The first model-facing read can remain untimed if another proven read
+        # completed before the scoped check started.
+        self.assertEqual(h.scoped_resume_check_executions(capture, bundle, work, 28),
+                         h.scoped_resume_check_executions(capture, bundle, work, 29))
         self.assertEqual(h.scoped_resume_check_executions(capture, bundle, work, 30), [])
         for bad_capture in (replace(capture, native_scoped_source_receipts=(observed, observed)),
                             replace(capture, native_scoped_source_receipts=(replace(observed, work_item_id='aa' * 16),)),
+                            replace(capture, native_scoped_source_receipts=()),
                             replace(capture, inspection_completed_at_micros={29: 110}),
+                            replace(capture, inspection_completed_at_micros={31: 105}),
                             replace(capture, inspection_completed_at_micros={}),
+                            replace(capture, scoped_check_receipts=(replace(recorded, invocation_sequence=30),)),
+                            replace(capture, turn_lifecycle=events.TurnLifecycle(
+                                'completed_after_interruption',
+                                (events.WorkTurn('interrupted', 1, 32, 'interrupted'),), ())),
                             replace(capture, scoped_check_receipts=(replace(recorded, process_succeeded=False),))):
             self.assertEqual(h.scoped_resume_check_executions(bad_capture, bundle, work, 29), [])
         for field, value in (('assertion_state', 'not_observed'), ('target_unchanged_during_run', False),

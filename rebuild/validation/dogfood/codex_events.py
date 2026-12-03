@@ -1933,7 +1933,7 @@ def event_timestamp_micros(event: dict[str, Any]) -> int | None:
     return None
 
 
-def native_mcp_invocation_boundary(timestamps, turn, sequence, payload):
+def native_invocation_boundary(timestamps, turn, sequence, payload):
     """Find the conservative first event at the host's native start millisecond."""
     started = payload.get("started_at_ms")
     completed = payload.get("completed_at_ms")
@@ -2214,7 +2214,7 @@ def scoped_check_receipts(
             receipts.append(ScopedCheckReceipt(
                 sequence, call_id, project_id, work_id, checkpoint_id,
                 revision, source_id, (start, finish), process_succeeded(receipt),
-                native_mcp_invocation_boundary(native_timestamps, turn, sequence, payload),
+                native_invocation_boundary(native_timestamps, turn, sequence, payload),
             ))
     if cli_route is not None:
         for command in native_commands:
@@ -2225,7 +2225,7 @@ def scoped_check_receipts(
             turn = turns[payload["turn_id"]]
             retain_cli(item["command"][2], item.get("aggregated_output"), command.sequence,
                        command.call_id, turn,
-                       native_mcp_invocation_boundary(native_timestamps, turn, command.sequence, payload),
+                       native_invocation_boundary(native_timestamps, turn, command.sequence, payload),
                        native=True)
         for command in commands:
             turn = turns.get(command.turn_id)
@@ -2443,19 +2443,14 @@ class CodexCapture:
         return sorted({path for item in self.path_observations if item.sequence > sequence for path in item.paths})
 
     def first_inspection_after(self, sequence: int) -> int | None:
-        candidates = [
-            call.sequence
-            for call in self.tool_calls
-            if call.sequence > sequence
-            and repository_operation_is_inspection(call)
-        ]
-        candidates.extend(
-            command.sequence
-            for command in self.commands
-            if command.sequence > sequence
-            and command_is_repository_inspection(command.parsed_command)
-        )
-        return min(candidates) if candidates else None
+        return next((index for index in self.inspection_sequences() if index > sequence),
+                    None)
+
+    def inspection_sequences(self) -> list[int]:
+        return sorted(set(self.inspection_completed_at_micros)
+            | {call.sequence for call in self.tool_calls if repository_operation_is_inspection(call)}
+            | {command.sequence for command in self.commands
+               if command_is_repository_inspection(command.parsed_command)})
 
     def clean_git_status_before(self, sequence: int) -> bool:
         return any(
@@ -2991,10 +2986,19 @@ def bounded_repository_observation(command: CommandObservation, cwd: Path) -> bo
     """
     value = command.parsed_command
     raw = value.get("cmd") if isinstance(value, dict) else None
-    if not isinstance(raw, str) or not command_is_repository_inspection(value):
+    return isinstance(raw, str) and bounded_repository_read(
+        raw, value.get("workdir", str(cwd)), command.output, cwd)
+
+
+def bounded_repository_read(raw: str, workdir_value: str, output: str, cwd: Path,
+                            *, standalone: bool = False) -> bool:
+    if not command_is_repository_inspection(raw):
         return False
-    argvs = command_argvs(value)
+    argvs = command_argvs(raw)
     if not argvs or len(argvs) > 2 or any(c in raw for c in (";", "&", "\n")):
+        return False
+    if standalone and (argvs != [split_command(raw)] or any(
+            char in token for token in argvs[0] for char in ("\0", "<", ">"))):
         return False
     if len(argvs) == 2:
         filter_argv = argvs[1]
@@ -3019,7 +3023,6 @@ def bounded_repository_observation(command: CommandObservation, cwd: Path) -> bo
             del paths[i:i + 2]
     else:
         return False
-    workdir_value = value.get("workdir", str(cwd))
     if not isinstance(workdir_value, str):
         return False
     workdir = Path(workdir_value)
@@ -3034,7 +3037,7 @@ def bounded_repository_observation(command: CommandObservation, cwd: Path) -> bo
     scopes = [repository_path(path) for path in paths]
     if not scopes or any(path is None for path in scopes):
         return False
-    lines = [line for line in command.output.splitlines() if line.strip()]
+    lines = [line for line in output.splitlines() if line.strip()]
     if program == "rg":
         matched = []
         for line in lines:
@@ -3048,6 +3051,21 @@ def bounded_repository_observation(command: CommandObservation, cwd: Path) -> bo
     elif any(re.match(r"(?:cat|sed|nl):|Warning:|.*No such file or directory", line) for line in lines):
         return False
     return len(lines) >= 2 and sum(len(line.strip()) for line in lines) >= 64
+
+
+def native_repository_inspection(event, native, timestamps, turn, cwd):
+    """Bind a bounded repository read to its host-reported invocation and completion."""
+    payload = event["payload"]
+    item = payload["item"]
+    script = item["command"][2]
+    output = item.get("aggregated_output")
+    if (not isinstance(output, str) or not 0 < len(output) <= 65536
+            or not bounded_repository_read(script, str(native.cwd), output, cwd, standalone=True)):
+        return None
+    invocation = native_invocation_boundary(timestamps, turn, native.sequence, payload)
+    if invocation is None:
+        return None
+    return invocation, timestamps[native.sequence] + 999
 
 
 def repository_operation_is_inspection(call: ToolCall) -> bool:
@@ -3784,7 +3802,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         if len(candidates) == 1:
             observed_metadata['mcp_invocations'][call_id] = candidates[0][0]
         elif not candidates and outcome == 'succeeded':
-            boundary = native_mcp_invocation_boundary(native_timestamps, native_turns.get(turn_id), sequence, payload)
+            boundary = native_invocation_boundary(native_timestamps, native_turns.get(turn_id), sequence, payload)
             if boundary is not None:
                 observed_metadata['mcp_invocations'][call_id] = boundary
                 observed_metadata['mcp_native_invocation_boundaries'][call_id] = boundary
@@ -3920,6 +3938,12 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         for native in native_commands:
             if native.exit_code != 0:
                 continue
+            inspection = native_repository_inspection(
+                events[native.sequence], native, native_timestamps, native_turns.get(native.turn_id), cwd)
+            if inspection is not None:
+                sequence, completed = inspection
+                inspection_completed_at_micros[sequence] = max(
+                    inspection_completed_at_micros.get(sequence, 0), completed)
             payload = events[native.sequence]['payload']
             item = payload['item']
             directory = native.cwd

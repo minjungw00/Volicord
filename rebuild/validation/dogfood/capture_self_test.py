@@ -6,11 +6,12 @@ from pathlib import Path
 import unittest
 import tempfile
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 from codex_events import (
     CommandObservation, EvidenceError, MAX_MCP_CONTENT_RESULT_CHARS,
     activation_cli_route, capture_bounds, load_codex_capture, native_execution_receipts,
-    native_mcp_invocation_boundary,
+    native_invocation_boundary,
     normalize_current_mcp_completion, normalize_mcp_completion,
     parse_custom_call, scoped_check_receipts, ScopedCheckReceipt, ToolCall, TurnLifecycle, WorkTurn,
 )
@@ -19,6 +20,64 @@ HERE = Path(__file__).resolve().parent
 
 
 class CaptureProvenanceTests(unittest.TestCase):
+    def test_native_source_read_anchors_resume_without_decoding_dynamic_wrapper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = real_session_fixture('volicord', 1, '0' * 40, root)
+            path = root / fixture['evidence']['captures']['resume']['file']
+            original = [json.loads(line) for line in path.read_text().splitlines()]
+            capture = load_codex_capture(path)
+            recall = capture.successful_calls('recall')[0]
+            sequence = recall.completion_sequence + 2
+            started = datetime(2026, 8, 15, tzinfo=timezone.utc)
+            command = "rg -n 'one|two' src/main.rs"
+            output = 'src/main.rs:1:' + 'one ' * 10 + '\nsrc/main.rs:2:' + 'two ' * 10
+            metadata = {'turn_id': recall.turn_id}
+            wrapper = {'type': 'response_item', 'payload': {'type': 'custom_tool_call',
+                'name': 'exec', 'status': 'completed', 'call_id': 'dynamic-read',
+                'internal_chat_message_metadata_passthrough': metadata,
+                'input': 'text(await tools.exec_command({cmd:load("read")}));'}}
+            item = {'type': 'CommandExecution', 'id': 'native-read', 'source': 'unified_exec_startup',
+                'cwd': capture.cwd.as_uri(), 'command': ['/bin/zsh', '-lc', command],
+                'status': 'completed', 'exit_code': 0, 'aggregated_output': output}
+
+            def inspect(*, position=sequence, changed_item=None, **changes):
+                event = {'type': 'event_msg', 'payload': {'type': 'item_completed',
+                    'thread_id': capture.session_id, **metadata,
+                    'started_at_ms': int(started.timestamp() * 1000) + (position - 1) * 10,
+                    'completed_at_ms': int(started.timestamp() * 1000) + position * 10,
+                    'item': {**item, **(changed_item or {})}, **changes}}
+                events = deepcopy(original)
+                events[position - 1:position - 1] = [deepcopy(wrapper), event]
+                for index, row in enumerate(events):
+                    row['timestamp'] = (started + timedelta(milliseconds=index * 10)).isoformat()
+                path.write_text(''.join(json.dumps(row) + '\n' for row in events))
+                return load_codex_capture(path)
+
+            measured = inspect()
+            self.assertEqual(measured.first_inspection_after(recall.completion_sequence), sequence - 1)
+            self.assertEqual(measured.inspection_completed_at_micros[sequence - 1],
+                int(started.timestamp() * 1_000_000) + sequence * 10_000 + 999)
+            self.assertTrue(any(w.call_id == 'dynamic-read' and w.state == 'unsupported'
+                                for w in measured.execution_wrappers))
+            self.assertTrue(all(c.raw_call_id != 'dynamic-read' for c in measured.commands))
+            for change in (
+                {'command': ['/bin/zsh', '-lc', 'cat /outside/repository.txt']},
+                {'command': ['/bin/zsh', '-lc', command + ' && true']},
+                {'command': ['/bin/zsh', '-lc', "echo 'src/main.rs:1:claimed source' "]},
+                {'cwd': 'file:///outside'}, {'aggregated_output': ''},
+                {'exit_code': 1, 'status': 'failed'},
+            ):
+                with self.subTest(change=change):
+                    self.assertNotIn(sequence - 1, inspect(changed_item=change).inspection_completed_at_micros)
+            for changes in ({'thread_id': 'other'}, {'turn_id': 'other'}, {'started_at_ms': None}):
+                with self.subTest(changes=changes):
+                    self.assertNotIn(sequence - 1, inspect(**changes).inspection_completed_at_micros)
+            earlier = inspect(position=recall.sequence - 1)
+            before = earlier.successful_calls('recall')[0].sequence
+            self.assertIn(recall.sequence - 2, earlier.inspection_completed_at_micros)
+            self.assertNotEqual(earlier.first_inspection_after(before), recall.sequence - 2)
+
     def test_static_python_write_is_observed_at_the_exact_repository_path(self):
         from shlex import quote
         from codex_events import literal_python_write_paths
@@ -185,9 +244,9 @@ ls -l /tmp/local-library*
         self.assertIsNone(capture_bounds([event(0), event(4), event(2)]))
         turn = WorkTurn('turn', 0, 5, 'completed')
         timestamps = [second * 1_000_000 for second in (0, 1, 3, 2, 4, 5)]
-        self.assertEqual(native_mcp_invocation_boundary(timestamps, turn, 4, {
+        self.assertEqual(native_invocation_boundary(timestamps, turn, 4, {
             'started_at_ms': 2500, 'completed_at_ms': 4000}), 2)
-        self.assertIsNone(native_mcp_invocation_boundary(timestamps, turn, 4, {
+        self.assertIsNone(native_invocation_boundary(timestamps, turn, 4, {
             'started_at_ms': 2500, 'completed_at_ms': 4100}))
 
     def load(self, events):
@@ -753,12 +812,12 @@ class McpCompletionTests(unittest.TestCase):
         timestamps = [0, 1100, 2000, 2250, 5001, 6000]
         turn = WorkTurn("native", 0, 5, "completed")
         timing = {"started_at_ms": 2, "completed_at_ms": 5}
-        self.assertEqual(native_mcp_invocation_boundary(timestamps, turn, 4, timing), 2)
+        self.assertEqual(native_invocation_boundary(timestamps, turn, 4, timing), 2)
         for change in ({"started_at_ms": 0}, {"started_at_ms": True},
                        {"completed_at_ms": 6}, {"completed_at_ms": 1}):
-            self.assertIsNone(native_mcp_invocation_boundary(timestamps, turn, 4, timing | change))
-        self.assertIsNone(native_mcp_invocation_boundary(None, turn, 4, timing))
-        self.assertIsNone(native_mcp_invocation_boundary(timestamps, turn, 5, timing))
+            self.assertIsNone(native_invocation_boundary(timestamps, turn, 4, timing | change))
+        self.assertIsNone(native_invocation_boundary(None, turn, 4, timing))
+        self.assertIsNone(native_invocation_boundary(timestamps, turn, 5, timing))
 
     def test_conflicting_direct_nested_and_inner_results_fail(self):
         for field, value in (("isError", True), ("structuredContent", {"conflict": True})):

@@ -3763,6 +3763,18 @@ Unknown or conflicting results remain unsupported. Scoped Source receipts requir
 the direct output of the installed route. The collector retains wrapper limitations
 even when a second representation proves an exit.
 
+For verification-only resume, an activated native Codex command completion can
+establish the prior repository read even when the model-facing wrapper is dynamic.
+The closed source-reader form requires an explicit repository path scope,
+corresponding retained output, numeric zero and bound start/completion times in the
+observed turn. Record the native invocation coordinate for Recall ordering and the
+conservative completion time for comparison with the start of the Work Source run.
+A later proven read can supply timing when an earlier observed read lacks it.
+The scoped check must originate after the last interruption and be followed by a
+matching canonical assertion receipt. This proves the specific check and its
+continuation. Other unresolved wrapper observations remain visible without making
+that check indeterminate.
+
 Focused capture/projection/meaning controls cover numeric signal forwarding, output
 absence versus available empty/truncated output, failed-then-successful chronology,
 unsupported wrapper limits, Source detail privacy and rehashed invented Source bodies.
