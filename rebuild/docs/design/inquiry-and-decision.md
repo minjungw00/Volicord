@@ -669,6 +669,13 @@ User-owned dimension은 learning value와 무관하게 기존
 Question/Decision path를 사용한다. Settled fact/contract와 routine detail은 learning blocker를 만들지
 않는다.
 
+검증을 시작하기 전에 사용자의 요청 전체에서 대안 비교, 판단 위임, 직접 참여의 범위를 각각 확인한다.
+설명과 관측 결과의 대조로 요청한 이해를 제공할 수 있으면 위임 범위에서 작업을 이어가고, 근거가 되는
+차이를 설명한다. 예를 들어 기존 구현이 이미 요청한 동작을 제공하면 추가 구현 선택을 만들지 않고
+검증할 수 있다. 직접 참여를 기다릴 만큼 중요한 미해결 선택은 어떤 학습이 사전 참여 없이는
+충족되지 않는지 근거와 함께 명시한다. 위임된 범위 안에 그런 선택이 실제로 있으면 기존 Learning
+Deliberation 경로를 사용한다.
+
 한 번 `deliberation-worthy`로 기록된 dimension은 agent가 implementation을 선택했다는 이유만으로
 `routine`으로 낮출 수 없다. Downgrade는 exact dimension에 bind된 supported revision basis를 요구하고
 prior/current assessment와 revision Analysis Snapshot을 Candidate에 보존한다. Supported basis는 current

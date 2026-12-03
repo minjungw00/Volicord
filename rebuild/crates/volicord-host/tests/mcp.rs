@@ -3353,6 +3353,20 @@ fn assert_routine_participation_recovers(
         discovery["workflow"]["input_guidance"]["authority_learning_routing"]["participation_rule"],
         guidance
     );
+    let interruption = &draft["authority_learning_routing"]["pre_work_interruption"];
+    assert_eq!(
+        interruption,
+        &discovery["workflow"]["input_guidance"]["authority_learning_routing"]
+            ["pre_work_interruption"]
+    );
+    assert!(interruption["before_begin"]
+        .as_str()
+        .expect("pre-work interruption guidance")
+        .contains("compare and explain"));
+    assert!(interruption["when_comparison_is_enough"]
+        .as_str()
+        .expect("non-interrupting comparison guidance")
+        .contains("without waiting"));
     let participation = draft_learning_participation(
         &draft,
         "active",

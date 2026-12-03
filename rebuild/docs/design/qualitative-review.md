@@ -974,6 +974,10 @@ No interaction does not automatically mean `not_observed`: distinguish a source-
 absence of a meaningful agent-owned learning-worthy fork, missing evidence, and failure
 to honor participation. Learning criteria require a judgment or insufficiency in this Work.
 Routine details remain non-interrupting, and no fixed Learning call count is required.
+When the request combines comparison with delegation, assess what would be lost if
+the work continued and the alternatives were explained with observed results. An
+informative comparison and the cost of waiting for a further choice are separate
+judgments. Keep genuine requested participation on a meaningful unresolved fork.
 For decision-rich zero-Question work, inspect repository/source authority and actual
 commitments; satisfaction needs evidence that no user-owned material Question was needed.
 For routine bounded work, review unexpected Questions for necessity and interruption cost.

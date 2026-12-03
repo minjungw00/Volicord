@@ -8191,6 +8191,7 @@ fn materiality_draft_json(
             "learning_requests_not_user_ownership":routing["learning_requests_not_user_ownership"],
             "independence_rule":"Active learning requires learning_authority.assessed for each current choice/outcome: assess ownership without the learning request. False forbids canonical Decision authority; a separate user-owned policy keeps its Question/Decision lifecycle.",
             "ownership_test":routing["ownership_test"],
+            "pre_work_interruption":routing["pre_work_interruption"],
             "routes":routing["routes"],
         },
         "record_request":{
@@ -8245,6 +8246,11 @@ fn authority_learning_routing_json() -> Value {
         "participation_rule":learning_participation_schema()["description"],
         "interruption_counterfactual":"If the user does not participate, what requested, transferable understanding would be lost? Compare measured trade-offs and their consequences. Look for a distinct agent-owned fork even when a user-owned contract Question also exists.",
         "scope_rule":"Assess the user's full bounded learning and non-interruption scope from the current Goal/Source. Identify a meaningful agent-owned trade-off and use Learning Deliberation when warranted, or explain the evidence for routine treatment. A public contract Question and its Decision do not settle a separate learning-worthy implementation fork.",
+        "pre_work_interruption":{
+            "before_begin":"Read the full current request for exact delegation, comparison, and participation scope. Decide whether the requested learning needs user participation before work or whether you can compare and explain the alternatives while proceeding.",
+            "when_comparison_is_enough":"When the requested understanding is available through a comparison and observed results, explain the trade-off and proceed without waiting within the delegated scope. Use routine learning value with the source-grounded reason. Existing behavior that satisfies the requested contract can be verified without staging a new implementation choice.",
+            "when_participation_is_necessary":"Require pre-work Learning Deliberation only when the exact unresolved fork has significant consequences within the user's requested learning scope and the comparison and later feedback would leave out a meaningful part of the requested participation."
+        },
         "learning_requests_not_user_ownership":[
             "ask_to_learn",
             "ask_to_compare_alternatives",
