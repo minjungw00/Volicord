@@ -3743,7 +3743,7 @@ attempts remain failed evidence; supporting browser checks do not establish Huma
 ### Retained qualitative evidence access
 
 Current review capture schema 5, review schema/policy 21, evaluation policy
-`evidence-evaluation-18` and qualification policy `replacement-qualification-18`
+`evidence-evaluation-19` and qualification policy `replacement-qualification-18`
 preserve supported exact invocations, numeric signal/exit completion, available
 combined process output, wrapper source/completion, normalized operation detail,
 and readable retained canonical Source rows. These remain local untrusted evidence.
@@ -3769,11 +3769,30 @@ The closed source-reader form requires an explicit repository path scope,
 corresponding retained output, numeric zero and bound start/completion times in the
 observed turn. Record the native invocation coordinate for Recall ordering and the
 conservative completion time for comparison with the start of the Work Source run.
+A status-guarded numbered search through a bounded output filter may supply that
+read when retained path-and-line output identifies repository text inside the
+explicit search scope. A shell exit is not the exit of its constituent commands.
 A later proven read can supply timing when an earlier observed read lacks it.
 The scoped check must originate after the last interruption and be followed by a
 matching canonical assertion receipt. This proves the specific check and its
 continuation. Other unresolved wrapper observations remain visible without making
 that check indeterminate.
+
+A first naturalistic Work can complete through verification of existing behavior.
+Reconcile the terminal completion and its explicit empty change set with the
+canonical Work and named repository baseline. Require the same Work's successful
+scoped execution after repository inspection and its separately recorded passing
+assertion before completion. Any observed write or unresolved write target rules
+out this route. Qualify the baseline and Checkpoint using that evidence and mark
+the ordinary-change criterion inapplicable. Missing, failed or foreign executions
+do not supply that distinction.
+
+A host-confirmed argument rejection before asynchronous Question delivery does
+not enter the reader's conversation as a presented Question. Bind the rejection
+to exactly one request and completion in the same turn. Preserve the coordinates
+in the raw input and omit the undelivered draft and parser diagnostic from the
+semantic review. An unmatched, conflicting or accepted malformed request still
+leaves the review transport unresolved.
 
 Focused capture/projection/meaning controls cover numeric signal forwarding, output
 absence versus available empty/truncated output, failed-then-successful chronology,

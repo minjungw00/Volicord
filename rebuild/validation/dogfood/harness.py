@@ -3368,7 +3368,7 @@ def rematerialized_exploration_evidence(capture: CodexCapture, baseline: ToolCal
     return None
 
 
-def scoped_resume_check_executions(capture, bundle, work_id, after_sequence):
+def scoped_check_executions_after_inspection(capture, bundle, work_id, after_sequence):
     """Corroborate the reported assertion with this session's exact execution Source."""
     if capture is None or bundle is None or after_sequence is None:
         return []
@@ -3517,7 +3517,7 @@ def resume_continuation_facts(
     inspection_validation = meaningful_resume_validation(capture, first_inspection)
     if scoped_check_basis is not None and not continuation_paths:
         bundle, work_id = scoped_check_basis
-        inspection_validation["scoped_check_executions"] = scoped_resume_check_executions(
+        inspection_validation["scoped_check_executions"] = scoped_check_executions_after_inspection(
             capture, bundle, work_id, first_inspection)
     terminal_checkpoint_contradiction = False
     if capture is not None and first_inspection is not None:
@@ -8917,6 +8917,8 @@ def checkpoint_facts(
     goal_source_id: str | None,
     baseline_analysis_id: str | None,
     goal_statement: str | None,
+    *,
+    allow_verification_only: bool = False,
 ) -> tuple[bool, bool, bool, str | None, list[str], str | None, dict[str, Any]]:
     call = terminal_checkpoint_call(work)
     if call is None or work is None or bundle is None:
@@ -8942,9 +8944,30 @@ def checkpoint_facts(
     exploration = exploratory_no_write_evidence(work, baseline)
     changed_paths = decode_string_blob(checkpoint.get("changed_paths"))
     observed_paths = work.paths_before(call.sequence)
+    verification_evidence = checkpoint_verification_evidence(
+        work, bundle, call, str(checkpoint_id)
+    )
+    verification_only = None
+    if (allow_verification_only and baseline is not None and verification_evidence["valid"]
+        and call.arguments.get("kind") == checkpoint.get("checkpoint_kind") == "completion"
+        and call.arguments.get("work_state") == checkpoint.get("work_state") == "completed"
+        and call.arguments.get("goal_context_id") == checkpoint.get("work_item_id") == goal_context_id
+        and changed_paths == call.result.get("changed_paths") == [] and not observed_paths
+        and not work.path_observations and not work.native_path_write_candidates
+        and checkpoint_pre_existing_dirty_paths(call) is not None
+        and nonempty_string(baseline.result.get("repository_snapshot_id"))
+        and call.result.get("baseline_repository_snapshot_id") == baseline.result.get("repository_snapshot_id")):
+        passed = {(fact["raw_execution"]["source_id"], fact["raw_execution"]["sequence"])
+                  for fact in verification_evidence["facts"] if fact["state"] == "passed"
+                  and fact["reconciliation"] == "exact_scoped_receipt_and_numeric_outcome"}
+        verification_only = next((execution for execution in scoped_check_executions_after_inspection(
+            work, bundle, goal_context_id, baseline.completion_sequence)
+            if (execution["source_id"], execution["report_sequence"]) in passed
+            and execution["report_sequence"] < call.sequence), None)
     bounded_paths = (
         changed_paths
-        if (changed_paths or changed_paths == [] and exploration.get("frontier_sequence") is not None)
+        if (changed_paths or changed_paths == [] and (
+            exploration.get("frontier_sequence") is not None or verification_only is not None))
         and all(
             not Path(path).is_absolute()
             and ".." not in Path(path).parts
@@ -8978,9 +9001,6 @@ def checkpoint_facts(
         and checkpoint.get("goal") == goal_statement
     )
     applied = call.arguments.get("applied_decision_ids")
-    verification_evidence = checkpoint_verification_evidence(
-        work, bundle, call, str(checkpoint_id)
-    )
     verification_ok = verification_evidence["valid"]
     checkpoint_structure_ok = (
         call.outcome == "succeeded"
@@ -9019,6 +9039,7 @@ def checkpoint_facts(
                 historical_touches.append({**item, "paths": paths})
     terminal_after_last_meaningful_change = (
         exploration.get("frontier_sequence") is not None
+        or verification_only is not None
         or bool(meaningful_changes or corroboration)
         and all(item.sequence < call.sequence for item in meaningful_changes)
     )
@@ -9034,6 +9055,8 @@ def checkpoint_facts(
         )
     paths_match = checkpoint_structure_ok and set(bounded_paths) == set(observed_paths)
     valid = paths_match and verification_ok
+    if valid and verification_only is not None:
+        verification_evidence["verification_only_completion"] = verification_only
     if paths_match and (missing_positions := execution_attribution_gap(verification_evidence)):
         verification_evidence["execution_attribution_gap"] = {
             "checkpoint_id": checkpoint_id, "verification_positions": missing_positions,
@@ -9474,7 +9497,9 @@ def real_session_evidence(
         goal_source_id,
         str(baseline_analysis_id) if nonempty_string(baseline_analysis_id) else None,
         goal_statement,
+        allow_verification_only=naturalistic,
     )
+    verification_only_completion = checkpoint_verification_evidence_basis.get("verification_only_completion")
     (
         question_ok,
         question_review_basis,
@@ -9575,7 +9600,7 @@ def real_session_evidence(
         )
     )
     ordinary_ok = (
-        checkpoint_call is not None
+        verification_only_completion is not None or checkpoint_call is not None
         and (bool(changed_paths) or exploration.get("qualified", False))
         and (exploration.get("qualified", False) or not all(looks_like_synthetic_marker(path) for path in changed_paths))
         and all(
@@ -9629,10 +9654,13 @@ def real_session_evidence(
         goal_call.completion_sequence if goal_call is not None else -1
     )
     pre_existing_dirty_paths = checkpoint_pre_existing_dirty_paths(checkpoint_call)
+    baseline_boundary = first_work_change if first_work_change is not None else exploration.get("experiment_sequence")
+    if verification_only_completion is not None:
+        baseline_boundary = verification_only_completion["execution_sequence"]
     baseline_ok = (
         bundle is not None
         and work_capture is not None
-        and work_frontier is not None
+        and (work_frontier is not None or verification_only_completion is not None)
         and (work_capture.git_revision is None or start_revision_matches)
         and goal_call is not None
         and work_project_entry_precedes_goal(
@@ -9648,7 +9676,7 @@ def real_session_evidence(
             checkpoint_call,
             project_id=bundle.project_id,
             boundary_completion_sequence=goal_completion_sequence,
-            first_write_sequence=first_work_change if first_work_change is not None else exploration.get("experiment_sequence"),
+            first_write_sequence=baseline_boundary,
         )
         and pre_existing_dirty_paths is not None
     )

@@ -2270,6 +2270,7 @@ class CodexCapture:
     path_observations: tuple[PathObservation, ...]
     commands: tuple[CommandObservation, ...]
     async_question_requests: tuple[AsyncQuestionRequest, ...] = ()
+    rejected_async_question_sequences: frozenset[int] = frozenset()
     execution_wrappers: tuple[ExecutionWrapperObservation, ...] = ()
     scoped_check_receipts: tuple[ScopedCheckReceipt, ...] = ()
     unattributed_scoped_check_receipts: tuple[ScopedCheckReceipt, ...] = ()
@@ -2991,16 +2992,25 @@ def bounded_repository_observation(command: CommandObservation, cwd: Path) -> bo
 
 
 def bounded_repository_read(raw: str, workdir_value: str, output: str, cwd: Path,
-                            *, standalone: bool = False) -> bool:
+                            *, native: bool = False) -> bool:
+    # A guarded status/numbered-search pipeline is a common native command
+    # shape. Its exit only describes the shell as a whole. Corroborate the read
+    # using actual path:line output emitted by the sole source reader.
+    status_prefix = re.match(r"git status (?:--short|-s)[ \t]+&&[ \t]+", raw) if native else None
+    if status_prefix is not None:
+        raw = raw[status_prefix.end():]
     if not command_is_repository_inspection(raw):
         return False
     argvs = command_argvs(raw)
-    if not argvs or len(argvs) > 2 or any(c in raw for c in (";", "&", "\n")):
+    if not argvs or len(argvs) > 2 or any(c in raw for c in (";", "&", "\n", "\r", "\0", "<", ">")):
         return False
-    if standalone and (argvs != [split_command(raw)] or any(
-            char in token for token in argvs[0] for char in ("\0", "<", ">"))):
+    if native and (status_prefix is not None or len(argvs) == 2) and argvs[0][:2] != ("rg", "-n"):
         return False
     if len(argvs) == 2:
+        left, separator, right = raw.rpartition("|")
+        if (not separator or left.endswith("|")
+                or (split_command(left), split_command(right)) != tuple(argvs)):
+            return False
         filter_argv = argvs[1]
         if not (len(filter_argv) == 2 and filter_argv[0] == "head" and re.fullmatch(r"-[1-9][0-9]{0,3}", filter_argv[1])
             or len(filter_argv) == 3 and filter_argv[:2] == ("sed", "-n")
@@ -3013,14 +3023,15 @@ def bounded_repository_read(raw: str, workdir_value: str, output: str, cwd: Path
     elif program == "sed" and len(argv) >= 4:
         paths = list(argv[3:])
     elif program == "rg" and len(argv) >= 4 and argv[1] == "-n":
-        paths = list(argv[3:])
-        # A small explicit glob option is supported; every remaining argument
-        # must be an actual path scope, not another option or stdin sentinel.
-        if "-g" in paths:
-            i = paths.index("-g")
-            if i + 1 >= len(paths):
+        if argv[2].startswith("-"):
+            return False
+        paths = []
+        scopes_and_globs = iter(argv[3:])
+        for token in scopes_and_globs:
+            if token != "-g":
+                paths.append(token)
+            elif not next(scopes_and_globs, ""):
                 return False
-            del paths[i:i + 2]
     else:
         return False
     if not isinstance(workdir_value, str):
@@ -3048,6 +3059,9 @@ def bounded_repository_read(raw: str, workdir_value: str, output: str, cwd: Path
             if path is not None and any(path == scope or path.is_relative_to(scope) for scope in scopes):
                 matched.append(match[3])
         lines = matched
+        if native and (status_prefix is not None or len(argvs) == 2):
+            return any(len(line.strip()) >= 64 for line in lines) or (
+                len(lines) >= 2 and sum(len(line.strip()) for line in lines) >= 64)
     elif any(re.match(r"(?:cat|sed|nl):|Warning:|.*No such file or directory", line) for line in lines):
         return False
     return len(lines) >= 2 and sum(len(line.strip()) for line in lines) >= 64
@@ -3060,7 +3074,7 @@ def native_repository_inspection(event, native, timestamps, turn, cwd):
     script = item["command"][2]
     output = item.get("aggregated_output")
     if (not isinstance(output, str) or not 0 < len(output) <= 65536
-            or not bounded_repository_read(script, str(native.cwd), output, cwd, standalone=True)):
+            or not bounded_repository_read(script, str(native.cwd), output, cwd, native=True)):
         return None
     invocation = native_invocation_boundary(timestamps, turn, native.sequence, payload)
     if invocation is None:
@@ -3883,6 +3897,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
     path_observations = merge_path_observation_evidence(raw_path_observations)
 
     async_question_requests = []
+    rejected_async_question_sequences = set()
     for call_id, requests in async_calls.items():
         outputs = async_outputs.get(call_id, [])
         if len(requests) != 1 or len(outputs) != 1:
@@ -3890,16 +3905,24 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         sequence, request = requests[0]
         completion_sequence, output = outputs[0]
         try:
-            arguments = strict_json(request.get("arguments"))
-            accepted = strict_json(output.get("output"))
             metadata = request.get("internal_chat_message_metadata_passthrough", {})
             output_metadata = output.get("internal_chat_message_metadata_passthrough", {})
             turn_id = metadata.get("turn_id")
-            questions = arguments.get("questions")
             if (turn_id not in known_turn_ids or output_metadata.get("turn_id") != turn_id
-                or not isinstance(accepted, dict) or set(accepted) != {"accepted"}
+                or not turn_lifecycle.contains_completion(turn_id, sequence, completion_sequence)):
+                continue
+            result = output.get("output")
+            if isinstance(result, str) and re.fullmatch(
+                    r"failed to parse function arguments: [^\r\n]{1,1024}", result):
+                # The host rejected the request before delivery. The draft
+                # and diagnostic can contain arbitrary user or agent text.
+                rejected_async_question_sequences.update((sequence, completion_sequence))
+                continue
+            arguments = strict_json(request.get("arguments"))
+            accepted = strict_json(result)
+            questions = arguments.get("questions")
+            if (not isinstance(accepted, dict) or set(accepted) != {"accepted"}
                 or accepted["accepted"] is not True or set(arguments) != {"questions"}
-                or not turn_lifecycle.contains_completion(turn_id, sequence, completion_sequence)
                 or not isinstance(questions, list) or not 0 < len(questions) <= MAX_PATHS
                 or not all(isinstance(q, dict) and set(q) <= {"title", "options"}
                     and nonempty(q.get("title")) and ("options" not in q
@@ -3993,6 +4016,7 @@ def parse_codex_capture(raw_bytes: bytes) -> CodexCapture:
         path_observations=tuple(path_observations),
         commands=tuple(commands),
         async_question_requests=tuple(async_question_requests),
+        rejected_async_question_sequences=frozenset(rejected_async_question_sequences),
         execution_wrappers=tuple(execution_wrappers),
         scoped_check_receipts=check_receipts,
         unattributed_scoped_check_receipts=tuple(unattributed_cli_receipts),

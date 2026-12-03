@@ -7,7 +7,7 @@ from evidence_paths import bounded_read, decode_json_object, digest, encoded
 
 
 # The recorded file map and current policy binding use one inventory.
-POLICY_REVISION = "evidence-evaluation-18"
+POLICY_REVISION = "evidence-evaluation-19"
 EVALUATOR_FILES = (
     "answer_observations.py", "answer_projection.py", "authority_obligations.py",
     "campaign.py", "campaign_artifacts.py", "cli_observations.py", "codex_events.py", "collection_runs.py",

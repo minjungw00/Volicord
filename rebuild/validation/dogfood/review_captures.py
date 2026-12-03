@@ -262,7 +262,8 @@ def project(data, *, origin, role, session_id, candidate_head, evidence_set_sha2
         if event["type"] == "event_msg" and p.get("type") in {"task_complete", "task_completed", "turn_aborted"}:
             current_turn = None
     records.extend(agent_records(events, capture))
-    request_sequences = {r.sequence for r in capture.async_question_requests}
+    request_sequences = ({r.sequence for r in capture.async_question_requests}
+                         | capture.rejected_async_question_sequences)
     for sequence, event in enumerate(events):
         p = event["payload"]
         if event["type"] == "response_item" and p.get("type") == "function_call" and p.get("name") == "request_user_input_async":

@@ -954,6 +954,25 @@ class ProjectionTests(unittest.TestCase):
         self.assertTrue(any(r["semantic_role"] == "turn_terminal" and r["state"] == "interrupted" for r in records))
         self.assertTrue(any(r["semantic_role"] == "context_compacted" for r in records))
         self.assertTrue(any(r["semantic_role"] == "user_turn" and r["turn_id"] == "resumed-turn" for r in records))
+        rejected = copy.deepcopy(events[3:5])
+        rejected[0]["payload"].update(call_id="rejected",
+            arguments=json.dumps({"questions": [{"question": "undelivered-private-draft"}]}))
+        rejected[1]["payload"].update(call_id="rejected",
+            output="failed to parse function arguments: unknown field `question`, expected `title` or `options` at line 1 column 42")
+        retry = [*events[:3], *rejected, *events[3:]]
+        data, metadata = self.project(retry, role="resume")
+        self.assertTrue(metadata["semantic_complete"])
+        self.assertNotIn(b"undelivered-private-draft", data)
+        self.assertEqual([r["call_id"] for r in captures.validate(data)["records"]
+                          if r["semantic_role"] == "question_request"], ["fixture-question"])
+        for changed in (
+            [*retry[:4], *retry[5:]],
+            [*retry[:5], copy.deepcopy(retry[4]), *retry[5:]],
+            [*retry[:4], {**retry[4], "payload": {**retry[4]["payload"],
+                "output": '{"accepted":true}'}}, *retry[5:]],
+        ):
+            with self.assertRaisesRegex(ValueError, "unsupported review question request transport"):
+                self.project(changed, role="resume")
         path = Path(__file__).with_name("fixtures") / "current-codex-mcp-completion.jsonl"
         raw = path.read_bytes()
         capture = codex_events.parse_codex_capture(raw)

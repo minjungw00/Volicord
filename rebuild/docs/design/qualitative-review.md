@@ -5,7 +5,7 @@ This contract owns review artifacts and operations, not Product behavior or fina
 replacement policy. It grants neither reviewer kind Phase 9 approval authority.
 
 Current identities are qualitative review schema 21 / policy revision 21, machine evaluation
-policy `evidence-evaluation-18`, human observation/receipt schema 7, qualification policy
+policy `evidence-evaluation-19`, human observation/receipt schema 7, qualification policy
 `replacement-qualification-18`, and result-lineage schema 2. Historical runs retain their old
 identities and are comparison inputs only; they are not silently upgraded.
 

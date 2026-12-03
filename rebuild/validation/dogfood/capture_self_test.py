@@ -61,12 +61,22 @@ class CaptureProvenanceTests(unittest.TestCase):
             self.assertTrue(any(w.call_id == 'dynamic-read' and w.state == 'unsupported'
                                 for w in measured.execution_wrappers))
             self.assertTrue(all(c.raw_call_id != 'dynamic-read' for c in measured.commands))
+            piped = {
+                'command': ['/bin/zsh', '-lc',
+                    "git status --short && rg -n 'one|two' src -g '*.rs' -g '*.js' | head -90"],
+                'aggregated_output': 'rg: missing-other-scope (os error 2)\n' + output.splitlines()[0] + ' ' + 'one ' * 10,
+            }
+            self.assertIn(sequence - 1, inspect(changed_item=piped).inspection_completed_at_micros)
             for change in (
                 {'command': ['/bin/zsh', '-lc', 'cat /outside/repository.txt']},
                 {'command': ['/bin/zsh', '-lc', command + ' && true']},
                 {'command': ['/bin/zsh', '-lc', "echo 'src/main.rs:1:claimed source' "]},
                 {'cwd': 'file:///outside'}, {'aggregated_output': ''},
                 {'exit_code': 1, 'status': 'failed'},
+                {**piped, 'aggregated_output': piped['aggregated_output'].replace('src/main.rs', 'outside/main.rs')},
+                {**piped, 'command': ['/bin/zsh', '-lc', piped['command'][2].replace('status --short', 'add src')]},
+                {**piped, 'command': ['/bin/zsh', '-lc', piped['command'][2].replace(' && ', ' || ')]},
+                {**piped, 'command': ['/bin/zsh', '-lc', piped['command'][2] + '; printf fabricated']},
             ):
                 with self.subTest(change=change):
                     self.assertNotIn(sequence - 1, inspect(changed_item=change).inspection_completed_at_micros)

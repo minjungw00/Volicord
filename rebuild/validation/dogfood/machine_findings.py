@@ -132,6 +132,9 @@ def from_observation(observation):
             status, reason = Status.NOT_OBSERVED, "required_capture_not_observed"
         elif naturalistic and check == "behavior_classification":
             status, reason = Status.NOT_OBSERVED, "no_preassigned_naturalistic_behavior"
+        elif (naturalistic and check == "meaningful_ordinary_changes"
+                and observed == "passed" and reconciliation.get("verification_only_completion")):
+            status, reason = Status.NOT_APPLICABLE, "verification_only_completion"
         elif naturalistic and observed == "failed" and check in path_gap.get("dependent_checks", ()):
             status, reason = Status.INDETERMINATE, "checkpoint_path_observation_gap"
         elif naturalistic and observed == "failed" and check == "source_grounded_checkpoint" and execution_gap:
