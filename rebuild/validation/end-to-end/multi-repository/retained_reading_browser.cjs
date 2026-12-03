@@ -22,6 +22,124 @@ function command(label, argv, env = {}) {
   assert.equal(child.status, 0, `${label}: ${child.stderr}`);
   return child.stdout.toString();
 }
+function callMcp(label, runtime, requests) {
+  const child = spawnSync(config.mcp, [], {
+    input: requests.map(request => JSON.stringify(request)).join('\n') + '\n',
+    env: {...process.env, VOLICORD_RUNTIME_DIR: runtime},
+    maxBuffer: 8 * 1024 * 1024,
+    timeout: 30000,
+  });
+  write(label + '.stdout', child.stdout || '');
+  write(label + '.stderr', child.stderr || '');
+  result.commands.push({label, exit:child.status, signal:child.signal});
+  assert.equal(child.status, 0);
+  const responses = child.stdout.toString().trim().split('\n').map(line => JSON.parse(line));
+  return requests.map(request => {
+    const matches = responses.filter(response => response.id === request.id);
+    assert.equal(matches.length, 1, label);
+    return matches[0];
+  });
+}
+const mcpTool = (id, name, parameters) => ({
+  jsonrpc:'2.0', id, method:'tools/call', params:{name, arguments:parameters},
+});
+function mcpValue(response) {
+  assert.equal(response.error, undefined, JSON.stringify(response.error));
+  assert.equal(response.result.isError, false);
+  return response.result.structuredContent;
+}
+function verifyRepositoryMcp(fixture) {
+  const subject = {
+    project_id:fixture.project, subject_kind:'repository', subject_id:fixture.analysis, language:'en',
+  };
+  const requests = [
+    {jsonrpc:'2.0', id:1, method:'initialize', params:{capabilities:{}}},
+    mcpTool(2, 'repository_understanding', {
+      project_id:fixture.project, requested_language:'en', reading_focus:'repository_explanation',
+    }),
+    mcpTool(3, 'explanation_read', {...subject, action:'page', offset:0}),
+  ];
+  const [, reply, independent] = callMcp('mcp', fixture.runtime, requests);
+  const reading = mcpValue(reply);
+  const firstPage = mcpValue(independent);
+  assert.equal(firstPage.publication_id, fixture.publication);
+  if (reading.read_status !== 'publication_page') {
+    const answers = reading.repository_explanation;
+    assert.deepEqual(answers.prose, fixture.answers.prose);
+    assert.equal(answers.provenance.publication_id, fixture.publication);
+    assert.ok(!answers.source_excerpts.some(entry => entry.text === fixture.originals[8]));
+    assert.ok(answers.source_excerpts.some(entry => entry.text === fixture.originals[9]));
+    return;
+  }
+
+  let page = reading.publication_read;
+  const fingerprint = firstPage.fingerprint;
+  const totalBytes = firstPage.total_utf8_bytes;
+  assert.equal(page.chunk, firstPage.chunk);
+  assert.equal(reading.handoff_readback.publication_id, fixture.publication);
+  assert.deepEqual(reading.continuation, page.next_offset === null ? null : {
+    tool:'explanation_read',
+    arguments:{...subject, action:'page', offset:page.next_offset, expected_fingerprint:fingerprint},
+  });
+  const chunks = [];
+  let offset = 0;
+  while (true) {
+    assert.equal(page.offset, offset);
+    assert.equal(page.publication_id, fixture.publication);
+    assert.equal(page.language, subject.language);
+    assert.equal(page.fingerprint, fingerprint);
+    assert.equal(page.total_utf8_bytes, totalBytes);
+    const size = Buffer.byteLength(page.chunk);
+    assert.ok(size > 0 && offset + size <= totalBytes);
+    chunks.push(page.chunk);
+    offset += size;
+    if (page.state === 'complete') {
+      assert.equal(page.next_offset, null);
+      assert.equal(offset, totalBytes);
+      break;
+    }
+    assert.equal(page.state, 'partial');
+    assert.equal(page.next_offset, offset);
+    const [continued] = callMcp('mcp-page-' + chunks.length, fixture.runtime, [
+      mcpTool(1, 'explanation_read', {...subject, action:'page', offset, expected_fingerprint:fingerprint}),
+    ]);
+    page = mcpValue(continued);
+  }
+  const compact = chunks.join('');
+  assert.equal('sha256:' + hash(compact), fingerprint);
+  const publication = JSON.parse(compact);
+  assert.equal(publication.publication_id, fixture.publication);
+  const units = publication.units.map(unit => ({...unit, citations:unit.citations.map(({binding, ...claim}) => {
+    assert.ok(publication.bindings[binding]);
+    return {...publication.bindings[binding], ...claim};
+  })}));
+  const {citations, ...provenance} = fixture.answers.provenance;
+  assert.deepEqual(publication.provenance, provenance);
+  assert.deepEqual(publication.diagrams, fixture.answers.diagrams);
+  assert.deepEqual(units.flatMap(unit => unit.citations), citations);
+  const publicUnits = fixture.answers.prose.map(({role, question, ...unit}) => {
+    assert.equal(role, 'generated_interpretation');
+    return {...unit, question:question.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()};
+  });
+  assert.deepEqual(units, publicUnits);
+  assert.ok(!compact.includes(fixture.originals[8]), 'expired Source body must not ride in publication pages');
+
+  const citation = {...subject, action:'citation', unit_index:1, offset:0, publication_id:fixture.publication,
+    realization_fingerprint:page.realization_fingerprint};
+  const [expired, available] = callMcp('mcp-citations', fixture.runtime, [
+    mcpTool(1, 'explanation_read', {...citation, citation_index:0}),
+    mcpTool(2, 'explanation_read', {...citation, citation_index:1}),
+  ]);
+  assert.equal(expired.error, undefined);
+  assert.equal(expired.result.isError, true);
+  assert.equal(expired.result.structuredContent.details.reason, 'expired');
+  assert.equal(expired.result.structuredContent.details.publication_readable, true);
+  const cited = mcpValue(available);
+  assert.equal(cited.publication_id, fixture.publication);
+  assert.equal(cited.chunk.text, fixture.originals[9]);
+  assert.equal(cited.chunk.next_offset, null);
+  result.mcp_publication_pages = chunks.length;
+}
 async function start(fixture) {
   let stderr = '', stdout = '';
   const process = spawn(config.viewer, ['--runtime',fixture.runtime,'--project',fixture.project,'--bind','127.0.0.1:0','--view','repository']);
@@ -115,16 +233,7 @@ async function start(fixture) {
     assert.ok(cli.answers.source_excerpts.some(e=>e.text===f.originals[9]));
     const human=command('cli-human',[...prefix,'repository','explain','read','--language','en']);
     assert.ok(human.includes('expired')&&!human.includes('return verify(value)'));
-    const requests=[{jsonrpc:'2.0',id:1,method:'initialize',params:{capabilities:{}}},
-      {jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'repository_understanding',arguments:{project_id:f.project,requested_language:'en',reading_focus:'repository_explanation'}}},
-      {jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'explanation_read',arguments:{project_id:f.project,subject_kind:'repository',subject_id:f.analysis,language:'en',action:'page',offset:0}}}];
-    const mcp=spawnSync(config.mcp,[],{input:requests.map(r=>JSON.stringify(r)).join('\n')+'\n',env:{...process.env,VOLICORD_RUNTIME_DIR:f.runtime},maxBuffer:8*1024*1024,timeout:30000});
-    write('mcp.stdout',mcp.stdout||'');write('mcp.stderr',mcp.stderr||'');result.commands.push({label:'mcp',exit:mcp.status,signal:mcp.signal});assert.equal(mcp.status,0);
-    const responses=mcp.stdout.toString().trim().split('\n').map(s=>JSON.parse(s));
-    const answers=responses.find(r=>r.id===2).result.structuredContent.repository_explanation;
-    assert.deepEqual(answers.prose,f.answers.prose);assert.equal(answers.provenance.publication_id,f.publication);
-    assert.ok(!answers.source_excerpts.some(e=>e.text===f.originals[8]));assert.ok(answers.source_excerpts.some(e=>e.text===f.originals[9]));
-    assert.equal(responses.find(r=>r.id===3).result.structuredContent.publication_id,f.publication);
+    verifyRepositoryMcp(f);
     const offline=path.join(config.output,'after-expiry.html');
     command('export',[...prefix,'--json','viewer','export','--output',offline,'--language','en']);
     await context.close(); await listener.stop(); listener=null;
