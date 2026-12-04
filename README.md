@@ -23,7 +23,7 @@ sha256sum --check SHA256SUMS
 Use the filename of the Linux archive you downloaded in the first line.
 
 ```sh
-archive=volicord-0.1.0-x86_64-linux.tar.gz
+archive=volicord-0.1.1-x86_64-linux.tar.gz
 mkdir -p "$HOME/.local/opt"
 tar -xzf "$archive" -C "$HOME/.local/opt"
 export PATH="$HOME/.local/opt/${archive%.tar.gz}/bin:$PATH"

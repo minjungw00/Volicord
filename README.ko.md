@@ -24,7 +24,7 @@ sha256sum --check SHA256SUMS
 첫 줄에는 실제로 받은 Linux 아카이브의 파일명을 넣습니다.
 
 ```sh
-archive=volicord-0.1.0-x86_64-linux.tar.gz
+archive=volicord-0.1.1-x86_64-linux.tar.gz
 mkdir -p "$HOME/.local/opt"
 tar -xzf "$archive" -C "$HOME/.local/opt"
 export PATH="$HOME/.local/opt/${archive%.tar.gz}/bin:$PATH"

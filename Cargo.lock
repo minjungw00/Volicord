@@ -924,7 +924,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "volicord-context"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.3.4",
  "rusqlite",
@@ -938,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.3.4",
  "rusqlite",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-inquiry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-local-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustix",
  "sha2",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-operations"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "getrandom 0.3.4",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-privacy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-projections"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-repository-intelligence"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ignore",
  "serde",
@@ -1048,7 +1048,7 @@ dependencies = [
 
 [[package]]
 name = "volicord-viewer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "getrandom 0.3.4",

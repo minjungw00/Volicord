@@ -8,7 +8,7 @@ Find the archive for your architecture (`uname -m`) on the
 `sha256sum --check SHA256SUMS` there and continue when both archives verify.
 
 ```sh
-archive=volicord-0.1.0-x86_64-linux.tar.gz
+archive=volicord-0.1.1-x86_64-linux.tar.gz
 mkdir -p "$HOME/.local/opt"
 tar -xzf "$archive" -C "$HOME/.local/opt"
 export PATH="$HOME/.local/opt/${archive%.tar.gz}/bin:$PATH"
