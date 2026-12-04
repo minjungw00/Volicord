@@ -157,6 +157,11 @@ MCP table, SessionStart matcher group, manifest, and local exclusion block, and
 preserves every unrelated config or hook. It does not delete Runtime Home or
 canonical Project data.
 
+If an earlier Git worktree registration used a path-based exclusion claim, run
+`codex disable` in the registered worktree before enabling it again. This lets
+Volicord verify the old claim against the original ownership manifest and remove
+only its exclusions. A new registration uses the Git worktree's stable identity.
+
 The host reports connection failure separately from Project capability
 degradation. On stdin EOF or Codex restart, the stdio adapter exits without a
 background daemon or child process.

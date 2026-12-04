@@ -200,6 +200,11 @@ fn enable(
 
     if let Some(previous) = existing_manifest.as_ref() {
         validate_manifest(previous, &repository, git_binding)?;
+        if previous.git_owner.is_none() && !previous.excluded_paths.is_empty() {
+            return Err(conflict(
+                "older Git exclusion ownership is still active; run codex disable in this worktree before enabling integration",
+            ));
+        }
         ensure_owned_state(&document, previous)?;
         remove_owned_state(&mut document, previous)?;
     } else if has_volicord_state(&document) {
@@ -1312,6 +1317,11 @@ mod tests {
             ),
         )?;
         let prior_exclusion = fs::read(&exclusion)?;
+        assert!(enable(&repository, &runtime, &cli, &state)
+            .unwrap_err()
+            .to_string()
+            .contains("run codex disable in this worktree before enabling integration"));
+        assert_eq!(fs::read(&exclusion)?, prior_exclusion);
         enable(&linked, &runtime, &cli, &state)?;
         disable(&linked, &state)?;
         assert_eq!(fs::read(&exclusion)?, prior_exclusion);
@@ -1478,7 +1488,7 @@ mod tests {
         assert!(report["ownership_diagnostic"].as_str().is_some());
         assert!(exclusions(&primary, Some(&state), ExclusionAction::Release(&linked)).is_err());
         assert_eq!(fs::read_to_string(&exclude)?, legacy);
-        fs::write(&moved_manifest, ownership)?;
+        fs::write(&moved_manifest, &ownership)?;
         assert!(
             exclusions(&primary, Some(&state), ExclusionAction::Release(&linked))
                 .unwrap_err()
@@ -1486,11 +1496,21 @@ mod tests {
                 .contains("owned by registered worktree")
         );
         assert_eq!(fs::read_to_string(&exclude)?, legacy);
+        let moved_config = moved.join(".codex/config.toml");
+        let config_before = fs::read(&moved_config)?;
+        assert!(enable(&moved, &runtime, &cli, &state)
+            .unwrap_err()
+            .to_string()
+            .contains("run codex disable in this worktree before enabling integration"));
+        assert_eq!(fs::read(&moved_config)?, config_before);
+        assert_eq!(fs::read(&moved_manifest)?, ownership);
+        assert_eq!(fs::read_to_string(&exclude)?, legacy);
+        disable(&moved, &state)?;
+        assert_eq!(fs::read(&exclude)?, original);
         enable(&moved, &runtime, &cli, &state)?;
-        let rebound: OwnershipManifest =
-            serde_json::from_slice(&fs::read(moved.join(".codex").join(MANIFEST_NAME))?)?;
-        assert_eq!(rebound.git_owner.as_deref(), Some(stable.as_str()));
-        assert_eq!(rebound.repository, moved);
+        let fresh: OwnershipManifest = serde_json::from_slice(&fs::read(&moved_manifest)?)?;
+        assert_eq!(fresh.git_owner.as_deref(), Some(stable.as_str()));
+        assert_eq!(fresh.repository, moved);
         disable(&moved, &state)?;
         assert_eq!(fs::read(&exclude)?, original);
 
