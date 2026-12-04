@@ -21,7 +21,7 @@ class ProvenanceTests(unittest.TestCase):
         self.repository = self.parent / 'repository'
         self.repository.mkdir()
         self.bodies = {'validation/reader.py': b'# independent producer\n',
-            'docs/contract.txt': '독립 원본\n'.encode()}
+            'docs/design/contract.md': '독립 원본\n'.encode()}
         for name, body in self.bodies.items():
             p = self.repository / name
             p.parent.mkdir(parents=True, exist_ok=True)

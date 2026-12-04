@@ -1225,8 +1225,9 @@ post-session blocker, and records dependent stages `not_run` with their causal
 prerequisite. It does not require a new measured campaign merely because a
 post-session artifact is unavailable. No human observation is inferred.
 
-Intact older evidence uses `dogfood-campaign evaluate` without changing its Product
-candidate. An incomplete historical campaign without `evidence-set.json` may use
+Evaluate intact older evidence from its recorded collector workspace without
+changing its Product candidate. Evidence from before the root cutover uses its
+archived Git revision. An incomplete historical campaign without `evidence-set.json` may use
 `dogfood-campaign diagnose --campaign-root <old> --output <new>` for a separate, explicitly
 non-qualifying inventory diagnostic. Neither path rewrites historical rejection/raw data.
 
