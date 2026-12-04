@@ -193,7 +193,7 @@ def qualify(api: Any, binary: Path, env: dict[str, str], root: Path) -> dict[str
             if needs_question:
                 assert review["workflow"]["blocks_ordinary_work"] is True
                 assert review["workflow"]["stage"] == "question_candidate"
-                candidate = call("candidate_manage", {
+                candidate = call("question_candidate", {
                     "action": "submit_question_from_materiality", "project_id": project,
                     "review_candidate_id": review["review_candidate_id"], "dimension_id": choice["choice_id"],
                     "research_state": "ready_to_ask", "research_state_basis": "Current source inspection leaves the public semantics open.",
@@ -203,7 +203,7 @@ def qualify(api: Any, binary: Path, env: dict[str, str], root: Path) -> dict[str
                     "recommendation_key": alternatives[0][0], "recommendation_rationale": "This is a recommendation pending the user's choice.",
                     "duplicate_basis": "No current Question or Decision settles this dimension.", "presentation_order": 1,
                 })
-                promoted = call("candidate_manage", {"action": "promote_question", "project_id": project, "candidate_id": candidate["candidate_id"]})
+                promoted = call("question_candidate", {"action": "promote_question", "project_id": project, "candidate_id": candidate["candidate_id"]})
                 frontier = call("inquiry_frontier", {"project_id": project})
                 displayed = next(q for q in frontier["questions"] if q["identity"] == promoted["question_id"])
                 assert len(displayed["alternatives"]) == len(alternatives)

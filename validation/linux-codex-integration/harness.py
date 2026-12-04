@@ -54,6 +54,7 @@ EXPECTED_TOOLS = [
     "canonical_inspect",
     "canonical_mutate",
     "candidate_inspect",
+    "question_candidate",
     "candidate_manage",
     "candidate_collection",
     "privacy_status",
@@ -481,6 +482,7 @@ def initialize_host(process: subprocess.Popen[str], request_id: int) -> list[dic
             f"server instructions duplicate tool choreography: {choreography}",
         )
     descriptions = {entry["name"]: entry.get("description", "") for entry in catalog}
+    annotations = {entry["name"]: entry.get("annotations", {}) for entry in catalog}
     for rule in (
         "first complete the bounded scratch experiment actually supporting the conclusion",
         "Ad-hoc diagnostics may precede that terminal experiment",
@@ -508,10 +510,16 @@ def initialize_host(process: subprocess.Popen[str], request_id: int) -> list[dic
         "choice and learning tools no longer preserve their authority boundaries",
     )
     require(
-        "attach source-grounded repository research" in descriptions["candidate_manage"]
-        and "mark sufficient research ready" in descriptions["candidate_manage"]
-        and "explicitly promote a reviewed ready Candidate" in descriptions["candidate_manage"],
-        "candidate_manage no longer owns Candidate lifecycle guidance",
+        "attach source-grounded repository research" in descriptions["question_candidate"]
+        and "mark sufficient research ready" in descriptions["question_candidate"]
+        and "explicitly promote a reviewed ready Candidate" in descriptions["question_candidate"],
+        "question_candidate no longer exposes Question Candidate lifecycle guidance",
+    )
+    require(
+        annotations["question_candidate"].get("readOnlyHint") is False
+        and annotations["question_candidate"].get("destructiveHint") is False
+        and annotations["candidate_manage"].get("destructiveHint") is True,
+        "Question Candidate creation and destructive Candidate management must keep separate annotations",
     )
     require(
         "presentation_receipt_id" in descriptions["inquiry_frontier"]

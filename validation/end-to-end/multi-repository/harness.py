@@ -1662,7 +1662,7 @@ def run_target(
 
     progress.begin("candidate_boundary")
     candidate_tools = {
-        "candidate_inspect", "candidate_manage", "inquiry_frontier", "decision_record",
+        "candidate_inspect", "question_candidate", "inquiry_frontier", "decision_record",
         "canonical_inspect", "context_record", "repository_analyze",
         "engineering_choice_discovery", "materiality_review", "learning_deliberation",
         "checkpoint_record",
@@ -1941,7 +1941,7 @@ def run_target(
             research_source_id = (
                 research_source_ids[0] if research_source_ids else None
             )
-            submitted, submitted_ok = host.tool("candidate_manage", {
+            submitted, submitted_ok = host.tool("question_candidate", {
                 "action": "submit_question_from_materiality",
                 "project_id": project_id,
                 "review_candidate_id": review_candidate_id,
@@ -1970,7 +1970,7 @@ def run_target(
             candidate_id = submitted.get("candidate_id") if submitted_ok and submitted else None
             after_submission, after_submission_ok = host.tool("candidate_inspect", {"project_id": project_id})
             frontier_before, frontier_before_ok = host.tool("inquiry_frontier", {"project_id": project_id})
-            insufficient, insufficient_ok = host.tool("candidate_manage", {
+            insufficient, insufficient_ok = host.tool("question_candidate", {
                 "action": "attach_repository_research",
                 "project_id": project_id,
                 "candidate_id": candidate_id,
@@ -1981,10 +1981,10 @@ def run_target(
                 "evidence_assessment": "insufficient",
                 "limits": ["cross-component consequences still require review"],
             }) if candidate_id else (None, False)
-            premature_ready, premature_ready_ok = host.tool("candidate_manage", {
+            premature_ready, premature_ready_ok = host.tool("question_candidate", {
                 "action": "mark_research_ready", "project_id": project_id, "candidate_id": candidate_id,
             }) if candidate_id else (None, False)
-            sufficient, sufficient_ok = host.tool("candidate_manage", {
+            sufficient, sufficient_ok = host.tool("question_candidate", {
                 "action": "attach_repository_research",
                 "project_id": project_id,
                 "candidate_id": candidate_id,
@@ -1995,11 +1995,11 @@ def run_target(
                 "evidence_assessment": "sufficient",
                 "limits": ["runtime-only external behavior remains excluded"],
             }) if candidate_id else (None, False)
-            ready, ready_ok = host.tool("candidate_manage", {
+            ready, ready_ok = host.tool("question_candidate", {
                 "action": "mark_research_ready", "project_id": project_id, "candidate_id": candidate_id,
             }) if candidate_id else (None, False)
             ready_inspection, ready_inspection_ok = host.tool("candidate_inspect", {"project_id": project_id})
-            promoted, promoted_ok = host.tool("candidate_manage", {
+            promoted, promoted_ok = host.tool("question_candidate", {
                 "action": "promote_question", "project_id": project_id, "candidate_id": candidate_id,
             }) if candidate_id else (None, False)
             question_id = promoted.get("question_id") if promoted_ok and promoted else None
@@ -2052,7 +2052,7 @@ def run_target(
                 == "question_candidate",
                 (review_readiness or {}).get("workflow", {}).get("required_next_action")
                 == {
-                    "tool": "candidate_manage",
+                    "tool": "question_candidate",
                     "action": "submit_question_from_materiality",
                 },
                 candidate_research_analysis_ok,
