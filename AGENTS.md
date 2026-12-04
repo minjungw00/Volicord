@@ -1,54 +1,25 @@
 # Volicord repository work
 
-Build and validate the root Cargo workspace. Preserve unrelated changes and keep
-commits scoped to the requested work. Product runtime contracts govern the
-software. Repository work follows a Volicord session protocol only when the
-maintained trusted SessionStart and MCP integration is actually active.
+Follow the Volicord session protocol only when the trusted SessionStart hook and
+MCP integration are both active.
 
-## Contract owners
+Read the relevant contract in `docs/design/` before changing it. For changes
+across subsystem boundaries, also read `architecture.md` and `domain-model.md`.
 
-Read the relevant owner before changing a durable contract. Cross-subsystem
-design changes also read architecture and domain-model.
+## Commits
 
-| Scope | Owner |
-| --- | --- |
-| Product purpose, principles and accepted decisions | `docs/design/product-charter.md`, `docs/design/open-decisions.md` |
-| Usability and acceptance | `docs/design/acceptance-scenarios.md` |
-| Subsystem boundaries and dependencies | `docs/design/architecture.md` |
-| Canonical identities, provenance and lifecycle | `docs/design/domain-model.md` |
-| Repository snapshots, analyzers and capability | `docs/design/repository-intelligence.md` |
-| Local, interactive and background-provider authority | `docs/design/privacy-and-provider-boundary.md` |
-| Inquiry, Decision, Learning and Checkpoint interaction | `docs/design/inquiry-and-decision.md` |
-| Reader navigation and presentation | `docs/design/reader-experience-design.md` |
-| Recall, projections, document grounding and adoption | `docs/design/projections-and-documents.md` |
-| Bundles, comparison and merge | `docs/design/portable-context.md` |
-| Schema and format versions | `docs/design/versioning-policy.md` |
-| Failures, recovery and retry | `docs/design/failure-and-recovery.md` |
-| Validation contracts and evidence | `docs/design/validation-plan.md`, `validation/README.md` |
-| Qualitative review | `docs/design/qualitative-review.md` |
-| Cutover and final acceptance | `docs/design/cutover-plan.md` |
-
-Keep subsystem dependencies aligned with these contracts. Preserve polyglot
-capabilities. Keep Runtime Homes, local build evidence, raw captures and
-generated outputs outside the tracked tree. Use `.local/` for disposable
-repository-local evidence. Preserve original evidence and failed attempts
-when recording later checks.
+Create an atomic Conventional Commit for each independently reviewable and
+revertible responsibility you complete. Use the exact subject form
+`type: description`. Commit the implementation and its supporting tests and
+documentation together. Stage only changes that belong to that responsibility.
 
 ## Validation
 
-Use the root workspace. Choose checks that exercise the changed product paths.
+Follow `validation/README.md`. Use `scripts/validate focused <label> -- <command>`
+to retain focused results and `scripts/validate gate` for Final and official V11
+on the same exact clean candidate. Obtain explicit current authorization before
+running source-bearing external tests. Keep technical results, independent
+qualitative assessment, and user acceptance separate.
 
-```sh
-cargo metadata --locked --no-deps --format-version 1
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo test --locked --workspace --all-targets --all-features
-```
-
-Use `scripts/validate focused <label> -- <command>` for retained focused
-validation. `scripts/validate gate` owns the ordered Final and official V11
-suite on the same exact clean candidate. Use `scripts/verify-validation-archive`
-for the retained gate archive. Keep independent qualitative assessment and
-actual user acceptance separate from technical checks. Obtain explicit current
-authorization for source-bearing external tests. Report what ran, failures,
-limits and outstanding checks.
+Keep Runtime Homes, raw captures, and generated outputs out of Git. Use `.local/`
+for disposable local evidence. Preserve original evidence and failed attempts.
