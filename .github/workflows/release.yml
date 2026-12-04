@@ -36,6 +36,7 @@ jobs:
           RELEASE_OUTPUT: ${{ runner.temp }}/volicord-release
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
+          chmod +x -- "$GATE_INPUT/bin/volicord" "$GATE_INPUT/bin/volicord-mcp" "$GATE_INPUT/bin/volicord-viewer"
           scripts/package-release --gate-capsule "$GATE_INPUT/capsule.json" \
             --gate-archive "$GATE_INPUT/validation-evidence.tar.gz" \
             --binaries "$GATE_INPUT/bin" --output "$RELEASE_OUTPUT"
