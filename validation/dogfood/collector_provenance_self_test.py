@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import collector_provenance as proof
+import collection_runs
 import evidence_paths
 
 
@@ -55,6 +56,41 @@ class ProvenanceTests(unittest.TestCase):
             result = proof.verify(copied, self.value, json.loads(evidence_paths.encoded(self.witness)))
         self.assertEqual(result['producer_files'], 2)
         self.assertFalse(result['original_git_required'])
+
+    def test_pre_cutover_paths_verify_as_recorded(self):
+        base = 'rebuild/validation/dogfood/'
+        owners = tuple('rebuild/' + name for name in collection_runs.OWNER_FILES)
+        bodies = {
+            base + 'rehearsal_contract.py': b"PRODUCER_FILES = ('rehearsal_contract.py', '../shared/helper.py', '../../install.sh')\n",
+            base + 'collection_runs.py': f'OWNER_FILES = {owners!r}\n'.encode(),
+            'rebuild/validation/shared/helper.py': b'# retained shared helper\n',
+            'rebuild/install.sh': b'# retained installer\n',
+            **{name: b'# retained contract\n' for name in owners},
+        }
+        for name, body in bodies.items():
+            for root in (self.repository, self.root / 'collection/producers'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+        self.git('add', 'rebuild')
+        self.git('-c', 'user.name=Authored fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit', '-qm', 'pre-cutover producer paths')
+        value = {'run_id': 'b' * 64, 'collector_revision': self.git('rev-parse', 'HEAD').decode().strip(),
+            'producers': {name: {'bytes': len(body), 'sha256': evidence_paths.digest(body)}
+                          for name, body in bodies.items()}}
+        self.assertEqual(collection_runs.recorded_producer_inventory(self.root, value['producers']),
+                         (set(bodies), owners))
+        with self.assertRaisesRegex(ValueError, 'producer layout'):
+            collection_runs.recorded_producer_inventory(self.root, {*bodies, 'validation/dogfood/collection_runs.py'})
+        witness = proof.create(self.root, value, self.repository)
+        shutil.rmtree(self.repository)
+        with patch.object(subprocess, 'Popen', side_effect=AssertionError('copied read spawned Git')):
+            self.assertEqual(proof.verify(self.root, value, witness)['producer_files'], len(bodies))
+            remapped = {name.removeprefix('rebuild/'): body for name, body in bodies.items()}
+            changed = {**value, 'producers': {name: value['producers']['rebuild/' + name]
+                                             for name in remapped}}
+            with self.assertRaisesRegex(ValueError, 'collector revision proof: required tree missing'):
+                proof.check(changed, witness, remapped)
 
     def test_tampered_missing_foreign_and_unrelated_witnesses_fail(self):
         root_tree = base64.b64decode(self.witness['commit']).split(b'\n', 1)[0][5:].decode()

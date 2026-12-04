@@ -366,12 +366,24 @@ def producer_paths():
     return {path.relative_to(ROOT).as_posix(): path for path in sorted(set(paths))}
 
 
-def recorded_producer_names(root, read_member=evidence_paths.bounded_read):
+def recorded_producer_inventory(root, producer_names, read_member=evidence_paths.bounded_read):
     """Read static producer declarations, never execute historical code.
 
     An append-only consumer verifies the producer's actual dependency inventory;
     adding a current test dependency cannot invalidate a historical publication.
     """
+    anchor = 'validation/dogfood/collection_runs.py'
+    layouts = [layout for layout in ('', 'rebuild/') if layout + anchor in producer_names]
+    if len(layouts) != 1:
+        raise CampaignError('invalid recorded producer layout')
+    layout, = layouts
+    if any(
+        not evidence_paths.valid_producer_name(name)
+        or name.startswith('rebuild/') != bool(layout)
+        for name in producer_names
+    ):
+        raise CampaignError('invalid recorded producer layout')
+    base = layout + 'validation/dogfood/'
     prefix = root / 'collection/producers'
     def declaration(name, variable):
         try:
@@ -386,14 +398,17 @@ def recorded_producer_names(root, read_member=evidence_paths.bounded_read):
         if not isinstance(value, tuple) or not value or any(not isinstance(n, str) or not n for n in value):
             raise CampaignError('recorded producer declaration malformed')
         return value
-    base = 'validation/dogfood/'
     names = {posixpath.normpath(posixpath.join(base, name))
         for name in declaration(base + 'rehearsal_contract.py', 'PRODUCER_FILES')}
-    names.update(declaration(base + 'collection_runs.py', 'OWNER_FILES'))
+    owners = declaration(base + 'collection_runs.py', 'OWNER_FILES')
+    if set(owners) != {layout + name for name in OWNER_FILES}:
+        raise CampaignError('recorded collection policy owners changed')
+    names.update(owners)
     names.add(base + 'collection_runs.py')
-    if any(not evidence_paths.valid_producer_name(name) for name in names):
+    if any(not evidence_paths.valid_producer_name(name)
+           or name.startswith('rebuild/') != bool(layout) for name in names):
         raise CampaignError('unsafe recorded producer dependency')
-    return names
+    return names, owners
 
 
 def verify_collector_revision(value):
@@ -510,7 +525,8 @@ def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_path
                 or type(expected['bytes']) is not int or expected['bytes'] < 0
                 or path.is_symlink() or binding(path) != expected):
                 raise CampaignError("collection retained input/producer changed")
-    if set(value["producers"]) != recorded_producer_names(root, read):
+    expected_producers, policy_owners = recorded_producer_inventory(root, value["producers"], read)
+    if set(value["producers"]) != expected_producers:
         raise CampaignError("collection producer dependency inventory changed")
     if revision_proof is not None:
         import collector_provenance
@@ -538,7 +554,7 @@ def verify_run(root, manifest, *, revision_proof=None, read_member=evidence_path
         or rejected_reference(root / 'collection/inputs' / name, read))
     if sorted(value["rejected_attempts"]) != rejected:
         raise CampaignError("historical rejected attempt omitted")
-    owners = {name: value["producers"][name] for name in OWNER_FILES}
+    owners = {name: value["producers"][name] for name in policy_owners}
     if value["policy"] != {"contract": CONTRACT, "sha256": machine.digest(owners)}:
         raise CampaignError("collection policy identity changed")
     retained_raw = sorted(v["sha256"] for n, v in value["inputs"].items() if n.startswith("raw/"))
@@ -627,8 +643,10 @@ def verify_collected(root, manifest, evidence_sha, receipt, *, revision_proof=No
     from repository_state import verify_final_repository_states
     from first_publications import INDEX_VERSION, read_index
     # The early issuer that sealed first identities already wrote Git observations.
+    first_publication_producer = any(name.removeprefix('rebuild/') == FIRST_PUBLICATION_PRODUCER
+                                     for name in run['producers'])
     minimum_index_version = (INDEX_VERSION if run['schema_version'] == RUN_SCHEMA_VERSION
-        else int(FIRST_PUBLICATION_PRODUCER in run['producers']))
+        else int(first_publication_producer))
     verify_final_repository_states(root, manifest, live=False, read_member=read_member,
         require_git_observations=bool(minimum_index_version))
     sealed_index = read_index(root, manifest, read_member=read_member, minimum_version=minimum_index_version)

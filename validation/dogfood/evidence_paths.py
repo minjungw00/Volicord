@@ -22,7 +22,11 @@ def valid_capture_sha256(value: Any) -> bool:
 
 
 def valid_producer_name(name: Any) -> bool:
-    return (isinstance(name, str) and '\\' not in name and '\x00' not in name
+    if not isinstance(name, str):
+        return False
+    # The Git witness still verifies the full, repository-relative recorded name.
+    name = name.removeprefix('rebuild/')
+    return ('\\' not in name and '\x00' not in name
         and (name == 'install.sh' or name.startswith(('validation/', 'scripts/', 'docs/design/', 'crates/')))
         and all(part not in {'', '.', '..'} for part in name.split('/')))
 

@@ -2606,8 +2606,9 @@ a failed selected reading. Reprocess unchanged originals after collector fixes.
 
 Private result lineages retain `provenance/collector-revision-proof.json`: bounded
 Git commit/tree metadata bound to the collection run and exact retained producer
-bytes. `verify-result-lineage` verifies that witness without Git, original campaign
-paths or historical-code execution. Current qualification/approval remains strict;
+bytes. `verify-result-lineage` checks each producer at its original recorded Git
+path, including pre-cutover paths. Copied lineages can be verified independently
+of Git, original campaign paths and historical-code execution. Current qualification/approval remains strict;
 archival verification explicitly reports recorded policy identity without claiming
 current-policy equivalence.
 
