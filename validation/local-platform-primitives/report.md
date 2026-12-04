@@ -21,11 +21,11 @@ Qualify only domain-independent process and filesystem responsibilities needed b
 
 - Candidate identity is captured by each focused runner artifact rather than frozen in this maintained report.
 - Fixture `v10-local-platform-primitives`, whose content hash is catalogued in `validation/shared/fixture-manifest.json`.
-- Legacy sources are inspected and executed only as reference candidates: `volicord-platform-process`, `volicord-test-process`, the independent portions of `volicord-platform-fs`, and storage patterns in `volicord-store`.
+- The historical comparison inspected `volicord-platform-process`, `volicord-test-process`, the independent portions of `volicord-platform-fs`, and storage patterns in `volicord-store`. The fixture retains those candidate paths and classifications. The maintained probe checks the current `volicord-local-platform` crate and runs the behavioral scenarios on Linux.
 
 ## Environment and tool versions
 
-- Required environment: Linux with `/proc`, process groups, Python 3, SQLite, Git, and Rust 1.85 or newer.
+- Required environment: Linux with `/proc`, process groups, Python 3.11 or newer, SQLite, Git, and Rust 1.85 or newer.
 - The probe records the exact Git version and validation runner records the command, timestamps, duration, exit/termination, and complete separate streams.
 - No external provider or network access is used.
 

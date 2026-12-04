@@ -7,6 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import tomllib
 
 sys.dont_write_bytecode = True
 
@@ -42,16 +43,17 @@ def main() -> int:
     identifiers = {candidate["id"] for candidate in candidates}
     assert len(identifiers) == len(candidates)
     assert {candidate["classification"] for candidate in candidates} <= CLASSIFICATIONS
-    for candidate in candidates:
-        assert (ROOT / candidate["source"]).exists(), candidate["source"]
-
-    process_manifest = (ROOT / "crates/volicord-platform-process/Cargo.toml").read_text(encoding="utf-8")
-    test_process_manifest = (ROOT / "crates/volicord-test-process/Cargo.toml").read_text(encoding="utf-8")
-    filesystem_manifest = (ROOT / "crates/volicord-platform-fs/Cargo.toml").read_text(encoding="utf-8")
-    assert 'path = "../volicord-' not in process_manifest
-    assert "volicord-platform-process" in test_process_manifest
-    assert "volicord-types" in filesystem_manifest
-    assert "volicord-platform-process" in filesystem_manifest
+    # The fixture paths identify historical comparison inputs. The maintained
+    # probe verifies the current shared owner and its workspace independence.
+    manifest = ROOT / "crates/volicord-local-platform/Cargo.toml"
+    with manifest.open("rb") as stream:
+        platform = tomllib.load(stream)
+    assert platform["package"]["name"] == "volicord-local-platform"
+    for configuration in (platform, *platform.get("target", {}).values()):
+        for table in ("dependencies", "build-dependencies", "dev-dependencies"):
+            for name, dependency in configuration.get(table, {}).items():
+                assert not name.startswith("volicord-"), name
+                assert not isinstance(dependency, dict) or "path" not in dependency, name
 
     probe = load_probe()
     result = probe.full_probe()
