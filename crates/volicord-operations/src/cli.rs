@@ -1269,6 +1269,7 @@ fn dispatch(
                 selected_project,
                 revision,
                 command_path(&repository)?,
+                selection.locale,
             )?
         }
         "status" => {
@@ -2187,8 +2188,19 @@ fn bind_project(
     project: ProjectId,
     revision: Option<u64>,
     path: &Path,
+    locale: CliLocale,
 ) -> Result<Value, Error> {
-    let value = operations.bind_project(project, revision, path)?;
+    let value = operations.bind_project(project, revision, path).map_err(|error| {
+        if error.canonical_cause().is_some_and(|cause| cause.kind() == volicord_context::ErrorKind::WrongProject) {
+            let message = match locale {
+                CliLocale::English => "This checkout is already bound to a different Project. Choose an unbound checkout to bind the selected Project.",
+                CliLocale::Korean => "이 체크아웃은 이미 다른 프로젝트에 연결되어 있습니다. 선택한 프로젝트를 연결하려면 아직 연결되지 않은 체크아웃을 사용하세요.",
+            };
+            Error::with_source(message, error)
+        } else {
+            error
+        }
+    })?;
     Ok(
         json!({"operation":"project_bind", "project_id":project.to_string(), "path":value.binding.absolute_path, "revision":value.binding.revision, "clone_identity":value.clone_identity, "worktree_identity":value.worktree_identity}),
     )

@@ -57,6 +57,37 @@ fn cli_import_explains_how_to_bind_the_restored_project() -> Result<(), Box<dyn 
         serde_json::from_slice::<Value>(&recalled.stdout)?["project_id"],
         project
     );
+
+    let occupied_checkout = root.path().join("already initialized");
+    fs::create_dir(&occupied_checkout)?;
+    let initialized = cli_command(&runtime)
+        .current_dir(&occupied_checkout)
+        .args(["init", "Another Project"])
+        .output()?;
+    assert!(initialized.status.success(), "{:?}", initialized.stderr);
+    let existing = serde_json::from_slice::<Value>(&initialized.stdout)?["project_id"].clone();
+    for (locale, diagnostic) in [
+        ("en", "already bound to a different Project"),
+        ("ko", "이미 다른 프로젝트에 연결되어"),
+    ] {
+        let conflict = cli_command(&runtime)
+            .current_dir(&occupied_checkout)
+            .args(["--locale", locale, "--project", &project, "bind"])
+            .output()?;
+        assert_eq!(conflict.status.code(), Some(1));
+        assert!(conflict.stdout.is_empty());
+        let detail = String::from_utf8(conflict.stderr)?;
+        assert!(detail.contains(diagnostic), "{detail}");
+    }
+    let recalled = cli_command(&runtime)
+        .current_dir(&occupied_checkout)
+        .arg("recall")
+        .output()?;
+    assert!(recalled.status.success(), "{:?}", recalled.stderr);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&recalled.stdout)?["project_id"],
+        existing
+    );
     Ok(())
 }
 

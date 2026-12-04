@@ -94,6 +94,9 @@ tracked identity marker를 자동 생성하지 않는다.
 - 하나의 path나 remote가 같다는 사실만으로 Project equality를 만들지 않는다.
 - Binding은 portable canonical record에 local absolute path를 삽입하지 않는다.
 - 다른 clone에서 import한 뒤 user의 explicit bind intent로 binding을 만든다.
+- MCP에서 연결되지 않은 checkout을 조회하면 사용자의 의도에 따라 새 Project 생성과
+  기존 Project 연결을 안내한다. 기존 Project를 연결할 때는 같은 Runtime Home을
+  사용하고 사용자가 선택한 Project ID를 `bind`에 전달한 뒤 다시 조회한다.
 - Rebind는 current locator/availability를 바꿀 수 있지만 historical Source snapshot과
   provenance를 rewrite하지 않는다.
 - Binding candidate가 다른 Project 또는 source basis와 충돌하면

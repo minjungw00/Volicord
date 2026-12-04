@@ -23,7 +23,7 @@ macro_rules! register_tools {
 
 register_tools! {
     "project_resolve" => project_resolve [Plain] (
-            "Read-only resolve the existing Volicord Project bound to an absolute local repository path. In a fresh project-scoped session do this before repository inspection, edits, or continuation; after a found result, Recall must succeed before that work. Initialize explicitly only after a not_found result.",
+            "Read-only resolve the existing Volicord Project bound to an absolute local repository path. In a fresh project-scoped session do this before repository inspection, edits, or continuation; after a found result, Recall must succeed before that work. On not_found, use the user's intent to create a new Project or connect an existing Project using the returned guidance.",
             object_schema(
                 vec![("repository", text_schema("Absolute local repository path to canonicalize and resolve", 1, 4096))],
                 &["repository"],
@@ -31,7 +31,7 @@ register_tools! {
             ToolBehavior::ReadOnlyClosed,
     ),
     "project_initialize" => project_initialize [Plain] (
-            "Explicitly create and optionally bind a new Volicord Project after resolution found no existing repository binding. When repository is supplied without display_name, prefer the strongest bounded repository slug from local Git origin lineage and fall back through the immediate origin hint to the canonical repository-root basename; when the user supplied display_name, preserve it exactly.",
+            "Explicitly create and optionally bind a new Volicord Project after resolution found no existing repository binding and the user intends to create a new Project. When repository is supplied without display_name, prefer the strongest bounded repository slug from local Git origin lineage and fall back through the immediate origin hint to the canonical repository-root basename; when the user supplied display_name, preserve it exactly.",
             json!({"oneOf": [
                 object_schema(
                     vec![

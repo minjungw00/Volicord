@@ -8793,6 +8793,15 @@ fn workflow_input_guidance(workflow: &WorkflowDirective) -> Value {
             .map(|basis| basis.identity.clone())
     };
     match workflow.stage {
+        WorkflowStage::ProjectInitialization => json!({
+            "if_creating_new_project": {"tool":"project_initialize"},
+            "if_connecting_existing_project": {
+                "import_command":"volicord context import --input ABSOLUTE_BUNDLE_PATH",
+                "bind_command":"volicord --project PROJECT_ID bind",
+                "instruction":"Use the same Runtime Home as this MCP server and run the CLI in the checkout, or pass its --repository path. Import the bundle if the Project is not already in the Runtime Home. Bind the user's selected Project ID, then call project_resolve again.",
+            },
+            "instruction":"Use the user's stated intent. Ask whether to create or connect a Project when that intent is unclear.",
+        }),
         WorkflowStage::EngineeringChoiceDiscovery => json!({
             "required_action":{"tool":"engineering_choice_discovery","action":"draft"},
             "available_identities":{

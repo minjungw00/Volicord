@@ -5098,10 +5098,16 @@ fn project_resolve_reports_not_found_then_current_binding_without_mutation() {
         structured(&not_found)["workflow"]["stage"],
         "project_initialization"
     );
+    assert!(structured(&not_found)["workflow"]["required_next_action"].is_null());
+    let setup = &structured(&not_found)["workflow"]["input_guidance"];
     assert_eq!(
-        structured(&not_found)["workflow"]["required_next_action"]["tool"],
+        setup["if_creating_new_project"]["tool"],
         "project_initialize"
     );
+    assert!(setup["if_connecting_existing_project"]["bind_command"]
+        .as_str()
+        .unwrap()
+        .contains("--project PROJECT_ID bind"));
     assert_eq!(
         structured(&not_found)["canonical_repository_path"],
         json!(fs::canonicalize(&repository).expect("canonical repository path"))
@@ -5162,6 +5168,53 @@ fn project_resolve_reports_not_found_then_current_binding_without_mutation() {
             .operations()
             .canonical_basis(project_id)
             .expect("after resolution")
+    );
+}
+
+#[test]
+fn imported_project_requires_explicit_checkout_selection_in_mcp() {
+    let temporary = tempdir().unwrap();
+    let origin = LocalOperations::new(RuntimeLayout::new(temporary.path().join("origin")).unwrap());
+    let project = origin
+        .initialize_project("Existing project", None)
+        .unwrap()
+        .project
+        .id;
+    let bundle = temporary.path().join("project.json");
+    origin.export_bundle(project, &bundle).unwrap();
+    let repository = temporary.path().join("new-checkout");
+    fs::create_dir(&repository).unwrap();
+    let restored =
+        LocalOperations::new(RuntimeLayout::new(temporary.path().join("restored")).unwrap());
+    assert_eq!(restored.import_bundle(&bundle).unwrap().project_id, project);
+    let mut adapter = HostAdapter::new(restored);
+    let before = adapter.operations().canonical_basis(project).unwrap();
+    let response = call(
+        &mut adapter,
+        "project_resolve",
+        json!({"repository":repository}),
+    );
+    let resolution = structured(&response);
+    assert_eq!(resolution["status"], "not_found");
+    assert!(resolution["workflow"]["required_next_action"].is_null());
+    assert_eq!(resolution["workflow"]["blocks_ordinary_work"], true);
+    assert_eq!(
+        adapter.operations().canonical_basis(project).unwrap(),
+        before
+    );
+    adapter
+        .operations()
+        .bind_project(project, None, &repository)
+        .unwrap();
+    let response = call(
+        &mut adapter,
+        "project_resolve",
+        json!({"repository":repository}),
+    );
+    assert_eq!(structured(&response)["project_id"], project.to_string());
+    assert_eq!(
+        structured(&response)["workflow"]["required_next_action"]["tool"],
+        "recall"
     );
 }
 

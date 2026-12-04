@@ -94,6 +94,10 @@ volicord --project PROJECT_ID bind
 volicord recall
 ```
 
+When Codex reports that a checkout has no Project binding, choose whether to
+create a Project or connect one you already have. If another Project already
+owns the checkout, use an unbound checkout to connect the restored Project.
+
 `analyze` records local structure and coverage. To create a guided repository
 explanation for the Viewer, ask Codex to write one after enabling integration.
 

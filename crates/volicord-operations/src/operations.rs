@@ -1966,13 +1966,13 @@ impl LocalOperations {
         WorkflowDirective {
             stage: WorkflowStage::ProjectInitialization,
             disposition: WorkflowDisposition::ProjectNotFound,
-            required_next_action: Some(workflow_action("project_initialize", None)),
+            required_next_action: None,
             blocks_ordinary_work: true,
-            reason: "no Project is bound to this repository; initialize it explicitly".into(),
+            reason: "No Project is bound to this repository. Determine whether the user wants to create a new Project or connect an existing Project.".into(),
             satisfied_basis_identities: Vec::new(),
             unresolved_requirements: vec![workflow_requirement(
                 None,
-                "an explicitly initialized and bound Project is required",
+                "explicitly create a new Project or bind this checkout to the user's selected Project, then resolve again",
                 Vec::new(),
             )],
         }
