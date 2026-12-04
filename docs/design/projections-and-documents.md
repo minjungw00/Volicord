@@ -692,10 +692,9 @@ critical explanation +55.97%. The Volicord expansion needs 50,741 response /
 response policy therefore adds 3 KiB (55 KiB total) and retained content adds
 1 KiB (161 KiB total). All code, distinct claim bindings and diagram meaning remain.
 Preparation, raw input, Source collection, code windows, public transport and
-qualification ceilings remain unchanged. Exact current writer/decoder is still
-format 9; existing permitted v9 publications retain their original identity,
-meaning and preparation provenance. Historical capacities below are measurements,
-not the current policy. Downstream resource, boundary and lifetime evidence is in
+qualification ceilings stayed at their existing values. These measurements used
+explanation format 9. See the [versioning policy](versioning-policy.md#complete-citation-provenance-sharing--current-format-10)
+for current admission and byte limits. Downstream resource, boundary and lifetime evidence is in
 [the bounded-capacity report](../../validation/end-to-end/multi-repository/explanation-capacity.md).
 
 The 40 KiB realization policy follows feedback-guided revisions of two independently
@@ -2551,9 +2550,8 @@ horizontal scrolling preserves original line geometry at narrow widths.
 
 #### Independently admitted Work publications
 
-Exact-current format 6 uses three publication subjects for the same Goal-backed
-Work: `work_name`, `work_summary`, and `work` (article). These are Derived purposes,
-not canonical entities or alternate Work identities. They use the same producer,
+The same Goal-backed Work has three independently admitted Derived publication
+subjects: `work_name`, `work_summary`, and `work` (article). They use the same producer,
 retained envelope, CachedSummary store, decoder, read barriers and Source validator.
 CLI `work explain prepare/compose/record/delete --scope name|summary|article`
 (default article) and MCP `work_explanation scope=name|summary|article` explicitly
@@ -2704,7 +2702,7 @@ public `sections` read metadata contains only indices/layers, never new prose.
 It neither synthesizes missing headings nor makes unstructured prose semantically
 approved. General admission still allows truthful short/partial content.
 
-The exact-current v6 reader stream adds `section_heading` and `narrative`, paired
+Article units include `section_heading` and `narrative`, paired
 `comparison_condition` / `comparison_result`, and cited `flow_step` fragments.
 Each fragment uses the existing question/text/evidence_keys/citations envelope,
 common exhaustive traversal and validity within its admitted publication scope. No nested generated

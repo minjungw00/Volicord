@@ -116,8 +116,8 @@ and script-free fragment offsets. Heading/lead citations stay in the optional
 evidence index; technical claims retain adjacent exact Source actions. Independent
 summary provenance remains available when its article is unavailable. Routine
 repository coverage is in supporting records; concise scope and important analysis
-failures remain visible. These presentation rules change neither v6 admission nor
-Source authority, and do not establish repository-wide semantic or human acceptance.
+failures remain visible. Current explanation admission and Source authority apply
+to these views. Semantic and human acceptance require independent evidence.
 
 Live citation reading checks the response's Project, subject, language,
 `publication_id`, realization, unit and citation against the selected request.

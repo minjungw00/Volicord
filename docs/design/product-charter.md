@@ -1,4 +1,4 @@
-# Volicord 재구축 제품 헌장
+# Volicord 제품 헌장
 
 - 상태: 제품 결정 확정
 - 적용 범위: Volicord 제품의 설계, 검증과 구현
@@ -89,7 +89,7 @@ Volicord는 결과뿐 아니라 목표, 질문, 선택지, 판단 이유, 적용
 → 새 세션·환경에서 Recall 또는 문서 출력
 ```
 
-일반 파일 수정은 Volicord의 사전 Write Ticket이나 동등한 허가를 요구하지 않는다. 명시적 확인은 파괴적 작업, 외부 배포, 비용 발생, 비밀정보 접근, 개인정보 또는 source code의 외부 전송 등 고위험 효과에 한정한다.
+일반 파일 수정은 사용자가 권한을 부여한 기존 도구로 진행한다. Volicord의 명시적 확인은 파괴적 작업, 외부 배포, 비용 발생, 비밀정보 접근, 개인정보 또는 source code의 외부 전송 등 고위험 효과에 한정한다.
 
 ## 6. 핵심 정보 모델
 
@@ -377,7 +377,7 @@ confirmation은 exact action, target, expected effect, risk, scope와 expiration
 
 ## 20. 기존 구현과 데이터
 
-현재 구현과 새 제품은 별개의 서비스로 취급한다. 다음은 제품 범위가 아니다.
+이전 서비스와 현재 Volicord는 독립적인 제품 및 데이터 경계를 갖는다. 다음은 현재 제품 범위 밖이다.
 
 - 기존 Runtime Home 감지 또는 읽기
 - 자동·수동 migration과 importer
@@ -387,7 +387,7 @@ confirmation은 exact action, target, expected effect, risk, scope와 expiration
 - dual-read, dual-write 또는 두 runtime의 동시 제공
 - 기존 workflow를 새 모델로 변환하는 기능
 
-개발 중에는 새 Runtime Home과 기존 Runtime Home을 물리적으로 분리한다. 교체 후 사용자는 새 제품을 clean initialization으로 시작한다. 기존 source와 문서는 Git history에 남을 수 있지만 제품 호환 계약이나 사용 경로가 아니다.
+현재 제품은 별도 Runtime Home의 clean initialization으로 시작한다. 이전 서비스의 소스와 운영 문서는 Git 이력에 보관한다.
 
 ## 21. 비목표
 
@@ -404,11 +404,11 @@ confirmation은 exact action, target, expected effect, risk, scope와 expiration
 - 기존 공개 API, Runtime Home, database schema와 workflow의 호환
 - 기존 구현과 새 구현을 영구적으로 병행 제공하는 것
 
-## 22. 재구축과 교체 원칙
+## 22. 배포와 검증
 
-새 설계는 별도 workspace에서 병렬로 구현한다. 실제 산출물에는 제품 세대 명칭을 사용하지 않는다. portable bundle, database, analysis snapshot과 generated document에는 장기 해석을 위한 독립적인 schema 또는 format version을 둔다.
+루트 워크스페이스에서 하나의 Volicord 제품을 빌드하고 검증한다. Portable bundle, database, analysis snapshot과 generated document에는 각각 독립적인 schema 또는 format version을 둔다.
 
-새 구현이 Linux에서 설치, Codex 연결, 다중 언어 저장소 이해, 단계적 판단, 작업 Checkpoint, 새 세션 Recall, 다른 clone 복구, 기억 수정·삭제, 문서 출력과 실패 복구를 실제 저장소에서 통과한 뒤 기존 구현을 제거한다. 구체적인 gate와 검증은 `acceptance-scenarios.md`, `validation-plan.md`와 `cutover-plan.md`가 소유한다.
+최종 수용은 Linux 설치, Codex 연결, 다중 언어 저장소 이해, 단계적 판단, 작업 Checkpoint, 새 세션 Recall, 다른 clone 복구, 기억 수정·삭제, 문서 출력과 실패 복구를 실제 저장소에서 검증한다. 구체적인 기준과 실행은 `acceptance-scenarios.md`, `validation-plan.md`와 `cutover-plan.md`가 소유한다.
 
 ## 23. 필수 불변 조건
 

@@ -250,15 +250,11 @@ ranking 또는 동등한 rebuildable representation의 compatible read boundary�
 
 ## 7. Generated-document metadata version
 
-Increasing the read-time aggregate of already admitted complete Source windows from
-16,384 to 32,768 bytes changes no retained explanation or document metadata shape.
-The explanation remains exact-current v6; no decoder, conversion or historical
-rebinding is added. Source capture and each embedded window remain bounded to
-16,384 bytes, and exact citation read chunks to 4,096. Existing publications are
-revalidated before showing additional permitted windows. Work name/summary plans,
-retained identities and expiry are unchanged, so this reading change alone requires
-zero short-publication regeneration. Repository flow-role admission separately
-changes Repository preparation fingerprints, as specified by Projection.
+The current generated-document metadata version is 11. The independent
+[explanation format](#complete-citation-provenance-sharing--current-format-10)
+is 10. Allocation of already admitted Source windows is a read-time decision.
+Its scope and limits are owned by
+[Projection and document grounding](projections-and-documents.md).
 
 Generated-document metadata version은 Markdown/HTML document가 Project, snapshot,
 Decision, Source, coverage, omission, uncertainty, generator와 adoption basis를 어떻게
@@ -429,7 +425,11 @@ Git history에 이전 implementation이 있다는 사실은 supported input form
 - **V11:** 모든 format의 independent exact-current check, older/newer rejection-before-mutation,
   rebuildable-data recovery와 combined recovery를 실제 journey에서 검증한다.
 
-### Shared explanation content
+### Shared explanation content in earlier formats
+
+This section records earlier changes to retained explanations and preparation.
+The [current explanation format](#complete-citation-provenance-sharing--current-format-10)
+defines current admission.
 
 Typed applicability, lifecycle causes and dynamic read-comparison time are
 ephemeral reading metadata over existing current retained content. They do not
@@ -456,14 +456,13 @@ no old-output split, conversion, rebinding or dual reader. Canonical, Privacy SQ
 bundle and Analysis formats are unchanged. Document provenance includes every
 separately used publication; its existing subject/plan/realization fields suffice.
 
-Retained Work/Decision/repository explanation JSON inside the existing managed CachedSummary store
-has format kind `volicord_explanation` and exact current format version 6
-in its realization header. Record/read check that header before typed domain
+Format 6 used the same `volicord_explanation` kind in its realization header.
+The recorder and reader checked that header before typed domain
 decode. Non-current content is Unsupported and its prose is withheld; malformed
 current content is Corrupt. Explicit delete and preparation/generation from current
 canonical evidence provide recovery. There is no dual decoder or implicit conversion.
 The enclosing privacy SQL schema, canonical schema, portable bundle, Analysis Snapshot
-formats do not change; generated-document metadata is current version 10. A preparation fingerprint binds evidence
+formats were unchanged at that stage. Generated-document metadata was version 10. A preparation fingerprint binds evidence
 and language; it is neither a format version nor an authenticity certificate.
 
 Explanation format 6 uses one reader-unit envelope (`question`, `text`,
@@ -704,7 +703,11 @@ change, not a retained representation or permission change. No durable version b
 legacy decoder or automatic regeneration is introduced; the progress plan change
 above separately requires explicit regeneration of affected summaries.
 
-### Grounded diagram current-only format
+### Grounded diagrams in explanation format 8
+
+This section records the format-8 diagram changes and their measured bounds.
+See the [current explanation format](#complete-citation-provenance-sharing--current-format-10)
+for admission and current byte limits.
 
 Renderer 9 adds local copies of admitted sequence scope and state ownership,
 including accessible captions. It changes presentation only: explanation v8,
@@ -730,8 +733,8 @@ Budget-bearing preparation fingerprints change for every affected scope, includi
 independently valid Work names/summaries. Explicit fresh recording from their own
 Goal/progress evidence is required; article Sources cannot supply a short name.
 
-Connected overview presentation retains exact-current explanation version 8 and
-document metadata 11. Short standalone labels remain grounded UTF-8 prose spans;
+Connected overview presentation retained explanation version 8 and document
+metadata 11 at the time. Short standalone labels remain grounded UTF-8 prose spans;
 there is no second string channel, hierarchy inference, old-format conversion or
 semantic field. Updated diagram authoring instructions change Repository and Work
 article preparations, requiring explicit fresh prepare/compose/record. Independently
@@ -739,10 +742,8 @@ valid Goal-only name and progress-summary contracts remain unchanged. Renderer
 identity 6 records responsive presentation, not a new Source grant or retained
 semantic version. Original publications/attempts stay unchanged.
 
-The prior explanation formats were 6 (prose) and 7 (concept/sequence); the single
-writer/decoder uses exact-current `volicord_explanation` version 8, including an
-explicit `diagrams` collection (empty for plain prose). This
-section supersedes earlier current-v6 statements, which describe prior changes.
+Following format 6 (prose) and format 7 (concept/sequence), the format-8
+writer and decoder used an explicit `diagrams` collection, empty for plain prose.
 The added semantic meaning is durable even when labels reuse existing grounded units.
 Preparation, Work/repository compose, admission, retained decode, ordinary answers,
 complete public pages, CLI/MCP and Viewer/offline consumers advance together.
@@ -797,8 +798,8 @@ uses the existing quiet type style; retained meaning and format are unchanged.
 `expires_at_unix_micros` is
 an ephemeral available-Source range deadline supplied by the scoped reader; it is
 included in request-local availability equality, never written into the retained
-explanation. Explanation v8's sole current writer/decoder, document metadata 11,
-canonical/privacy/Source-copy formats and all existing lifetimes remain unchanged.
+explanation. That change preserved the format-8 writer and decoder, document
+metadata 11, canonical/privacy/Source-copy formats and existing lifetimes.
 No current explanation is discarded or converted for this presentation. Authored
 headings/short labels still need fresh explicit compose/record from allowed Sources.
 
@@ -910,8 +911,8 @@ No semantic phase title is inferred from a group ordinal or its geometry.
 
 ### Retained reading and bounded publication policy — 2026-11-05
 
-Exact-current explanation 9, generated-document metadata 11, Privacy schema 2 and
-all canonical/Analysis/Source-copy/bundle formats remain unchanged. Response
+At the time of this decision, explanation format 9, generated-document metadata 11,
+Privacy schema 2 and all canonical/Analysis/Source-copy/bundle formats stayed at their existing versions. Response
 capacity is 56,320 bytes and retained body/decoder admission 164,864, following
 preserved 53,871-byte response and 164,611-byte retained controls. Raw input,
 preparation, Source and public transport bounds are unchanged.
@@ -1058,16 +1059,18 @@ stored interpretations remain original unsupported Derived state for this reader
 canonical history and independently permitted Source evidence are not rewritten.
 
 
-### Reviewer returned-meaning representation — current schema 2
+### Reviewer returned-meaning representation
 
-The private review plane's returned-meaning envelope uses exact-current schema 2.
-Its one current selector preserves explanation-10 context/Source tables and typed
+The private review plane's returned-meaning envelope uses schema 3.
+[The validation contract](../../validation/README.md) specifies exact fact locators
+and treatment of missing and contradictory observations. Schema 2 introduced
+preservation of explanation-10 context/Source tables and typed
 nine-position citations in response/record observations, while ordinary public
 reading citations keep their full named fields. Invalid shape and unknown fields
 remain explicit omissions; no Source body, authority or byte limit is enlarged.
 This changes collector/reviewer representation, not Product Runtime formats or
-behavior. Keep historical schema-1 projections and their original verdicts; the
-current decoder rejects them rather than converting or writing them back.
+behavior. Preserve earlier projections and their original verdicts. Fresh review
+packages use the current schema.
 A current collector may reprocess unchanged original captures under a separately
 bound producer/policy and publish new evidence/reviews. Preserve the observed
 Product candidate and its applicable technical gate; collector repair alone does

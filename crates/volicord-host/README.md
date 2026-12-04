@@ -127,12 +127,12 @@ bounded delegation evidence for audit, never the unrelated raw user turn.
 Authorize an installed server for one repository:
 
 ```text
-volicord --runtime /absolute/runtime codex enable /absolute/repository
+volicord --runtime /absolute/runtime --repository /absolute/repository codex enable
 ```
 
 This writes only repository-local Codex MCP and SessionStart configuration.
 Codex project and hook trust remain explicit user-controlled host state. Use
-`volicord codex disable /absolute/repository` before removing the installed
+`volicord --repository /absolute/repository codex disable` before removing the installed
 binaries; disabling leaves Runtime Home and canonical Project data untouched.
 
 When the current host does not advertise elicitation, `guarded_interaction`
@@ -152,11 +152,11 @@ Filtered source bodies are retained only in the live MCP server while the
 prepared request remains valid and awaits confirmation or a retryable
 pre-dispatch correction. Explicit denial, expiration, terminal Guarded
 rejection, or consumption by an actual dispatch releases that material.
-Restarting the host also drops it without authorizing or retrying transmission;
-already recorded outcomes remain inspectable. This build has no selected
-external semantic-provider transport, so the configured-adapter path truthfully
-records `provider_unavailable`, keeps every manifest entry `not_transmitted`,
-and leaves local operations available.
+Restarting the host drops the prepared material. Already recorded outcomes remain
+inspectable. The configured adapter uses `openai-codex` through the installed
+Codex CLI. Dispatch requires Project opt-in and exact Guarded confirmation. An
+unavailable provider leaves local operations available. See the
+[Linux and Codex setup](../../docs/linux-codex-setup.md) for configuration.
 
 `materiality_review` draft returns current Goal/user Source, discovery/review identities
 and revisions, choice/alternative and dimension identities, closed judgment variant

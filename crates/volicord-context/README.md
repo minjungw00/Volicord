@@ -35,7 +35,7 @@ owned by `docs/design/`.
   never retried under a new operation identity. Read-only connections may wait
   up to five seconds for an already serialized writer's SQLite lock; this wait
   does not retry or mutate a domain operation.
-- Schema metadata is `{ kind = "volicord-context", version = 14 }`. An existing
+- Schema metadata is `{ kind = "volicord-context", version = 18 }`. An existing
   malformed store or any non-current version is rejected before durability
   configuration or canonical mutation; no older-schema or legacy decoder is
   present.
@@ -142,7 +142,7 @@ owned by `docs/design/`.
 ## Portable bundle choices
 
 - The portable representation is kind `volicord-context-bundle`, format
-  version `6`. This is the only readable and writable version. Older or newer
+  version `11`. This is the only readable and writable version. Older or newer
   versions are rejected before mutation; there is no legacy decoder or
   migration path.
 - The payload is compact UTF-8 JSON with one LF terminator, fixed lexicographic

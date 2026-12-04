@@ -1774,13 +1774,13 @@ while its separate Work list link restores the submitted query.
 
 Initial loading, page navigation, catalogue loading, citation reading, document
 navigation, article reading and Work history record the same candidate,
-reconstruction diff, Viewer, driver, configuration and navigation support hashes.
+worktree diff, Viewer, driver, configuration and navigation support hashes.
 The shared driver support copies the Viewer and any configured CLI to a private
 directory before hashing and runs every process against those copies. It stops
 owned Viewer processes and removes the copies on normal exit or handled
-interruption. The captured source record includes tracked changes and untracked
-files under `rebuild/`. Current review packaging requires the run's clean source
-record in addition to the current checkout's state. Individual drivers also record their relevant
+interruption. The captured source record includes tracked changes and nonignored
+untracked files throughout the Git worktree. Current review packaging requires
+the run's clean source record in addition to the current checkout's state. Individual drivers also record their relevant
 fixture, browser and helper hashes. Run `node --test
 validation/end-to-end/multi-repository/navigation_test_support_self_test.cjs`
 to check pinned executable copies and exact source hashes for Git diffs above 1 MiB.
@@ -1895,7 +1895,8 @@ semantic approval. Bind actual collection and candidate identities separately.
 
 ## Flexible Work/Decision articles and independent verification
 
-Independent card publications use the exact-current explanation format 6.
+Independent card publications use the current explanation format described in
+[the versioning policy](../docs/design/versioning-policy.md#complete-citation-provenance-sharing--current-format-10).
 Focused Operations `--test work_publication` covers Goal/report/source dependency
 isolation, correction, real expiry, forgetting and failed-admission preservation.
 Viewer `--test work_publication` drives explicit MCP generation requests,
