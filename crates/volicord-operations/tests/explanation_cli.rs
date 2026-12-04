@@ -315,7 +315,7 @@ fn campaign_explanations_preserve_corrected_history() -> Result<(), Box<dyn std:
         .parent()
         .ok_or("crates")?
         .parent()
-        .ok_or("rebuild")?;
+        .ok_or("workspace root")?;
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)

@@ -650,7 +650,7 @@ fn naturalistic_consumer_checks_product_recalls_across_correction(
         .parent()
         .ok_or("crates")?
         .parent()
-        .ok_or("rebuild")?;
+        .ok_or("workspace root")?;
     let output = std::process::Command::new("python3")
         .arg("-B")
         .arg(root.join("validation/dogfood/answer_product_support.py"))
