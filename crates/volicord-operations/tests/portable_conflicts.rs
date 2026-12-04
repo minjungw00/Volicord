@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{error::Error as StdError, fs, path::Path, process::Command};
 use tempfile::tempdir;
 use volicord_context::{
@@ -6,8 +6,87 @@ use volicord_context::{
     DecisionSupersessionDraft, ExplicitQuestionResponse, MergeResolution, MergeResolutionMode,
     OperationId, Principal, PrincipalKind, QuestionAlternative, QuestionDraft,
     QuestionResponseDraft, SourceDraft, SourcePayload, Store, UserTurnSource,
+    BUNDLE_FORMAT_VERSION, BUNDLE_KIND,
 };
 use volicord_operations::{CliExit, LocalOperations, RuntimeLayout};
+
+#[test]
+fn cli_rejects_unsupported_bundle_inputs_before_touching_runtime() -> Result<(), Box<dyn StdError>>
+{
+    let root = tempdir()?;
+    let mut origin = Store::open(root.path().join("origin.sqlite3"))?;
+    let base = create_base(&mut origin)?;
+    let current = root.path().join("current.json");
+    origin.export_bundle(base.project_id, &current)?;
+    let current_path = current.to_str().ok_or("current bundle path")?;
+    let original: Value = serde_json::from_slice(&fs::read(&current)?)?;
+
+    for actual in [BUNDLE_FORMAT_VERSION - 1, BUNDLE_FORMAT_VERSION + 1] {
+        let mut envelope = original.clone();
+        envelope["format_version"] = json!(actual);
+        let unsupported = root.path().join(format!("unsupported-{actual}.json"));
+        let mut bytes = serde_json::to_vec(&envelope)?;
+        bytes.push(b'\n');
+        fs::write(&unsupported, bytes)?;
+        let unsupported_path = unsupported.to_str().ok_or("unsupported bundle path")?;
+        let source = base.authorization.to_string();
+        let inputs: &[&[&str]] = &[
+            &["import", "--input", unsupported_path],
+            &["compare", "--input", unsupported_path],
+            &[
+                "compare",
+                "--input",
+                current_path,
+                "--base",
+                unsupported_path,
+            ],
+            &["merge", "--input", unsupported_path],
+            &["merge", "--input", current_path, "--base", unsupported_path],
+            &[
+                "resolve",
+                "--input",
+                current_path,
+                "--conflict-set",
+                "test-conflict",
+                "--revision",
+                "1",
+                "--source",
+                &source,
+                "--mode",
+                "explicit-merged",
+                "--merged-bundle",
+                unsupported_path,
+            ],
+        ];
+
+        for (index, args) in inputs.iter().enumerate() {
+            let runtime = root.path().join(format!("runtime-{actual}-{index}"));
+            fs::create_dir(&runtime)?;
+            let response = cli_command(&runtime).arg("context").args(*args).output()?;
+            let diagnostic = String::from_utf8(response.stderr)?;
+            assert_eq!(
+                response.status.code(),
+                Some(CliExit::FAILURE.code()),
+                "{args:?}: {diagnostic}"
+            );
+            assert!(response.stdout.is_empty());
+            assert!(
+                fs::read_dir(&runtime)?.next().is_none(),
+                "{args:?} created Runtime files"
+            );
+            assert!(diagnostic.contains(BUNDLE_KIND), "{diagnostic}");
+            assert!(
+                diagnostic.contains(&format!("format version {actual} is unsupported")),
+                "{diagnostic}"
+            );
+            assert!(
+                diagnostic.contains(&format!("current version is {BUNDLE_FORMAT_VERSION}")),
+                "{diagnostic}"
+            );
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn cli_import_preserves_divergence_and_recovers_through_compare_and_merge(

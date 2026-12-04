@@ -525,7 +525,14 @@ impl Store {
         operation_id: OperationId,
         path: impl AsRef<Path>,
     ) -> Result<OperationResult<BundleImport>, Error> {
-        let validated = read_bundle(path.as_ref())?;
+        self.import_validated_bundle(operation_id, ValidatedBundle::read(path)?)
+    }
+
+    pub fn import_validated_bundle(
+        &mut self,
+        operation_id: OperationId,
+        validated: ValidatedBundle,
+    ) -> Result<OperationResult<BundleImport>, Error> {
         let project_id = validated.project_id;
         let checksum = validated.checksum.clone();
         let history_basis = validated.payload.lineage.history_basis.clone();
@@ -645,10 +652,17 @@ pub(crate) fn payload_dependencies(payload: &Payload) -> Result<Vec<CanonicalRec
     Ok(dependencies)
 }
 
-pub(crate) struct ValidatedBundle {
+/// A bounded, validated portable bundle independent of the local store.
+pub struct ValidatedBundle {
     pub(crate) payload: Payload,
     pub(crate) project_id: ProjectId,
     pub(crate) checksum: String,
+}
+
+impl ValidatedBundle {
+    pub fn read(path: impl AsRef<Path>) -> Result<Self, Error> {
+        read_bundle(path.as_ref())
+    }
 }
 
 pub(crate) fn validate_bundle(bytes: &[u8]) -> Result<ValidatedBundle, Error> {
@@ -676,8 +690,8 @@ fn validate_envelope(envelope: Envelope) -> Result<ValidatedBundle, Error> {
         return Err(Error::new(
             ErrorKind::UnsupportedVersion,
             format!(
-                "portable bundle format version {} is unsupported; current version is {}",
-                envelope.format_version, BUNDLE_FORMAT_VERSION
+                "{BUNDLE_KIND} format version {} is unsupported; current version is {BUNDLE_FORMAT_VERSION}",
+                envelope.format_version
             ),
         ));
     }

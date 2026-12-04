@@ -148,9 +148,11 @@ CLI에서 `context compare`로 차이를 검사하고 공통 기준이 있으면
 transaction technology는 이 문서가 선택하지 않는다.
 
 Import, comparison and merge share final-path and bundle validation. Each input is
-read once for an operation. The validated incoming, common-base and explicit
-resolution bundles supply both request/replay identity and the comparison or
-canonical mutation. Temporary export candidates are rejected at that boundary.
+read once for an operation before Runtime initialization or mutation-lock acquisition.
+Unsupported versions identify the format kind, detected version and current version.
+The validated incoming, common-base and explicit resolution bundles supply both
+request/replay identity and the comparison or canonical mutation. Temporary
+export candidates are rejected at that boundary.
 
 Final input validation follows the resolved destination and admits an opened
 regular file within the 64 MiB bundle limit. Parsing and identity checks enforce

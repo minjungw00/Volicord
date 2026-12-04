@@ -27,7 +27,7 @@ pub use identity::{
 };
 pub use merge::{
     BundleBasis, BundleComparison, BundleConflict, BundleConflictClass, BundleMerge,
-    BundleMergeStatus, ConflictSourceBasis, MergeResolution, MergeResolutionMode,
+    BundleMergeInput, BundleMergeStatus, ConflictSourceBasis, MergeResolution, MergeResolutionMode,
     SourceBindingCandidate,
 };
 pub use model::{
@@ -47,7 +47,8 @@ pub use model::{
     UserReviewState, UserTurnSource, VerificationFact, VerificationState, WorkState,
 };
 pub use portable::{
-    BundleExport, BundleImport, BundleImportStatus, BUNDLE_FORMAT_VERSION, BUNDLE_KIND,
+    BundleExport, BundleImport, BundleImportStatus, ValidatedBundle, BUNDLE_FORMAT_VERSION,
+    BUNDLE_KIND,
 };
 pub use read::{
     CanonicalReadBasis, CanonicalReadOptions, CanonicalRevisionBasis,

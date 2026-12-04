@@ -969,11 +969,13 @@ impl LocalOperations {
     }
 
     pub fn import_bundle(&self, source: &Path) -> Result<volicord_context::BundleImport, Error> {
-        self.initialize_runtime()?;
+        let bundle = volicord_context::ValidatedBundle::read(source)
+            .map_err(|error| Error::bundle_input("portable import failed", error))?;
         let _mutation = self.layout.acquire_mutation_lock()?;
+        self.initialize_runtime_unlocked()?;
         let mut canonical = self.open_canonical()?;
         canonical
-            .import_bundle(new_operation_id()?, source)
+            .import_validated_bundle(new_operation_id()?, bundle)
             .map(|result| result.value)
             .map_err(|error| Error::with_source("portable import failed", error))
     }
@@ -983,8 +985,14 @@ impl LocalOperations {
         common_base: Option<&Path>,
         incoming: &Path,
     ) -> Result<BundleComparison, Error> {
-        self.open_canonical()?
-            .compare_bundle(common_base, incoming, None)
+        let incoming = volicord_context::ValidatedBundle::read(incoming)
+            .map_err(|error| Error::bundle_input("portable comparison failed", error))?;
+        let base = common_base
+            .map(volicord_context::ValidatedBundle::read)
+            .transpose()
+            .map_err(|error| Error::bundle_input("portable comparison failed", error))?;
+        self.open_canonical_read_only()?
+            .compare_validated_bundle(base, incoming, None)
             .map_err(|error| Error::with_source("portable comparison failed", error))
     }
 
@@ -994,9 +1002,11 @@ impl LocalOperations {
         incoming: &Path,
         resolution: Option<MergeResolution>,
     ) -> Result<OperationResult<BundleMerge>, Error> {
+        let input = volicord_context::BundleMergeInput::read(common_base, incoming, resolution)
+            .map_err(|error| Error::bundle_input("portable merge failed", error))?;
         let _mutation = self.layout.acquire_mutation_lock()?;
         self.open_canonical()?
-            .merge_bundle(new_operation_id()?, common_base, incoming, None, resolution)
+            .merge_validated_bundle(new_operation_id()?, input, None)
             .map_err(|error| Error::with_source("portable merge failed", error))
     }
 

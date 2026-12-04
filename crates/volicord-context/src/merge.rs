@@ -1,7 +1,6 @@
 use crate::portable::{
-    bundle_bytes, insert_row, read_bundle, sha256_hex, validate_bundle, value_bytes, value_key,
-    value_text, Lineage, Payload, PortableTable, PortableValue, SemanticState, ValidatedBundle,
-    TABLES,
+    bundle_bytes, insert_row, sha256_hex, validate_bundle, value_bytes, value_key, value_text,
+    Lineage, Payload, PortableTable, PortableValue, SemanticState, ValidatedBundle, TABLES,
 };
 use crate::{
     Availability, CanonicalRecordId, CanonicalRecordKind, CheckpointId, ContextItemId, DecisionId,
@@ -158,6 +157,37 @@ struct ComparedState {
     incoming: Payload,
 }
 
+/// The exact admitted inputs for a merge or an explicit resolution.
+pub struct BundleMergeInput {
+    incoming: ValidatedBundle,
+    base: Option<ValidatedBundle>,
+    explicit: Option<ValidatedBundle>,
+    resolution: Option<MergeResolution>,
+}
+
+impl BundleMergeInput {
+    pub fn read(
+        common_base_path: Option<&Path>,
+        incoming_path: &Path,
+        resolution: Option<MergeResolution>,
+    ) -> Result<Self, Error> {
+        let incoming = ValidatedBundle::read(incoming_path)?;
+        let base = common_base_path.map(ValidatedBundle::read).transpose()?;
+        let explicit = match resolution.as_ref().map(|value| &value.mode) {
+            Some(MergeResolutionMode::ExplicitMerged { bundle_path }) => {
+                Some(ValidatedBundle::read(bundle_path)?)
+            }
+            _ => None,
+        };
+        Ok(Self {
+            incoming,
+            base,
+            explicit,
+            resolution,
+        })
+    }
+}
+
 impl Store {
     pub fn compare_bundle(
         &self,
@@ -165,8 +195,17 @@ impl Store {
         incoming_path: &Path,
         incoming_binding: Option<SourceBindingCandidate>,
     ) -> Result<BundleComparison, Error> {
-        let incoming = read_bundle(incoming_path)?;
-        let base = common_base_path.map(read_bundle).transpose()?;
+        let incoming = ValidatedBundle::read(incoming_path)?;
+        let base = common_base_path.map(ValidatedBundle::read).transpose()?;
+        self.compare_validated_bundle(base, incoming, incoming_binding)
+    }
+
+    pub fn compare_validated_bundle(
+        &self,
+        base: Option<ValidatedBundle>,
+        incoming: ValidatedBundle,
+        incoming_binding: Option<SourceBindingCandidate>,
+    ) -> Result<BundleComparison, Error> {
         Ok(compare_state(self, incoming, base, incoming_binding)?.comparison)
     }
 
@@ -178,14 +217,22 @@ impl Store {
         incoming_binding: Option<SourceBindingCandidate>,
         resolution: Option<MergeResolution>,
     ) -> Result<OperationResult<BundleMerge>, Error> {
-        let incoming = read_bundle(incoming_path)?;
-        let base = common_base_path.map(read_bundle).transpose()?;
-        let explicit = match resolution.as_ref().map(|value| &value.mode) {
-            Some(MergeResolutionMode::ExplicitMerged { bundle_path }) => {
-                Some(read_bundle(bundle_path)?)
-            }
-            _ => None,
-        };
+        let input = BundleMergeInput::read(common_base_path, incoming_path, resolution)?;
+        self.merge_validated_bundle(operation_id, input, incoming_binding)
+    }
+
+    pub fn merge_validated_bundle(
+        &mut self,
+        operation_id: OperationId,
+        input: BundleMergeInput,
+        incoming_binding: Option<SourceBindingCandidate>,
+    ) -> Result<OperationResult<BundleMerge>, Error> {
+        let BundleMergeInput {
+            incoming,
+            base,
+            explicit,
+            resolution,
+        } = input;
         let request_basis = merge_request_basis(
             &incoming,
             base.as_ref(),

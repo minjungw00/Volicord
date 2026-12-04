@@ -53,6 +53,13 @@ pub struct Error {
 }
 
 impl Error {
+    pub(crate) fn bundle_input(context: &str, source: volicord_context::Error) -> Self {
+        if source.kind() == volicord_context::ErrorKind::UnsupportedVersion {
+            return Self::with_source(format!("{context}: {source}"), source);
+        }
+        Self::with_source(context, source)
+    }
+
     /// Only for decoding the caller's explicit explanation input. Do not expose
     /// storage/provider error chains through this authoring diagnostic.
     pub fn explanation_input(context: &str, source: serde_json::Error) -> Self {
