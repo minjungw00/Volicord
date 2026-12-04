@@ -15,6 +15,7 @@
   [Portable Context](portable-context.md),
   [Versioning 정책](versioning-policy.md),
   [Failure와 Recovery](failure-and-recovery.md)
+- Reader 상호작용과 화면 계약: [Reader 경험 설계](reader-experience-design.md)
 
 이 문서는 Phase 3가 사용할 수 있는 증거와 아직 결론 내릴 수 없는 사항을
 구분한다. Wave 1 prototype의 구현 모양을 production 설계로 승격하지 않으며,

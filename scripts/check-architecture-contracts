@@ -423,12 +423,10 @@ def check_owner_routing(root: Path) -> list[str]:
         errors.append(f"architecture-inputs.md: missing active owners: {', '.join(missing)}")
     if extra:
         errors.append(f"architecture-inputs.md: unexpected active owners: {', '.join(extra)}")
+    if "(docs/design/architecture-inputs.md)" not in root_agents:
+        errors.append("AGENTS.md: missing contract owner index link")
 
     for name in ARCHITECTURE_DOCUMENTS:
-        full = f"docs/design/{name}"
-        route_pattern = re.compile(rf"^\| [^|]+ \| `{re.escape(full)}` \|$", re.MULTILINE)
-        if not route_pattern.search(root_agents):
-            errors.append(f"AGENTS.md: missing active owner route: {full}")
         planned_pattern = re.compile(rf"\| `planned` \| (?:`|\[[^]]+\]\(){re.escape(name)}")
         if planned_pattern.search(inputs):
             errors.append(f"architecture-inputs.md: active owner remains planned: {name}")
@@ -1130,8 +1128,8 @@ def check_reader_experience(root: Path) -> list[str]:
             identity = f"{prefix}-{number:02}"
             if f"**{identity}**" not in content:
                 errors.append(f"reader experience missing {identity}")
-    if "reader-experience-design.md" not in (root / "AGENTS.md").read_text():
-        errors.append("reader experience missing instruction routing")
+    if "(reader-experience-design.md)" not in (root / DESIGN_DIRECTORY / "architecture-inputs.md").read_text():
+        errors.append("reader experience missing owner index route")
     for name in ("projections-and-documents.md", "acceptance-scenarios.md",
                  "domain-model.md", "privacy-and-provider-boundary.md",
                  "versioning-policy.md", "validation-plan.md"):
@@ -1309,6 +1307,17 @@ def self_test() -> int:
             raise AssertionError("positive fixture failed: " + positive_errors[0])
 
         cases: tuple[tuple[str, Callable[[Path, list[str]], None], str], ...] = (
+            (
+                "missing-owner-index-link",
+                lambda root, _: replace_once(root / "AGENTS.md", "[owner index](docs/design/architecture-inputs.md)", "the owner index"),
+                "AGENTS.md: missing contract owner index link",
+            ),
+            (
+                "missing-reader-owner-index-route",
+                lambda root, _: replace_once(root / DESIGN_DIRECTORY / "architecture-inputs.md",
+                                              "[Reader 경험 설계](reader-experience-design.md)", "Reader 경험 설계"),
+                "reader experience missing owner index route",
+            ),
             (
                 "missing-viewer-reading-guide",
                 lambda root, _: (root / "crates/volicord-viewer/README.md").unlink(),

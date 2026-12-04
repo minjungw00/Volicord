@@ -3,8 +3,9 @@
 Follow the Volicord session protocol only when the trusted SessionStart hook and
 MCP integration are both active.
 
-Read the relevant contract in `docs/design/` before changing it. For changes
-across subsystem boundaries, also read `architecture.md` and `domain-model.md`.
+Read the relevant contract from the [owner index](docs/design/architecture-inputs.md)
+before changing it. For changes across subsystem boundaries, also read
+`architecture.md` and `domain-model.md`.
 
 ## Commits
 
