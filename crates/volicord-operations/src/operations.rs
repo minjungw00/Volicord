@@ -2133,10 +2133,6 @@ impl LocalOperations {
             baseline_analysis_snapshot_id,
         )
         .and_then(|candidate| candidate.content.as_ref()?.materiality_review.as_ref())
-        .filter(|review| {
-            review.goal_context_id == goal_context_id
-                && review.baseline_analysis_snapshot_id == baseline_analysis_snapshot_id
-        })
         .and_then(|review| review.executable_work_scope.as_ref())
         .map(|binding| binding.scope.clone())
         .unwrap_or_default();
@@ -6073,19 +6069,17 @@ fn checkpoint_review_candidate(
                 )
                 && candidate.content.is_some()
         })
-        .max_by_key(|candidate| {
-            let exact = candidate
+        .filter(|candidate| {
+            candidate
                 .content
                 .as_ref()
                 .and_then(|content| content.materiality_review.as_ref())
                 .is_some_and(|review| {
                     review.goal_context_id == goal
                         && review.baseline_analysis_snapshot_id == baseline
-                });
-            // A nonmatching candidate remains available to explain the Goal or
-            // baseline mismatch when no exact basis exists.
-            (exact, candidate.created_at, candidate.id)
+                })
         })
+        .max_by_key(|candidate| (candidate.created_at, candidate.id))
 }
 
 pub(crate) const WORK_AUTHORITY_CONTINUATION: &str = "ready_for_work covers only current authority and bound executable scope. Check each new path, component, work context, or coupled artifact. Bind uncovered scope with materiality_review inspect before its first affected write. New material outcomes require Discovery/Materiality reevaluation. If Review/Discovery authority changes or binding becomes stale/invalid, stop affected writes and follow workflow.required_next_action until unblocked. Keep the original baseline: post-work analysis cannot replace pre-work authority or certify earlier writes. Covered edits need no new review.";

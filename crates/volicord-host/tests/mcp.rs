@@ -10684,6 +10684,67 @@ fn candidate_order_rejection_recovers_exact_review_without_submission() {
 }
 
 #[test]
+fn checkpoint_missing_work_review_identifies_the_current_basis() {
+    let (_temporary, mut adapter, project, _, _, review_request) = recovery_authoring_fixture();
+    let earlier = call(&mut adapter, "materiality_review", review_request);
+    assert_eq!(earlier["result"]["isError"], false, "{earlier}");
+    let turn = "Review the restored checkout and report the remaining work.";
+    let goal = structured(&call(&mut adapter, "context_record", json!({
+        "project_id":project,"user_turn":turn,"role":"goal","work_transition":"start_new","statement":turn
+    })))["context_item_id"].clone();
+    let analysis = structured(&call(
+        &mut adapter,
+        "repository_analyze",
+        json!({
+            "project_id":project,"goal_context_id":goal
+        }),
+    ))["analysis_snapshot_id"]
+        .clone();
+    assert!(goal.is_string() && analysis.is_string());
+    let before = adapter
+        .operations()
+        .canonical_basis(parse_project(&project))
+        .unwrap();
+    let refused = call(
+        &mut adapter,
+        "checkpoint_record",
+        json!({
+            "project_id":project,"goal_context_id":goal,"baseline_analysis_snapshot_id":analysis,
+            "kind":"pause","work_state":"paused","applied_decision_ids":[],
+            "verification_basis":{"state":"ordinary_change"},"verification":[{"state":"not_run"}],"next_step":"Review this Work's authority"
+        }),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let error = structured(&refused);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("a Materiality Review is required for this Goal and baseline"),
+        "{error}"
+    );
+    assert_eq!(error["details"]["checkpoint_recorded"], false);
+    assert_eq!(
+        error["details"]["bound_identities"]["goal_context_id"],
+        goal
+    );
+    assert_eq!(
+        error["details"]["bound_identities"]["baseline_analysis_snapshot_id"],
+        analysis
+    );
+    assert_eq!(
+        error["details"]["workflow"]["required_next_action"]["tool"],
+        "engineering_choice_discovery"
+    );
+    let after = adapter
+        .operations()
+        .canonical_basis(parse_project(&project))
+        .unwrap();
+    assert_eq!(after.checkpoint_history, before.checkpoint_history);
+    assert_eq!(after.active_decisions, before.active_decisions);
+}
+
+#[test]
 fn compatibility_recovery_names_exact_evidence_and_never_publishes_failed_checkpoint() {
     let (_temporary, mut adapter, project, discovery, materiality, request) =
         recovery_authoring_fixture();

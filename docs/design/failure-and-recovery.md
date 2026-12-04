@@ -341,6 +341,10 @@ success를 함께 보존한다. Aggregate caller는 모든 bounded child outcome
 failure/partial/degraded를 판정하며 첫 실패에서 나머지 독립 작업을 조용히 생략하지
 않는다.
 
+Checkpoint 요청의 Goal과 기준 스냅샷에 해당하는 Materiality Review가 없으면 그
+검토가 필요하다고 보고한다. MCP 오류는 요청의 두 식별자와 현재 Discovery 또는
+Review 절차를 함께 안내한다.
+
 Campaign mutations serialize on the campaign directory for the lifetime of
 the writer. An interruption during preparation releases the lock. The
 publication journal becomes visible only after the rollback files and staged

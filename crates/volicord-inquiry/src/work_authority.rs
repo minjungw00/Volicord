@@ -222,7 +222,7 @@ pub fn evaluate_work_authority(
         disposition: WorkAuthorityDisposition::ReviewMissing,
         next_action: Some(WorkAuthorityAction::RecordMaterialityReview),
         blocking: true,
-        reason: "a current pre-work Materiality Review is required".to_owned(),
+        reason: "a Materiality Review is required for this Goal and baseline".to_owned(),
         satisfied_requirements: Vec::new(),
         unresolved_requirements: Vec::new(),
         scope_mismatch: None,
@@ -255,7 +255,7 @@ pub fn evaluate_work_authority(
     let Some(candidate) = candidate_basis.review else {
         result.unresolved_requirements.push(requirement(
             None,
-            "no Materiality Review exists; this is not evidence that no Question is required",
+            "complete Engineering Choice Discovery and Materiality Review for this Goal and pre-work baseline to establish work authority",
             Vec::new(),
         ));
         return result;
