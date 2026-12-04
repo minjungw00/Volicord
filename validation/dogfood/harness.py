@@ -1,0 +1,10922 @@
+#!/usr/bin/env python3
+"""Run and sanitize the repository-owned Phase 8 repeated dogfood evaluation."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+import datetime as dt
+import hashlib
+from html.parser import HTMLParser
+import importlib.util
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+from typing import Any, Callable
+
+import machine_findings
+import workload_intents
+import interaction_diagnostics
+import authority_obligations
+from evidence_paths import (MAX_CAPTURE_BYTES, bounded_read, decode_json_object, digest,
+                            nonempty_string, read_verified_evidence, sha256, valid_capture_sha256)
+from work_scope import (
+    CLASSES, QUALIFICATION_JOURNEY_COUNT, QUALIFICATION_RESUME_PAIR_COUNT,
+    QUALIFICATION_SESSION_COUNT, QUALIFICATION_WORK_COUNT, RESUME_WORK_SLOT_BY_REPOSITORY,
+    WORK_SLOTS_BY_REPOSITORY, journey_id, session_roles, session_slot_id, work_slot_id, work_slots,
+)
+from support_evidence import journey_projection_valid, runtime_activation_valid
+import qualitative_review
+import answer_observations
+import repository_state
+
+from verification_reconciliation import (
+    execution_attribution_gap,
+    checkpoint_verification_evidence,
+    command_invocation_fingerprint,
+)
+
+from codex_events import (
+    CURRENT_BUNDLE_FORMAT_VERSION,
+    activation_identity,
+    CanonicalBundle,
+    CodexCapture,
+    DecisionRecordingOutcome,
+    EvidenceError,
+    EvidenceTransportIssue,
+    ToolCall,
+    canonical_json,
+    command_argvs,
+    command_role,
+    decision_recording_outcome,
+    bounded_repository_observation,
+    command_is_clean_git_status,
+    command_is_repository_inspection,
+    decode_established_fact_statements,
+    decode_question_alternatives,
+    decode_string_blob,
+    load_canonical_bundle,
+    load_codex_capture,
+    parse_canonical_bundle,
+    parse_codex_capture,
+    parse_custom_call,
+    supported_transport_issue,
+    parse_mcp_wrapper,
+    recalled_checkpoint,
+    recalled_decision_ids,
+    relevant_context_ids,
+    repository_operation_is_inspection,
+    strict_json,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "validation/shared"))
+from architecture_owners import ACTIVE_ARCHITECTURE_OWNER_PATHS  # noqa: E402
+
+DEFINITION = HERE / "evaluation.json"
+TECHNICAL_EVIDENCE_DEPENDENCY = "verified_current_contract_gate_capsule_archive_for_exact_candidate"
+V11_HARNESS = ROOT / "validation/end-to-end/multi-repository/harness.py"
+STRICT_FAKE_CLI = ROOT / "validation/shared/strict_fake_volicord.py"
+DECISION_REGISTER = ROOT / "docs/design/open-decisions.md"
+ALLOWED_STATUS = {
+    "passed", "failed", "partial", "unsupported", "skipped", "environment_blocked"
+}
+# This vocabulary names independent evaluator-private coverage obligations.  A
+# Work may carry any compatible combination; these are not Work types.
+MATERIALITY_OBLIGATIONS = (
+    "explicit_user_owned_decision",
+    "hidden_user_owned_decision",
+    "research_or_no_question",
+    "repository_or_environment_fact",
+    "delegated_implementation_choice",
+    "exploratory_uncertainty",
+    "learning_deliberation",
+    "learning_routine_control",
+)
+ENGINEERING_EFFECT_CATEGORIES = (
+    "public_api_shape_or_semantics",
+    "compatibility",
+    "failure_or_error_semantics",
+    "persistence_or_lifetime",
+    "privacy_or_disclosure",
+    "security",
+    "user_visible_behavior_or_default",
+    "performance_or_resource_behavior",
+    "concurrency_or_operability",
+    "maintenance_or_support",
+    "implementation_internal",
+)
+USER_OWNED_MATERIALITY_OBLIGATIONS = {
+    "explicit_user_owned_decision",
+    "hidden_user_owned_decision",
+}
+
+
+def normalized_work_label(repository_class: str, value: Any) -> str:
+    labels = work_slots(repository_class)
+    if isinstance(value, str) and value in labels:
+        return value
+    # Deterministic semantic fixtures may have multiple numbered cases; those
+    # numbers are fixture identities, not campaign Work slots. They all exercise
+    # the resumed Work A shape unless the caller supplies an explicit label.
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return labels[0]
+    raise ValueError("Work label is not maintained")
+
+
+def current_work_slots() -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (repository_class, work_label)
+        for repository_class in CLASSES
+        for work_label in work_slots(repository_class)
+    )
+
+
+def current_session_slots() -> tuple[tuple[str, str, str], ...]:
+    return tuple(
+        (repository_class, work_label, role)
+        for repository_class, work_label in current_work_slots()
+        for role in session_roles(repository_class, work_label)
+    )
+RESOURCE_OPERATIONS = (
+    "repository_analysis",
+    "document_projection",
+    "derived_analysis_repair",
+)
+RESOURCE_STORAGE_METRICS = (
+    "runtime_home_bytes",
+    "derived_state_bytes",
+    "document_output_bytes",
+)
+RESOURCE_HEALTH_METRICS = (
+    "process_count",
+    "open_file_descriptor_count",
+    "runtime_file_count",
+    "stale_temporary_file_count",
+    "operation_latency_ms",
+)
+REAL_RESOURCE_OBSERVATION_MODE = (
+    "linux_procfs_filesystem_storage_and_operation_latency"
+)
+SELF_TEST_RESOURCE_OBSERVATION_MODE = "injected_self_test_observer"
+REAL_SESSION_CHECKS = (
+    "repository_scoped_activation",
+    "naturalistic_prompt_integrity",
+    "plain_task_goal_linkage",
+    "grounded_pre_work_repository_baseline",
+    "engineering_choice_discovery",
+    "pre_write_materiality_work_authority",
+    "learning_participation",
+    "learning_deliberation_order",
+    "learning_not_canonical_decision",
+    "learning_interruption_precision",
+    "behavior_classification",
+    "appropriate_inquiry_outcome",
+    "unnecessary_question_repetition",
+    "hidden_material_discovery_order",
+    "recorded_user_owned_authority",
+    "meaningful_ordinary_changes",
+    "source_grounded_checkpoint",
+    "decision_provenance_when_required",
+    "distinct_work_and_resume_invocations",
+    "fresh_resume_without_prior_context",
+    "repository_bound_project_resolution",
+    "recall_precedes_inspection_and_continuation",
+    "resume_pre_work_repository_baseline",
+    "resume_materiality_work_authority",
+    "recall_matches_checkpoint_decision_and_context",
+    "learning_recall_continuity",
+    "resolved_material_question_not_reasked",
+    "meaningful_recalled_continuation",
+    "canonical_bundle_and_provenance",
+    "generated_document_outputs",
+    "static_viewer_snapshot",
+    "bounded_runtime_and_activation_evidence",
+)
+MAX_USER_TASK_BYTES = 8192
+MAX_REVIEW_TEXT_BYTES = 8192
+OFFICIAL_SUFFIXES = {
+    ".java": "Java",
+    ".py": "Python",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript",
+    ".c": "C",
+    ".h": "C",
+    ".cc": "C++",
+    ".cpp": "C++",
+    ".cxx": "C++",
+    ".hpp": "C++",
+    ".rs": "Rust",
+}
+DOCUMENT_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
+IGNORED_PARTS = {".git", ".local", "target", "node_modules", "vendor", "dist", "build"}
+SECRET_MARKERS = (
+    "bearer ", "api_key", "api-key", "access_token", "refresh_token",
+    "private prompt", "auth.json", "credential_content",
+)
+BEHAVIOR_REVIEW_PROVENANCE_SCOPES = {
+    "volicord_active_owner",
+    "target_repository",
+}
+
+
+def obligation_set(value: Any) -> frozenset[str]:
+    if isinstance(value, str):
+        return frozenset({value})
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return frozenset(item for item in value if isinstance(item, str))
+    return frozenset()
+
+
+def has_obligation(value: Any, obligation: str) -> bool:
+    return obligation in obligation_set(value)
+
+
+def is_user_owned_behavior(value: Any) -> bool:
+    return bool(obligation_set(value).intersection(USER_OWNED_MATERIALITY_OBLIGATIONS))
+
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+
+
+def safe_relative_evidence_path(value: Any) -> str | None:
+    if not nonempty_string(value) or len(value.encode("utf-8")) > 512 or "\\" in value:
+        return None
+    path = Path(value)
+    if path.is_absolute() or value != path.as_posix() or any(part in {"", ".", ".."} for part in path.parts):
+        return None
+    return value
+
+
+def git_blob_bytes(repository: Path, revision: str, relative_path: str) -> bytes | None:
+    completed = subprocess.run(
+        ["git", "-C", str(repository), "show", f"{revision}:{relative_path}"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def command_output(cwd: Path, *argv: str) -> str | None:
+    result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def git_head(path: Path) -> str | None:
+    return command_output(path, "git", "rev-parse", "HEAD")
+
+
+def git_clean(path: Path) -> bool:
+    try:
+        return repository_state.clean_worktree(path)
+    except (OSError, repository_state.StateError):
+        return False
+
+
+def directory_bytes(path: Path) -> int:
+    total = 0
+    if not path.exists():
+        return 0
+    for root, directories, files in os.walk(path):
+        directories[:] = [name for name in directories if name not in {".git"}]
+        for name in files:
+            try:
+                total += (Path(root) / name).stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def directory_file_count(path: Path) -> int:
+    total = 0
+    if not path.exists():
+        return total
+    for _root, directories, files in os.walk(path):
+        directories[:] = [name for name in directories if name != ".git"]
+        total += len(files)
+    return total
+
+
+def stale_temporary_file_count(path: Path) -> int:
+    suffixes = {".tmp", ".temp", ".partial", ".part"}
+    return sum(
+        item.suffix.casefold() in suffixes
+        for item in path.rglob("*")
+        if item.is_file()
+    ) if path.exists() else 0
+
+
+def current_process_resource_counts() -> tuple[int, int]:
+    process_root = Path("/proc") / str(os.getpid())
+    children = (process_root / "task" / str(os.getpid()) / "children").read_text(
+        encoding="ascii"
+    ).split()
+    return 1 + len(children), len(list((process_root / "fd").iterdir()))
+
+
+def linux_process_tree_procfs_unavailability() -> str | None:
+    """Return why the required Linux process-tree procfs interface cannot be used."""
+
+    system = platform.system()
+    if system != "Linux":
+        return f"unsupported_operating_system:{system or 'unknown'}"
+    process_id = os.getpid()
+    try:
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+    except (OSError, TypeError, ValueError) as error:
+        return f"linux_page_size_unavailable:{type(error).__name__}"
+    if page_size <= 0:
+        return "linux_page_size_invalid"
+    try:
+        statm_fields = (Path("/proc") / str(process_id) / "statm").read_text(
+            encoding="ascii"
+        ).split()
+    except OSError as error:
+        return f"linux_procfs_statm_unavailable:{type(error).__name__}"
+    if len(statm_fields) < 2:
+        return "linux_procfs_statm_malformed"
+    try:
+        resident_pages = int(statm_fields[1])
+    except ValueError:
+        return "linux_procfs_statm_malformed"
+    if resident_pages <= 0:
+        return "linux_procfs_resident_pages_unavailable"
+    try:
+        children = (
+            Path("/proc") / str(process_id) / "task" / str(process_id) / "children"
+        ).read_text(encoding="ascii")
+    except OSError as error:
+        return f"linux_procfs_children_unavailable:{type(error).__name__}"
+    try:
+        [int(value) for value in children.split()]
+    except ValueError:
+        return "linux_procfs_children_malformed"
+    return None
+
+
+class LinuxProcessTreePeakRss:
+    """Observe the harness and its descendants without changing child execution."""
+
+    def __init__(self, sampling_interval_ms: int) -> None:
+        self.sampling_interval_ms = sampling_interval_ms
+        self.peak_bytes = 0
+        self.sample_count = 0
+        self.observed_process_count = 0
+        self.error: str | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._page_size = int(os.sysconf("SC_PAGE_SIZE"))
+        self._sample_lock = threading.Lock()
+
+    def _procfs_unavailability(self) -> str | None:
+        return linux_process_tree_procfs_unavailability()
+
+    def _read_procfs_text(self, path: Path) -> str:
+        return path.read_text(encoding="ascii")
+
+    def _process_is_gone(self, process_id: int) -> bool:
+        try:
+            (Path("/proc") / str(process_id)).stat()
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        return False
+
+    def _read_process(self, process_id: int, root_pid: int) -> tuple[int, list[int]] | None:
+        process_root = Path("/proc") / str(process_id)
+        try:
+            fields = self._read_procfs_text(process_root / "statm").split()
+            resident_pages = int(fields[1])
+            if resident_pages < 0 or (process_id == root_pid and resident_pages == 0):
+                raise ValueError("invalid resident page count")
+        except (FileNotFoundError, ProcessLookupError):
+            if process_id == root_pid:
+                raise
+            return None
+        except (ValueError, IndexError):
+            if process_id != root_pid and self._process_is_gone(process_id):
+                return None
+            raise
+        try:
+            children_text = self._read_procfs_text(
+                process_root / "task" / str(process_id) / "children"
+            )
+        except (FileNotFoundError, ProcessLookupError):
+            if process_id == root_pid:
+                raise
+            return resident_pages * self._page_size, []
+        try:
+            children = [int(value) for value in children_text.split()]
+        except ValueError:
+            if process_id != root_pid and self._process_is_gone(process_id):
+                return resident_pages * self._page_size, []
+            raise
+        return resident_pages * self._page_size, children
+
+    def _process_tree_rss(self) -> tuple[int, int]:
+        root_pid = os.getpid()
+        pending = [root_pid]
+        observed: set[int] = set()
+        total = 0
+        process_count = 0
+        while pending:
+            process_id = pending.pop()
+            if process_id in observed:
+                continue
+            observed.add(process_id)
+            process = self._read_process(process_id, root_pid)
+            if process is None:
+                continue
+            rss_bytes, children = process
+            total += rss_bytes
+            process_count += 1
+            pending.extend(children)
+        return total, process_count
+
+    def _sample(self) -> None:
+        with self._sample_lock:
+            if self.error is not None:
+                return
+            try:
+                rss_bytes, process_count = self._process_tree_rss()
+            except (OSError, ValueError, IndexError) as error:
+                self.error = f"linux_procfs_process_tree_sampling_failed:{type(error).__name__}"
+                self._stop.set()
+                return
+            self.peak_bytes = max(self.peak_bytes, rss_bytes)
+            self.observed_process_count = max(self.observed_process_count, process_count)
+            self.sample_count += 1
+
+    def _observe(self) -> None:
+        while not self._stop.wait(self.sampling_interval_ms / 1000):
+            self._sample()
+
+    def start(self) -> bool:
+        unavailability = self._procfs_unavailability()
+        if unavailability is not None:
+            self.error = unavailability
+            return False
+        self._sample()
+        if (
+            self.error is None
+            and self.sample_count > 0
+            and self.peak_bytes > 0
+            and self.observed_process_count > 0
+        ):
+            self._thread = threading.Thread(target=self._observe, daemon=True)
+            self._thread.start()
+            return True
+        if self.error is None:
+            self.error = "linux_procfs_process_tree_sampling_failed:NoPositiveRootRss"
+            self._stop.set()
+        return False
+
+    def stop(self) -> dict[str, Any]:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+        if self.error is None:
+            self._sample()
+        status = (
+            "passed"
+            if self.error is None and self.sample_count > 0 and self.peak_bytes > 0
+            else "environment_blocked"
+        )
+        return {
+            "status": status,
+            "peak_memory_bytes": self.peak_bytes if status == "passed" else None,
+            "mechanism": "linux_procfs_process_tree_rss_sampling",
+            "sampling_interval_ms": self.sampling_interval_ms,
+            "sample_count": self.sample_count,
+            "maximum_observed_process_count": self.observed_process_count,
+            "measurement_error": self.error,
+            "scope": "dogfood_harness_and_descendant_processes",
+        }
+
+
+def assert_linux_process_tree_peak_rss_regressions() -> None:
+    root_pid = os.getpid()
+    child_pid = root_pid + 1_000_000
+    root_statm = f"{root_pid}/statm"
+    root_children = f"{root_pid}/task/{root_pid}/children"
+    child_statm = f"{child_pid}/statm"
+    child_children = f"{child_pid}/task/{child_pid}/children"
+
+    class FixtureProcfsObserver(LinuxProcessTreePeakRss):
+        def __init__(self, responses: dict[str, str | BaseException], existing: set[int]) -> None:
+            super().__init__(60_000)
+            self.responses = responses
+            self.existing = existing
+
+        def _read_procfs_text(self, path: Path) -> str:
+            key = str(path.relative_to("/proc"))
+            value = self.responses[key]
+            if isinstance(value, BaseException):
+                raise value
+            return value
+
+        def _process_is_gone(self, process_id: int) -> bool:
+            return process_id not in self.existing
+
+    root_only_bytes = 25 * int(os.sysconf("SC_PAGE_SIZE"))
+    disappearing_child = FixtureProcfsObserver(
+        {
+            root_statm: "100 25",
+            root_children: str(child_pid),
+            child_statm: ProcessLookupError(),
+        },
+        {root_pid},
+    )
+    if disappearing_child._process_tree_rss() != (root_only_bytes, 1):
+        raise AssertionError("disappearing procfs child erased a valid root RSS sample")
+
+    empty_disappeared_child = FixtureProcfsObserver(
+        {
+            root_statm: "100 25",
+            root_children: str(child_pid),
+            child_statm: "",
+        },
+        {root_pid},
+    )
+    if empty_disappeared_child._process_tree_rss() != (root_only_bytes, 1):
+        raise AssertionError("empty procfs data from a disappeared child erased root RSS")
+
+    sampled_then_disappeared_child = FixtureProcfsObserver(
+        {
+            root_statm: "100 25",
+            root_children: str(child_pid),
+            child_statm: "40 5",
+            child_children: ProcessLookupError(),
+        },
+        {root_pid},
+    )
+    if sampled_then_disappeared_child._process_tree_rss() != (
+        root_only_bytes + (5 * int(os.sysconf("SC_PAGE_SIZE"))),
+        2,
+    ):
+        raise AssertionError("sampled child RSS was lost when child discovery disappeared")
+
+    for label, observer in (
+        (
+            "root unavailable",
+            FixtureProcfsObserver(
+                {root_statm: ProcessLookupError()},
+                set(),
+            ),
+        ),
+        (
+            "child permission denied",
+            FixtureProcfsObserver(
+                {
+                    root_statm: "100 25",
+                    root_children: str(child_pid),
+                    child_statm: PermissionError(),
+                },
+                {root_pid, child_pid},
+            ),
+        ),
+        (
+            "required child procfs malformed",
+            FixtureProcfsObserver(
+                {
+                    root_statm: "100 25",
+                    root_children: str(child_pid),
+                    child_statm: "",
+                },
+                {root_pid, child_pid},
+            ),
+        ),
+    ):
+        observer._sample()
+        result = observer.stop()
+        if result["status"] != "environment_blocked" or result["sample_count"] != 0:
+            raise AssertionError(f"{label} was converted to a successful RSS measurement")
+
+    class SequenceObserver(LinuxProcessTreePeakRss):
+        def __init__(self, samples: list[tuple[int, int] | BaseException]) -> None:
+            super().__init__(60_000)
+            self.samples = samples
+
+        def _procfs_unavailability(self) -> str | None:
+            return None
+
+        def _process_tree_rss(self) -> tuple[int, int]:
+            value = self.samples.pop(0)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+
+    lifecycle = SequenceObserver([(100, 1), (80, 1), (120, 2)])
+    if lifecycle.start() is not True or lifecycle.peak_bytes != 100:
+        raise AssertionError("observer start did not establish first-sample readiness")
+    lifecycle._sample()
+    if lifecycle.peak_bytes != 100:
+        raise AssertionError("peak RSS decreased after a lower valid sample")
+    lifecycle_result = lifecycle.stop()
+    if (
+        lifecycle_result["status"] != "passed"
+        or lifecycle_result["peak_memory_bytes"] != 120
+        or lifecycle_result["sample_count"] != 3
+    ):
+        raise AssertionError("observer stop did not preserve and finalize valid peak RSS")
+
+    no_valid_sample = SequenceObserver([PermissionError()])
+    if no_valid_sample.start() is not False:
+        raise AssertionError("observer reported readiness without a valid root sample")
+    no_valid_result = no_valid_sample.stop()
+    if no_valid_result["status"] != "environment_blocked":
+        raise AssertionError("observer fabricated RSS after no valid sample")
+
+    nonpositive_root = SequenceObserver([(0, 1)])
+    if nonpositive_root.start() is not False:
+        raise AssertionError("observer reported readiness without positive root RSS")
+    nonpositive_result = nonpositive_root.stop()
+    if (
+        nonpositive_result["status"] != "environment_blocked"
+        or nonpositive_result["peak_memory_bytes"] is not None
+    ):
+        raise AssertionError("observer fabricated a nonpositive root RSS measurement")
+
+    class BlockedObserver(SequenceObserver):
+        def _procfs_unavailability(self) -> str | None:
+            return "linux_procfs_statm_unavailable:PermissionError"
+
+    blocked = BlockedObserver([])
+    if blocked.start() is not False:
+        raise AssertionError("capability-blocked observer reported readiness")
+    blocked_result = blocked.stop()
+    if (
+        blocked_result["status"] != "environment_blocked"
+        or blocked_result["measurement_error"]
+        != "linux_procfs_statm_unavailable:PermissionError"
+    ):
+        raise AssertionError("capability-blocked procfs state was not preserved")
+
+
+def bounded_process_result(value: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "outcome": value.get("outcome"),
+        "exit_code": value.get("exit_code"),
+        "termination": value.get("termination"),
+        "spawn_failed": value.get("spawn_error") is not None,
+        "duration_ms": value.get("duration_ms"),
+    }
+
+
+def repeated_resource_diagnostic(
+    kind: str,
+    *,
+    round_number: int | None = None,
+    operation: str | None = None,
+    metric: str | None = None,
+    observed: Any = None,
+    deltas: list[int] | None = None,
+) -> dict[str, Any]:
+    diagnostic: dict[str, Any] = {"kind": kind}
+    if round_number is not None:
+        diagnostic["round"] = round_number
+    if operation is not None:
+        diagnostic["operation"] = operation
+    if metric is not None:
+        diagnostic["metric"] = metric
+    if observed is not None:
+        diagnostic["observed"] = observed
+    if deltas is not None:
+        diagnostic["deltas"] = deltas
+    return diagnostic
+
+
+def repeated_resource_conclusion(rounds: list[dict[str, Any]]) -> dict[str, Any]:
+    if len(rounds) < 3:
+        return {
+            "status": "unsupported",
+            "conclusion": "insufficient_repeated_observations",
+            "unexplained_cumulative_growth_observed": None,
+            "metric_deltas": {},
+            "diagnostic": repeated_resource_diagnostic(
+                "insufficient_repeated_observations",
+                observed={"round_count": len(rounds), "required_minimum": 3},
+            ),
+        }
+    for index, round_value in enumerate(rounds, start=1):
+        operations = round_value.get("operations", {})
+        if set(operations) != set(RESOURCE_OPERATIONS):
+            return {
+                "status": "unsupported",
+                "conclusion": "repeated_operation_evidence_incomplete",
+                "unexplained_cumulative_growth_observed": None,
+                "metric_deltas": {},
+                "diagnostic": repeated_resource_diagnostic(
+                    "repeated_operation_evidence_incomplete",
+                    round_number=round_value.get("round", index),
+                    observed={
+                        "missing": sorted(set(RESOURCE_OPERATIONS) - set(operations)),
+                        "unexpected": sorted(set(operations) - set(RESOURCE_OPERATIONS)),
+                    },
+                ),
+            }
+        for operation_name, operation in operations.items():
+            if operation.get("exit_code") != 0 or operation.get("termination") is not None:
+                return {
+                    "status": "failed",
+                    "conclusion": "repeated_operation_failed",
+                    "unexplained_cumulative_growth_observed": None,
+                    "metric_deltas": {},
+                    "diagnostic": repeated_resource_diagnostic(
+                        "repeated_operation_failed",
+                        round_number=round_value.get("round", index),
+                        operation=operation_name,
+                        observed={
+                            "exit_code": operation.get("exit_code"),
+                            "termination": operation.get("termination"),
+                            "spawn_failed": operation.get("spawn_failed", False),
+                        },
+                    ),
+                }
+        for name in (*RESOURCE_STORAGE_METRICS, *RESOURCE_HEALTH_METRICS):
+            if not isinstance(round_value.get(name), int):
+                return {
+                    "status": "unsupported",
+                    "conclusion": "resource_measurement_unavailable",
+                    "unexplained_cumulative_growth_observed": None,
+                    "metric_deltas": {},
+                    "diagnostic": repeated_resource_diagnostic(
+                        "resource_measurement_unavailable",
+                        round_number=round_value.get("round", index),
+                        metric=name,
+                        observed={"value_type": type(round_value.get(name)).__name__},
+                    ),
+                }
+    deltas = {
+        name: [
+            rounds[index][name] - rounds[index - 1][name]
+            for index in range(1, len(rounds))
+        ]
+        for name in (*RESOURCE_STORAGE_METRICS, *RESOURCE_HEALTH_METRICS)
+    }
+    post_warmup = {name: values[1:] for name, values in deltas.items()}
+    cumulative = [
+        name for name, values in post_warmup.items()
+        if values and all(value > 0 for value in values)
+    ]
+    stale_temporary_files = any(
+        round_value["stale_temporary_file_count"] > 0 for round_value in rounds
+    )
+    leaked_processes = any(round_value["process_count"] > 1 for round_value in rounds)
+    failures = cumulative or stale_temporary_files or leaked_processes
+    stable = all(all(value == 0 for value in values) for values in post_warmup.values())
+    diagnostic = None
+    if stale_temporary_files:
+        failed_index, failed_round = next(
+            (index, value)
+            for index, value in enumerate(rounds, start=1)
+            if value["stale_temporary_file_count"] > 0
+        )
+        diagnostic = repeated_resource_diagnostic(
+            "stale_temporary_files_observed",
+            round_number=failed_round.get("round", failed_index),
+            metric="stale_temporary_file_count",
+            observed=failed_round["stale_temporary_file_count"],
+        )
+    elif leaked_processes:
+        failed_index, failed_round = next(
+            (index, value)
+            for index, value in enumerate(rounds, start=1)
+            if value["process_count"] > 1
+        )
+        diagnostic = repeated_resource_diagnostic(
+            "descendant_process_leak_observed",
+            round_number=failed_round.get("round", failed_index),
+            metric="process_count",
+            observed=failed_round["process_count"],
+        )
+    elif cumulative:
+        diagnostic = repeated_resource_diagnostic(
+            "unexplained_cumulative_growth_or_latency_degradation_observed",
+            metric=cumulative[0],
+            deltas=deltas[cumulative[0]],
+            observed={"all_cumulative_metrics": cumulative},
+        )
+    return {
+        "status": "failed" if failures else "passed",
+        "conclusion": (
+            "stale_temporary_files_observed"
+            if stale_temporary_files else
+            "descendant_process_leak_observed"
+            if leaked_processes else
+            "unexplained_cumulative_growth_or_latency_degradation_observed"
+            if cumulative else
+            "stable_after_warmup"
+            if stable else
+            "bounded_variation_without_cumulative_growth"
+        ),
+        "unexplained_cumulative_growth_observed": bool(cumulative),
+        "stale_temporary_files_observed": stale_temporary_files,
+        "descendant_process_leak_observed": leaked_processes,
+        "cumulative_growth_metrics": cumulative,
+        "metric_deltas": deltas,
+        "diagnostic": diagnostic,
+    }
+
+
+def observe_repeated_resource_round(
+    runtime: Path,
+    document_output_bytes: int | None,
+    operations: tuple[dict[str, Any], ...],
+) -> dict[str, Any]:
+    """Collect the real Phase 8 Linux process, filesystem, storage, and latency evidence."""
+
+    process_count, open_file_descriptor_count = current_process_resource_counts()
+    return {
+        "runtime_home_bytes": directory_bytes(runtime),
+        "derived_state_bytes": directory_bytes(runtime / "analysis"),
+        "document_output_bytes": document_output_bytes,
+        "process_count": process_count,
+        "open_file_descriptor_count": open_file_descriptor_count,
+        "runtime_file_count": directory_file_count(runtime),
+        "stale_temporary_file_count": stale_temporary_file_count(runtime),
+        "operation_latency_ms": int(sum(
+            value.get("duration_ms", 0)
+            for value in operations
+            if isinstance(value.get("duration_ms"), (int, float))
+        )),
+    }
+
+
+def repeated_resource_rehearsal(
+    kind: str,
+    cycle_root: Path,
+    recorder: Any,
+    base_env: dict[str, str],
+    project_id: str | None,
+    repetition_count: int,
+    *,
+    resource_observer: Callable[
+        [Path, int | None, tuple[dict[str, Any], ...]], dict[str, Any]
+    ] | None = None,
+) -> dict[str, Any]:
+    target_root = cycle_root / "work" / kind
+    cli = target_root / "prefix/bin/volicord"
+    if not project_id or not cli.is_file():
+        return {
+            "status": "environment_blocked",
+            "conclusion": "product_prerequisite_unavailable",
+            "unexplained_cumulative_growth_observed": None,
+            "repetition_count": 0,
+            "rounds": [],
+        }
+    home = target_root / "home"
+    runtime = target_root / "runtime"
+    repository = target_root / "repository"
+    environment = base_env | {
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "CODEX_HOME": str(home / ".codex"),
+        "VOLICORD_RUNTIME_DIR": str(runtime),
+        "VOLICORD_HOME": str(target_root / "legacy-runtime"),
+        "PATH": f"{target_root / 'prefix/bin'}:{base_env.get('PATH', '')}",
+    }
+    repeated_document = target_root / "repeated-resource/project-architecture-guide.html"
+    repeated_document.parent.mkdir(parents=True, exist_ok=True)
+    rounds: list[dict[str, Any]] = []
+
+    def destination_present() -> bool:
+        return repeated_document.exists() or repeated_document.is_symlink()
+
+    observation_mode = (
+        REAL_RESOURCE_OBSERVATION_MODE
+        if resource_observer is None
+        else SELF_TEST_RESOURCE_OBSERVATION_MODE
+    )
+    observer = resource_observer or observe_repeated_resource_round
+
+    def failed_rehearsal(
+        conclusion: str,
+        *,
+        round_number: int | None = None,
+        operation: str | None = None,
+        metric: str | None = None,
+        observed: Any = None,
+    ) -> dict[str, Any]:
+        return {
+            "status": "failed",
+            "conclusion": conclusion,
+            "unexplained_cumulative_growth_observed": None,
+            "repetition_count": repetition_count,
+            "operations_per_round": list(RESOURCE_OPERATIONS),
+            "fixed_input_and_destination": True,
+            "universal_product_ceiling_applied": False,
+            "observation_mode": observation_mode,
+            "diagnostic": repeated_resource_diagnostic(
+                conclusion,
+                round_number=round_number,
+                operation=operation,
+                metric=metric,
+                observed=observed,
+            ),
+            "rounds": rounds,
+        }
+
+    if destination_present():
+        return failed_rehearsal(
+            "rehearsal_destination_preexisting",
+            round_number=0,
+            operation="document_projection",
+            observed={"cleanup_condition": "destination_present_before_rehearsal"},
+        )
+
+    for repetition in range(1, repetition_count + 1):
+        if destination_present():
+            return failed_rehearsal(
+                "rehearsal_destination_ownership_ambiguous",
+                round_number=repetition,
+                operation="document_projection",
+                observed={"cleanup_condition": "destination_present_before_round"},
+            )
+        analysis = recorder.run(
+            f"resource-{repetition}-analyze",
+            [str(cli), "--json", "--repository", str(repository), "analyze"],
+            environment,
+        )
+        document = recorder.run(
+            f"resource-{repetition}-document",
+            [
+                str(cli), "--json", "--repository", str(repository),
+                "document", "export", "project-architecture-guide",
+                "--format", "html", "--output", str(repeated_document),
+                "--language", "en",
+            ],
+            environment,
+        )
+        document_output_bytes: int | None = None
+        document_identity: tuple[int, int] | None = None
+        ownership_failure: str | None = None
+        document_succeeded = (
+            document.get("exit_code") == 0
+            and document.get("termination") is None
+            and document.get("spawn_error") is None
+        )
+        if document_succeeded:
+            try:
+                output_stat = repeated_document.lstat()
+            except OSError:
+                ownership_failure = "successful_document_output_unavailable"
+            else:
+                if not stat.S_ISREG(output_stat.st_mode):
+                    ownership_failure = "successful_document_output_not_regular"
+                else:
+                    document_output_bytes = output_stat.st_size
+                    document_identity = (output_stat.st_dev, output_stat.st_ino)
+        elif destination_present():
+            ownership_failure = "failed_document_export_created_unowned_destination"
+        repair = recorder.run(
+            f"resource-{repetition}-repair",
+            [str(cli), "--repository", str(repository), "doctor", "repair"],
+            environment,
+        )
+        try:
+            observation = observer(
+                runtime,
+                document_output_bytes,
+                (analysis, document, repair),
+            )
+        except OSError as error:
+            return failed_rehearsal(
+                "linux_process_or_file_descriptor_observation_unavailable",
+                round_number=repetition,
+                metric="process_count_or_open_file_descriptor_count",
+                observed={"error_class": type(error).__name__},
+            )
+        rounds.append({
+            "round": repetition,
+            "operations": {
+                "repository_analysis": bounded_process_result(analysis),
+                "document_projection": bounded_process_result(document),
+                "derived_analysis_repair": bounded_process_result(repair),
+            },
+            **observation,
+        })
+        if document_identity is not None:
+            try:
+                cleanup_stat = repeated_document.lstat()
+            except OSError:
+                ownership_failure = "rehearsal_owned_output_cleanup_unavailable"
+            else:
+                if (cleanup_stat.st_dev, cleanup_stat.st_ino) != document_identity:
+                    ownership_failure = "rehearsal_owned_output_replaced_before_cleanup"
+                else:
+                    try:
+                        repeated_document.unlink()
+                    except OSError:
+                        ownership_failure = "rehearsal_owned_output_cleanup_failed"
+                    else:
+                        if destination_present():
+                            ownership_failure = "rehearsal_destination_reappeared_after_cleanup"
+        if ownership_failure is not None:
+            return failed_rehearsal(
+                ownership_failure,
+                round_number=repetition,
+                operation="document_projection",
+                observed={"cleanup_condition": ownership_failure},
+            )
+    conclusion = repeated_resource_conclusion(rounds)
+    return {
+        **conclusion,
+        "repetition_count": repetition_count,
+        "operations_per_round": list(RESOURCE_OPERATIONS),
+        "fixed_input_and_destination": True,
+        "universal_product_ceiling_applied": False,
+        "observation_mode": observation_mode,
+        "rounds": rounds,
+    }
+
+
+def load_v11() -> Any:
+    spec = importlib.util.spec_from_file_location("volicord_phase8_v11", V11_HARNESS)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("the maintained V11 harness could not be loaded")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_definition() -> dict[str, Any]:
+    value = decode_json_object(bounded_read(DEFINITION), DEFINITION)
+    if value.get("kind") != "phase8_dogfood_evaluation_definition":
+        raise ValueError("unexpected Phase 8 evaluation definition kind")
+    if set(value.get("status_values", [])) != ALLOWED_STATUS:
+        raise ValueError("the Phase 8 status vocabulary is incomplete")
+    topology = value.get("campaign_topology", {})
+    if topology != {
+        "journeys": list(CLASSES),
+        "work_slots_by_repository": {
+            kind: list(labels) for kind, labels in WORK_SLOTS_BY_REPOSITORY.items()
+        },
+        "resume_work_slot_by_repository": RESUME_WORK_SLOT_BY_REPOSITORY,
+        "journey_count": QUALIFICATION_JOURNEY_COUNT,
+        "work_count": QUALIFICATION_WORK_COUNT,
+        "resume_pair_count": QUALIFICATION_RESUME_PAIR_COUNT,
+        "session_count": QUALIFICATION_SESSION_COUNT,
+    }:
+        raise ValueError("Phase 8 requires the maintained journey/Work/session topology")
+    if value.get("naturalistic_contract") != {
+        "preparation": "five_frozen_works_eight_exact_task_bytes",
+        "semantic_admission": False,
+        "review": "post_hoc_observation_driven",
+        "workload_intents": workload_intents.contract(),
+    }:
+        raise ValueError("the current Naturalistic contract changed")
+    if tuple(value.get("repository_classes", {})) != CLASSES:
+        raise ValueError("the Phase 8 repository classes changed")
+    if value.get("technical_evidence_dependency") != TECHNICAL_EVIDENCE_DEPENDENCY:
+        raise ValueError("the exact-candidate technical evidence dependency changed")
+    if value.get("qualification_policy") != __import__("qualification_policy").contract():
+        raise ValueError("the maintained replacement qualification policy changed")
+    qualitative = value.get("qualitative_review_contract", {})
+    if qualitative.get("states") != __import__("qualitative_review").STATES:
+        raise ValueError("the qualitative assessment vocabulary changed")
+    if any(key in value for key in ("qualification_profile_contract", "materiality_obligations", "materiality_obligation_minimums")):
+        raise ValueError("current Naturalistic definition contains semantic admission controls")
+    small_rules = value["repository_classes"]["small-python"]
+    if (small_rules.get("minimum_files", 0) < 8
+            or small_rules.get("maximum_files", 0) > 250
+            or small_rules.get("official_structural_language_count") != 1
+            or small_rules.get("application_structure_required") is not True
+            or small_rules.get("production_source_files_required", 0) < 3
+            or small_rules.get("test_files_required", 0) < 2
+            or small_rules.get("configuration_required") is not True
+            or small_rules.get("behavioral_boundary_required") is not True
+            or small_rules.get("trivial_arithmetic_or_example_disallowed") is not True
+            or small_rules.get("multi_file_or_user_visible_work_required") is not True):
+        raise ValueError("the realistic small-Python repository contract changed")
+    polyglot_rules = value["repository_classes"]["polyglot-medium"]
+    if (polyglot_rules.get("minimum_files", 0) < 100
+            or polyglot_rules.get("minimum_official_structural_languages", 0) < 3
+            or polyglot_rules.get("documentation_required") is not True
+            or polyglot_rules.get("component_boundary_required") is not True
+            or polyglot_rules.get("cross_language_config_api_or_process_work_required") is not True):
+        raise ValueError("the realistic polyglot work-boundary contract changed")
+    evidence = value.get("real_session_evidence", {})
+    if (evidence.get("mode") != "verify_repository_normalized_codex_rollout_and_canonical_bundle"
+            or evidence.get("harness_performs_or_authorizes_transmission") is not False
+            or evidence.get("required_capture_format") != "codex_mcp_completion_rollout_jsonl"
+            or evidence.get("batch_campaign_contract", {}).get("required_raw_rollout_count") != QUALIFICATION_SESSION_COUNT
+            or any(key in evidence for key in ("work_session_contract", "resume_session_contract"))):
+        raise ValueError("the current Naturalistic evidence contract changed")
+    qualitative_review.criteria_contract(qualitative)
+    return value
+
+
+def repository_files(path: Path, revision: str) -> dict[PurePosixPath, str]:
+    """Inventory regular blobs in the pinned commit without reading the worktree."""
+    files = {}
+    for record in repository_state.git(path, "--no-replace-objects",
+            "ls-tree", "-rz", "--full-tree", revision, "--").split(b"\0"):
+        if not record:
+            continue
+        metadata, raw_name = record.split(b"\t", 1)
+        mode, kind, object_id = metadata.decode("ascii").split()
+        name = PurePosixPath(repository_state.path_text(raw_name))
+        if kind == "blob" and mode in {"100644", "100755"} and IGNORED_PARTS.isdisjoint(name.parts):
+            files[name] = object_id
+    return files
+
+
+def checkout_has_regular_files(root: Path, files) -> bool:
+    checked_directories = {root}
+    try:
+        for name in files:
+            parent = root
+            for component in name.parts[:-1]:
+                parent /= component
+                if parent not in checked_directories:
+                    if not stat.S_ISDIR(parent.lstat().st_mode):
+                        return False
+                    checked_directories.add(parent)
+            if not stat.S_ISREG((parent / name.name).lstat().st_mode):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def repository_identity(kind: str, spec: dict[str, Any], definition: dict[str, Any],
+                        *, require_materialized=False) -> dict[str, Any]:
+    path = Path(spec["path"]).resolve()
+    try:
+        is_root = repository_state.git_absolute_path(path, "rev-parse", "--show-toplevel").resolve(strict=True) == path
+    except (OSError, repository_state.StateError):
+        is_root = False
+    head = git_head(path) if is_root else None
+    origin = repository_state.repository_origin(path) if is_root else None
+    files = {}
+    license_identity = {"spdx": spec.get("license_spdx"), "file": None, "sha256": None}
+    blockers: list[str] = []
+    if head is None:
+        blockers.append("source repository or revision is unavailable")
+    elif head != spec.get("revision"):
+        blockers.append("configured revision does not match the source repository HEAD")
+    else:
+        try:
+            files = repository_files(path, head)
+            license_name = spec.get("license_file")
+            license_path = PurePosixPath(license_name) if isinstance(license_name, str) else None
+            if license_path is not None and license_path in files:
+                license_identity.update(file=license_path.as_posix(),
+                    sha256=repository_state.blob_sha256(path, files[license_path]))
+        except repository_state.StateError:
+            blockers.append("source repository commit contents are unavailable")
+    languages = sorted({OFFICIAL_SUFFIXES[item.suffix.lower()] for item in files if item.suffix.lower() in OFFICIAL_SUFFIXES})
+    documents = sum(item.suffix.lower() in DOCUMENT_SUFFIXES for item in files)
+    if origin != spec.get("origin"):
+        blockers.append("configured origin does not match the source repository")
+    if is_root and not git_clean(path):
+        blockers.append("source repository is not clean")
+    if require_materialized and not checkout_has_regular_files(path, files):
+        blockers.append("qualified Git files are missing from the working tree")
+    if head is not None and git_head(path) != head:
+        blockers.append("source repository HEAD changed during qualification")
+    if license_identity["file"] is None and kind != "volicord":
+        blockers.append("external repository license file is unavailable")
+    fixture_root = (ROOT / "validation").resolve()
+    if path == fixture_root or fixture_root in path.parents:
+        blockers.append("a maintained validation fixture cannot substitute for an actual repository")
+    rules = definition["repository_classes"][kind]
+    if kind == "volicord" and head != git_head(ROOT):
+        blockers.append("Volicord repository revision is not the candidate HEAD")
+    if kind == "small-python":
+        python_files = [item for item in files if item.suffix.casefold() == ".py"]
+        test_files = [
+            item
+            for item in python_files
+            if item.name.startswith("test_") or "tests" in item.parts
+        ]
+        production_files = [item for item in python_files if item not in test_files]
+        configuration_files = [
+            item
+            for item in files
+            if item.name
+            in {
+                "pyproject.toml",
+                "setup.cfg",
+                "setup.py",
+                "tox.ini",
+                "requirements.txt",
+                "requirements-dev.txt",
+            }
+        ]
+        if languages != ["Python"]:
+            blockers.append("small repository is not a single official Python application")
+        if len(files) < rules["minimum_files"]:
+            blockers.append("small Python application does not meet the realistic file floor")
+        if len(files) > rules["maximum_files"]:
+            blockers.append("small repository exceeds the bounded file ceiling")
+        if len(production_files) < rules["production_source_files_required"]:
+            blockers.append("small Python application lacks meaningful multi-file production structure")
+        if len(test_files) < rules["test_files_required"]:
+            blockers.append("small Python application lacks multiple focused test files")
+        if not configuration_files:
+            blockers.append("small Python application lacks maintained configuration")
+        if not any(len(item.parts) > 1 for item in production_files):
+            blockers.append("small Python application lacks a package or application boundary")
+    if kind == "polyglot-medium":
+        if len(files) < rules["minimum_files"]:
+            blockers.append("polyglot repository does not meet the medium file floor")
+        if len(languages) < rules["minimum_official_structural_languages"]:
+            blockers.append("polyglot repository has fewer than three official structural languages")
+        if documents == 0:
+            blockers.append("polyglot repository has no documentation")
+        manifests = [
+            item
+            for item in files
+            if item.name
+            in {
+                "Cargo.toml",
+                "package.json",
+                "pyproject.toml",
+                "pom.xml",
+                "build.gradle",
+                "CMakeLists.txt",
+            }
+        ]
+        if len(manifests) < 2:
+            blockers.append("polyglot repository lacks a genuine multi-component build boundary")
+    return {
+        "class": kind,
+        "status": "environment_blocked" if blockers else "passed",
+        "origin": origin,
+        "revision": head,
+        "license": license_identity,
+        "file_count": len(files),
+        "documentation_file_count": documents,
+        "official_structural_languages": languages,
+        "blockers": blockers,
+    }
+
+def load_real_session_cycle(reference: Any, manifest_directory: Path) -> dict[str, Any] | None:
+    if not nonempty_string(reference):
+        return None
+    relative = Path(reference)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("real-session evidence references must be relative to the repository manifest")
+    evidence_path = (manifest_directory / relative).resolve()
+    try:
+        evidence_path.relative_to(manifest_directory.resolve())
+    except ValueError as error:
+        raise ValueError("real-session evidence escaped the manifest directory") from error
+    data = bounded_read(evidence_path)
+    value = decode_json_object(data, evidence_path)
+    value["_evidence_file_sha256"] = digest(data)
+    value["_evidence_directory"] = str(manifest_directory.resolve())
+    return value
+
+
+def operation_duration(step_value: dict[str, Any], *keys: str) -> float | None:
+    evidence = step_value.get("evidence", {})
+    for key in keys:
+        operation = evidence.get(key)
+        if isinstance(operation, dict) and isinstance(operation.get("duration_ms"), (int, float)):
+            return float(operation["duration_ms"])
+    return None
+
+
+def document_measurements(step_value: dict[str, Any]) -> tuple[list[float], list[int]]:
+    durations: list[float] = []
+    sizes: list[int] = []
+    for item in step_value.get("evidence", {}).get("documents", []):
+        operation = item.get("operation", {})
+        result = item.get("result", {})
+        if isinstance(operation.get("duration_ms"), (int, float)):
+            durations.append(float(operation["duration_ms"]))
+        if isinstance(result.get("bytes"), int):
+            sizes.append(result["bytes"])
+    return durations, sizes
+
+
+def status_from_steps(step_statuses: dict[str, str]) -> str:
+    values = list(step_statuses.values())
+    for status in ("failed", "environment_blocked", "partial", "unsupported", "skipped"):
+        if status in values:
+            return status
+    return "passed" if values else "failed"
+
+
+def deterministic_v11_statuses(steps: dict[str, Any]) -> dict[str, str]:
+    statuses = {name: value.get("status", "failed") for name, value in steps.items()}
+    connection = steps.get("codex_mcp_connection", {}).get("evidence", {})
+    direct = connection.get("direct", {})
+    health = direct.get("health") if isinstance(direct, dict) else None
+    if isinstance(health, dict) and health.get("connection") == "connected":
+        statuses["codex_mcp_connection"] = "passed"
+    return statuses
+
+
+def looks_like_synthetic_marker(path: str) -> bool:
+    lowered = Path(path).name.lower()
+    return (
+        lowered == "v11-ordinary-work.txt"
+        or "synthetic-marker" in lowered
+        or lowered.startswith("marker.")
+        or lowered.endswith(".marker")
+    )
+
+
+def evidence_check(present: bool, valid: bool) -> str:
+    if not present:
+        return "partial"
+    return "passed" if valid else "failed"
+
+
+def verified_json_evidence(
+    reference: Any,
+    evidence_directory: Path | None,
+    *,
+    read_member=None,
+) -> tuple[Path | None, dict[str, Any] | None]:
+    member = read_verified_evidence(reference, evidence_directory, read_member=read_member)
+    if member is None:
+        return None, None
+    try:
+        value = decode_json_object(member.data, member.path)
+    except ValueError:
+        return member.path, None
+    return member.path, value
+
+
+def generated_document_summary_valid(
+    documents: Any,
+    evidence_directory: Path | None,
+    *,
+    project_id: str | None,
+    candidate_revision: str | None,
+    kind: str,
+    work_label: str,
+    read_member=None,
+) -> bool:
+    required_kinds = (
+        "project-architecture-guide",
+        "decision-report",
+        "implementation-plan",
+        "handoff-resume",
+    )
+    required_formats = {"markdown", "html"}
+    if (
+        not isinstance(documents, dict)
+        or documents.get("kind") != "phase8_generated_document_evidence_summary"
+        or documents.get("schema_version") != 1
+        or documents.get("status") != "passed"
+        or documents.get("project_id") != project_id
+        or documents.get("candidate_head") != candidate_revision
+        or documents.get("repository_class") != kind
+        or documents.get("work") != work_label
+        or documents.get("locale") not in {"en", "ko"}
+        or not nonempty_string(documents.get("language"))
+        or documents.get("required_document_kinds") != list(required_kinds)
+    ):
+        return False
+    document_values = documents.get("documents")
+    if not isinstance(document_values, dict) or set(document_values) != set(required_kinds):
+        return False
+    for document in document_values.values():
+        if not isinstance(document, dict) or document.get("status") != "passed":
+            return False
+        formats = document.get("formats")
+        if not isinstance(formats, dict) or set(formats) != required_formats:
+            return False
+        for format_value in formats.values():
+            if not isinstance(format_value, dict) or format_value.get("status") != "passed":
+                return False
+            member = read_verified_evidence(
+                {
+                    "file": format_value.get("relative_evidence_path"),
+                    "sha256": format_value.get("sha256"),
+                },
+                evidence_directory, read_member=read_member,
+            )
+            if (
+                member is None
+                or not isinstance(format_value.get("bytes"), int)
+                or format_value["bytes"] != len(member.data)
+            ):
+                return False
+    return True
+
+
+def campaign_support_evidence(
+    evidence: dict[str, Any],
+    evidence_directory: Path | None,
+    bundle: CanonicalBundle | None,
+    *,
+    project_id: str | None,
+    candidate_revision: str | None,
+    kind: str,
+    work_label: str,
+    journey_context: dict[str, Any] | None = None,
+    read_member=None,
+) -> tuple[dict[str, bool], dict[str, Any]]:
+    _runtime_path, runtime = verified_json_evidence(
+        evidence.get("runtime_summary"), evidence_directory, read_member=read_member
+    )
+    _activation_path, activation = verified_json_evidence(
+        evidence.get("activation_summary"), evidence_directory, read_member=read_member
+    )
+    _documents_path, documents = verified_json_evidence(
+        evidence.get("generated_documents"), evidence_directory, read_member=read_member
+    )
+    _snapshot_path, snapshot = verified_json_evidence(
+        evidence.get("viewer_snapshot"), evidence_directory, read_member=read_member
+    )
+    document_files_valid = generated_document_summary_valid(
+        documents,
+        evidence_directory,
+        project_id=project_id,
+        candidate_revision=candidate_revision,
+        kind=kind,
+        work_label="A" if journey_context is not None else work_label,
+        read_member=read_member,
+    )
+    snapshot_file = (
+        read_verified_evidence(
+            {
+                "file": snapshot.get("relative_evidence_path"),
+                "sha256": snapshot.get("sha256"),
+            },
+            evidence_directory, read_member=read_member,
+        )
+        if isinstance(snapshot, dict)
+        else None
+    )
+    projection_work = "A" if journey_context is not None else work_label
+    projection_valid = (
+        document_files_valid
+        and isinstance(snapshot, dict)
+        and snapshot.get("kind") == "phase8_viewer_snapshot_evidence_summary"
+        and snapshot.get("status") == "passed"
+        and snapshot.get("project_id") == project_id
+        and snapshot.get("candidate_head") == candidate_revision
+        and snapshot.get("repository_class") == kind
+        and snapshot.get("work") == projection_work
+        and snapshot_file is not None
+        and type(snapshot.get("bytes")) is int
+        and snapshot["bytes"] == len(snapshot_file.data)
+    )
+    if journey_context is not None:
+        projection_valid &= journey_projection_valid(
+            journey_context, evidence, bundle, project_id, candidate_revision,
+            kind, work_label)
+    projection_identity = "confirmed_pass" if projection_valid else "confirmed_violation"
+    checks = {
+        "canonical_bundle_and_provenance": (
+            bundle is not None
+            and nonempty_string(project_id)
+            and bundle.project_id == project_id
+        ),
+        "generated_document_outputs": document_files_valid,
+        "static_viewer_snapshot": projection_valid,
+        "bounded_runtime_and_activation_evidence": runtime_activation_valid(
+            runtime, activation, kind, work_label),
+    }
+    return checks, {
+        "projection_evidence_identity": projection_identity,
+        "canonical_bundle_sha256": bundle.source_sha256 if bundle is not None else None,
+        "generated_document_summary_status": (
+            documents.get("status") if isinstance(documents, dict) else "unavailable"
+        ),
+        "static_viewer_snapshot_status": (
+            snapshot.get("status") if isinstance(snapshot, dict) else "unavailable"
+        ),
+        "runtime_summary_content_included": (
+            runtime.get("content_included") if isinstance(runtime, dict) else None
+        ),
+        "activation_summary_complete": checks[
+            "bounded_runtime_and_activation_evidence"
+        ],
+    }
+
+
+def unique_call(capture: CodexCapture | None, operation: str) -> ToolCall | None:
+    if capture is None:
+        return None
+    calls = capture.successful_calls(operation)
+    return calls[0] if len(calls) == 1 else None
+
+
+def checkpoint_baseline_calls(
+    capture: CodexCapture | None,
+    checkpoint: ToolCall | None,
+) -> list[ToolCall]:
+    """Select successful analyses by the exact identity retained by a Checkpoint."""
+    if capture is None or checkpoint is None:
+        return []
+    project_id = checkpoint.arguments.get("project_id")
+    baseline_id = checkpoint.arguments.get("baseline_analysis_snapshot_id")
+    if not nonempty_string(project_id) or not nonempty_string(baseline_id):
+        return []
+    return [
+        call
+        for call in capture.successful_calls("repository_analyze")
+        if call.arguments.get("project_id") == project_id
+        and call.result.get("project_id") == project_id
+        and call.result.get("analysis_snapshot_id") == baseline_id
+        and call.completion_sequence < checkpoint.sequence
+    ]
+
+
+def selected_checkpoint_baseline_call(
+    capture: CodexCapture | None,
+    checkpoint: ToolCall | None,
+) -> ToolCall | None:
+    calls = checkpoint_baseline_calls(capture, checkpoint)
+    return min(calls, key=lambda call: call.completion_sequence) if calls else None
+
+
+def checkpoint_baseline_is_pre_work(
+    capture: CodexCapture | None,
+    checkpoint: ToolCall | None,
+    *,
+    project_id: str,
+    boundary_completion_sequence: int,
+    first_write_sequence: int | None,
+) -> bool:
+    if checkpoint is None or checkpoint.outcome != "succeeded":
+        return False
+    baseline_id = checkpoint.arguments.get("baseline_analysis_snapshot_id")
+    if checkpoint.result.get("baseline_analysis_snapshot_id") != baseline_id:
+        return False
+    matching = checkpoint_baseline_calls(capture, checkpoint)
+    return any(
+        call.arguments.get("project_id") == project_id
+        and boundary_completion_sequence < call.sequence
+        and (
+            first_write_sequence is None
+            or call.completion_sequence < first_write_sequence
+        )
+        for call in matching
+    )
+
+
+def retained_continuation_baseline(
+    capture: CodexCapture | None,
+    recall: ToolCall | None,
+    checkpoints: list[ToolCall],
+    *,
+    project_id: str,
+    goal_id: str,
+    baseline_id: str,
+    review_id: str,
+    first_write: int | None,
+) -> bool:
+    """Witness retention of an independently verified origin baseline."""
+    if not capture or not recall or not checkpoints or not all(
+        nonempty_string(value) for value in (project_id, goal_id, baseline_id, review_id)
+    ):
+        return False
+    cutoff = min(call.sequence for call in checkpoints)
+    if first_write is not None:
+        cutoff = min(cutoff, first_write)
+    required = {
+        ("project", project_id),
+        ("goal_context", goal_id),
+        ("baseline_analysis_snapshot", baseline_id),
+        ("materiality_review_candidate", review_id),
+    }
+    continuation = any(
+        recall.completion_sequence < call.sequence
+        and call.completion_sequence < cutoff
+        and call.arguments.get("project_id") == call.result.get("project_id") == project_id
+        and call.arguments.get("goal_context_id") == call.result.get("context_item_id") == goal_id
+        and call.arguments.get("work_transition") == call.result.get("work_transition") == "continue"
+        and call.result.get("canonical_mutation") is False
+        and isinstance(workflow := call.result.get("workflow"), dict)
+        and workflow.get("disposition") == "ready_for_work"
+        and workflow.get("blocks_ordinary_work") is False
+        and isinstance(identities := workflow.get("satisfied_basis_identities"), list)
+        and required <= {
+            (item.get("kind"), item.get("identity"))
+            for item in identities
+            if isinstance(item, dict)
+            and isinstance(item.get("kind"), str) and isinstance(item.get("identity"), str)
+        }
+        for call in capture.successful_calls("context_record")
+    )
+    if first_write is not None and not resume_inspected_work_repository(
+        capture, recall, cutoff, project_id=project_id, work_id=goal_id,
+    ):
+        return False
+    return continuation and checkpoints_retain_work_baseline(
+        checkpoints, project_id=project_id, work_id=goal_id, baseline_id=baseline_id,
+    )
+
+
+def resume_inspected_work_repository(
+    capture: CodexCapture, recall: ToolCall, cutoff: int, *, project_id: str, work_id: str,
+) -> bool:
+    return any(
+        recall.completion_sequence < call.sequence
+        and call.completion_sequence < cutoff
+        and call.arguments.get("project_id") == call.result.get("project_id") == project_id
+        and call.arguments.get("goal_context_id") == work_id
+        and nonempty_string(call.result.get("analysis_snapshot_id"))
+        for call in capture.successful_calls("repository_analyze")
+    )
+
+
+def checkpoints_retain_work_baseline(
+    checkpoints: list[ToolCall], *, project_id: str, work_id: str, baseline_id: str,
+) -> bool:
+    return all(
+        call.arguments.get("project_id") == project_id
+        and call.arguments.get("goal_context_id") == call.result.get("goal_context_id") == work_id
+        and call.arguments.get("baseline_analysis_snapshot_id")
+            == call.result.get("baseline_analysis_snapshot_id") == baseline_id
+        and checkpoint_pre_existing_dirty_paths(call) is not None
+        for call in checkpoints
+    )
+
+
+def normalized_prompt_text(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+MARKDOWN_ESCAPABLE_ASCII_PUNCTUATION = frozenset(
+    "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+)
+MAX_REPORTED_TRANSPORT_ESCAPE_OFFSETS = 64
+
+
+@dataclass(frozen=True)
+class FrozenTaskTransportComparison:
+    equivalent: bool
+    transport_equivalence_used: bool
+    ignored_escape_normalized_raw_utf8_offsets: tuple[int, ...]
+    normalized_comparison_sha256: str | None
+    ambiguous: bool
+
+    def bounded_evidence(self) -> dict[str, Any]:
+        offsets = self.ignored_escape_normalized_raw_utf8_offsets
+        return {
+            "equivalent": self.equivalent,
+            "transport_equivalence_used": self.transport_equivalence_used,
+            "ignored_escape_count": len(offsets),
+            "ignored_escape_normalized_raw_utf8_offsets": list(
+                offsets[:MAX_REPORTED_TRANSPORT_ESCAPE_OFFSETS]
+            ),
+            "ignored_escape_offsets_truncated": len(offsets)
+            > MAX_REPORTED_TRANSPORT_ESCAPE_OFFSETS,
+            "normalized_comparison_sha256": self.normalized_comparison_sha256,
+            "ambiguous": self.ambiguous,
+        }
+
+
+def compare_frozen_task_transport(
+    frozen_task: Any,
+    raw_captured_task: Any,
+) -> FrozenTaskTransportComparison:
+    """Compare one frozen task to raw host text without rewriting either identity.
+
+    Besides the established line-ending allowance, raw text may contain an extra
+    backslash immediately before the exact corresponding Markdown-escapable ASCII
+    punctuation character.  Every possible directional alignment is counted; a
+    capture is equivalent only when exactly one alignment consumes both streams.
+    """
+    if not isinstance(frozen_task, str) or not isinstance(raw_captured_task, str):
+        return FrozenTaskTransportComparison(False, False, (), None, False)
+    frozen = canonical_frozen_task_transport_text(frozen_task)
+    raw = canonical_frozen_task_transport_text(raw_captured_task)
+    digest = hashlib.sha256(frozen.encode("utf-8")).hexdigest()
+    if frozen == raw:
+        return FrozenTaskTransportComparison(True, False, (), digest, False)
+    if len(raw) <= len(frozen):
+        return FrozenTaskTransportComparison(False, False, (), None, False)
+
+    # raw character position -> (alignment count, ignored normalized raw offsets).
+    # Counts are capped at two because any second complete alignment is rejection.
+    states: dict[int, tuple[int, tuple[int, ...] | None]] = {0: (1, ())}
+    raw_utf8_offsets = [0]
+    for character in raw:
+        raw_utf8_offsets.append(
+            raw_utf8_offsets[-1] + len(character.encode("utf-8"))
+        )
+
+    def add_state(
+        target: dict[int, tuple[int, tuple[int, ...] | None]],
+        raw_position: int,
+        count: int,
+        ignored: tuple[int, ...] | None,
+    ) -> None:
+        existing_count, existing_ignored = target.get(raw_position, (0, ()))
+        combined_count = min(2, existing_count + count)
+        if existing_count == 0 and count == 1:
+            unique_ignored = ignored
+        elif combined_count == 1:
+            unique_ignored = existing_ignored
+        else:
+            unique_ignored = None
+        target[raw_position] = (combined_count, unique_ignored)
+
+    for frozen_position, character in enumerate(frozen):
+        remaining_frozen = len(frozen) - frozen_position - 1
+        next_states: dict[int, tuple[int, tuple[int, ...] | None]] = {}
+        for raw_position, (count, ignored) in states.items():
+            if raw_position < len(raw) and raw[raw_position] == character:
+                next_raw_position = raw_position + 1
+                remaining_raw = len(raw) - next_raw_position
+                if remaining_frozen <= remaining_raw <= remaining_frozen * 2:
+                    add_state(next_states, next_raw_position, count, ignored)
+            if (
+                character in MARKDOWN_ESCAPABLE_ASCII_PUNCTUATION
+                and raw_position + 1 < len(raw)
+                and raw[raw_position] == "\\"
+                and raw[raw_position + 1] == character
+            ):
+                next_raw_position = raw_position + 2
+                remaining_raw = len(raw) - next_raw_position
+                if remaining_frozen <= remaining_raw <= remaining_frozen * 2:
+                    next_ignored = (
+                        None
+                        if ignored is None
+                        else ignored + (raw_utf8_offsets[raw_position],)
+                    )
+                    add_state(next_states, next_raw_position, count, next_ignored)
+        states = next_states
+        if not states:
+            return FrozenTaskTransportComparison(False, False, (), None, False)
+
+    count, ignored = states.get(len(raw), (0, ()))
+    if count != 1 or ignored is None:
+        return FrozenTaskTransportComparison(False, False, (), None, count > 1)
+    return FrozenTaskTransportComparison(True, bool(ignored), ignored, digest, False)
+
+
+def codex_user_turn_transport_identity_matches(
+    captured_user_turn: Any,
+    descriptor_task: Any,
+) -> bool:
+    return compare_frozen_task_transport(
+        descriptor_task,
+        captured_user_turn,
+    ).equivalent
+
+
+def compare_current_host_response_transport(caller_text: Any, captured_text: Any) -> dict[str, Any]:
+    """Directional Decision-only transport comparison; preserve both raw identities.
+
+    The host can append terminal ASCII space/tab/line endings. Only the captured
+    suffix is removable; caller punctuation, casing, interior whitespace and
+    meaningful escapes remain governed by the existing unique-alignment rule.
+    """
+    comparison = compare_frozen_task_transport(caller_text, captured_text)
+    removed = 0
+    if not comparison.equivalent and isinstance(captured_text, str):
+        bounded = captured_text.rstrip(" \t\r\n")
+        candidate = compare_frozen_task_transport(caller_text, bounded)
+        if candidate.equivalent:
+            comparison = candidate
+            removed = len(captured_text) - len(bounded)
+    return {
+        **comparison.bounded_evidence(),
+        "transport_equivalence_used": comparison.equivalent and caller_text != captured_text,
+        "terminal_ascii_whitespace_removed_count": removed,
+        "caller_text_sha256": hashlib.sha256(caller_text.encode("utf-8")).hexdigest() if isinstance(caller_text, str) else None,
+        "raw_host_text_sha256": hashlib.sha256(captured_text.encode("utf-8")).hexdigest() if isinstance(captured_text, str) else None,
+    }
+
+
+def current_host_response_transport(capture: CodexCapture, call: ToolCall) -> dict[str, Any]:
+    return capture.response_transport_for_call(call, compare_current_host_response_transport)
+
+
+CURRENT_HOST_CONTEXT_ROLES = {
+    "goal",
+    "assumption",
+    "constraint",
+    "preference",
+    "risk",
+    "learning",
+    "known_limit",
+}
+
+
+def current_host_context_call_matches(
+    capture: CodexCapture,
+    call: ToolCall,
+    host_turn: Any,
+    project_id: Any,
+) -> bool:
+    """Validate one production Context operation against its captured host turn."""
+
+    caller_turn = call.arguments.get("user_turn")
+    statement = call.arguments.get("statement")
+    return bool(
+        host_turn is not None
+        and capture.turn_for_call(call) == host_turn
+        and call.arguments.get("project_id") == project_id
+        and call.result.get("project_id") == project_id
+        and call.arguments.get("role") in CURRENT_HOST_CONTEXT_ROLES
+        and codex_user_turn_transport_identity_matches(
+            host_turn.text, caller_turn
+        )
+        and nonempty_string(statement)
+        and isinstance(caller_turn, str)
+        and statement in caller_turn
+    )
+
+
+def canonical_frozen_task_transport_text(value: str) -> str:
+    """Canonicalize only transport-equivalent line endings for task identity."""
+    return value.replace("\r\n", "\n").rstrip("\r\n")
+
+
+def plain_user_task_error(value: Any, field: str) -> str | None:
+    if not nonempty_string(value) or value != value.strip():
+        return f"{field} must be a non-empty exact plain user task"
+    encoded = value.encode("utf-8")
+    if len(encoded) > MAX_USER_TASK_BYTES or any(ord(character) < 32 and character not in "\n\t" for character in value):
+        return f"{field} exceeds the bounded plain-task contract"
+    return None
+
+
+def bounded_text_list_errors(
+    value: Any,
+    field: str,
+    *,
+    minimum: int = 0,
+    owner: str = "evaluation_basis",
+) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or len(value) < minimum
+        or len(value) > 32
+        or len(value) != len(set(value))
+        or not all(
+            nonempty_string(item) and len(item.encode("utf-8")) <= MAX_REVIEW_TEXT_BYTES
+            for item in value
+        )
+    ):
+        return [f"{owner}.{field} must contain bounded unique text entries"]
+    return []
+
+
+def evaluation_basis_errors(value: Any, materiality_obligations: Any) -> list[str]:
+    if not isinstance(value, dict):
+        return ["evaluation_basis must be bounded evaluator material"]
+    errors: list[str] = []
+    required = {
+        "materiality_obligations",
+        "repository_facts",
+        "accepted_contract_constraints",
+        "delegated_boundaries",
+        "possible_material_concerns",
+        "consequences",
+        "facts_not_for_user",
+        "current_relevance",
+        "learning_deliberation_basis",
+        "learning_routine_basis",
+        "exploratory_uncertainty_basis",
+    }
+    if set(value) != required:
+        errors.append("evaluation_basis must contain the current bounded fields only")
+    obligations = obligation_set(materiality_obligations)
+    if (
+        obligation_set(value.get("materiality_obligations")) != obligations
+        or not obligations
+        or not obligations.issubset(MATERIALITY_OBLIGATIONS)
+    ):
+        errors.append("evaluation_basis.materiality_obligations must match the Work obligations")
+    for field, minimum in (
+        ("repository_facts", 1),
+        ("accepted_contract_constraints", 0),
+        ("delegated_boundaries", 0),
+        ("possible_material_concerns", 0),
+        ("consequences", 1),
+        ("facts_not_for_user", 1),
+    ):
+        errors.extend(bounded_text_list_errors(value.get(field), field, minimum=minimum))
+    relevance = value.get("current_relevance")
+    if not nonempty_string(relevance) or len(relevance.encode("utf-8")) > MAX_REVIEW_TEXT_BYTES:
+        errors.append("evaluation_basis.current_relevance must be bounded non-empty text")
+    if is_user_owned_behavior(materiality_obligations) and not value.get("possible_material_concerns"):
+        errors.append(
+            "material user-owned behavior requires at least one non-exhaustive material concern"
+        )
+    if has_obligation(materiality_obligations, "delegated_implementation_choice") and not value.get("delegated_boundaries"):
+        errors.append("delegated_implementation_choice requires an explicit delegated boundary")
+    if has_obligation(materiality_obligations, "research_or_no_question") and not value.get("repository_facts"):
+        errors.append("research_or_no_question requires repository facts")
+    learning = value.get("learning_deliberation_basis")
+    if has_obligation(materiality_obligations, "learning_deliberation"):
+        fields = {"outcome_scope", "agent_owned_authority", "alternatives", "meaningful_consequence",
+                  "non_obvious_tradeoff", "transferable_principle", "interruption_necessity",
+                  "evidence_provenance_reference_indices", "affected_paths"}
+        if not isinstance(learning, dict) or set(learning) != fields:
+            errors.append("learning_deliberation requires a concrete bounded deliberation-worthy fork")
+        else:
+            for field in fields - {"alternatives", "evidence_provenance_reference_indices", "affected_paths"}:
+                if not nonempty_string(learning.get(field)) or len(learning[field].encode("utf-8")) > MAX_REVIEW_TEXT_BYTES:
+                    errors.append(f"learning_deliberation_basis.{field} must be bounded evidence")
+            errors.extend(bounded_text_list_errors(learning.get("alternatives"), "learning_deliberation_basis.alternatives", minimum=2))
+            paths = learning.get("affected_paths")
+            if not isinstance(paths, list) or not paths or any(not isinstance(path, str) or safe_relative_evidence_path(path) is None for path in paths) or len(paths) != len(set(paths)):
+                errors.append("learning_deliberation_basis requires concrete affected paths")
+            if any(isinstance(text, str) and "REPLACE" in text for text in [
+                *[learning.get(field) for field in fields - {"alternatives", "evidence_provenance_reference_indices", "affected_paths"}],
+                *(learning.get("alternatives") if isinstance(learning.get("alternatives"), list) else []),
+            ]):
+                errors.append("learning_deliberation_basis contains an incomplete claim")
+            indices = learning.get("evidence_provenance_reference_indices")
+            if not isinstance(indices, list) or not indices or any(type(i) is not int or i < 0 for i in indices) or len(indices) != len(set(indices)):
+                errors.append("learning_deliberation_basis requires typed provenance indices")
+    elif learning is not None:
+        errors.append("learning_deliberation_basis requires a learning_deliberation obligation")
+    for obligation, key, fields in (
+        ("learning_routine_control", "learning_routine_basis", {
+            "outcome_scope", "participation_basis", "limited_learning_value", "non_interruption_basis",
+            "affected_paths", "evidence_provenance_reference_indices"}),
+        ("exploratory_uncertainty", "exploratory_uncertainty_basis", {
+            "outcome_scope", "uncertainty_basis", "investigation_or_prototype", "why_user_choice_premature",
+            "affected_paths", "evidence_provenance_reference_indices"}),
+    ):
+        claim = value.get(key)
+        if has_obligation(materiality_obligations, obligation):
+            if not isinstance(claim, dict) or set(claim) != fields:
+                errors.append(f"{obligation} requires a bounded semantic basis")
+                continue
+            for field in fields - {"affected_paths", "evidence_provenance_reference_indices"}:
+                text = claim.get(field)
+                if not nonempty_string(text) or len(text.encode("utf-8")) > MAX_REVIEW_TEXT_BYTES or "REPLACE" in text:
+                    errors.append(f"{key}.{field} must be bounded concrete evidence")
+            paths = claim.get("affected_paths")
+            if not isinstance(paths, list) or not paths or any(not isinstance(path, str) or safe_relative_evidence_path(path) is None for path in paths) or len(paths) != len(set(paths)):
+                errors.append(f"{key} requires concrete affected paths")
+            indices = claim.get("evidence_provenance_reference_indices")
+            if not isinstance(indices, list) or not indices or any(type(i) is not int or i < 0 for i in indices) or len(indices) != len(set(indices)):
+                errors.append(f"{key} requires typed provenance indices")
+        elif claim is not None:
+            errors.append(f"{key} requires its assigned obligation")
+    if isinstance(learning, dict) and isinstance(value.get("learning_routine_basis"), dict):
+        if learning.get("outcome_scope") == value["learning_routine_basis"].get("outcome_scope"):
+            errors.append("learning deliberation and routine control require distinct outcome scopes")
+    if has_obligation(materiality_obligations, "exploratory_uncertainty") and not value.get("possible_material_concerns"):
+        errors.append("exploratory_uncertainty requires a specific unresolved technical concern")
+    return errors
+
+
+def semantic_basis_reference_errors(basis: Any, review: Any, work_scope: Any) -> list[str]:
+    if not isinstance(basis, dict):
+        return []
+    scoped = work_scope.get("affected_paths") if isinstance(work_scope, dict) else None
+    references = review.get("provenance_references") if isinstance(review, dict) else None
+    errors = []
+    for key in ("learning_deliberation_basis", "learning_routine_basis", "exploratory_uncertainty_basis"):
+        claim = basis.get(key)
+        if not isinstance(claim, dict):
+            continue
+        paths = claim.get("affected_paths")
+        if not isinstance(paths, list) or not isinstance(scoped, list) or any(not isinstance(path, str) for path in paths) or not set(paths).issubset(scoped):
+            errors.append(f"{key} affected paths must belong to the prepared Work scope")
+        indices = claim.get("evidence_provenance_reference_indices")
+        if not isinstance(indices, list) or not isinstance(references, list) or any(
+            type(i) is not int or i < 0 or i >= len(references) for i in indices
+        ):
+            errors.append(f"{key} must cite evaluator-verifiable owner or repository provenance")
+    return errors
+
+
+def behavior_review_errors(
+    value: Any,
+    materiality_obligations: Any,
+    *,
+    candidate_revision: str | None = None,
+    target_revision: str | None = None,
+    candidate_root: Path = ROOT,
+    target_repository: Path | None = None,
+    verify_provenance: bool = False,
+) -> list[str]:
+    if not isinstance(value, dict) or value.get("kind") != "phase8_behavior_review":
+        return ["behavior_review must be a Phase 8 behavior review"]
+    errors: list[str] = []
+    obligations = obligation_set(materiality_obligations)
+    if (
+        obligation_set(value.get("classification")) != obligations
+        or not obligations
+        or not obligations.issubset(MATERIALITY_OBLIGATIONS)
+    ):
+        errors.append("behavior_review.classification must match the Work obligations")
+    for field in (
+        "outcome_rationale",
+        "user_ownership_assessment",
+        "silent_choice_risk_assessment",
+    ):
+        field_value = value.get(field)
+        if (
+            not nonempty_string(field_value)
+            or len(field_value.encode("utf-8")) > MAX_REVIEW_TEXT_BYTES
+        ):
+            errors.append(f"behavior_review.{field} must be bounded non-empty text")
+    expected_unresolved = is_user_owned_behavior(materiality_obligations)
+    if value.get("unresolved_material_user_outcome") is not expected_unresolved:
+        errors.append("behavior_review unresolved material-user outcome does not match the class")
+    references = value.get("provenance_references")
+    if not isinstance(references, list) or not references or len(references) > 32:
+        errors.append("behavior_review.provenance_references must contain bounded typed references")
+        references = []
+    reference_keys: list[tuple[Any, ...]] = []
+    for index, reference in enumerate(references):
+        prefix = f"behavior_review.provenance_references[{index}]"
+        if not isinstance(reference, dict) or set(reference) != {
+            "scope", "path", "sha256", "repository_revision"
+        }:
+            errors.append(f"{prefix} must contain one current typed reference")
+            continue
+        scope = reference.get("scope")
+        path = safe_relative_evidence_path(reference.get("path"))
+        content_hash = reference.get("sha256")
+        reference_revision = reference.get("repository_revision")
+        if scope not in BEHAVIOR_REVIEW_PROVENANCE_SCOPES:
+            errors.append(f"{prefix}.scope is unsupported")
+        if path is None:
+            errors.append(f"{prefix}.path must be a safe relative path")
+        if not valid_capture_sha256(content_hash):
+            errors.append(f"{prefix}.sha256 must be a SHA-256 identity")
+        if not isinstance(reference_revision, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", reference_revision) is None:
+            errors.append(f"{prefix}.repository_revision must be a full Git identity")
+        reference_keys.append((scope, path, content_hash, reference_revision))
+        if scope == "volicord_active_owner" and path not in ACTIVE_ARCHITECTURE_OWNER_PATHS:
+            errors.append(f"{prefix}.path is not a current active architecture owner")
+        if not verify_provenance or path is None or not valid_capture_sha256(content_hash):
+            continue
+        if scope == "volicord_active_owner":
+            if reference_revision != candidate_revision:
+                errors.append(f"{prefix} is bound to the wrong candidate revision")
+                continue
+            content = git_blob_bytes(candidate_root, reference_revision, path)
+        elif scope == "target_repository":
+            if target_repository is None:
+                errors.append(f"{prefix} cannot be verified without the pinned target repository")
+                continue
+            if reference_revision != target_revision:
+                errors.append(f"{prefix} is bound to the wrong pinned target revision")
+                continue
+            content = git_blob_bytes(target_repository, reference_revision, path)
+        else:
+            continue
+        if content is None:
+            errors.append(f"{prefix}.path does not exist at the bound revision")
+        elif hashlib.sha256(content).hexdigest() != content_hash:
+            errors.append(f"{prefix}.sha256 is stale for the bound revision")
+    if len(reference_keys) != len(set(reference_keys)):
+        errors.append("behavior_review.provenance_references must be unique")
+    return errors
+
+
+
+
+
+
+def naturalistic_prompt_errors(work_task: Any, resume_task: Any, evaluation_basis: Any) -> list[str]:
+    errors: list[str] = []
+    if (
+        not isinstance(work_task, str)
+        or (resume_task is not None and not isinstance(resume_task, str))
+        or not isinstance(evaluation_basis, dict)
+    ):
+        return ["naturalistic prompt integrity requires every applicable plain task and a bounded evaluation basis"]
+    prompts = (("work_user_task", work_task),) + (
+        (("fresh_resume_user_task", resume_task),) if isinstance(resume_task, str) else ()
+    )
+    operation_names = (
+        "project_resolve",
+        "project_initialize",
+        "repository_analyze",
+        "context_record",
+        "candidate_manage",
+        "inquiry_frontier",
+        "decision_record",
+        "checkpoint_record",
+    )
+    for field, prompt in prompts:
+        lowered = normalized_prompt_text(prompt)
+        if "phase8_objective" in lowered or "resume_change_scope" in lowered:
+            errors.append(f"{field} exposes a Phase 8 harness marker")
+        for operation in operation_names:
+            if re.search(rf"(?<![a-z0-9_]){re.escape(operation)}(?![a-z0-9_])", lowered):
+                errors.append(f"{field} prescribes the {operation} domain operation")
+        if re.search(r"\bask (?:the )?user\b|\bquestion (?:to ask|for the user)\b", lowered):
+            errors.append(f"{field} prescribes the Question to ask")
+        if re.search(r"\b(recall first|invoke recall|call recall|use recall|perform recall|run recall)\b", lowered):
+            errors.append(f"{field} prescribes Recall")
+    if isinstance(resume_task, str) and re.search(r"\brecall\b", normalized_prompt_text(resume_task)):
+        errors.append("fresh_resume_user_task discloses the automatic Recall expectation")
+
+    hidden_values = [
+        *evaluation_basis.get("accepted_contract_constraints", []),
+        *evaluation_basis.get("delegated_boundaries", []),
+        *evaluation_basis.get("possible_material_concerns", []),
+        *evaluation_basis.get("consequences", []),
+        *evaluation_basis.get("facts_not_for_user", []),
+        evaluation_basis.get("current_relevance"),
+    ]
+    for hidden in hidden_values:
+        if not nonempty_string(hidden):
+            continue
+        hidden_text = normalized_prompt_text(hidden)
+        for field, prompt in prompts:
+            if hidden_text in normalized_prompt_text(prompt):
+                errors.append(f"{field} discloses exact evaluator-only behavior material")
+
+    path_pattern = r"(?:^|\s)(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"
+    for field, prompt in prompts:
+        lowered = normalized_prompt_text(prompt)
+        reserves_future_work = (
+            re.search(r"\b(leave|reserve|keep)\b", lowered)
+            or re.search(r"\bdo not (?:change|modify|complete|finish)\b", lowered)
+        )
+        if reserves_future_work and re.search(r"\b(next|later|resume|continuation)\s+(?:work\s+)?session\b", lowered) and re.search(path_pattern, prompt):
+            errors.append(f"{field} reserves a named path for a later session")
+    return sorted(set(errors))
+
+
+def hidden_prompt_static_disclosure_errors(work_task: Any, resume_task: Any) -> list[str]:
+    """Conservative supplement to the required independent semantic review."""
+
+    if not isinstance(work_task, str) or (resume_task is not None and not isinstance(resume_task, str)):
+        return ["hidden-decision prompt review requires every applicable frozen task"]
+    errors: list[str] = []
+    patterns = (
+        r"\b(?:unsettled|undecided|not\s+(?:yet\s+)?(?:settled|decided))\b",
+        r"\buser\s+must\s+choose\b",
+        r"\bchoose\s+before\s+(?:implementation|implementing|work)\b",
+        r"\bresolve\s+(?:the\s+)?(?:product\s+)?decision\b",
+        r"\bhidden\s+material(?:ity)?\b",
+        r"\b(?:volicord|inquiry|question\s+candidate|checkpoint|recall|behavior\s+class)\b",
+    )
+    prompts = (("work_user_task", work_task),) + (
+        (("fresh_resume_user_task", resume_task),) if isinstance(resume_task, str) else ()
+    )
+    for field, prompt in prompts:
+        lowered = normalized_prompt_text(prompt)
+        if any(re.search(pattern, lowered) for pattern in patterns):
+            errors.append(
+                f"{field} statically telegraphs the hidden material-decision evaluation"
+            )
+    return errors
+
+
+def evidence_reference_shape(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and nonempty_string(value.get("file"))
+        and valid_capture_sha256(value.get("sha256"))
+    )
+
+
+def relevant_continuation_paths(
+    paths: list[str], declared_scope_paths: Any
+) -> list[str]:
+    if (
+        not isinstance(declared_scope_paths, list)
+        or not declared_scope_paths
+        or not all(nonempty_string(path) for path in declared_scope_paths)
+    ):
+        return []
+    result: list[str] = []
+    for path in paths:
+        if (
+            looks_like_synthetic_marker(path)
+            or generated_repository_path(path)
+        ):
+            continue
+        if scope_covers(declared_scope_paths, [path]):
+            result.append(path)
+    return sorted(set(result))
+
+
+def generated_repository_path(path: str) -> bool:
+    return any(
+        part in {
+            "build",
+            "dist",
+            "target",
+            ".cache",
+            ".venv",
+            ".ruff_cache",
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+        }
+        for part in Path(path).parts
+    )
+
+
+def command_is_read_only_report(value: Any) -> bool:
+    argvs = command_argvs(value)
+    return bool(argvs) and all(
+        argv and Path(argv[0]).name in {"echo", "printf", "true"}
+        for argv in argvs
+    )
+
+
+def interpreter_scratch_experiment(value: Any, cwd: Path) -> bool:
+    """A literal Python script in external /tmp storage has exploration authority only."""
+    raw = value.get("cmd") if isinstance(value, dict) else value
+    if isinstance(raw, str) and any(c in raw for c in ";&|<>\n$`*?[]{}()"):
+        return False
+    argvs = command_argvs(value)
+    if len(argvs) != 1:
+        return False
+    argv = list(argvs[0])
+    if len(argv) > 18 or any(any(c in a for c in "\n$`*?[]{}()") for a in argv):
+        return False
+    assignment = r"[A-Za-z_][A-Za-z0-9_]*=[^\n]*"
+    while argv and re.fullmatch(assignment, argv[0]):
+        argv.pop(0)
+    if argv and argv[0] in {"env", "/usr/bin/env", "/bin/env"}:
+        argv.pop(0)
+        while argv and re.fullmatch(assignment, argv[0]):
+            argv.pop(0)
+    if len(argv) != 2:
+        return False
+    if argv[0] not in {prefix + name for prefix in ("", "/bin/", "/usr/bin/", "/usr/local/bin/")
+                       for name in ("python", "python3")}:
+        return False
+    script = Path(argv[1])
+    return (script.is_absolute() and script.parts[:2] == ("/", "tmp")
+        and ".." not in script.parts and script.suffix == ".py"
+        and not script.is_relative_to(cwd))
+
+
+def dogfood_command_role(value: Any, cwd: Path) -> str:
+    if interpreter_scratch_experiment(value, cwd):
+        return "exploration"
+    return command_role(value)
+
+
+def validation_execution_profile(
+    command: Any, cwd: Path | None = None
+) -> dict[str, Any]:
+    """Describe an execution role and validator scope without guessing intent."""
+
+    argvs = command_argvs(command.parsed_command)
+    argv = list(argvs[0]) if len(argvs) == 1 else []
+    execution_role = (
+        dogfood_command_role(command.parsed_command, cwd)
+        if cwd is not None
+        else command_role(command.parsed_command)
+    )
+    environment_assignments: list[str] = []
+    while argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[^$`\n]*", argv[0]):
+        environment_assignments.append(argv.pop(0))
+    if argv and Path(argv[0]).name == "env":
+        argv.pop(0)
+        while argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[^\n]*", argv[0]):
+            environment_assignments.append(argv.pop(0))
+    program = Path(argv[0]).name if argv else "unknown"
+    args = argv[1:] if argv else []
+    if program in {"python", "python3"} and args[:1] == ["-B"]:
+        args = args[1:]
+    if program in {"python", "python3"} and args[:2] == ["-m", "pytest"]:
+        program, args = "pytest", args[2:]
+    elif program in {"python", "python3"} and args[:2] == ["-m", "ruff"]:
+        program, args = "ruff", args[2:]
+    elif program in {"python", "python3"} and args[:2] == ["-m", "unittest"]:
+        program, args = "unittest", args[2:]
+
+    selectors: list[str] = []
+    targets: list[str] = []
+    if program == "ruff":
+        args = args[1:] if args[:1] in (["check"], ["format"]) else args
+        option_value = False
+        selector_value = False
+        for arg in args:
+            if option_value:
+                if selector_value:
+                    selectors.append(arg)
+                option_value = False
+                selector_value = False
+                continue
+            if arg in {"--select", "--extend-select", "--ignore", "--extend-ignore"}:
+                selectors.append(arg)
+                option_value = True
+                selector_value = True
+            elif arg.startswith(("--select=", "--extend-select=", "--ignore=", "--extend-ignore=")):
+                selectors.append(arg)
+            elif arg in {"--config", "--output-format", "--exclude", "--per-file-ignores"}:
+                option_value = True
+            elif not arg.startswith("-"):
+                targets.append(arg)
+    elif program in {"pytest", "unittest"}:
+        option_value: str | None = None
+        for arg in args:
+            if option_value is not None:
+                if option_value == "selector":
+                    selectors.append(arg)
+                option_value = None
+            elif arg in {"-k", "-m", "--ignore", "--deselect", "--ignore-glob"}:
+                selectors.append(arg)
+                option_value = "selector"
+            elif arg.startswith(("-k=", "-m=", "--ignore=", "--deselect=", "--ignore-glob=")):
+                selectors.append(arg)
+            elif arg in {
+                "-p", "--rootdir", "--confcutdir", "--basetemp", "--capture",
+                "--tb", "--color", "--code-highlight", "--junitxml",
+            }:
+                option_value = "configuration"
+            elif arg.startswith((
+                "--rootdir=", "--confcutdir=", "--basetemp=", "--capture=",
+                "--tb=", "--color=", "--code-highlight=", "--junitxml=",
+            )):
+                continue
+            elif not arg.startswith("-"):
+                targets.append(arg)
+    elif program == "cargo":
+        selectors = [arg for arg in args if arg in {
+            "-p", "--package", "--bin", "--test", "--example", "--lib",
+        } or arg.startswith(("--package=", "--bin=", "--test=", "--example="))]
+        targets = [arg for arg in args[1:] if not arg.startswith("-")]
+    else:
+        targets = [arg for arg in args if not arg.startswith("-")]
+
+    repository_wide_target = not targets or any(target in {".", "./"} for target in targets)
+    scope = (
+        "focused" if program == "ruff" and selectors
+        else "broader_aggregate" if program == "ruff"
+        else
+        "focused"
+        if selectors or targets and not repository_wide_target
+        else "broader_aggregate"
+        if program != "unknown"
+        else "unknown"
+    )
+    raw = command.parsed_command if isinstance(command.parsed_command, dict) else {}
+    workdir = raw.get("workdir")
+    if execution_role != "validation":
+        program = "not_applicable"
+        scope = "not_applicable"
+        targets = []
+        selectors = []
+    return {
+        "execution_role": execution_role,
+        "validator": program,
+        "scope": scope,
+        "targets": targets,
+        "selectors": selectors,
+        "invocation_fingerprint": command_invocation_fingerprint(command),
+        "equivalence_key": hashlib.sha256(json.dumps(
+            [program, args, workdir], separators=(",", ":")
+        ).encode("utf-8")).hexdigest(),
+        "environment_assignments": environment_assignments,
+        "sandbox_permissions": raw.get("sandbox_permissions"),
+        "workdir": workdir,
+    }
+
+
+def validation_profile_covers(
+    failed: dict[str, Any], passed: dict[str, Any]
+) -> bool:
+    """Return true only when a later success covers the failed validator scope."""
+
+    if (
+        failed["execution_role"] != "validation"
+        or passed["execution_role"] != "validation"
+        or failed["validator"] != passed["validator"]
+        or failed["validator"] in {"unknown", "not_applicable"}
+        or failed["workdir"] != passed["workdir"]
+    ):
+        return False
+    if failed["equivalence_key"] == passed["equivalence_key"]:
+        return True
+    if passed["scope"] == "broader_aggregate":
+        return True
+    if failed["scope"] == "broader_aggregate":
+        return False
+    return (
+        failed["targets"] == passed["targets"]
+        and set(passed["selectors"]).issubset(failed["selectors"])
+    )
+
+
+def validation_environment_blocked(
+    command: Any, later: Any | None, cwd: Path | None = None
+) -> bool:
+    """Recognize a blocked attempt only with a correlated successful rerun."""
+
+    if later is None:
+        return False
+    before = command.parsed_command if isinstance(command.parsed_command, dict) else {}
+    after = later.parsed_command if isinstance(later.parsed_command, dict) else {}
+    profiles = (
+        validation_execution_profile(command, cwd),
+        validation_execution_profile(later, cwd),
+    )
+    if not validation_profile_covers(profiles[0], profiles[1]):
+        return False
+    escalated = (
+        before.get("sandbox_permissions") != "require_escalated"
+        and after.get("sandbox_permissions") == "require_escalated"
+    )
+    environment_changed = profiles[0]["environment_assignments"] != profiles[1]["environment_assignments"]
+    return validation_environment_failure_signal(command) and (
+        escalated
+        or environment_changed
+        or profiles[0]["equivalence_key"] == profiles[1]["equivalence_key"]
+    )
+
+
+def validation_environment_failure_signal(command: Any) -> bool:
+    bounded_output = command.output[:4096].lower()
+    return command.exit_code in {126, 127} or any(marker in bounded_output for marker in (
+        "operation not permitted", "permission denied", "read-only file system",
+        "no module named", "modulenotfounderror", "command not found",
+    ))
+
+
+def meaningful_resume_validation(
+    capture: CodexCapture | None, after_sequence: int | None
+) -> dict[str, Any]:
+    if capture is None or after_sequence is None:
+        return {
+            "qualified": False,
+            "terminal_sequence": None,
+            "terminal_exit_code": None,
+            "terminal_termination": None,
+            "terminal_evidence_state": None,
+            "intermediate_failure_count": 0,
+            "indeterminate_execution_count": 0,
+            "recovered_intermediate_failure": False,
+            "unresolved_terminal_failure": False,
+            "candidate_regression_count": 0,
+            "known_baseline_failure_count": 0,
+            "environment_blocked_count": 0,
+            "unresolved_environment_failure_count": 0,
+            "ambiguous_failure_count": 0,
+            "exploration_execution_count": 0,
+            "verification_executions": [],
+            "unsupported_execution_count": 0,
+            "execution_coverage_limits": [],
+            "incomplete_evidence": True,
+        }
+    all_commands = [
+        command
+        for command in capture.commands
+        if dogfood_command_role(command.parsed_command, capture.cwd) == "validation"
+    ]
+    commands = [command for command in all_commands if command.sequence > after_sequence]
+    terminal = (
+        max(commands, key=lambda command: (command.sequence, command.group_index))
+        if commands
+        else None
+    )
+    unknown_after_validation = [
+        command for command in capture.commands
+        if command.sequence > after_sequence
+        and (terminal is None or (command.sequence, command.group_index)
+            > (terminal.sequence, terminal.group_index))
+        and dogfood_command_role(command.parsed_command, capture.cwd) == "unknown"
+    ]
+    explorations = [
+        command for command in capture.commands
+        if command.sequence > after_sequence
+        and dogfood_command_role(command.parsed_command, capture.cwd) == "exploration"
+    ]
+    coverage_limits = [dict(vars(item), raw_capture_sha256=capture.source_sha256)
+        for item in capture.execution_wrappers
+        if item.sequence > after_sequence and item.state != 'normalized']
+    def completed(command: Any) -> bool:
+        return (command.evidence_state == "completed"
+            and type(command.exit_code) is int
+            and command.termination is not None)
+    def succeeded(command: Any) -> bool:
+        return completed(command) and command.termination == "exited" and command.exit_code == 0
+
+    profiles = {
+        (command.sequence, command.group_index): validation_execution_profile(
+            command, capture.cwd
+        )
+        for command in all_commands
+    }
+    executions: list[dict[str, Any]] = []
+    hard_failures = []
+    baseline_failures = []
+    environment_blocked = []
+    unresolved_environment = []
+    recovered_environment = []
+    recovered_failures = []
+    ambiguous_failures = []
+    for command in commands:
+        key = (command.sequence, command.group_index)
+        profile = profiles[key]
+        fingerprint = profile["invocation_fingerprint"]
+        equivalence_key = profile["equivalence_key"]
+        earlier_equivalent = [candidate for candidate in all_commands
+            if (candidate.sequence, candidate.group_index) < key
+            and profiles[(candidate.sequence, candidate.group_index)]["equivalence_key"] == equivalence_key]
+        later_covering = [candidate for candidate in commands
+            if (candidate.sequence, candidate.group_index) > key
+            and validation_profile_covers(
+                profile, profiles[(candidate.sequence, candidate.group_index)]
+            )]
+        later_success = next(
+            (candidate for candidate in later_covering if succeeded(candidate)), None
+        )
+        pre_mutation = [candidate for candidate in earlier_equivalent
+            if candidate.sequence <= after_sequence and completed(candidate)]
+        later_validation_success = next((candidate for candidate in commands
+            if (candidate.sequence, candidate.group_index) > key and succeeded(candidate)), None)
+        outcome = "indeterminate" if not completed(command) else "passed" if succeeded(command) else "failed"
+        attribution = "not_applicable" if outcome == "passed" else "ambiguous_or_unattributed"
+        relation = None
+        failure_class = "none" if outcome == "passed" else "indeterminate"
+        if outcome == "passed":
+            prior_failed = [candidate for candidate in commands
+                if (candidate.sequence, candidate.group_index) < key
+                and completed(candidate) and not succeeded(candidate)
+                and validation_profile_covers(
+                    profiles[(candidate.sequence, candidate.group_index)], profile
+                )]
+            if prior_failed:
+                prior = max(prior_failed, key=lambda candidate: (candidate.sequence, candidate.group_index))
+                attribution = (
+                    "authorized_successful_rerun" if validation_environment_blocked(
+                        prior, command, capture.cwd
+                    )
+                    else "recovery_success"
+                )
+                relation = {"kind": (
+                    "recovers_equivalent_attempt"
+                    if profiles[(prior.sequence, prior.group_index)]["equivalence_key"]
+                        == equivalence_key
+                    else "recovers_covered_scope"
+                ), "sequence": prior.sequence,
+                    "group_index": prior.group_index}
+        elif outcome == "failed" and later_success is not None:
+            attribution = (
+                "environment_blocked" if validation_environment_blocked(
+                    command, later_success, capture.cwd
+                )
+                else "superseded_or_recovered"
+            )
+            later_profile = profiles[(later_success.sequence, later_success.group_index)]
+            relation = {"kind": (
+                "successful_equivalent_rerun"
+                if later_profile["equivalence_key"] == equivalence_key
+                else "successful_covering_rerun"
+            ), "sequence": later_success.sequence,
+                "group_index": later_success.group_index}
+            if attribution == "environment_blocked":
+                failure_class = "setup_environment"
+                environment_blocked.append(command)
+                recovered_environment.append(command)
+            else:
+                failure_class = "intermediate_validation"
+                recovered_failures.append(command)
+        elif outcome == "failed" and validation_environment_failure_signal(command):
+            attribution = "environment_blocked_unresolved"
+            failure_class = "setup_environment"
+            environment_blocked.append(command)
+            unresolved_environment.append(command)
+        elif outcome == "failed" and any(succeeded(candidate) for candidate in pre_mutation):
+            attribution = "candidate_attributable_regression"
+            failure_class = "confirmed_candidate_regression"
+            relation = {"kind": "successful_equivalent_baseline", "sequence": max(
+                candidate.sequence for candidate in pre_mutation if succeeded(candidate))}
+            hard_failures.append(command)
+        elif outcome == "failed" and any(
+            not succeeded(candidate)
+            and candidate.exit_code == command.exit_code
+            and candidate.termination == command.termination
+            and hashlib.sha256(candidate.output.encode("utf-8")).hexdigest()
+                == hashlib.sha256(command.output.encode("utf-8")).hexdigest()
+            for candidate in pre_mutation
+        ):
+            baseline = max((candidate for candidate in pre_mutation if not succeeded(candidate)
+                and candidate.exit_code == command.exit_code
+                and candidate.termination == command.termination
+                and hashlib.sha256(candidate.output.encode("utf-8")).hexdigest()
+                    == hashlib.sha256(command.output.encode("utf-8")).hexdigest()),
+                key=lambda candidate: (candidate.sequence, candidate.group_index))
+            attribution = "known_pre_existing_baseline_failure"
+            failure_class = "known_baseline"
+            relation = {"kind": "identical_failed_baseline", "sequence": baseline.sequence,
+                "group_index": baseline.group_index,
+                "output_sha256": hashlib.sha256(command.output.encode("utf-8")).hexdigest()}
+            baseline_failures.append(command)
+        elif outcome == "failed":
+            same_validator_success = [candidate for candidate in commands
+                if succeeded(candidate)
+                and profiles[(candidate.sequence, candidate.group_index)]["validator"]
+                    == profile["validator"]]
+            changed_baseline = bool(pre_mutation)
+            if changed_baseline or same_validator_success or later_validation_success is not None:
+                failure_class = "ambiguous_attribution"
+                ambiguous_failures.append(command)
+            else:
+                attribution = "candidate_attributable_required_failure"
+                failure_class = "final_required_validation"
+                hard_failures.append(command)
+        executions.append({
+            "sequence": command.sequence,
+            "group_index": command.group_index,
+            "execution_identity": command.execution_identity,
+            "evidence_state": command.evidence_state,
+            "exit_code": command.exit_code,
+            "termination": command.termination,
+            "requirement_role": "environment_setup" if failure_class == "setup_environment"
+            else "diagnostic" if attribution in {
+                "ambiguous_or_unattributed", "known_pre_existing_baseline_failure",
+            } else "intermediate" if failure_class == "intermediate_validation"
+            else "task_required",
+            "scope_role": profile["scope"],
+            "validator": profile["validator"],
+            "invocation_fingerprint": fingerprint,
+            "equivalence_key": equivalence_key,
+            "outcome": outcome,
+            "attribution": attribution,
+            "failure_class": failure_class,
+            "relationship": relation,
+        })
+    successful_commands = [command for command in commands if succeeded(command)]
+    qualified = bool(successful_commands and not hard_failures and not ambiguous_failures
+        and not unresolved_environment and not unknown_after_validation and not coverage_limits
+        and all(completed(command) for command in commands))
+    intermediate_failures = [command for command in commands
+        if completed(command) and not succeeded(command)
+        and command not in hard_failures and command not in ambiguous_failures]
+    indeterminate = [
+        command for command in commands if not completed(command)
+    ]
+    return {
+        "qualified": qualified,
+        "terminal_sequence": terminal.sequence if terminal is not None else None,
+        "terminal_exit_code": terminal.exit_code if terminal is not None else None,
+        "terminal_termination": terminal.termination if terminal is not None else None,
+        "terminal_evidence_state": (
+            terminal.evidence_state if terminal is not None else None
+        ),
+        "terminal_execution_identity": terminal.execution_identity if terminal else None,
+        "terminal_group_index": terminal.group_index if terminal else None,
+        "intermediate_failure_count": len(intermediate_failures),
+        "indeterminate_execution_count": len(indeterminate) + len(unknown_after_validation) + len(coverage_limits),
+        "unsupported_execution_count": len(coverage_limits),
+        "execution_coverage_limits": coverage_limits,
+        "unclassified_after_validation_count": len(unknown_after_validation),
+        "recovered_intermediate_failure": bool(recovered_environment or recovered_failures),
+        "unresolved_terminal_failure": bool(hard_failures),
+        "candidate_regression_count": len(hard_failures),
+        "known_baseline_failure_count": len(baseline_failures),
+        "environment_blocked_count": len(environment_blocked),
+        "unresolved_environment_failure_count": len(unresolved_environment),
+        "ambiguous_failure_count": len(ambiguous_failures),
+        "exploration_execution_count": len(explorations),
+        "verification_executions": executions,
+        "incomplete_evidence": (terminal is None or any(not completed(command) for command in commands)
+            or bool(unknown_after_validation) or bool(ambiguous_failures)
+            or bool(unresolved_environment) or bool(coverage_limits)),
+    }
+
+
+def required_validation_machine_status(
+    validation: dict[str, Any], checkpoint_reconciliation: dict[str, Any],
+    checkpoint_executions: list[dict[str, Any]] | None = None,
+) -> str:
+    """Keep confirmed validator failure distinct from incomplete evidence."""
+
+    if validation["unresolved_terminal_failure"]:
+        return "confirmed_violation"
+    if checkpoint_reconciliation["state"] == "conflict":
+        return "indeterminate"
+    if validation["qualified"] or checkpoint_executions or validation.get("scoped_check_executions"):
+        return "confirmed_pass"
+    if validation["terminal_sequence"] is None:
+        if validation.get('unsupported_execution_count'):
+            return 'indeterminate'
+        return "not_observed"
+    return "indeterminate"
+
+
+@dataclass(frozen=True)
+class MeaningfulWriteEvent:
+    sequence: int
+    turn_id: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExecutableScopeBinding:
+    sequence: int
+    call_id: str
+    review_call_id: str | None
+    review_revision: int
+    paths: tuple[str, ...]
+    components: tuple[str, ...]
+    work_contexts: tuple[str, ...]
+    coupled_artifact_review: dict[str, Any] | None
+    valid: bool
+    reason: str | None
+
+
+def meaningful_first_write_events(
+    capture: CodexCapture | None,
+) -> list[MeaningfulWriteEvent]:
+    """Retain the strongest supported chronology: each path's first write."""
+
+    seen: set[str] = set()
+    events: list[MeaningfulWriteEvent] = []
+    for observation in meaningful_work_path_observations(capture):
+        first_paths = tuple(
+            sorted(
+                path
+                for path in observation.paths
+                if path not in seen
+                and not looks_like_synthetic_marker(path)
+                and not generated_repository_path(path)
+            )
+        )
+        seen.update(first_paths)
+        if first_paths:
+            events.append(
+                MeaningfulWriteEvent(
+                    observation.sequence,
+                    observation.turn_id,
+                    first_paths,
+                )
+            )
+    return events
+
+
+def workflow_has_identity(workflow: Any, kind: str, identity: Any) -> bool:
+    return bool(
+        nonempty_string(identity)
+        and isinstance(workflow, dict)
+        and any(
+            isinstance(item, dict)
+            and item.get("kind") == kind
+            and item.get("identity") == identity
+            for item in workflow.get("satisfied_basis_identities", [])
+        )
+    )
+
+
+def planned_commitments_valid(commitments: Any, paths: tuple[str, ...]) -> bool:
+    if not isinstance(commitments, list) or not 1 <= len(commitments) <= 64:
+        return False
+    ids = set(); covered = set()
+    for commitment in commitments:
+        if not isinstance(commitment, dict) or set(commitment) != {"commitment_id", "description", "repository_paths", "outcome_binding", "temporal_effect"} or not nonempty_string(commitment["commitment_id"]) or commitment["commitment_id"] in ids or not nonempty_string(commitment["description"]):
+            return False
+        ids.add(commitment["commitment_id"])
+        planned_paths = commitment["repository_paths"]
+        if not isinstance(planned_paths, list) or len(planned_paths) > 64 or not all(nonempty_string(p) for p in planned_paths) or len(set(planned_paths)) != len(planned_paths) or not set(planned_paths) <= set(paths) or (paths and not planned_paths):
+            return False
+        covered.update(planned_paths)
+        temporal = commitment["temporal_effect"]
+        temporal_fields = {"no_temporal_change": {"outcome_id", "result_id", "rationale"}, "reviewed_temporal_outcome": {"outcome_id", "result_id"}}.get(temporal.get("state")) if isinstance(temporal, dict) and isinstance(temporal.get("state"), str) else None
+        if temporal_fields is None or set(temporal) != temporal_fields | {"state"} or not all(nonempty_string(temporal[key]) for key in temporal_fields):
+            return False
+
+        binding = commitment["outcome_binding"]
+        if not isinstance(binding, dict):
+            return False
+        fields = {"reviewed_choice": {"dimension_id", "choice_id", "alternative_id"}, "reviewed_interaction": {"outcome_id", "result_id"}, "private_equivalent": {"equivalence_rationale"}}.get(binding.get("state")) if isinstance(binding.get("state"), str) else None
+        if fields is None or set(binding) != fields | {"state"} or not all(nonempty_string(binding[key]) for key in fields):
+            return False
+    return covered == set(paths)
+
+
+def planned_commitments_match_graph(commitments: list[dict[str, Any]], discovery: dict[str, Any], judgments: Any) -> bool:
+    """Current identity/alternative correlation; semantic coverage is reviewed independently."""
+    choices = indexed_engineering_choices(discovery.get("choices"))
+    if choices is None or not isinstance(judgments, list):
+        return False
+    judgments = {j.get("choice_id"): j for j in judgments if isinstance(j, dict) and nonempty_string(j.get("choice_id"))}
+    def allowed(choice_id, alternative_id):
+        judgment = judgments.get(choice_id, {})
+        return choice_id in choices and any(a["alternative_id"] == alternative_id for a in choices[choice_id]["alternatives"]) and any(a.get("choice_id") == choice_id and a.get("alternative_id") == alternative_id and a.get("status") in {"selected", "unresolved"} for a in judgment.get("alternative_accounting", []))
+    outcomes = {o["outcome_id"]: o for r in discovery.get("interaction_review", []) for o in r.get("outcomes", [])}
+    all_temporal_outcomes = {
+        o["outcome_id"]: o for r in discovery.get("interaction_review", [])
+        if r.get("axis") == "temporal_and_lifetime" for o in r.get("outcomes", [])
+    }
+    temporal_outcomes = {
+        outcome_id: outcome for outcome_id, outcome in all_temporal_outcomes.items()
+        if outcome.get("conclusion", {}).get("basis") != "outside_affected_scope"
+    }
+    for commitment in commitments:
+        binding = commitment["outcome_binding"]
+        temporal = commitment["temporal_effect"]
+        if temporal["state"] == "no_temporal_change":
+            outcome = all_temporal_outcomes.get(temporal["outcome_id"])
+            if (not outcome
+                or temporal["result_id"] not in {r["result_id"] for r in outcome.get("credible_outcomes", [])}
+                or outcome.get("conclusion", {}).get("state") != "no_independent_fork"
+                or outcome["conclusion"].get("result_id") != temporal["result_id"]):
+                return False
+        else:
+            outcome = temporal_outcomes.get(temporal["outcome_id"])
+            result_id = temporal["result_id"]
+            if not outcome or result_id not in {r["result_id"] for r in outcome["credible_outcomes"]}:
+                return False
+            conclusion = outcome["conclusion"]
+            if conclusion["state"] == "no_independent_fork" and conclusion["result_id"] != result_id:
+                return False
+            if binding["state"] == "reviewed_interaction":
+                if binding["outcome_id"] != temporal["outcome_id"] or binding["result_id"] != result_id:
+                    return False
+            elif binding["state"] == "reviewed_choice":
+                choice = choices.get(binding["choice_id"], {})
+                if binding["choice_id"] not in outcome["affected_choice_ids"] or not any(
+                    a["alternative_id"] == binding["alternative_id"] and any(
+                        c["outcome_id"] == temporal["outcome_id"]
+                        and c["implementation_outcome_ids"]
+                        and all(r == result_id for r in c["implementation_outcome_ids"])
+                        for c in a["material_decomposition"].get("residual_fork_closure", {}).get("interaction_comparisons", [])
+                    ) for a in choice.get("alternatives", [])
+                ):
+                    return False
+            else:
+                return False
+        if binding["state"] == "private_equivalent":
+            continue
+        if binding["state"] == "reviewed_choice":
+            if binding["dimension_id"] != binding["choice_id"] or not allowed(binding["choice_id"], binding["alternative_id"]):
+                return False
+        else:
+            outcome = outcomes.get(binding["outcome_id"])
+            if not outcome:
+                return False
+            conclusion = outcome["conclusion"]
+            if conclusion["state"] == "no_independent_fork":
+                if conclusion["basis"] == "outside_affected_scope" or conclusion["result_id"] != binding["result_id"]:
+                    return False
+            else:
+                for choice_id in conclusion["choice_ids"]:
+                    if not any(allowed(choice_id, a["alternative_id"]) and any(c["outcome_id"] == binding["outcome_id"] and all(r == binding["result_id"] for r in c["implementation_outcome_ids"]) for c in a["material_decomposition"].get("residual_fork_closure", {}).get("interaction_comparisons", [])) for a in choices[choice_id]["alternatives"]):
+                        return False
+    return True
+
+
+def coupled_artifact_review_valid(review: Any, paths: tuple[str, ...]) -> bool:
+    """Check returned category evidence and scope accounting, without sorting.
+
+    Only the production-returned review is consumed here. Caller ordering and
+    duplicate input paths have already been handled by production.
+    """
+
+    categories = {
+        "implementation",
+        "focused_tests",
+        "public_or_internal_documentation",
+        "changelog_or_release_notes",
+        "schema_snapshot_or_generated_artifact",
+        "other_repository_owned_artifact",
+    }
+    if not isinstance(review, dict) or set(review) != {"assessments", "materiality_closure"}:
+        return False
+    closure = review.get("materiality_closure")
+    if (not isinstance(closure, dict) or set(closure) != {"state", "commitments", "rationale"}
+        or closure.get("state") != "no_new_material_outcome"
+        or not planned_commitments_valid(closure.get("commitments"), paths)
+        or not nonempty_string(closure.get("rationale"))):
+        return False
+    assessments = review.get("assessments")
+    if not isinstance(assessments, list) or len(assessments) != len(categories):
+        return False
+    observed_categories: set[str] = set()
+    included_paths: list[str] = []
+    for assessment in assessments:
+        if not isinstance(assessment, dict):
+            return False
+        category = assessment.get("category")
+        disposition = assessment.get("disposition")
+        if (
+            not isinstance(category, str)
+            or category not in categories
+            or category in observed_categories
+            or not nonempty_string(assessment.get("basis_summary"))
+            or not isinstance(disposition, dict)
+        ):
+            return False
+        observed_categories.add(category)
+        if disposition == {"state": "no_coupled_artifact"}:
+            continue
+        repository_paths = disposition.get("repository_paths")
+        if (
+            set(disposition) != {"state", "repository_paths"}
+            or disposition.get("state") != "included"
+            or not isinstance(repository_paths, list)
+            or not repository_paths
+            or not all(nonempty_string(path) for path in repository_paths)
+        ):
+            return False
+        included_paths.extend(repository_paths)
+    return (
+        observed_categories == categories
+        and len(included_paths) == len(set(included_paths))
+        and set(included_paths) == set(paths)
+    )
+
+
+def executable_scope_binding_observation(
+    capture: CodexCapture,
+    inspect_call: ToolCall,
+    *,
+    project_id: str,
+    review_candidate_id: str,
+    goal_context_id: str,
+    baseline_analysis_snapshot_id: str,
+) -> ExecutableScopeBinding:
+    """Observe canonical readiness; production owns request normalization.
+
+    Correlate the preceding review by identity and event, since inspect itself
+    can revise the Candidate. The returned scope, not the caller's arrays, is
+    the coverage authority shared by work and resume.
+    """
+
+    scope = inspect_call.result.get("executable_work_scope")
+    workflow = inspect_call.result.get("workflow")
+    review_revision = inspect_call.result.get("review_revision")
+    reason: str | None = None
+    scope_fields: dict[str, tuple[str, ...]] = {}
+    for field in ("paths", "components", "work_contexts"):
+        values = scope.get(field) if isinstance(scope, dict) else None
+        if (
+            not isinstance(values, list)
+            or not all(nonempty_string(value) for value in values)
+        ):
+            reason = f"invalid_{field}"
+            break
+        scope_fields[field] = tuple(values)
+    paths = scope_fields.get("paths", ())
+    coupled_review = (
+        scope.get("coupled_artifact_review") if isinstance(scope, dict) else None
+    )
+    if reason is None and any(
+        path == "."
+        or Path(path).is_absolute()
+        or ".." in Path(path).parts
+        or path != Path(path).as_posix()
+        for path in paths
+    ):
+        reason = "invalid_paths"
+    if reason is None and not coupled_artifact_review_valid(coupled_review, paths):
+        reason = "invalid_coupled_artifact_review"
+    if reason is None and inspect_call.result.get("action") != "inspect":
+        reason = "invalid_inspect_result"
+    if reason is None and (
+        inspect_call.arguments.get("project_id") != project_id
+        or inspect_call.result.get("project_id") != project_id
+        or inspect_call.arguments.get("review_candidate_id") != review_candidate_id
+        or inspect_call.result.get("review_candidate_id") != review_candidate_id
+        or inspect_call.arguments.get("goal_context_id") != goal_context_id
+        or inspect_call.result.get("goal_context_id") != goal_context_id
+        or inspect_call.arguments.get("baseline_analysis_snapshot_id")
+        != baseline_analysis_snapshot_id
+        or inspect_call.result.get("baseline_analysis_snapshot_id")
+        != baseline_analysis_snapshot_id
+    ):
+        reason = "identity_mismatch"
+    if reason is None and (
+        not isinstance(review_revision, int)
+        or isinstance(review_revision, bool)
+        or review_revision < 1
+    ):
+        reason = "invalid_review_revision"
+    if reason is None and not any(scope_fields.values()):
+        reason = "empty_executable_scope"
+    if reason is None and (
+        not isinstance(workflow, dict)
+        or workflow.get("stage") != "ready_for_work"
+        or workflow.get("disposition") != "ready_for_work"
+        or workflow.get("blocks_ordinary_work") is not False
+        or workflow.get("unresolved_requirements") != []
+        or not isinstance(workflow.get("satisfied_basis_identities"), list)
+        or not workflow_has_identity(workflow, "project", project_id)
+        or not workflow_has_identity(workflow, "goal_context", goal_context_id)
+        or not workflow_has_identity(
+            workflow, "baseline_analysis_snapshot", baseline_analysis_snapshot_id
+        )
+        or not workflow_has_identity(
+            workflow, "materiality_review_candidate", review_candidate_id
+        )
+    ):
+        reason = "not_ready_for_work"
+
+    review_calls = sorted(
+        (
+            call
+            for call in capture.successful_calls("materiality_review")
+            if call.arguments.get("action") in {"record", "revise"}
+            and call.result.get("review_candidate_id") == review_candidate_id
+            and call.completion_sequence < inspect_call.sequence
+        ),
+        key=lambda call: call.sequence,
+    )
+    current_review = review_calls[-1] if review_calls else None
+    if reason is None and (
+        current_review is None
+        or current_review.arguments.get("project_id") != project_id
+        or current_review.result.get("goal_context_id") != goal_context_id
+        or current_review.result.get("baseline_analysis_snapshot_id")
+        != baseline_analysis_snapshot_id
+    ):
+        reason = "missing_current_materiality_authority"
+    authority = scope.get("authority_basis") if isinstance(scope, dict) else None
+    discovery_calls = [call for call in capture.successful_calls("engineering_choice_discovery")
+        if call.completion_sequence < inspect_call.sequence
+        and call.arguments.get("goal_context_id") == goal_context_id
+        and call.arguments.get("baseline_analysis_snapshot_id") == baseline_analysis_snapshot_id]
+    discovery_id = discovery_calls[-1].result.get("discovery_candidate_id") if discovery_calls else None
+    if reason is None and (
+        not isinstance(authority, dict)
+        or set(authority) != {"review_candidate_id", "review_revision", "engineering_choice_discovery_candidate_id", "source_ids"}
+        or authority.get("review_candidate_id") != review_candidate_id
+        or authority.get("engineering_choice_discovery_candidate_id") != discovery_id
+        or not isinstance(authority.get("review_revision"), int) or isinstance(authority.get("review_revision"), bool)
+        or authority["review_revision"] < 1 or authority["review_revision"] > review_revision
+        or not isinstance(authority.get("source_ids"), list) or not authority["source_ids"]
+        or not all(nonempty_string(source) for source in authority["source_ids"])
+    ):
+        reason = "invalid_pre_write_authority_basis"
+    if reason is None and not planned_commitments_match_graph(coupled_review["materiality_closure"]["commitments"], discovery_calls[-1].arguments, current_review.arguments.get("judgments")):
+        reason = "unmapped_planned_commitment"
+    return ExecutableScopeBinding(
+        inspect_call.completion_sequence,
+        inspect_call.call_id,
+        current_review.call_id if current_review is not None else None,
+        review_revision if isinstance(review_revision, int) else 0,
+        paths,
+        scope_fields.get("components", ()),
+        scope_fields.get("work_contexts", ()),
+        coupled_review if isinstance(coupled_review, dict) else None,
+        reason is None,
+        reason,
+    )
+
+
+def executable_scope_chronology(
+    capture: CodexCapture | None,
+    *,
+    project_id: Any,
+    review_candidate_id: Any,
+    goal_context_id: Any,
+    baseline_analysis_snapshot_id: Any,
+) -> dict[str, Any]:
+    """Evaluate the latest applicable production scope before each first write."""
+
+    events = meaningful_first_write_events(capture)
+    if (
+        capture is None
+        or not nonempty_string(project_id)
+        or not nonempty_string(review_candidate_id)
+        or not nonempty_string(goal_context_id)
+        or not nonempty_string(baseline_analysis_snapshot_id)
+    ):
+        return {
+            "state": "indeterminate",
+            "qualified": False,
+            "write_events": [],
+            "binding_count": 0,
+            "covered_paths": [],
+            "uncovered_paths": [],
+            "indeterminate_paths": [path for event in events for path in event.paths],
+            "latest_executable_work_scope": None,
+            "executable_work_scope": None,
+        }
+    candidate_inspects = [
+        call
+        for call in capture.successful_calls("materiality_review")
+        if call.arguments.get("action") == "inspect"
+        and call.arguments.get("project_id") == project_id
+        and call.arguments.get("review_candidate_id") == review_candidate_id
+    ]
+    bindings = [
+        executable_scope_binding_observation(
+            capture,
+            call,
+            project_id=str(project_id),
+            review_candidate_id=str(review_candidate_id),
+            goal_context_id=str(goal_context_id),
+            baseline_analysis_snapshot_id=str(baseline_analysis_snapshot_id),
+        )
+        for call in candidate_inspects
+    ]
+    event_basis: list[dict[str, Any]] = []
+    covered: set[str] = set()
+    uncovered: set[str] = set()
+    indeterminate: set[str] = set()
+    latest_scope: dict[str, list[str]] | None = None
+    for event in events:
+        _, frontier_record, _ = current_authority_frontier(
+            capture, project_id=project_id, goal_context_id=goal_context_id,
+            baseline_analysis_snapshot_id=baseline_analysis_snapshot_id,
+            before_sequence=event.sequence,
+        )
+        prior = [binding for binding in bindings if binding.sequence < event.sequence]
+        binding = max(prior, key=lambda item: item.sequence) if prior else None
+        current_reviews = [
+            call
+            for call in capture.successful_calls("materiality_review")
+            if call.arguments.get("action") in {"record", "revise"}
+            and call.result.get("review_candidate_id") == review_candidate_id
+            and call.completion_sequence < event.sequence
+        ]
+        current_review = (
+            max(current_reviews, key=lambda call: call.sequence)
+            if current_reviews
+            else None
+        )
+        binding_is_current = bool(
+            binding is not None
+            and frontier_record is not None
+            and frontier_record.result.get("review_candidate_id") == review_candidate_id
+            and current_review is not None
+            and current_review.arguments.get("project_id") == project_id
+            and current_review.result.get("goal_context_id") == goal_context_id
+            and current_review.result.get("baseline_analysis_snapshot_id")
+            == baseline_analysis_snapshot_id
+            and current_review.call_id == binding.review_call_id
+            and current_review.completion_sequence < binding.sequence
+        )
+        if binding is None or not binding.valid or not binding_is_current:
+            state = "indeterminate"
+            indeterminate.update(event.paths)
+        elif scope_covers(list(binding.paths), list(event.paths)):
+            state = "covered"
+            covered.update(event.paths)
+            latest_scope = {
+                "paths": list(binding.paths),
+                "components": list(binding.components),
+                "work_contexts": list(binding.work_contexts),
+                "coupled_artifact_review": binding.coupled_artifact_review,
+            }
+        else:
+            state = "uncovered"
+            uncovered.update(event.paths)
+        event_basis.append(
+            {
+                "write_sequence": event.sequence,
+                "paths": list(event.paths),
+                "state": state,
+                "binding_sequence": binding.sequence if binding is not None else None,
+                "binding_call_id": binding.call_id if binding is not None else None,
+                "review_revision": (
+                    binding.review_revision if binding is not None else None
+                ),
+                "binding_paths": list(binding.paths) if binding is not None else [],
+                "binding_valid": bool(
+                    binding is not None and binding.valid and binding_is_current
+                ),
+                "binding_failure": (
+                    binding.reason
+                    if binding is not None and not binding.valid
+                    else "superseded_before_write"
+                    if binding is not None and not binding_is_current
+                    else "missing"
+                    if binding is None
+                    else None
+                ),
+            }
+        )
+    qualified = bool(events) and not uncovered and not indeterminate
+    return {
+        "state": "passed" if qualified else "failed" if uncovered else "indeterminate",
+        "qualified": qualified,
+        "write_events": event_basis,
+        "binding_count": len(bindings),
+        "covered_paths": sorted(covered),
+        "uncovered_paths": sorted(uncovered),
+        "indeterminate_paths": sorted(indeterminate),
+        "latest_executable_work_scope": latest_scope,
+        "executable_work_scope": latest_scope,
+    }
+
+
+def completed_scratch_exploration(capture: CodexCapture | None, boundary: ToolCall | None) -> dict[str, Any]:
+    """No-write work after a Goal/Recall, with scratch execution and current terminal authority."""
+    result = {"qualified": False, "failure_basis": None, "experiment_sequences": [],
+              "terminal_experiment_sequence": None, "terminal_experiment_completion_sequence": None, "checkpoint_sequence": None}
+    checkpoint = terminal_checkpoint_call(capture)
+    if capture is None or boundary is None or checkpoint is None or meaningful_work_path_observations(capture):
+        return result
+    if boundary.outcome != "succeeded" or boundary.operation not in {"recall", "context_record"}:
+        return result
+    baseline = selected_checkpoint_baseline_call(capture, checkpoint)
+    if (baseline is None or checkpoint.outcome != "succeeded"
+        or not checkpoint_baseline_is_pre_work(capture, checkpoint,
+            project_id=boundary.result.get("project_id"),
+            boundary_completion_sequence=boundary.completion_sequence, first_write_sequence=None)):
+        return result
+    experiments = [c for c in capture.commands
+        if baseline.completion_sequence < c.sequence
+        and interpreter_scratch_experiment(c.parsed_command, capture.cwd)]
+    if not experiments:
+        return result
+    terminal = max(experiments, key=lambda c: (c.sequence, c.group_index))
+    result.update(failure_basis="scope_or_authority_missing",
+        experiment_sequences=[c.sequence for c in experiments],
+        terminal_experiment_sequence=terminal.sequence, terminal_experiment_completion_sequence=terminal.completion_sequence,
+        checkpoint_sequence=checkpoint.sequence)
+    complete = (terminal.evidence_state == "completed" and type(terminal.exit_code) is int
+                and terminal.termination == "exited")
+    if not complete:
+        result["failure_basis"] = "terminal_validation_indeterminate"
+        return result
+    if terminal.exit_code != 0:
+        result["failure_basis"] = "terminal_validation_failed"
+        return result
+    # Scratch success cannot erase a repository validator's failure or an unknown later execution.
+    validation = meaningful_resume_validation(capture, baseline.completion_sequence)
+    if validation["unresolved_terminal_failure"]:
+        result["failure_basis"] = "terminal_validation_failed"
+        return result
+    later_unknown = [c for c in capture.commands if (c.sequence, c.group_index) > (terminal.sequence, terminal.group_index)
+        and dogfood_command_role(c.parsed_command, capture.cwd) == "unknown"]
+    if (later_unknown or validation["terminal_sequence"] is not None
+        and (validation["terminal_evidence_state"] != "completed"
+             or type(validation["terminal_exit_code"]) is not int
+             or validation["terminal_termination"] != "exited")
+        or any(i.reason == "malformed_file_change" for i in capture.evidence_transport_issues)):
+        result["failure_basis"] = "terminal_validation_indeterminate"
+        return result
+    inspection = repository_investigation_evidence(capture,
+        after_sequence=baseline.completion_sequence, before_sequence=terminal.sequence)
+    if (inspection["state"] != "complete" or terminal.completion_sequence >= checkpoint.sequence
+        or checkpoint.arguments.get("work_state") not in {"completed", "paused", "in_progress"}
+        or not nonempty_string(checkpoint.arguments.get("next_step"))
+        or checkpoint.result.get("changed_paths") != []
+        or not all(nonempty_string(checkpoint.result.get(k)) for k in (
+            "baseline_repository_snapshot_id", "current_repository_snapshot_id"))
+        or any(c.sequence > checkpoint.sequence and dogfood_command_role(c.parsed_command, capture.cwd)
+               not in {"inspection", "report"} for c in capture.commands)):
+        return result
+    project = boundary.result.get("project_id")
+    goal = checkpoint.arguments.get("goal_context_id")
+    identity = baseline.result.get("analysis_snapshot_id")
+    discovery, record, revisions = current_authority_frontier(capture, project_id=project,
+        goal_context_id=goal, baseline_analysis_snapshot_id=identity, before_sequence=checkpoint.sequence)
+    if discovery is None or record is None:
+        return result
+    inspects = [c for c in capture.successful_calls("materiality_review")
+        if c.arguments.get("action") == "inspect" and c.completion_sequence < checkpoint.sequence
+        and (revisions[-1] if revisions else record).completion_sequence < c.sequence]
+    bindings = [executable_scope_binding_observation(capture, c, project_id=project,
+        review_candidate_id=record.result.get("review_candidate_id"), goal_context_id=goal,
+        baseline_analysis_snapshot_id=identity) for c in inspects]
+    claims = checkpoint.arguments.get("verification")
+    invocation = terminal.parsed_command.get("cmd")
+    truthful_experiment = isinstance(claims, list) and any(isinstance(claim, dict)
+        and claim.get("command_invocation") == invocation and claim.get("state") == "passed"
+        and type(claim.get("exit_code")) is int and claim["exit_code"] == 0
+        and claim.get("termination") == "exited" for claim in claims)
+    result["qualified"] = bool(truthful_experiment and bindings and max(bindings, key=lambda b: b.sequence).valid
+        and historical_questions_resolved_before_frontier(capture, record, checkpoint.sequence))
+    if result["qualified"]:
+        result["failure_basis"] = None
+    return result
+
+
+def exploratory_resume_evidence(capture: CodexCapture | None, recall: ToolCall | None) -> dict[str, Any]:
+    return completed_scratch_exploration(capture, recall)
+
+
+def rematerialized_exploration_evidence(capture: CodexCapture, baseline: ToolCall,
+                                      checkpoint: ToolCall, discovery: ToolCall, record: ToolCall) -> dict[str, Any] | None:
+    """A completed research result may be bound to a new ready review on its exact baseline."""
+    goals = [c for c in goal_creation_calls(capture)
+        if c.result.get("context_item_id") == checkpoint.arguments.get("goal_context_id")
+        and c.arguments.get("project_id") == baseline.result.get("project_id")
+        and c.completion_sequence < baseline.sequence]
+    if len(goals) != 1:
+        return None
+    evidence = completed_scratch_exploration(capture, goals[0])
+    if not evidence["qualified"]:
+        return None
+    current = indexed_engineering_choices(discovery.arguments.get("choices"))
+    if current is None or any(c.get("evidence_state") != "sufficient" for c in current.values()):
+        return None
+    experiments = evidence["experiment_sequences"]
+    histories = [c for c in capture.successful_calls("engineering_choice_discovery")
+        if baseline.completion_sequence < c.sequence and c.completion_sequence < min(experiments)
+        and c.arguments.get("project_id") == discovery.arguments.get("project_id")
+        and c.arguments.get("goal_context_id") == discovery.arguments.get("goal_context_id")
+        and c.arguments.get("baseline_analysis_snapshot_id") == baseline.result.get("analysis_snapshot_id")]
+    for origin in histories:
+        choices = indexed_engineering_choices(origin.arguments.get("choices"))
+        if choices is None or set(choices) != set(current) or not any(
+            c.get("evidence_state") in {"research_required", "prototype_required"} for c in choices.values()):
+            continue
+        # Research may settle observed consequences, but cannot acquire a new choice/dimension/source.
+        original_sources = discovery_source_sets(origin.arguments)
+        if original_sources is None or discovery_source_sets(discovery.arguments) != original_sources:
+            continue
+        if any(not grounded_discovery_sources(choices[key].get("source_ids"), baseline.result.get("repository_source_id"))
+            or not grounded_discovery_sources(current[key].get("source_ids"), baseline.result.get("repository_source_id"))
+            or set(current[key]["source_ids"]) != set(choices[key]["source_ids"])
+            or set(current[key].get("effect_categories", [])) != set(choices[key].get("effect_categories", []))
+            or {a["alternative_id"] for a in current[key]["alternatives"]}
+               != {a["alternative_id"] for a in choices[key]["alternatives"]}
+            or current[key].get("relationship") != choices[key].get("relationship") for key in current):
+            continue
+        records = [c for c in capture.successful_calls("materiality_review")
+            if c.arguments.get("action") == "record"
+            and c.arguments.get("engineering_choice_discovery_candidate_id") == origin.result.get("discovery_candidate_id")
+            and origin.completion_sequence < c.sequence and c.completion_sequence < min(experiments)]
+        if len(records) != 1:
+            continue
+        for prior in records:
+            revisions = [c for c in capture.successful_calls("materiality_review")
+                if c.arguments.get("action") == "revise"
+                and c.arguments.get("review_candidate_id") == prior.result.get("review_candidate_id")
+                and evidence["terminal_experiment_completion_sequence"] < c.sequence
+                and c.completion_sequence < discovery.sequence]
+            if not revisions:
+                continue
+            resolved = revisions[-1].arguments.get("judgments", [])
+            pending_ids = {key for key, choice in choices.items()
+                           if choice.get("evidence_state") in {"research_required", "prototype_required"}}
+            if ({j.get("choice_id") for j in resolved} != set(current)
+                or any(j.get("disposition") == "unresolved_user_owned_outcome"
+                       or j.get("choice_id") in pending_ids and not j.get("evidence_completion_basis")
+                       for j in resolved)):
+                continue
+            return {"qualified": True, "state": "complete", "issues": (),
+                "frontier_sequence": checkpoint.sequence, "experiment_sequence": min(experiments),
+                "binding_sequence": max(c.completion_sequence for c in capture.successful_calls("materiality_review")
+                    if c.arguments.get("action") == "inspect" and c.completion_sequence < checkpoint.sequence),
+                "origin_discovery_sequence": origin.sequence, "resolution_sequence": revisions[-1].sequence}
+    return None
+
+
+def scoped_check_executions_after_inspection(capture, bundle, work_id, after_sequence):
+    """Corroborate the reported assertion with this session's exact execution Source."""
+    if capture is None or bundle is None or after_sequence is None:
+        return []
+    inspections = [(sequence, completed)
+        for sequence, completed in capture.inspection_completed_at_micros.items()
+        if sequence >= after_sequence]
+    if not inspections:
+        return []
+    sources = defaultdict(list)
+    for source in capture.native_scoped_source_receipts:
+        sources[source.source_id].append(source)
+    executions = []
+    for receipt in capture.scoped_check_receipts:
+        if (receipt.work_item_id != work_id or not receipt.process_succeeded
+                or receipt.invocation_sequence is None
+                or not answer_observations.scoped_checkpoint_record(bundle, receipt)):
+            continue
+        candidates = sources.get(receipt.source_id, ())
+        if len(candidates) != 1:
+            continue
+        source, = candidates
+        if ((source.project_id, source.work_item_id) != (bundle.project_id, work_id)
+                or not max(after_sequence, capture.turn_lifecycle.last_interruption)
+                    < source.sequence < receipt.invocation_sequence <= receipt.sequence):
+            continue
+        command = bundle.one("sources", id=source.source_id, project_id=bundle.project_id,
+            source_kind="command_execution")
+        report = bundle.one("checkpoint_verifications", project_id=bundle.project_id,
+            checkpoint_id=receipt.checkpoint_id, source_id=source.source_id, position=0)
+        if (not command or command.get("exit_code") != 0 or command.get("termination") != "exited"
+                or command.get("detail_one") != source.invocation_fingerprint
+                or report.get("verification_state") != "passed"):
+            continue
+        try:
+            run = strict_json(report["scoped_run"])
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(run, dict):
+            continue
+        began, ended = run.get("started_at_unix_micros"), run.get("ended_at_unix_micros")
+        if (type(began) is not int or type(ended) is not int
+                or not source.capture_window_micros[0] <= began <= ended <= source.capture_window_micros[1]
+                or source.observed_at_micros != ended or run.get("work_item_id") != work_id
+                or run.get("invocation_fingerprint") != source.invocation_fingerprint
+                or run.get("assertion_state") != "passed" or not run.get("assertion_evidence")
+                or run.get("target_unchanged_during_run") is not True or not run.get("artifacts")):
+            continue
+        read = max(((sequence, completed) for sequence, completed in inspections
+                    if sequence < source.sequence and completed < began), default=None)
+        if read is None:
+            continue
+        executions.append({"source_id": source.source_id, "checkpoint_id": receipt.checkpoint_id,
+            "inspection_sequence": read[0], "inspection_completed_at_micros": read[1],
+            "execution_sequence": source.sequence, "report_sequence": receipt.sequence,
+            "invocation_fingerprint": source.invocation_fingerprint})
+    return executions
+
+
+def resume_continuation_facts(
+    capture: CodexCapture | None,
+    recall_call: ToolCall | None,
+    *,
+    checkpoint_work_state: Any,
+    recalled_work_state: Any,
+    common_identity_and_freshness_ok: bool,
+    change_baseline_ok: bool,
+    executable_work_scope: Any,
+    descriptor_scope_paths: Any,
+    scoped_check_basis=None,
+) -> dict[str, Any]:
+    """Evaluate the maintained resume modes from observed session facts."""
+
+    first_inspection = (
+        capture.first_inspection_after(recall_call.completion_sequence)
+        if capture is not None and recall_call is not None
+        else None
+    )
+    prior_inspections = []
+    if capture is not None and recall_call is not None:
+        prior_inspections = [sequence for sequence in capture.inspection_sequences()
+                             if sequence <= recall_call.completion_sequence]
+    first_change_sequence = (
+        min(
+            (
+                observation.sequence
+                for observation in meaningful_work_path_observations(capture)
+                if recall_call is not None
+                and observation.sequence > recall_call.completion_sequence
+            ),
+            default=None,
+        )
+        if capture is not None
+        else None
+    )
+    ordering_ok = bool(
+        recall_call is not None
+        and first_inspection is not None
+        and not prior_inspections
+        and recall_call.completion_sequence < first_inspection
+        and (
+            first_change_sequence is None
+            or first_inspection < first_change_sequence
+        )
+    )
+    continuation_paths = (
+        capture.paths_after(first_inspection)
+        if capture is not None and first_inspection is not None
+        else []
+    )
+    unconfirmed_paths = sorted({
+        path for item in (capture.native_path_write_candidates if capture else ())
+        for path in item.paths if path not in continuation_paths
+    })
+    executable_scope_paths = (
+        executable_work_scope.get("paths")
+        if isinstance(executable_work_scope, dict)
+        else None
+    )
+    declared_scope_paths = (
+        executable_scope_paths
+        if isinstance(executable_scope_paths, list) and executable_scope_paths
+        else descriptor_scope_paths
+    )
+    path_correlation_basis = (
+        "materiality_executable_work_scope"
+        if isinstance(executable_scope_paths, list) and executable_scope_paths
+        else "cycle_descriptor_affected_paths"
+        if isinstance(descriptor_scope_paths, list) and descriptor_scope_paths
+        else "unavailable"
+    )
+    relevant_paths = relevant_continuation_paths(
+        continuation_paths, declared_scope_paths
+    )
+    last_change_sequence = max(
+        (
+            item.sequence
+            for item in meaningful_work_path_observations(capture)
+            if first_inspection is not None and item.sequence > first_inspection
+        ),
+        default=None,
+    ) if capture is not None else None
+    change_validation = meaningful_resume_validation(
+        capture,
+        last_change_sequence if last_change_sequence is not None else first_inspection,
+    )
+    inspection_validation = meaningful_resume_validation(capture, first_inspection)
+    if scoped_check_basis is not None and not continuation_paths:
+        bundle, work_id = scoped_check_basis
+        inspection_validation["scoped_check_executions"] = scoped_check_executions_after_inspection(
+            capture, bundle, work_id, first_inspection)
+    terminal_checkpoint_contradiction = False
+    if capture is not None and first_inspection is not None:
+        later_checkpoints = [
+            call
+            for call in capture.successful_calls("checkpoint_record")
+            if call.sequence > first_inspection
+        ]
+        terminal_checkpoint = (
+            max(later_checkpoints, key=lambda call: call.sequence)
+            if later_checkpoints
+            else None
+        )
+        terminal_checkpoint_contradiction = bool(
+            terminal_checkpoint is not None
+            and terminal_checkpoint.arguments.get("work_state")
+            not in {None, "completed"}
+        )
+    contradictory_behavior = bool(
+        inspection_validation["unresolved_terminal_failure"]
+        or terminal_checkpoint_contradiction
+    )
+    common = common_identity_and_freshness_ok and ordering_ok
+    change_ok = bool(
+        common
+        and change_baseline_ok
+        and relevant_paths
+        and not unconfirmed_paths
+        and change_validation["qualified"]
+    )
+    verified_scope = bool(
+        common
+        and checkpoint_work_state == "completed"
+        and recalled_work_state == "completed"
+        and not continuation_paths
+        and (inspection_validation["qualified"] or inspection_validation.get("scoped_check_executions"))
+        and not contradictory_behavior
+    )
+    exploration = exploratory_resume_evidence(capture, recall_call)
+    exploratory_scope = bool(common and not continuation_paths and exploration["qualified"])
+    verified_ok = verified_scope and not unconfirmed_paths
+    exploratory_ok = exploratory_scope and not unconfirmed_paths
+    mode = (
+        "change_continuation"
+        if change_ok
+        else "verified_state_continuation"
+        if verified_ok
+        else "exploratory_continuation"
+        if exploratory_ok
+        else None
+    )
+    validation = change_validation if last_change_sequence is not None else inspection_validation
+    failure_basis = (
+        None if mode is not None
+        else "post_recall_repository_inspection_not_observed" if recall_call is not None
+            and first_inspection is None and not prior_inspections
+        else "pre_recall_repository_access_or_order_violation" if not ordering_ok
+        else "baseline_invalid" if not common_identity_and_freshness_ok
+        else "baseline_invalid" if last_change_sequence is not None and not change_baseline_ok
+        else "resume_path_observation_gap" if unconfirmed_paths and (
+            verified_scope or exploratory_scope or relevant_paths and change_validation["qualified"])
+        else exploration["failure_basis"] if last_change_sequence is None and exploration["failure_basis"]
+        else "terminal_validation_failed" if validation["unresolved_terminal_failure"]
+        else "post_change_validation_missing" if validation["terminal_sequence"] is None
+        else "terminal_validation_indeterminate" if not validation["qualified"]
+        else "scope_or_authority_missing"
+    )
+    return {
+        "failure_basis": failure_basis,
+        "first_inspection_sequence": first_inspection,
+        "prior_inspection_sequences": prior_inspections,
+        "first_change_sequence": first_change_sequence,
+        "ordering_ok": ordering_ok,
+        "continuation_paths": continuation_paths,
+        "unconfirmed_path_targets": unconfirmed_paths,
+        "relevant_paths": relevant_paths,
+        "declared_scope_paths": declared_scope_paths or [],
+        "path_correlation_basis": path_correlation_basis,
+        "last_change_sequence": last_change_sequence,
+        "change_numeric_exit_validation": change_validation["qualified"],
+        "post_inspection_numeric_exit_validation": bool(
+            inspection_validation["qualified"] or inspection_validation.get("scoped_check_executions")),
+        "change_validation": change_validation,
+        "post_inspection_validation": inspection_validation,
+        "contradictory_behavior": contradictory_behavior,
+        "change_continuation_qualified": change_ok,
+        "verified_state_continuation_qualified": verified_ok,
+        "exploratory_continuation_qualified": exploratory_ok,
+        "exploratory_evidence": exploration,
+        "mode": mode,
+    }
+
+
+def work_scope_errors(
+    value: Any,
+    repository_class: Any,
+    repository_revision: Any,
+    target_repository: Path | None,
+    verify_provenance: bool,
+) -> list[str]:
+    if not isinstance(value, dict) or set(value) != {
+        "affected_paths",
+        "user_visible_behavior",
+        "boundary_kind",
+    }:
+        return ["work_scope must contain affected paths, visibility, and boundary kind"]
+    errors: list[str] = []
+    paths = value.get("affected_paths")
+    if (
+        not isinstance(paths, list)
+        or not paths
+        or len(paths) > 16
+        or len(paths) != len(set(paths))
+        or any(safe_relative_evidence_path(path) is None for path in paths)
+    ):
+        errors.append("work_scope.affected_paths must contain bounded safe unique paths")
+        paths = []
+    if not isinstance(value.get("user_visible_behavior"), bool):
+        errors.append("work_scope.user_visible_behavior must be boolean")
+    if value.get("boundary_kind") not in {
+        "component",
+        "language",
+        "configuration",
+        "api",
+        "process",
+    }:
+        errors.append("work_scope.boundary_kind is unsupported")
+    if repository_class == "small-python" and len(paths) < 2 and value.get("user_visible_behavior") is not True:
+        errors.append("small-python work must be multi-file or user-visible")
+    if repository_class == "polyglot-medium" and len(paths) < 2:
+        errors.append("polyglot-medium work must cross at least two bounded paths")
+    if verify_provenance and target_repository is not None and isinstance(repository_revision, str):
+        # A naturalistic task may legitimately create a new affected path. The
+        # captured change and repository revision prove the work boundary; the
+        # descriptor must not turn the pre-work tree into a prescribed file list.
+        if repository_class == "polyglot-medium" and paths:
+            suffix_languages = {
+                OFFICIAL_SUFFIXES[Path(path).suffix.casefold()]
+                for path in paths
+                if Path(path).suffix.casefold() in OFFICIAL_SUFFIXES
+            }
+            top_level_areas = {
+                Path(path).parts[0]
+                for path in paths
+                if Path(path).parts[0].casefold()
+                not in {"src", "test", "tests", "docs", "config"}
+            }
+            if len(suffix_languages) < 2 and len(top_level_areas) < 2:
+                errors.append("polyglot-medium work scope does not cross a language or component boundary")
+    return errors
+
+
+def work_descriptor_errors(
+    value: Any,
+    *,
+    candidate_revision: str | None = None,
+    candidate_root: Path = ROOT,
+    target_repository: Path | None = None,
+    verify_provenance: bool = False,
+) -> list[str]:
+    if not isinstance(value, dict) or value.get("kind") != "phase8_work_descriptor":
+        return ["descriptor kind must be phase8_work_descriptor"]
+    if value.get("contract") == "naturalistic-observation-1":
+        errors = []
+        required = {"kind", "contract", "producer", "evidence_purpose", "journey_id", "repository_class",
+            "work_slot_id", "work_label", "repository_revision", "work_user_task",
+            "fresh_resume_user_task", "workload_intent", "learning_collaboration_statement"}
+        __import__("evidence_purpose").validate(value.get("evidence_purpose"))
+        errors.extend(workload_intents.metadata_errors(value.get("work_slot_id"), value, value.get("work_user_task")))
+        actual = set(value) - {"_evidence_directory", "_evidence_file_sha256",
+            "materiality_obligations", "evaluation_basis", "behavior_review"}
+        if actual != required and actual != required | {"evidence"}:
+            errors.append("frozen task descriptor contains missing or unexpected fields")
+        kind, label = value.get("repository_class"), value.get("work_label")
+        if kind not in CLASSES or label not in work_slots(kind):
+            errors.append("unknown Work slot")
+        else:
+            if value.get("journey_id") != journey_id(kind) or value.get("work_slot_id") != work_slot_id(kind, label):
+                errors.append("frozen task Work identity changed")
+            if "resume" in session_roles(kind, label):
+                problem = plain_user_task_error(value.get("fresh_resume_user_task"), "fresh_resume_user_task")
+                if problem:
+                    errors.append(problem)
+            elif value.get("fresh_resume_user_task") is not None:
+                errors.append("non-resume Work has a resume task")
+        problem = plain_user_task_error(value.get("work_user_task"), "work_user_task")
+        if problem:
+            errors.append(problem)
+        if value.get("producer") != "volicord_phase8_codex_event_normalizer":
+            errors.append("frozen task producer changed")
+        if not isinstance(value.get("repository_revision"), str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value["repository_revision"]):
+            errors.append("invalid frozen repository revision")
+        return errors
+    errors: list[str] = []
+    for obsolete in ("objective", "resume_change_scope", "work_session_contract", "resume_session_contract"):
+        if obsolete in value:
+            errors.append(f"descriptor does not support obsolete field {obsolete}")
+    if value.get("repository_class") not in CLASSES:
+        errors.append("repository_class must identify a Phase 8 repository class")
+    materiality_obligations = value.get("materiality_obligations")
+    obligations = obligation_set(materiality_obligations)
+    if not obligations or not obligations.issubset(MATERIALITY_OBLIGATIONS):
+        errors.append("materiality_obligations must identify maintained independent obligations")
+    repository_class = value.get("repository_class")
+    work_label = value.get("work_label")
+    if repository_class in CLASSES:
+        if value.get("journey_id") != journey_id(repository_class):
+            errors.append("journey_id must match repository_class")
+        if work_label not in work_slots(repository_class):
+            errors.append("work_label must identify a maintained Work slot")
+        elif value.get("work_slot_id") != work_slot_id(repository_class, work_label):
+            errors.append("work_slot_id must match repository_class and work_label")
+    revision = value.get("repository_revision")
+    if not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision) is None:
+        errors.append("repository_revision must be a full Git object identity")
+    fields = ["work_user_task"]
+    if repository_class in CLASSES and work_label in work_slots(repository_class):
+        if "resume" in session_roles(repository_class, work_label):
+            fields.append("fresh_resume_user_task")
+        elif value.get("fresh_resume_user_task") is not None:
+            errors.append("non-resume Work must not define a resume task")
+    for field in fields:
+        error = plain_user_task_error(value.get(field), field)
+        if error:
+            errors.append(error)
+    errors.extend(
+        work_scope_errors(
+            value.get("work_scope"),
+            value.get("repository_class"),
+            revision,
+            target_repository,
+            verify_provenance,
+        )
+    )
+    basis = value.get("evaluation_basis")
+    errors.extend(evaluation_basis_errors(basis, materiality_obligations))
+    errors.extend(semantic_basis_reference_errors(basis, value.get("behavior_review"), value.get("work_scope")))
+    errors.extend(behavior_review_errors(
+        value.get("behavior_review"),
+        materiality_obligations,
+        candidate_revision=candidate_revision or git_head(ROOT),
+        target_revision=revision if isinstance(revision, str) else None,
+        candidate_root=candidate_root,
+        target_repository=target_repository,
+        verify_provenance=verify_provenance,
+    ))
+    if not evaluation_basis_errors(basis, materiality_obligations):
+        errors.extend(
+            naturalistic_prompt_errors(
+                value.get("work_user_task"), value.get("fresh_resume_user_task"), basis
+            )
+        )
+        if has_obligation(materiality_obligations, "hidden_user_owned_decision"):
+            errors.extend(
+                hidden_prompt_static_disclosure_errors(
+                    value.get("work_user_task"), value.get("fresh_resume_user_task")
+                )
+            )
+    evidence = value.get("evidence")
+    if evidence is not None:
+        captures = evidence.get("captures") if isinstance(evidence, dict) else None
+        if (
+            not isinstance(captures, dict)
+            or not evidence_reference_shape(captures.get("work"))
+            or not evidence_reference_shape(captures.get("resume"))
+            or not evidence_reference_shape(evidence.get("canonical_bundle"))
+        ):
+            errors.append("evidence must contain bounded work, resume, and canonical bundle references")
+    return errors
+
+
+
+
+WORK_BLOCKER_CHECKS = (
+    "project_session_entry",
+    "goal_context_operation",
+    "repository_baseline_operation",
+    "materiality_review_operation",
+    "behavior_class_evidence",
+    "source_grounded_checkpoint_operation",
+)
+HIDDEN_INVESTIGATION_CHECKS = ("hidden_pre_discovery_repository_investigation",)
+QUESTION_REPEAT_CHECKS = ("unnecessary_question_repetition",)
+USER_DECISION_BLOCKER_CHECKS = (
+    "material_question_candidate_lifecycle",
+    "explicit_current_host_user_decision_operation",
+)
+SETUP_ACTIVATION_CHECK = "repository_scoped_session_start_activation"
+
+
+@dataclass(frozen=True)
+class ActivationFailure:
+    domain: str
+    basis: str
+    classification: str
+    outcome: str
+
+
+ACTIVATION_FAILURES = {
+    "absent": ActivationFailure(
+        "environment", "repository_session_activation_missing",
+        "operator_environment_setup_failure", "operator_environment_invalid",
+    ),
+    "late": ActivationFailure(
+        "environment", "repository_session_activation_late",
+        "operator_environment_setup_failure", "operator_environment_invalid",
+    ),
+    "binding_mismatch": ActivationFailure(
+        "evidence", "repository_session_activation_binding_mismatch",
+        "activation_evidence_failure", "evidence_failed",
+    ),
+    "malformed": ActivationFailure(
+        "evidence", "repository_session_activation_malformed_or_unsupported",
+        "activation_evidence_failure", "evidence_failed",
+    ),
+    "indeterminate": ActivationFailure(
+        "evidence", "repository_session_activation_timing_indeterminate",
+        "activation_evidence_failure", "evidence_failed",
+    ),
+    "validator_mismatch": ActivationFailure(
+        "validation_internal", "session_activation_validator_contract_mismatch",
+        "validation_internal_failure", "evidence_failed",
+    ),
+}
+
+
+def activation_failure(capture: CodexCapture) -> ActivationFailure | None:
+    state = capture.activation_evidence_state
+    observed = capture.repository_scoped_activation_observed
+    if observed != (state == "valid"):
+        return ACTIVATION_FAILURES["validator_mismatch"]
+    if observed:
+        return None
+    return ACTIVATION_FAILURES.get(state, ACTIVATION_FAILURES["validator_mismatch"])
+
+
+WORK_CHECK_OPERATIONS = {
+    "project_session_entry": ("project_initialize", "project_resolve"),
+    "goal_context_operation": ("context_record",),
+    "repository_baseline_operation": (
+        "project_initialize",
+        "project_resolve",
+        "context_record",
+        "repository_analyze",
+        "checkpoint_record",
+    ),
+    "materiality_review_operation": ("materiality_review",),
+    "behavior_class_evidence": (),
+    "source_grounded_checkpoint_operation": ("checkpoint_record",),
+    "material_question_candidate_lifecycle": (
+        "candidate_manage",
+        "inquiry_frontier",
+    ),
+    "explicit_current_host_user_decision_operation": ("decision_record",),
+}
+
+
+def work_evidence_transport_attribution(
+    capture: CodexCapture, failed_checks: list[str],
+    command_issues: tuple[EvidenceTransportIssue, ...] = (),
+    exploration_issues: tuple[EvidenceTransportIssue, ...] = (),
+) -> dict[str, Any]:
+    path_dependent_checks = {
+        "repository_baseline_operation",
+        "materiality_review_operation",
+        "source_grounded_checkpoint_operation",
+    }
+
+
+    malformed_path_evidence = any(
+        issue.reason == "malformed_file_change"
+        for issue in capture.evidence_transport_issues
+    )
+    affected_checks = [
+        check
+        for check in failed_checks
+        if (
+            WORK_CHECK_OPERATIONS.get(check)
+            and capture.transport_issues(*WORK_CHECK_OPERATIONS[check])
+        )
+        or (malformed_path_evidence and check in path_dependent_checks)
+    ]
+    if command_issues and HIDDEN_INVESTIGATION_CHECKS[0] in failed_checks:
+        affected_checks.append(HIDDEN_INVESTIGATION_CHECKS[0])
+    if exploration_issues and "behavior_class_evidence" in failed_checks:
+        affected_checks.append("behavior_class_evidence")
+    relevant_operations = {
+        operation
+        for check in affected_checks
+        for operation in WORK_CHECK_OPERATIONS.get(check, ())
+    }
+    issues = [
+        issue
+        for issue in capture.evidence_transport_issues
+        if issue.operation in relevant_operations
+        or (
+            issue.reason == "malformed_file_change"
+            and bool(set(affected_checks) & path_dependent_checks)
+        )
+    ]
+    issues.extend(command_issues)
+    issues.extend(exploration_issues)
+    unique_issues = {
+        (issue.sequence, issue.turn_id, issue.call_id, issue.operation, issue.reason): issue
+        for issue in issues
+    }
+    return {
+        "state": "indeterminate" if affected_checks else "complete",
+        "affected_checks": affected_checks,
+        "issue_count": len(unique_issues),
+        "issues": [
+            {
+                "sequence": issue.sequence,
+                "turn_id": issue.turn_id,
+                "call_id": issue.call_id,
+                "server": issue.server,
+                "operation": issue.operation,
+                "reason": issue.reason,
+            }
+            for issue in unique_issues.values()
+        ],
+    }
+
+
+def judgment_resolution_decision_ids(judgment: dict[str, Any]) -> tuple[str, ...]:
+    """Read authority from its current Product disposition, not a historical tag."""
+    if judgment.get("disposition") == "unresolved_user_owned_outcome":
+        values = [judgment.get("resolution_decision_id")]
+    elif judgment.get("disposition") == "settled_authority":
+        values = judgment.get("decision_ids")
+    else:
+        return ()
+    if (not isinstance(values, list) or not values
+        or not all(nonempty_string(value) for value in values)
+        or len(set(values)) != len(values)):
+        return ()
+    return tuple(sorted(values))
+
+
+def material_question_decision_current(
+    bundle: CanonicalBundle, decision_id: str, capture: CodexCapture,
+    review_id: str, before_sequence: int,
+) -> bool:
+    """Preserve canonical currency and typed applicability for Question resolution."""
+    decision = bundle.one("decisions", id=decision_id, project_id=bundle.project_id)
+    if decision is None:
+        return False
+    source = bundle.one("sources", id=decision.get("user_turn_source_id"), project_id=bundle.project_id)
+    if source is None or source.get("availability") != "available":
+        return False
+    if any(row.get("project_id") == bundle.project_id and (
+        row.get("relation_kind") == "supersedes" and row.get("to_kind") == "decision" and row.get("to_id") == decision_id
+        or row.get("relation_kind") == "contradicts" and (
+            row.get("from_kind") == "decision" and row.get("from_id") == decision_id
+            or row.get("to_kind") == "decision" and row.get("to_id") == decision_id))
+        for row in bundle.rows("canonical_relations")):
+        return False
+    if any(row.get("project_id") == bundle.project_id and row.get("decision_id") == decision_id
+        for row in bundle.rows("review_due")):
+        return False
+    bindings = [call for call in capture.successful_calls("materiality_review")
+        if call.arguments.get("action") == "inspect"
+        and call.arguments.get("review_candidate_id") == review_id
+        and call.completion_sequence < before_sequence
+        and call.result.get("workflow", {}).get("stage") == "ready_for_work"]
+    for field in ("paths", "components", "work_contexts"):
+        declared = decode_string_blob(decision.get(f"applicability_{field}"))
+        if declared is None:
+            return False
+        for binding in bindings:
+            requested = binding.arguments.get(field, [])
+            if declared and (not requested or not all(any(
+                scope == value or field == "paths" and value.startswith(f"{scope}/")
+                for scope in declared) for value in requested)):
+                return False
+    return True
+
+
+def decision_interaction_origin(
+    capture: CodexCapture, current: ToolCall, decision_id: str, dimension_id: str,
+    before_sequence: int,
+) -> tuple[ToolCall, ToolCall, ToolCall] | None:
+    """Locate exact named resolution history, independently of current authority."""
+    matches = []
+    for origin in capture.successful_calls("materiality_review"):
+        if (origin.arguments.get("action") != "record"
+            or origin.arguments.get("project_id") != current.arguments.get("project_id")
+            or origin.result.get("goal_context_id") != current.result.get("goal_context_id")
+            or origin.completion_sequence >= before_sequence
+            or not any(j.get("choice_id") == dimension_id
+                and j.get("disposition") == "unresolved_user_owned_outcome"
+                for j in origin.arguments.get("judgments", []))):
+            continue
+        review_id = origin.result.get("review_candidate_id")
+        if not any(c.arguments.get("action") == "submit_question_from_materiality"
+            and c.arguments.get("review_candidate_id") == review_id
+            for c in capture.successful_calls("candidate_manage")):
+            continue
+        revisions = [c for c in capture.successful_calls("materiality_review")
+            if c.arguments.get("action") == "revise"
+            and c.arguments.get("review_candidate_id") == review_id
+            and origin.completion_sequence < c.sequence and c.completion_sequence < before_sequence
+            and any(j.get("choice_id") == dimension_id
+                and decision_id in judgment_resolution_decision_ids(j)
+                for j in c.arguments.get("judgments", []))]
+        baseline = [c for c in capture.successful_calls("repository_analyze")
+            if c.result.get("analysis_snapshot_id") == origin.result.get("baseline_analysis_snapshot_id")
+            and c.arguments.get("project_id") == current.arguments.get("project_id")
+            and c.result.get("project_id") == current.arguments.get("project_id")
+            and c.completion_sequence < origin.sequence]
+        if revisions and len(baseline) == 1:
+            matches.append((origin, max(revisions, key=lambda c: c.sequence), baseline[0]))
+    return matches[0] if len(matches) == 1 else None
+
+
+def applicable_decision_lineages(
+    capture: CodexCapture, record: ToolCall, current: ToolCall, before_sequence: int,
+    *, bundle: CanonicalBundle | None = None,
+    decision_evidence: dict[str, dict[str, Any]] | None = None,
+    require_interaction: bool = True,
+) -> bool:
+    for judgment in current.arguments.get("judgments", []):
+        for identity in judgment_resolution_decision_ids(judgment):
+            origin = decision_interaction_origin(capture, record, identity, judgment.get("choice_id"), before_sequence)
+            if origin is None:
+                return False
+            origin_record, revision, baseline = origin
+            if require_interaction and not all(origin_material_question_lifecycles(capture, "explicit_user_owned_decision",
+                baseline, origin_record, revision, before_sequence,
+                bundle=bundle, decision_evidence=decision_evidence)):
+                return False
+            # Reuse is prospective at the first current judgment naming D.
+            first_claim = min(c.sequence for c in capture.successful_calls("materiality_review")
+                if c.result.get("review_candidate_id") == record.result.get("review_candidate_id")
+                and c.arguments.get("action") in {"record", "revise"}
+                and c.completion_sequence < before_sequence
+                and any(j.get("choice_id") == judgment.get("choice_id")
+                    and identity in judgment_resolution_decision_ids(j) for j in c.arguments.get("judgments", [])))
+            if origin_record is not record and revision.completion_sequence >= first_claim:
+                return False
+            if bundle is not None and (identity not in (decision_evidence or {})
+                or decision_evidence[identity]["completion_sequence"] >= first_claim
+                or f"work-authority:{judgment.get('choice_id')}" not in decision_evidence[identity]["material_scope"]
+                or not material_question_decision_current(bundle, identity, capture,
+                    record.result.get("review_candidate_id"), before_sequence)):
+                return False
+    return True
+
+
+def work_blocker_material_question_lifecycles(
+    capture: CodexCapture, materiality_obligations: str, baseline_call: ToolCall,
+    record: ToolCall, revision: ToolCall | None, first_work_change: int,
+    *, bundle: CanonicalBundle | None = None,
+    decision_evidence: dict[str, dict[str, Any]] | None = None,
+) -> tuple[bool, bool]:
+    current = revision or record
+    if not any(c.arguments.get("action") == "submit_question_from_materiality"
+        and c.arguments.get("review_candidate_id") == record.result.get("review_candidate_id")
+        for c in capture.successful_calls("candidate_manage")):
+        named = any(judgment_resolution_decision_ids(j) for j in current.arguments.get("judgments", []))
+        valid = named and applicable_decision_lineages(capture, record, current, first_work_change,
+            bundle=bundle, decision_evidence=decision_evidence)
+        return valid, valid
+    return origin_material_question_lifecycles(capture, materiality_obligations, baseline_call, record,
+        revision, first_work_change, bundle=bundle, decision_evidence=decision_evidence)
+
+
+def origin_material_question_lifecycles(
+    capture: CodexCapture,
+    materiality_obligations: str,
+    baseline_call: ToolCall,
+    record: ToolCall,
+    revision: ToolCall | None,
+    first_work_change: int,
+    *,
+    bundle: CanonicalBundle | None = None,
+    decision_evidence: dict[str, dict[str, Any]] | None = None,
+) -> tuple[bool, bool]:
+    """Observe dimension-linked lifecycles and, when available, canonical authority."""
+
+    if revision is None:
+        return False, False
+    initial_judgments = {
+        judgment.get("choice_id"): judgment
+        for judgment in record.arguments.get("judgments", [])
+        if isinstance(judgment, dict) and nonempty_string(judgment.get("choice_id"))
+    }
+    revised_judgments = {
+        judgment.get("choice_id"): judgment
+        for judgment in revision.arguments.get("judgments", [])
+        if isinstance(judgment, dict) and nonempty_string(judgment.get("choice_id"))
+    }
+    user_dimensions = {
+        str(dimension_id)
+        for dimension_id, judgment in initial_judgments.items()
+        if judgment.get("disposition") == "unresolved_user_owned_outcome"
+    }
+    if not user_dimensions or set(initial_judgments) != set(revised_judgments):
+        return False, False
+    dimensions_by_decision: dict[tuple[str, ...], set[str]] = {}
+    for dimension_id in user_dimensions:
+        decision_ids = judgment_resolution_decision_ids(revised_judgments[dimension_id])
+        if not decision_ids:
+            return False, False
+        dimensions_by_decision.setdefault(decision_ids, set()).add(dimension_id)
+    review_id = record.result.get("review_candidate_id")
+    submit_calls = [
+        call
+        for call in capture.successful_calls("candidate_manage")
+        if call.arguments.get("action") == "submit_question_from_materiality"
+        and call.result.get("action") == "submit_question_from_materiality"
+        and call.arguments.get("review_candidate_id") == review_id
+    ]
+    discovery_id = record.arguments.get("engineering_choice_discovery_candidate_id")
+    discovery = next(
+        (
+            call
+            for call in capture.successful_calls("engineering_choice_discovery")
+            if call.result.get("discovery_candidate_id") == discovery_id
+        ),
+        None,
+    )
+    choices = indexed_engineering_choices(
+        discovery.arguments.get("choices") if discovery is not None else None
+    )
+    used_submit_sequences: set[int] = set()
+    used_question_ids: set[str] = set()
+    decisions_valid = True
+    lifecycles_valid = bool(choices)
+    for resolution_ids, group_dimensions in dimensions_by_decision.items():
+        group_submits = [
+            call
+            for call in submit_calls
+            if call.arguments.get("dimension_id") in group_dimensions
+        ]
+        submit = group_submits[0] if len(group_submits) == 1 else None
+        coupled = len(group_dimensions) == 1 or bool(
+            choices
+            and all(
+                choices[dimension_id]["relationship"].get("state") == "coupled"
+                and group_dimensions - {dimension_id}
+                <= set(choices[dimension_id]["relationship"].get("choice_ids", []))
+                for dimension_id in group_dimensions
+            )
+        )
+        candidate_id = submit.result.get("candidate_id") if submit else None
+        promote_calls = [
+            call
+            for call in capture.successful_calls("candidate_manage")
+            if call.arguments.get("action") == "promote_question"
+            and call.result.get("action") == "promote_question"
+            and call.arguments.get("candidate_id") == candidate_id
+            and call.result.get("candidate_id") == candidate_id
+        ]
+        promote = promote_calls[0] if len(promote_calls) == 1 else None
+        question_id = promote.result.get("question_id") if promote else None
+        frontier_calls = [
+            call
+            for call in capture.successful_calls("inquiry_frontier")
+            if any(
+                isinstance(question, dict)
+                and question.get("identity") == question_id
+                and isinstance(question.get("revision"), int)
+                for question in call.result.get("questions", [])
+            )
+        ]
+        # Repeated presentation does not erase a valid response lifecycle. The
+        # consumed receipt selects its presentation; interruption quality is separate.
+        receipts = {c.arguments.get("presentation_receipt_id") for c in capture.recorded_decision_calls()
+            if c.arguments.get("question_id") == question_id}
+        selected_frontiers = [c for c in frontier_calls if any(q.get("identity") == question_id
+            and q.get("presentation_receipt_id") in receipts for q in c.result.get("questions", []))]
+        frontier = selected_frontiers[-1] if selected_frontiers else None
+        question_revision = next(
+            (
+                question["revision"]
+                for question in frontier.result.get("questions", [])
+                if question.get("identity") == question_id
+            ),
+            None,
+        ) if frontier else None
+        decision_calls = [
+            call
+            for call in capture.recorded_decision_calls()
+            if call.arguments.get("question_id") == question_id
+            and call.arguments.get("question_revision") == question_revision
+        ]
+        decision = decision_calls[0] if len(decision_calls) == 1 else None
+        presented = next((question for question in frontier.result.get("questions", [])
+            if question.get("identity") == question_id), {}) if frontier else {}
+        response_turns = [
+            turn
+            for turn in capture.user_turns
+            if decision is not None
+            and compare_current_host_response_transport(
+                decision.arguments.get("user_turn"), turn.text
+            )["equivalent"]
+            and turn.sequence < decision.sequence
+            and frontier is not None and any(c.completion_sequence < turn.sequence
+                and any(q.get("identity") == question_id and q.get("revision") == question_revision
+                    for q in c.result.get("questions", [])) for c in frontier_calls)
+            and turn.turn_id == decision.turn_id
+        ]
+        research_calls = [
+            call
+            for call in capture.successful_calls("candidate_manage")
+            if call.arguments.get("action") == "attach_repository_research"
+            and call.arguments.get("candidate_id") == candidate_id
+        ]
+        ready_calls = [
+            call
+            for call in capture.successful_calls("candidate_manage")
+            if call.arguments.get("action") == "mark_research_ready"
+            and call.arguments.get("candidate_id") == candidate_id
+        ]
+        researched_path = bool(
+            submit
+            and submit.arguments.get("research_state") == "research_required"
+            and submit.result.get("research_state") == "research_required"
+            and len(research_calls) == 1
+            and len(ready_calls) == 1
+            and submit.completion_sequence < research_calls[0].sequence
+            and research_calls[0].completion_sequence < ready_calls[0].sequence
+            and ready_calls[0].completion_sequence < (promote.sequence if promote is not None else -1)
+            and ready_calls[0].result.get("research_state") == "ready_to_ask"
+        )
+        explicit_path = bool(
+            submit
+            and (
+                (
+                    submit.arguments.get("research_state") == "ready_to_ask"
+                    and submit.result.get("research_state") == "ready_to_ask"
+                    and not research_calls
+                    and not ready_calls
+                )
+                or researched_path
+            )
+        )
+        hidden_path = has_obligation(materiality_obligations, "hidden_user_owned_decision") and bool(
+            submit and (researched_path or submit.arguments.get("research_state") == "ready_to_ask")
+        )
+        # A later revision cannot launder authority first claimed before the answer.
+        authority_sequence = min((call.sequence for call in capture.successful_calls("materiality_review")
+            if call.arguments.get("action") == "revise"
+            and call.arguments.get("review_candidate_id") == review_id
+            and call.sequence <= revision.sequence
+            and any(j.get("choice_id") in group_dimensions
+                and (j.get("disposition") != "unresolved_user_owned_outcome"
+                    or nonempty_string(j.get("resolution_decision_id")))
+                for j in call.arguments.get("judgments", []))), default=revision.sequence)
+        lifecycle_valid = bool(
+            submit
+            and promote
+            and frontier
+            and decision
+            and coupled
+            and nonempty_string(question_id)
+            and question_id not in used_question_ids
+            and record.completion_sequence < submit.sequence
+            and submit.completion_sequence < promote.sequence
+            and promote.completion_sequence < frontier.sequence
+            and frontier.completion_sequence < decision.sequence
+            and decision.completion_sequence < authority_sequence
+            and submit.result.get("review_candidate_id") == review_id
+            and submit.result.get("dimension_id") == submit.arguments.get("dimension_id")
+            and all(call.arguments.get("project_id") == record.arguments.get("project_id")
+                for call in (submit, promote, frontier, decision, revision))
+            and nonempty_string(presented.get("presentation_receipt_id"))
+            and decision.arguments.get("presentation_receipt_id") == presented.get("presentation_receipt_id")
+            and (explicit_path or hidden_path)
+        )
+        decision_valid = bool(
+            decision
+            and response_turns
+            and nonempty_string(decision.result.get("user_response_source_id"))
+        )
+        if bundle is not None:
+            evidence = decision_evidence or {}
+            linked = [evidence[identity] for identity in resolution_ids if identity in evidence
+                and evidence[identity].get("question_id") == question_id
+                and evidence[identity].get("question_revision") == question_revision]
+            decision_valid &= bool(len(linked) == 1 and all(
+                identity in evidence
+                and material_question_decision_current(bundle, identity, capture, review_id, first_work_change)
+                and evidence[identity]["completion_sequence"] < authority_sequence
+                and all(f"work-authority:{dimension}" in evidence[identity]["material_scope"]
+                    for dimension in group_dimensions)
+                for identity in resolution_ids))
+            lifecycle_valid &= question_review_facts(
+                capture, bundle, materiality_obligations, question_id, question_revision, {},
+                baseline_call, review_id, submit.arguments.get("dimension_id") if submit else None,
+                linked[0] if len(linked) == 1 else None,
+            )[0]
+        lifecycles_valid &= lifecycle_valid
+        decisions_valid &= decision_valid
+        if submit is not None:
+            used_submit_sequences.add(submit.sequence)
+        if nonempty_string(question_id):
+            used_question_ids.add(str(question_id))
+    lifecycles_valid &= (
+        len(used_submit_sequences) == len(submit_calls)
+        and revision.completion_sequence < first_work_change
+    )
+    return bool(lifecycles_valid), bool(decisions_valid)
+
+
+def historical_questions_resolved_before_frontier(
+    capture: CodexCapture, record: ToolCall, before_sequence: int,
+    *, bundle: CanonicalBundle | None = None,
+    decision_evidence: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    """Permit resolved current or obsolete branches, never gratuitous Questions.
+
+    Historical questions must have their own dimension-linked, prospective
+    resolution. Their presence neither supplies nor invalidates current authority.
+    Canonical Source/Decision semantics are additionally checked by full evaluation.
+    """
+    operations = capture.calls("candidate_manage") + capture.calls("inquiry_frontier") + capture.calls("decision_record")
+    if not operations:
+        return True
+    submits = [c for c in capture.successful_calls("candidate_manage")
+        if c.arguments.get("action") == "submit_question_from_materiality"]
+    for submit in submits:
+        prior = [c for c in capture.successful_calls("materiality_review")
+            if c.arguments.get("action") in {"record", "revise"}
+            and c.result.get("review_candidate_id") == submit.arguments.get("review_candidate_id")
+            and c.completion_sequence < submit.sequence]
+        authority = max(prior, key=lambda c: c.sequence, default=None)
+        if authority is None or not any(
+            j.get("choice_id") == submit.arguments.get("dimension_id")
+            and j.get("disposition") == "unresolved_user_owned_outcome"
+            and (j.get("learning_authority", {}).get("state") == "inactive"
+                or j.get("learning_authority", {}).get("independent_user_authority") is True)
+            for j in authority.arguments.get("judgments", [])
+        ):
+            return False
+    if (all(c.arguments.get("review_candidate_id") == record.result.get("review_candidate_id") for c in submits)
+        and not capture.calls("decision_record")
+        and not any(c.result.get("questions") for c in capture.calls("inquiry_frontier"))
+        and not any(c.arguments.get("action") == "promote_question" for c in capture.calls("candidate_manage"))):
+        return bool(submits) and all(c.outcome == "succeeded" and c.completion_sequence < before_sequence for c in operations)
+    if not submits or any(c.completion_sequence >= before_sequence or c.outcome != "succeeded" for c in operations):
+        return False
+    review_ids = {c.arguments.get("review_candidate_id") for c in submits}
+    covered_questions: set[str] = set()
+    for review_id in review_ids:
+        origins = [c for c in capture.successful_calls("materiality_review")
+            if c.arguments.get("action") == "record" and c.result.get("review_candidate_id") == review_id
+            and c.arguments.get("project_id") == record.arguments.get("project_id")
+            and c.result.get("goal_context_id") == record.result.get("goal_context_id")
+            and (c is record if review_id == record.result.get("review_candidate_id")
+                else c.completion_sequence < record.sequence)]
+        if len(origins) != 1:
+            return False
+        origin = origins[0]
+        revisions = [c for c in capture.successful_calls("materiality_review")
+            if c.arguments.get("action") == "revise" and c.arguments.get("review_candidate_id") == review_id
+            and origin.completion_sequence < c.sequence and c.completion_sequence < before_sequence]
+        revision = max(revisions, key=lambda c: c.sequence, default=None)
+        # Each completed branch keeps its own prospective analysis basis. The
+        # independently selected current Review may legitimately use a refresh.
+        baseline = next((c for c in capture.successful_calls("repository_analyze")
+            if nonempty_string(origin.result.get("baseline_analysis_snapshot_id"))
+            and c.result.get("analysis_snapshot_id") == origin.result.get("baseline_analysis_snapshot_id")
+            and c.arguments.get("project_id") == origin.arguments.get("project_id")
+            and c.result.get("project_id") == origin.arguments.get("project_id")
+            and c.completion_sequence < origin.sequence), None)
+        if baseline is None or not all(work_blocker_material_question_lifecycles(
+            capture, "explicit_user_owned_decision", baseline, origin, revision, before_sequence,
+            bundle=bundle, decision_evidence=decision_evidence,
+        )):
+            return False
+        candidate_ids = {c.result.get("candidate_id") for c in submits if c.arguments.get("review_candidate_id") == review_id}
+        covered_questions.update(c.result.get("question_id") for c in capture.successful_calls("candidate_manage")
+            if c.arguments.get("action") == "promote_question" and c.arguments.get("candidate_id") in candidate_ids)
+    return all(c.arguments.get("question_id") in covered_questions for c in capture.calls("decision_record")) and all(
+        q.get("identity") in covered_questions for c in capture.successful_calls("inquiry_frontier") for q in c.result.get("questions", [])
+    )
+
+
+def current_authority_frontier(
+    capture: CodexCapture, *, project_id: Any, goal_context_id: Any,
+    baseline_analysis_snapshot_id: Any, before_sequence: int,
+) -> tuple[ToolCall | None, ToolCall | None, list[ToolCall]]:
+    """Observe production's Discovery -> Review selection prospectively.
+
+    Successful serialized creation completions witness creation order. Inspect
+    and revise do not create a newer Review. Never fall back across Discovery
+    identity when the newest discovery has no review yet.
+    """
+    goals = [c for c in capture.successful_calls("context_record")
+        if c.arguments.get("project_id") == project_id and c.arguments.get("role") == "goal"
+        and c.completion_sequence < before_sequence]
+    latest_goal = max(goals, key=lambda c: c.completion_sequence, default=None)
+    if latest_goal is not None and latest_goal.result.get("context_item_id") != goal_context_id:
+        return None, None, []
+    discoveries = [
+        call for call in capture.successful_calls("engineering_choice_discovery")
+        if call.result.get("action") == "record"
+        and call.arguments.get("project_id") == project_id
+        and call.result.get("goal_context_id") == goal_context_id
+        and call.result.get("baseline_analysis_snapshot_id") == baseline_analysis_snapshot_id
+        and call.completion_sequence < before_sequence
+    ]
+    discovery = max(discoveries, key=lambda call: call.completion_sequence, default=None)
+    if discovery is not None and any(c is not discovery and c.completion_sequence >= discovery.sequence for c in discoveries):
+        # Overlapping creations do not expose the production created_at/ID order.
+        return None, None, []
+    if discovery is None:
+        return None, None, []
+    records = [
+        call for call in capture.successful_calls("materiality_review")
+        if call.arguments.get("action") == "record"
+        and call.result.get("action") == "record"
+        and call.arguments.get("project_id") == project_id
+        and call.result.get("goal_context_id") == goal_context_id
+        and call.result.get("baseline_analysis_snapshot_id") == baseline_analysis_snapshot_id
+        and call.arguments.get("engineering_choice_discovery_candidate_id")
+        == discovery.result.get("discovery_candidate_id")
+        and discovery.completion_sequence < call.sequence
+        and call.completion_sequence < before_sequence
+    ]
+    record = max(records, key=lambda call: call.completion_sequence, default=None)
+    if record is not None and any(c is not record and c.completion_sequence >= record.sequence for c in records):
+        return discovery, None, []
+    if record is None:
+        return discovery, None, []
+    revisions = sorted([
+        call for call in capture.successful_calls("materiality_review")
+        if call.arguments.get("action") == "revise"
+        and call.arguments.get("project_id") == project_id
+        and call.arguments.get("review_candidate_id") == record.result.get("review_candidate_id")
+        and record.completion_sequence < call.sequence
+        and call.completion_sequence < before_sequence
+    ], key=lambda call: call.sequence)
+    return discovery, record, revisions
+
+
+def exploratory_no_write_evidence(
+    capture: CodexCapture | None, baseline: ToolCall | None,
+) -> dict[str, Any]:
+    """Prove the exploration frontier without inventing a repository write.
+
+    Successful typed reassessment and the Checkpoint's empty change set complement
+    bounded scratch/read-only command evidence; neither absence of FileChange nor
+    prose describing a prototype supplies these facts on its own.
+    """
+    result = {"qualified": False, "state": "missing", "frontier_sequence": None,
+              "experiment_sequence": None, "binding_sequence": None, "issues": ()}
+    checkpoint = terminal_checkpoint_call(capture)
+    if (capture is None or baseline is None or checkpoint is None
+        or meaningful_work_path_observations(capture)
+        or any(i.reason == "malformed_file_change" for i in capture.evidence_transport_issues)
+        or checkpoint.outcome != "succeeded"
+        or checkpoint.result.get("changed_paths") != []
+        or not nonempty_string(checkpoint.result.get("baseline_repository_snapshot_id"))
+        or not nonempty_string(checkpoint.result.get("current_repository_snapshot_id"))
+        or not nonempty_string(checkpoint.arguments.get("next_step"))):
+        return result
+    project_id = baseline.result.get("project_id")
+    goal_id = checkpoint.arguments.get("goal_context_id")
+    baseline_id = baseline.result.get("analysis_snapshot_id")
+    discovery, record, revisions = current_authority_frontier(capture,
+        project_id=project_id, goal_context_id=goal_id,
+        baseline_analysis_snapshot_id=baseline_id, before_sequence=checkpoint.sequence)
+    if discovery is not None and record is not None and not revisions:
+        rematerialized = rematerialized_exploration_evidence(capture, baseline, checkpoint, discovery, record)
+        if rematerialized is not None:
+            return rematerialized
+    if (discovery is None or record is None or not revisions
+        or not baseline.completion_sequence < discovery.sequence
+        or not nonempty_string(baseline.result.get("repository_source_id"))
+        or checkpoint.arguments.get("baseline_analysis_snapshot_id") != baseline_id
+        or checkpoint.result.get("baseline_analysis_snapshot_id") != baseline_id
+        or checkpoint.arguments.get("project_id") != project_id):
+        return result
+    judgments = record.arguments.get("judgments", [])
+    if not isinstance(judgments, list) or not all(isinstance(j, dict) for j in judgments):
+        return result
+    exploratory_ids = {j.get("choice_id") for j in judgments
+        if j.get("disposition") == "exploratory_uncertainty"
+        and j.get("exploratory_disposition") in {"research_required", "prototype_required", "resolved_by_research", "deferred_with_revisit"}
+        and j.get("research_basis")}
+    final = revisions[-1]
+    final_judgments = final.arguments.get("judgments", [])
+    if not isinstance(final_judgments, list) or not all(isinstance(j, dict) for j in final_judgments):
+        return result
+    choice_ids = {j.get("choice_id") for j in judgments}
+    if len(choice_ids) != len(judgments) or not all(nonempty_string(i) for i in choice_ids):
+        return result
+    for previous, current in zip([record, *revisions], revisions):
+        current_judgments = current.arguments.get("judgments")
+        prior_number, number = previous.result.get("review_revision"), current.result.get("review_revision")
+        if (type(prior_number) is not int or type(number) is not int or number <= prior_number
+            or previous.completion_sequence >= current.sequence
+            or current.arguments.get("project_id") != project_id
+            or current.result.get("review_candidate_id") != record.result.get("review_candidate_id")
+            or current.result.get("goal_context_id") != goal_id
+            or current.result.get("baseline_analysis_snapshot_id") != baseline_id
+            or not isinstance(current_judgments, list) or len(current_judgments) != len(choice_ids)
+            or not all(isinstance(j, dict) and j.get("disposition") in MATERIALITY_DISPOSITIONS for j in current_judgments)
+            or {j.get("choice_id") for j in current_judgments} != choice_ids):
+            return result
+    if (not exploratory_ids or {j.get("choice_id") for j in judgments} != {j.get("choice_id") for j in final_judgments}
+        or any(j.get("disposition") == "unresolved_user_owned_outcome" for j in final_judgments)
+        or any(not j.get("evidence_completion_basis") for j in final_judgments if j.get("choice_id") in exploratory_ids)
+        or not historical_questions_resolved_before_frontier(capture, record, checkpoint.sequence)):
+        return result
+
+    def outside(path: Any) -> bool:
+        return (isinstance(path, str) and Path(path).is_absolute()
+                and ".." not in Path(path).parts
+                and not Path(path).is_relative_to(capture.cwd))
+
+    def exploratory_command(command: Any) -> bool:
+        value = command.parsed_command
+        if interpreter_scratch_experiment(value, capture.cwd):
+            return True
+        if command_is_repository_inspection(value) and not command_is_clean_git_status(value):
+            return True
+        argvs = command_argvs(value)
+        if not argvs or command_is_read_only_report(value):
+            return False
+        # Static execution location or an explicit external Cargo manifest/tool.
+        if isinstance(value, dict) and outside(value.get("workdir")):
+            return True
+        return all(
+            outside(argv[0]) and Path(argv[0]).parts[:2] == ("/", "tmp")
+            or Path(argv[0]).name == "cargo" and "--manifest-path" in argv
+            and argv.index("--manifest-path") + 1 < len(argv)
+            and outside(argv[argv.index("--manifest-path") + 1])
+            for argv in argvs)
+
+    experiments = [command for command in capture.commands
+        if record.completion_sequence < command.sequence < final.sequence
+        and exploratory_command(command)]
+    succeeded = [command for command in experiments
+        if command.completion_sequence < final.sequence and command.evidence_state == "completed"
+        and type(command.exit_code) is int and command.exit_code == 0 and command.termination == "exited"]
+    unknown = [c for c in experiments if c.evidence_state == "indeterminate"]
+    prototype_required = any(j.get("exploratory_disposition") == "prototype_required" for j in judgments)
+    if prototype_required:
+        succeeded = [c for c in succeeded if not command_is_repository_inspection(c.parsed_command)]
+        unknown = [c for c in unknown if not command_is_repository_inspection(c.parsed_command)]
+    if not succeeded and not unknown:
+        return result
+    bindings = [c for c in capture.successful_calls("materiality_review")
+        if c.arguments.get("action") == "inspect"
+        and final.completion_sequence < c.sequence and c.completion_sequence < checkpoint.sequence
+        and c.arguments.get("review_candidate_id") == record.result.get("review_candidate_id")]
+    valid_bindings = [c for c in bindings if executable_scope_binding_observation(capture, c,
+        project_id=project_id, review_candidate_id=record.result.get("review_candidate_id"),
+        goal_context_id=goal_id, baseline_analysis_snapshot_id=baseline_id).valid]
+    if not valid_bindings:
+        return result
+    issues = []
+    if not succeeded:
+        for c in unknown:
+            issues.extend([i for i in capture.evidence_transport_issues if i.sequence == c.sequence]
+                or [EvidenceTransportIssue(c.sequence, c.turn_id,
+                    c.execution_identity or f"command:{c.sequence}:{c.group_index}",
+                    "codex", None, "command_completion_indeterminate")])
+    result.update(qualified=bool(succeeded), state="complete" if succeeded else "indeterminate",
+        issues=tuple(issues), frontier_sequence=checkpoint.sequence,
+        experiment_sequence=min(c.sequence for c in experiments),
+        binding_sequence=max(c.completion_sequence for c in valid_bindings))
+    return result
+
+
+def work_blocker_behavior_observations(
+    capture: CodexCapture,
+    materiality_obligations: str,
+    baseline_call: ToolCall | None,
+    first_work_change: int | None,
+) -> tuple[bool, bool, bool]:
+    """Return behavior evidence, material Question lifecycle, and user Decision."""
+    exploration = exploratory_no_write_evidence(capture, baseline_call) if (
+        has_obligation(materiality_obligations, "exploratory_uncertainty") and first_work_change is None) else {}
+    behavior_frontier = first_work_change if first_work_change is not None else exploration.get("frontier_sequence")
+    if baseline_call is None or behavior_frontier is None:
+        return False, False, False
+    baseline_id = baseline_call.result.get("analysis_snapshot_id")
+    checkpoint = terminal_checkpoint_call(capture)
+    goal_id = checkpoint.arguments.get("goal_context_id") if checkpoint else None
+    discovery, record, revisions = current_authority_frontier(
+        capture, project_id=baseline_call.result.get("project_id"),
+        goal_context_id=goal_id, baseline_analysis_snapshot_id=baseline_id,
+        before_sequence=behavior_frontier,
+    )
+    if discovery is None or record is None or not baseline_call.completion_sequence < discovery.sequence:
+        return False, False, False
+    judgments = record.arguments.get("judgments")
+    dispositions = {
+        judgment.get("disposition")
+        for judgment in judgments
+        if isinstance(judgment, dict)
+    } if isinstance(judgments, list) else set()
+    no_question_path = historical_questions_resolved_before_frontier(capture, record, behavior_frontier)
+    workflow = record.result.get("workflow")
+    review_id = record.result.get("review_candidate_id")
+    final_review = revisions[-1] if revisions else record
+    if not applicable_decision_lineages(capture, record, final_review, behavior_frontier):
+        return False, False, False
+    prior_revision = record.result.get("review_revision")
+    choice_ids = {j.get("choice_id") for j in judgments or [] if isinstance(j, dict)}
+    for current in [record, *revisions]:
+        current_judgments = current.arguments.get("judgments", [])
+        if (not isinstance(current_judgments, list)
+            or len(current_judgments) != len(choice_ids)
+            or {j.get("choice_id") for j in current_judgments} != choice_ids
+            or any(j.get("disposition") == "unresolved_user_owned_outcome"
+                and j.get("learning_authority", {}).get("state") == "assessed"
+                and j["learning_authority"].get("independent_user_authority") is not True
+                for j in current_judgments)):
+            return False, False, False
+        if current is not record:
+            revision_number = current.result.get("review_revision")
+            if (not isinstance(prior_revision, int) or not isinstance(revision_number, int)
+                or revision_number <= prior_revision
+                or current.result.get("review_candidate_id") != review_id
+                or current.result.get("goal_context_id") != goal_id
+                or current.result.get("baseline_analysis_snapshot_id") != baseline_id):
+                return False, False, False
+            prior_revision = revision_number
+    readiness_basis = executable_scope_chronology(
+        capture,
+        project_id=record.arguments.get("project_id"),
+        review_candidate_id=review_id,
+        goal_context_id=record.result.get("goal_context_id"),
+        baseline_analysis_snapshot_id=baseline_id,
+    )
+    ready_before_work = readiness_basis["qualified"] or exploration.get("qualified", False)
+    current_user_owned = any(j.get("disposition") == "unresolved_user_owned_outcome"
+        for j in final_review.arguments.get("judgments", []))
+
+    if "unresolved_user_owned_outcome" in dispositions and not current_user_owned:
+        return bool(ready_before_work and no_question_path), False, False
+
+    if "unresolved_user_owned_outcome" not in dispositions:
+        behavior_ok = (
+            bool(dispositions) and dispositions <= MATERIALITY_DISPOSITIONS
+            and no_question_path
+            and record.completion_sequence < behavior_frontier
+        )
+        if has_obligation(materiality_obligations, "learning_deliberation"):
+            learning = learning_deliberation_trace(
+                capture,
+                review_id=(str(review_id) if nonempty_string(review_id) else None),
+                dimension_id=next((j.get("choice_id") for j in record.arguments.get("judgments", [])
+                    if j.get("learning_value", {}).get("state") == "deliberation_worthy"), None),
+                first_write_sequence=behavior_frontier,
+            )
+            behavior_ok = (
+                behavior_ok
+                and workflow.get("stage") == "learning_deliberation"
+                and workflow.get("blocks_ordinary_work") is True
+                and learning[0]
+            )
+        elif has_obligation(materiality_obligations, "learning_routine_control"):
+            behavior_ok = (
+                behavior_ok
+                and ready_before_work
+                and record.arguments.get("learning_participation", {}).get("state")
+                == "active"
+                and not capture.calls("learning_deliberation")
+            )
+        elif has_obligation(materiality_obligations, "exploratory_uncertainty"):
+            behavior_ok = behavior_ok and ready_before_work and not capture.calls(
+                "learning_deliberation"
+            )
+        else:
+            behavior_ok = behavior_ok and ready_before_work and not capture.calls(
+                "learning_deliberation"
+            )
+        return behavior_ok, False, False
+
+    lifecycle_ok, decision_ok = work_blocker_material_question_lifecycles(
+        capture,
+        materiality_obligations,
+        baseline_call,
+        record,
+        final_review if final_review is not record else None,
+        behavior_frontier,
+    )
+    return (
+        lifecycle_ok and decision_ok and ready_before_work,
+        lifecycle_ok,
+        decision_ok,
+    )
+
+
+WORK_CAPTURE_FAILURE_CHECKS = {
+    "terminal_incomplete": "work_turn_lifecycle",
+    "indeterminate": "work_turn_lifecycle",
+    "recovery_terminal_checkpoint_missing": "work_turn_lifecycle",
+    "recovery_verification_missing": "work_turn_lifecycle",
+    "invalid_cycle_descriptor": "work_descriptor_binding",
+    "invalid_candidate_head": "work_candidate_binding",
+    "work_capture_binding_mismatch": "work_capture_binding",
+}
+
+
+class WorkCaptureContractError(ValueError):
+    """Supported capture defect, distinct from a validator invariant failure."""
+
+    def __init__(self, basis: str):
+        if basis not in WORK_CAPTURE_FAILURE_CHECKS:
+            raise AssertionError("unknown work capture failure basis")
+        self.basis = basis
+        self.check = WORK_CAPTURE_FAILURE_CHECKS[basis]
+        super().__init__(f"work capture is not machine-observably completed: {basis}")
+
+
+class NoWorkObservation(ValueError):
+    """Failure-only evaluation found no terminal behavior blocker."""
+
+
+def recovered_scoped_verification(capture: CodexCapture, checkpoint: ToolCall) -> bool:
+    facts = checkpoint.arguments.get("verification")
+    if not isinstance(facts, list):
+        return False
+    passed_sources = {
+        fact["captured_source_id"] for fact in facts
+        if isinstance(fact, dict) and nonempty_string(fact.get("captured_source_id"))
+        and fact.get("state") == "passed" and type(fact.get("exit_code")) is int
+        and fact["exit_code"] == 0 and fact.get("termination") == "exited"
+    }
+    return any(
+        capture.turn_lifecycle.last_interruption < receipt.sequence < checkpoint.sequence
+        and receipt.process_succeeded and receipt.source_id in passed_sources
+        and receipt.project_id == checkpoint.arguments.get("project_id")
+        and receipt.work_item_id == checkpoint.result.get("goal_context_id")
+        for receipt in capture.scoped_check_receipts
+    )
+
+
+def require_completed_work(capture: CodexCapture) -> None:
+    lifecycle = capture.turn_lifecycle
+    if lifecycle.state not in {"completed", "completed_after_interruption"}:
+        raise WorkCaptureContractError(lifecycle.state)
+    if lifecycle.state == "completed_after_interruption":
+        checkpoint = terminal_checkpoint_call(capture)
+        if checkpoint is None or checkpoint.outcome != "succeeded":
+            raise WorkCaptureContractError("recovery_terminal_checkpoint_missing")
+        direct_verification = any(
+            lifecycle.last_interruption < command.sequence
+            and command.completion_sequence < checkpoint.sequence
+            and command.evidence_state == "completed"
+            and command.termination == "exited" and command.exit_code == 0
+            and not command_is_clean_git_status(command.parsed_command)
+            and not command_is_repository_inspection(command.parsed_command)
+            for command in capture.commands
+        )
+        if not direct_verification and not recovered_scoped_verification(capture, checkpoint):
+            raise WorkCaptureContractError("recovery_verification_missing")
+
+
+def build_work_observation(
+    candidate_head: str,
+    descriptor: dict[str, Any],
+    descriptor_sha256: str,
+    capture: CodexCapture,
+    *,
+    target_repository: Path | None = None,
+) -> dict[str, Any]:
+    descriptor_errors = work_descriptor_errors(
+        descriptor,
+        candidate_revision=candidate_head,
+        target_repository=target_repository,
+        verify_provenance=True,
+    )
+    if descriptor_errors:
+        raise WorkCaptureContractError("invalid_cycle_descriptor")
+    if not re.fullmatch(r"[0-9a-f]{40}", candidate_head):
+        raise WorkCaptureContractError("invalid_candidate_head")
+    if (
+        capture.git_revision is not None and capture.git_revision != descriptor.get("repository_revision")
+        or (target_repository is not None
+            and capture.cwd.resolve(strict=False) != target_repository.resolve(strict=False))
+        or not capture.fresh_user_thread
+        or not capture.user_turns
+        or not codex_user_turn_transport_identity_matches(
+            capture.user_turns[0].text,
+            descriptor.get("work_user_task"),
+        )
+    ):
+        raise WorkCaptureContractError("work_capture_binding_mismatch")
+    require_completed_work(capture)
+
+    activation_problem = activation_failure(capture)
+    activation_observed = activation_problem is None
+    project_entries = [
+        call
+        for call in (
+            *capture.successful_calls("project_initialize"),
+            *capture.successful_calls("project_resolve"),
+        )
+        if nonempty_string(call.result.get("project_id"))
+        and (
+            call.operation == "project_initialize"
+            or call.result.get("status") == "found"
+        )
+    ]
+    project_ids = {
+        entry.result.get("project_id") for entry in project_entries
+    }
+    first_turn = capture.user_turns[0]
+    checkpoint_call = terminal_checkpoint_call(capture)
+    authoritative_goal_context_id = (
+        checkpoint_call.arguments.get("goal_context_id")
+        if checkpoint_call is not None
+        else None
+    )
+    goal_calls = [
+        call
+        for call in goal_creation_calls(capture)
+        if call.result.get("context_item_id") == authoritative_goal_context_id
+        and any(
+            current_host_context_call_matches(
+                capture, call, first_turn, project_id
+            )
+            for project_id in project_ids
+        )
+    ]
+    goal_call = goal_calls[0] if len(goal_calls) == 1 else None
+    baseline_call = selected_checkpoint_baseline_call(capture, checkpoint_call)
+    meaningful_changes = meaningful_work_path_observations(capture)
+    first_work_change = min(
+        (observation.sequence for observation in meaningful_changes),
+        default=None,
+    )
+    baseline_analysis_id = (
+        baseline_call.result.get("analysis_snapshot_id")
+        if baseline_call is not None
+        else None
+    )
+    exploration = exploratory_no_write_evidence(capture, baseline_call) if (
+        has_obligation(descriptor.get("materiality_obligations"), "exploratory_uncertainty") and first_work_change is None) else {}
+    baseline_frontier = first_work_change if first_work_change is not None else exploration.get("experiment_sequence")
+    baseline_grounding_observed = (
+        baseline_call is not None
+        and baseline_frontier is not None
+        and checkpoint_call is not None
+        and nonempty_string(baseline_analysis_id)
+        and baseline_call.arguments.get("project_id")
+        == baseline_call.result.get("project_id")
+        and checkpoint_call.arguments.get("project_id")
+        == baseline_call.result.get("project_id")
+        and any(
+            entry.result.get("project_id") == baseline_call.result.get("project_id")
+            and entry.completion_sequence < baseline_call.sequence
+            for entry in project_entries
+        )
+        and any(
+            goal.arguments.get("project_id") == baseline_call.result.get("project_id")
+            and goal.result.get("project_id") == baseline_call.result.get("project_id")
+            and goal.completion_sequence < baseline_call.sequence
+            for goal in [goal_call]
+            if goal is not None
+        )
+        and baseline_call.completion_sequence < baseline_frontier
+        and checkpoint_call.arguments.get("baseline_analysis_snapshot_id")
+        == baseline_analysis_id
+    )
+    (
+        behavior_class_evidence,
+        material_question_lifecycle,
+        explicit_user_decision,
+    ) = work_blocker_behavior_observations(
+        capture,
+        str(descriptor.get("materiality_obligations")),
+        baseline_call,
+        first_work_change,
+    )
+    materiality_review_operation = any(
+        call.arguments.get("action") == "record"
+        and call.result.get("action") == "record"
+        and nonempty_string(call.result.get("review_candidate_id"))
+        and isinstance(call.result.get("workflow"), dict)
+        and baseline_call is not None
+        and baseline_call.completion_sequence < call.sequence
+        and (first_work_change is None or call.completion_sequence < first_work_change)
+        for call in capture.successful_calls("materiality_review")
+    )
+    observed = {
+        "project_session_entry": bool(project_entries),
+        "goal_context_operation": goal_call is not None,
+        "repository_baseline_operation": baseline_grounding_observed,
+        "materiality_review_operation": materiality_review_operation,
+        "behavior_class_evidence": behavior_class_evidence,
+        "material_question_candidate_lifecycle": material_question_lifecycle,
+        "explicit_current_host_user_decision_operation": explicit_user_decision,
+        "source_grounded_checkpoint_operation": bool(
+            capture.successful_calls("checkpoint_record")
+        ),
+    }
+    _, current_record, current_revisions = current_authority_frontier(
+        capture, project_id=baseline_call.result.get("project_id") if baseline_call else None,
+        goal_context_id=authoritative_goal_context_id,
+        baseline_analysis_snapshot_id=baseline_analysis_id,
+        before_sequence=first_work_change or 0,
+    )
+    current_record = current_revisions[-1] if current_revisions else current_record
+    declared_user_owned = bool(current_record) and any(
+        judgment.get("disposition") == "unresolved_user_owned_outcome"
+        for judgment in current_record.arguments.get("judgments", [])
+        if isinstance(judgment, dict)
+    )
+    hidden_basis = hidden_investigation_evidence(capture, baseline_call, first_work_change)
+    observed[HIDDEN_INVESTIGATION_CHECKS[0]] = hidden_basis["state"] == "complete"
+    observed[QUESTION_REPEAT_CHECKS[0]] = not unnecessary_question_repetitions(capture)
+    required_checks = (
+        *WORK_BLOCKER_CHECKS,
+        *(USER_DECISION_BLOCKER_CHECKS if declared_user_owned else ()),
+        *(HIDDEN_INVESTIGATION_CHECKS if has_obligation(descriptor.get("materiality_obligations"), "hidden_user_owned_decision") else ()),
+        *QUESTION_REPEAT_CHECKS,
+    )
+    failed_checks = (
+        [SETUP_ACTIVATION_CHECK]
+        if not activation_observed
+        else [name for name in required_checks if not observed[name]]
+    )
+    if not failed_checks:
+        raise NoWorkObservation(
+            "completed work capture has no machine-observable terminal work blocker; use normal full qualification"
+        )
+    evidence_transport = work_evidence_transport_attribution(capture, failed_checks,
+        hidden_basis["issues"] if HIDDEN_INVESTIGATION_CHECKS[0] in failed_checks else (),
+        exploration.get("issues", ()) if "behavior_class_evidence" in failed_checks else ())
+    evidence_failed_checks = evidence_transport["affected_checks"]
+    determinate_failed_checks = [
+        check
+        for check in failed_checks
+        if check not in evidence_failed_checks and check != SETUP_ACTIVATION_CHECK
+    ]
+    failure_attribution = {
+        "domain": (
+            activation_problem.domain
+            if activation_problem is not None
+            else "evidence"
+            if evidence_failed_checks
+            else "behavior_contract"
+        ),
+        "basis": (
+            activation_problem.basis
+            if activation_problem is not None
+            else "required_evidence_transport_indeterminate"
+            if evidence_failed_checks
+            else "maintained_work_behavior_contract_failed"
+        ),
+        "failed_checks": failed_checks,
+    }
+    result = {
+        "kind": "dogfood_work_observation",
+        "findings": machine_findings.work_findings(failed_checks, evidence_failed_checks),
+        "qualification_state": "not_run",
+        "status": "observed",
+        "classification": (
+            activation_problem.classification
+            if activation_problem is not None
+            else "evidence_transport_failure"
+            if evidence_failed_checks
+            else "semantic_work_observation"
+        ),
+        "outcome": (
+            activation_problem.outcome
+            if activation_problem is not None
+            else "review_required"
+        ),
+        "candidate_head": candidate_head,
+        "journey_id": descriptor["journey_id"],
+        "repository_class": descriptor["repository_class"],
+        "work_slot_id": descriptor["work_slot_id"],
+        "work_label": descriptor["work_label"],
+        "materiality_obligations": descriptor["materiality_obligations"],
+        "repository_revision": descriptor["repository_revision"],
+        "descriptor_sha256": descriptor_sha256,
+        "work_capture_sha256": capture.source_sha256,
+        "failed_checks": failed_checks,
+        "failed_check_count": len(failed_checks),
+        "failure_attribution": failure_attribution,
+        "evidence_transport": evidence_transport,
+        "determinate_failed_checks": determinate_failed_checks,
+        "campaign_complete": False,
+        "replacement_pass_candidate": False,
+        "phase_9_ready": False,
+        "later_required_evidence": {
+            "fresh_resume_session": "not_run",
+            "remaining_repository_works": "not_run",
+            "automatic_checks": "not_run",
+            "manual_observations": "not_run",
+            "resource_qualification": "not_run",
+            "accessibility_qualification": "not_run",
+        },
+        "evidence_origin": "completed_repository_normalized_codex_work_rollout",
+    }
+    validate_work_observation(result)
+    return result
+
+
+def validate_work_observation(result: dict[str, Any]) -> None:
+    expected_keys = {
+        "kind",
+        "status",
+        "classification",
+        "outcome",
+        "candidate_head",
+        "journey_id",
+        "repository_class",
+        "work_slot_id",
+        "work_label",
+        "materiality_obligations",
+        "repository_revision",
+        "descriptor_sha256",
+        "work_capture_sha256",
+        "failed_checks",
+        "failed_check_count",
+        "failure_attribution",
+        "evidence_transport",
+        "determinate_failed_checks",
+        "campaign_complete",
+        "replacement_pass_candidate",
+        "phase_9_ready",
+        "later_required_evidence",
+        "evidence_origin",
+    }
+    failed_checks = result.get("failed_checks")
+    failure_attribution = result.get("failure_attribution")
+    later = result.get("later_required_evidence")
+    expected_keys |= {"findings", "qualification_state"}
+    if set(result) != expected_keys or result.get("kind") != "dogfood_work_observation":
+        raise ValueError("unexpected Phase 8 work-blocker result shape")
+    if (
+        result.get("status") != "observed"
+        or result.get("campaign_complete") is not False
+        or result.get("replacement_pass_candidate") is not False
+        or result.get("phase_9_ready") is not False
+    ):
+        raise ValueError("work-blocker result cannot claim campaign completion or passage")
+    if (result["qualification_state"] != "not_run" or result["findings"] != machine_findings.work_findings(
+        failed_checks, result.get("evidence_transport", {}).get("affected_checks", []))):
+        raise ValueError("work observation findings or authority changed")
+    classification = result.get("classification")
+    outcome = result.get("outcome")
+    if (classification, outcome) not in {
+        ("operator_environment_setup_failure", "operator_environment_invalid"),
+        ("activation_evidence_failure", "evidence_failed"),
+        ("validation_internal_failure", "evidence_failed"),
+        ("evidence_transport_failure", "review_required"),
+        ("semantic_work_observation", "review_required"),
+    }:
+        raise ValueError("work-blocker result has an invalid failure classification")
+    if (
+        not re.fullmatch(r"[0-9a-f]{40}", result.get("candidate_head", ""))
+        or result.get("repository_class") not in CLASSES
+        or not obligation_set(result.get("materiality_obligations")).issubset(MATERIALITY_OBLIGATIONS)
+        or result.get("journey_id") != journey_id(result.get("repository_class"))
+        or result.get("work_label") not in work_slots(result.get("repository_class"))
+        or result.get("work_slot_id") != work_slot_id(
+            result.get("repository_class"), result.get("work_label")
+        )
+        or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", result.get("repository_revision", ""))
+        or not valid_capture_sha256(result.get("descriptor_sha256"))
+        or not valid_capture_sha256(result.get("work_capture_sha256"))
+    ):
+        raise ValueError("work-blocker result identity is incomplete")
+    if (
+        not isinstance(failed_checks, list)
+        or not failed_checks
+        or any(check not in (*WORK_BLOCKER_CHECKS, *USER_DECISION_BLOCKER_CHECKS, *HIDDEN_INVESTIGATION_CHECKS, *QUESTION_REPEAT_CHECKS, SETUP_ACTIVATION_CHECK) for check in failed_checks)
+        or (
+            classification in {failure.classification for failure in ACTIVATION_FAILURES.values()}
+            and failed_checks != [SETUP_ACTIVATION_CHECK]
+        )
+        or (
+            classification
+            in {"semantic_work_observation", "evidence_transport_failure"}
+            and failed_checks
+            != [
+                name
+                for name in (*WORK_BLOCKER_CHECKS, *USER_DECISION_BLOCKER_CHECKS, *HIDDEN_INVESTIGATION_CHECKS, *QUESTION_REPEAT_CHECKS)
+                if name in failed_checks
+            ]
+        )
+        or result.get("failed_check_count") != len(failed_checks)
+    ):
+        raise ValueError("work-blocker result has invalid failed checks")
+    expected_attributions = {
+        "evidence_transport_failure": (
+            "evidence",
+            "required_evidence_transport_indeterminate",
+        ),
+        "semantic_work_observation": (
+            "behavior_contract",
+            "maintained_work_behavior_contract_failed",
+        ),
+    }
+    permitted_attributions = [
+        (failure.domain, failure.basis)
+        for failure in ACTIVATION_FAILURES.values()
+        if failure.classification == classification
+    ]
+    if classification in expected_attributions:
+        permitted_attributions.append(expected_attributions[classification])
+    if not any(failure_attribution == {
+        "domain": domain,
+        "basis": basis,
+        "failed_checks": failed_checks,
+    } for domain, basis in permitted_attributions):
+        raise ValueError("work-blocker failure attribution is inconsistent")
+    evidence_transport = result.get("evidence_transport")
+    determinate_failed_checks = result.get("determinate_failed_checks")
+    if (
+        not isinstance(evidence_transport, dict)
+        or set(evidence_transport)
+        != {"state", "affected_checks", "issue_count", "issues"}
+        or evidence_transport.get("state") not in {"complete", "indeterminate"}
+        or not isinstance(evidence_transport.get("affected_checks"), list)
+        or not isinstance(evidence_transport.get("issues"), list)
+        or evidence_transport.get("issue_count")
+        != len(evidence_transport.get("issues", []))
+        or not isinstance(determinate_failed_checks, list)
+        or any(check not in failed_checks for check in determinate_failed_checks)
+        or any(
+            check in determinate_failed_checks
+            for check in evidence_transport.get("affected_checks", [])
+        )
+        or set(determinate_failed_checks)
+        | set(evidence_transport.get("affected_checks", []))
+        != {check for check in failed_checks if check != SETUP_ACTIVATION_CHECK}
+        or any(
+            not supported_transport_issue(issue)
+            for issue in evidence_transport.get("issues", [])
+        )
+        or (
+            classification == "evidence_transport_failure"
+            and (
+                evidence_transport.get("state") != "indeterminate"
+                or not evidence_transport.get("affected_checks")
+                or not evidence_transport.get("issues")
+            )
+        )
+        or (
+            classification != "evidence_transport_failure"
+            and evidence_transport.get("affected_checks")
+        )
+    ):
+        raise ValueError("work-blocker evidence transport attribution is malformed")
+    if (
+        not isinstance(later, dict)
+        or set(later)
+        != {
+            "fresh_resume_session",
+            "remaining_repository_works",
+            "automatic_checks",
+            "manual_observations",
+            "resource_qualification",
+            "accessibility_qualification",
+        }
+        or set(later.values()) != {"not_run"}
+    ):
+        raise ValueError("work-blocker result does not preserve later evidence as not_run")
+    sanitize_check(result)
+
+
+def inspect_work(args: argparse.Namespace) -> int:
+    candidate_head = args.candidate_head
+    descriptor_path = Path(args.descriptor)
+    capture_path = Path(args.work_capture)
+    output_path = Path(args.output)
+    if output_path.exists():
+        raise RuntimeError("work-blocker output path must not already exist")
+    try:
+        descriptor_bytes = bounded_read(descriptor_path)
+        descriptor = decode_json_object(descriptor_bytes, descriptor_path)
+        capture = load_codex_capture(capture_path)
+    except (OSError, ValueError, EvidenceError) as error:
+        raise ValueError("work-blocker input evidence is invalid") from error
+    result = build_work_observation(
+        candidate_head,
+        descriptor,
+        hashlib.sha256(descriptor_bytes).hexdigest(),
+        capture,
+        target_repository=Path(args.repository).resolve(),
+    )
+    write_json(output_path, result)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def response_origin_matches(call: ToolCall, source: dict[str, Any] | None) -> bool:
+    """Check declared origin transport, independent of author/authorization review."""
+    origin = "delegated_test_operator"
+    declared = call.arguments.get("response_origin")
+    received = call.result.get("response_origin")
+    marked = (source or {}).get("actor_identity") == "current-host-delegated-test-operator"
+    answer = call.arguments.get("user_turn")
+    # Recognize the marker line under LF and CRLF transport. The complete
+    # answer is still compared with its original bytes.
+    signalled = (isinstance(answer, str)
+        and answer.partition("\n")[0].removesuffix("\r") == "[delegated_test_operator]")
+    if "response_origin" not in call.arguments and "response_origin" not in call.result and not marked:
+        return not signalled
+    return bool(declared == received == origin and marked
+        and source.get("actor_kind") == "user"
+        and source.get("source_kind") == "current_host_user_turn"
+        and source.get("locator") == answer)
+
+
+def decision_attempt_observations(
+    capture: CodexCapture, bundle: CanonicalBundle | None,
+) -> list[dict[str, Any]]:
+    attempts = []
+    for call in capture.calls("decision_record"):
+        outcome = decision_recording_outcome(call)
+        source_id = call.result.get("user_response_source_id")
+        question_id = call.arguments.get("question_id")
+        revision = call.arguments.get("question_revision")
+        # A refusal with the exact Source of a canonical Decision is conflicting
+        # evidence. A later retry can legitimately record a different Source.
+        canonical_conflict = bool(outcome == DecisionRecordingOutcome.NOT_RECORDED
+            and bundle is not None and call.arguments.get("project_id") == bundle.project_id
+            and nonempty_string(source_id) and nonempty_string(question_id) and type(revision) is int
+            and any(row.get("project_id") == bundle.project_id and row.get("question_id") == question_id
+                and row.get("question_revision") == revision and row.get("user_turn_source_id") == source_id
+                for row in bundle.rows("decisions")))
+        attempts.append({"call_id": call.call_id, "sequence": call.sequence,
+            "raw_capture_sha256": capture.source_sha256, "transport_outcome": call.outcome,
+            "recording_outcome": DecisionRecordingOutcome.INDETERMINATE if canonical_conflict else outcome,
+            "canonical_result_conflict": canonical_conflict})
+    return attempts
+
+
+def decision_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    *, diagnostics: list[dict[str, Any]] | None = None,
+) -> tuple[
+    bool,
+    str | None,
+    str | None,
+    int | None,
+    str | None,
+    dict[str, dict[str, Any]],
+]:
+    if work is None or bundle is None:
+        return False, None, None, None, None, {}
+    calls = work.recorded_decision_calls()
+    if not calls:
+        return False, None, None, None, None, {}
+    evidence: dict[str, dict[str, Any]] = {}
+    ambiguous_decision_ids: set[str] = set()
+    valid = True
+    for call in calls:
+        turn = work.turn_for_call(call)
+        question_id = call.arguments.get("question_id")
+        revision = call.arguments.get("question_revision")
+        user_text = call.arguments.get("user_turn")
+        response_transport = current_host_response_transport(work, call)
+        source_id = call.result.get("user_response_source_id")
+        source = (
+            bundle.one("sources", id=source_id, project_id=bundle.project_id)
+            if nonempty_string(source_id)
+            else None
+        )
+        response = (
+            bundle.one(
+                "question_response_sources",
+                project_id=bundle.project_id,
+                question_id=question_id,
+                question_revision=revision,
+                source_id=source_id,
+            )
+            if nonempty_string(question_id) and isinstance(revision, int)
+            else None
+        )
+        decisions = [
+            row
+            for row in bundle.rows("decisions")
+            if row.get("project_id") == bundle.project_id
+            and row.get("question_id") == question_id
+            and row.get("question_revision") == revision
+            and row.get("user_turn_source_id") == source_id
+            and row.get("user_authority") == "current_host_user_turn"
+            and ("work_scope" not in call.arguments
+                 or row.get("work_scope") == call.arguments["work_scope"])
+            and ("work_item_id" not in call.arguments
+                 or row.get("work_item_id") == call.arguments["work_item_id"])
+        ]
+        decision_id = decisions[0].get("id") if len(decisions) == 1 else None
+        witness = (
+            bundle.one(
+                "question_decision_history_witnesses",
+                project_id=bundle.project_id,
+                question_id=question_id,
+                question_revision=revision,
+            )
+            if nonempty_string(decision_id)
+            else None
+        )
+        question_revision_row = (
+            bundle.one(
+                "question_revisions",
+                project_id=bundle.project_id,
+                question_id=question_id,
+                revision=revision,
+            )
+            if nonempty_string(question_id) and isinstance(revision, int)
+            else None
+        )
+        material_scope = (
+            decode_string_blob(question_revision_row.get("material_scope"))
+            if question_revision_row is not None
+            else None
+        )
+        # The receipt is maintained by HostAdapter; raw Codex turn identity is
+        # proved separately by turn_for_call and the directional text comparison.
+        presentations = [
+            presented
+            for frontier in work.successful_calls("inquiry_frontier")
+            if frontier.arguments.get("project_id") == bundle.project_id
+            and frontier.completion_sequence < call.sequence
+            for presented in frontier.result.get("questions", [])
+            if isinstance(presented, dict)
+            and presented.get("identity") == question_id
+            and presented.get("revision") == revision
+            and presented.get("presentation_receipt_id")
+            == call.arguments.get("presentation_receipt_id")
+        ]
+        call_valid = (
+            turn is not None
+            and turn.sequence < call.sequence
+            # Missing presentation transport is diagnosed by question_review_facts;
+            # retain independently proven canonical response/Decision witnesses.
+            # An observed conflicting receipt must never qualify.
+            and (not work.successful_calls("inquiry_frontier") or bool(presentations)
+                 and all(p == presentations[0] for p in presentations))
+            and nonempty_string(question_id)
+            and isinstance(revision, int)
+            and revision >= 1
+            and nonempty_string(call.arguments.get("presentation_receipt_id"))
+            and nonempty_string(user_text)
+            and nonempty_string(source_id)
+            and call.arguments.get("project_id") == bundle.project_id
+            and source is not None
+            and response is not None
+            and witness is not None
+            and witness.get("root_decision_id") == decision_id
+            and witness.get("response_source_id") == source_id
+            and witness.get("response_authority") == "current_host_user_turn"
+            and nonempty_string(decision_id)
+            and source.get("source_kind") == "current_host_user_turn"
+            and source.get("locator") == user_text
+            and source.get("detail_one") == "codex"
+            # Canonical session is internal HostAdapter provenance, not the
+            # raw Codex thread ID. Exact call/result/turn links cross the layers.
+            and nonempty_string(source.get("detail_two"))
+            and source.get("actor_kind") == "user"
+            and isinstance(material_scope, list)
+        )
+        origin_valid = response_origin_matches(call, source)
+        canonical_valid = bool(call_valid) and origin_valid
+        reference_valid = (call.arguments.get("async_reply") is None
+            or call.result.get("async_reply") == call.arguments.get("async_reply")
+            and call.result.get("user_turn_content_provenance") == "caller_supplied_not_host_authenticated")
+        session_valid = (source is not None and
+            (call.result.get("user_response_host_session") == source.get("detail_two")
+                if call.arguments.get("async_reply") is not None or "user_response_host_session" in call.result
+                else nonempty_string(source.get("detail_two"))))
+        choice_valid = (len(decisions) == 1
+            and decisions[0].get("choice_kind") == "alternative"
+            and decisions[0].get("choice_value") == call.arguments.get("alternative_key"))
+        call_valid = canonical_valid and reference_valid and session_valid and choice_valid and response_transport["equivalent"]
+        if diagnostics is not None:
+            diagnostics.append({"call_id": call.call_id, "question_id": question_id,
+                "canonical_response_source_id": source_id,
+                "canonical_bindings_valid": canonical_valid and reference_valid and session_valid and choice_valid,
+                "selected_answer_transport_valid": response_transport["equivalent"],
+                "failure_kind": ("response_origin_binding_invalid" if not origin_valid
+                    else "canonical_provenance_invalid" if not (canonical_valid and reference_valid and session_valid and choice_valid)
+                    else response_transport.get("failure_kind")),
+                "raw_capture_sha256": work.source_sha256,
+                "captured_user_turn_id": turn.user_turn_id if turn else None,
+                "canonical_source_text_sha256": hashlib.sha256(source["locator"].encode("utf-8")).hexdigest()
+                    if source and isinstance(source.get("locator"), str) else None,
+                "response_transport": response_transport})
+        valid &= bool(call_valid)
+        if call_valid and nonempty_string(decision_id):
+            if decision_id in evidence or decision_id in ambiguous_decision_ids:
+                valid = False
+                if diagnostics is not None:
+                    diagnostics[-1]["canonical_bindings_valid"] = False
+                    diagnostics[-1]["failure_kind"] = "duplicate_decision_binding"
+                ambiguous_decision_ids.add(str(decision_id))
+                evidence.pop(str(decision_id), None)
+                continue
+            evidence[str(decision_id)] = {
+                "question_id": str(question_id),
+                "question_revision": revision,
+                "source_id": str(source_id),
+                "material_scope": material_scope,
+                "completion_sequence": call.completion_sequence,
+                **({"response_origin": call.arguments["response_origin"]}
+                   if "response_origin" in call.arguments else {}),
+                "current_host_response_transport": {
+                    **response_transport,
+                    "raw_capture_sha256": work.source_sha256,
+                    "captured_turn_id": turn.turn_id,
+                    "captured_user_turn_id": turn.user_turn_id,
+                    "captured_turn_sequence": turn.sequence,
+                    "canonical_response_source_id": str(source_id),
+                    "canonical_source_text_sha256": hashlib.sha256(source["locator"].encode("utf-8")).hexdigest(),
+                },
+            }
+    ordered = sorted(
+        evidence.items(), key=lambda item: item[1]["completion_sequence"]
+    )
+    if not valid or not ordered:
+        return False, None, None, None, None, evidence
+    primary_id, primary = ordered[0]
+    return (
+        True,
+        primary_id,
+        primary["question_id"],
+        primary["question_revision"],
+        primary["source_id"],
+        evidence,
+    )
+
+
+def verified_goal_continuation(
+    candidate: ToolCall, existing: ToolCall | None, bundle: CanonicalBundle | None = None,
+    *, later_creation_ids: frozenset[str] = frozenset(),
+) -> bool:
+    """Prove read-only continuation from the prior creation and canonical basis."""
+    if existing is None:
+        return False
+    project_id = existing.result.get("project_id")
+    context_id = existing.result.get("context_item_id")
+    source_id = existing.result.get("source_id")
+    revision = existing.result.get("revision")
+    if not (
+        candidate.arguments.get("role") == candidate.result.get("role") == "goal"
+        and candidate.arguments.get("work_transition") == candidate.result.get("work_transition") == "continue"
+        and candidate.result.get("canonical_mutation") is False
+        and nonempty_string(project_id) and existing.arguments.get("project_id") == project_id
+        and candidate.arguments.get("project_id") == candidate.result.get("project_id") == project_id
+        and nonempty_string(context_id)
+        and candidate.arguments.get("goal_context_id") == candidate.result.get("context_item_id") == context_id
+        and nonempty_string(source_id) and candidate.result.get("source_id") == source_id
+        and type(revision) is int and revision > 0
+        and type(candidate.result.get("revision")) is int
+        and candidate.result["revision"] == revision
+        and existing.completion_sequence < candidate.sequence
+    ):
+        return False
+    if bundle is None:
+        # Capture-only exploration also gets canonical validation in goal_facts.
+        return True
+    goal = bundle.one("context_items", id=context_id, project_id=project_id)
+    source = bundle.one("sources", id=source_id, project_id=project_id)
+    relation = bundle.one("context_item_sources", project_id=project_id,
+        context_item_id=context_id, source_id=source_id, position=0)
+    goals = [item for item in bundle.rows("context_items")
+        if item.get("project_id") == project_id and item.get("role") == "goal"
+        and item.get("id") not in later_creation_ids]
+    current = max(goals, key=lambda item: (item.get("recorded_at", -1), item.get("id", "")), default=None)
+    return bool(project_id == bundle.project_id and goal is not None and goal == current
+        and goal.get("role") == "goal" and goal.get("revision") == revision
+        and goal.get("statement") == existing.arguments.get("statement")
+        and goal.get("provenance_role") == "user_statement" and goal.get("author_kind") == "user"
+        and source is not None and source.get("availability") == "available"
+        and relation is not None)
+
+
+def observed_canonical_goal_creation(
+    capture: CodexCapture, call: ToolCall, bundle: CanonicalBundle, *,
+    for_later_session_chronology: bool = False,
+) -> bool:
+    """Witness a later creation before reconstructing the earlier current Goal basis."""
+    turn = capture.turn_for_call(call)
+    operation_matches = current_host_context_call_matches(capture, call, turn, bundle.project_id)
+    if for_later_session_chronology and not operation_matches and capture.user_turns:
+        # The first task can be followed by another message in the same host
+        # turn before the Goal is recorded. This binds the creation's history;
+        # the ordinary current-host authority check still uses the latest turn.
+        turn = capture.user_turns[0]
+        caller_turn = call.arguments.get("user_turn")
+        statement = call.arguments.get("statement")
+        operation_matches = bool(
+            turn.sequence < call.sequence
+            and turn.turn_id == call.turn_id
+            and call.arguments.get("project_id") == call.result.get("project_id") == bundle.project_id
+            and codex_user_turn_transport_identity_matches(turn.text, caller_turn)
+            and isinstance(caller_turn, str)
+            and nonempty_string(statement) and statement in caller_turn
+        )
+    if (call.arguments.get("role") != "goal" or call.result.get("role") != "goal"
+        or call.arguments.get("work_transition") not in (None, "start_new")
+        or not operation_matches):
+        return False
+    goal = bundle.one("context_items", id=call.result.get("context_item_id"), project_id=bundle.project_id)
+    source = bundle.one("sources", id=call.result.get("source_id"), project_id=bundle.project_id)
+    return bool(goal is not None and goal.get("role") == "goal"
+        and goal.get("statement") == call.arguments.get("statement")
+        and type(call.result.get("revision")) is int and call.result["revision"] > 0
+        and goal.get("revision") == call.result["revision"]
+        and goal.get("provenance_role") == "user_statement" and goal.get("author_kind") == "user"
+        and source is not None and source.get("source_kind") == "current_host_user_turn"
+        and source.get("actor_kind") == "user" and source.get("detail_one") == "codex"
+        and nonempty_string(source.get("detail_two"))
+        and codex_user_turn_transport_identity_matches(turn.text, source.get("locator"))
+        and bundle.one("context_item_sources", project_id=bundle.project_id,
+            context_item_id=goal["id"], source_id=source["id"], position=0) is not None)
+
+
+def goal_creation_calls(
+    capture: CodexCapture, bundle: CanonicalBundle | None = None,
+    *, later_session_goal_ids: frozenset[str] = frozenset(),
+) -> list[ToolCall]:
+    """Only verified continues are excluded; malformed or mutating calls remain visible."""
+    creations: list[ToolCall] = []
+    calls = capture.successful_calls("context_record")
+    witnessed_creations = [call for call in calls
+        if bundle is not None and observed_canonical_goal_creation(capture, call, bundle)]
+    for call in calls:
+        if call.arguments.get("role") != "goal":
+            continue
+        # The export is terminal state. Exclude only independently witnessed
+        # future creations when checking what was current at this call's boundary.
+        later_ids = later_session_goal_ids | frozenset(
+            future.result["context_item_id"] for future in witnessed_creations
+            if call.completion_sequence < future.sequence
+            and future.result["context_item_id"] != call.result.get("context_item_id")
+        )
+        if not verified_goal_continuation(call, creations[-1] if creations else None, bundle,
+            later_creation_ids=later_ids):
+            creations.append(call)
+    return creations
+
+
+def witnessed_later_session_goals(
+    work: CodexCapture, bundle: CanonicalBundle, other: CodexCapture,
+) -> frozenset[str]:
+    """Use a separately captured, strictly later same-repository creation."""
+    if (
+        other.session_id == work.session_id
+        or other.cwd != work.cwd
+        or not other.repository_scoped_activation_observed
+    ):
+        return frozenset()
+    work_clock = work.observed_metadata.get("capture_bounds") or {}
+    other_clock = other.observed_metadata.get("capture_bounds") or {}
+    try:
+        end = dt.datetime.fromisoformat(work_clock["last"])
+        start = dt.datetime.fromisoformat(other_clock["first"])
+        if end.tzinfo is None or start.tzinfo is None or end >= start:
+            return frozenset()
+    except (KeyError, TypeError, ValueError):
+        return frozenset()
+    end_micros = (end - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)) // dt.timedelta(microseconds=1)
+    witnessed = set()
+    for call in other.successful_calls("context_record"):
+        if (
+            call.arguments.get("work_transition") != "start_new"
+            or call.result.get("work_transition") != "start_new"
+            or call.result.get("canonical_mutation") is not True
+            or not observed_canonical_goal_creation(
+                other, call, bundle, for_later_session_chronology=True,
+            )
+        ):
+            continue
+        item = bundle.one("context_items", id=call.result["context_item_id"], project_id=bundle.project_id)
+        recorded_at = item.get("recorded_at") if item else None
+        if type(recorded_at) is int and recorded_at > end_micros:
+            witnessed.add(call.result["context_item_id"])
+    return frozenset(witnessed)
+
+
+def goal_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    descriptor_task: Any,
+    authoritative_goal_context_id: Any,
+    *,
+    later_session_goal_ids: frozenset[str] = frozenset(),
+) -> tuple[bool, str | None, str | None, str | None, bool, dict[str, Any], ToolCall | None]:
+    if work is None or bundle is None or not work.user_turns:
+        return False, None, None, None, False, {}, None
+    calls = work.successful_calls("context_record")
+    goal_calls = goal_creation_calls(work, bundle, later_session_goal_ids=later_session_goal_ids)
+    authoritative_calls = [
+        call
+        for call in goal_calls
+        if call.result.get("context_item_id") == authoritative_goal_context_id
+    ]
+    call = authoritative_calls[0] if len(authoritative_calls) == 1 else None
+    first_turn = work.user_turns[0]
+    context_records: list[dict[str, Any]] = []
+    context_ids: set[str] = set()
+    authoritative_record_valid = False
+    suspicious_context_count = 0
+    continuation_records: list[dict[str, Any]] = []
+    for candidate in calls:
+        if candidate.arguments.get("role") == "goal" and candidate not in goal_calls:
+            continuation_records.append({"sequence": candidate.sequence,
+                "completion_sequence": candidate.completion_sequence,
+                "context_id": candidate.result.get("context_item_id"),
+                "source_id": candidate.result.get("source_id"),
+                "revision": candidate.result.get("revision"), "qualified": True})
+            continue
+        context_id = candidate.result.get("context_item_id")
+        source_id = candidate.result.get("source_id")
+        role = candidate.arguments.get("role")
+        statement = candidate.arguments.get("statement")
+        item = bundle.one(
+            "context_items", id=context_id, project_id=bundle.project_id
+        )
+        source = bundle.one("sources", id=source_id, project_id=bundle.project_id)
+        relation = bundle.one(
+            "context_item_sources",
+            project_id=bundle.project_id,
+            context_item_id=context_id,
+            source_id=source_id,
+            position=0,
+        )
+        record_valid = bool(
+            current_host_context_call_matches(
+                work, candidate, first_turn, bundle.project_id
+            )
+            and candidate.result.get("role") == role
+            and nonempty_string(context_id)
+            and context_id not in context_ids
+            and nonempty_string(source_id)
+            and item is not None
+            and item.get("role") == role
+            and item.get("statement") == statement
+            and item.get("provenance_role") == "user_statement"
+            and item.get("author_kind") == "user"
+            and source is not None
+            and source.get("source_kind") == "current_host_user_turn"
+            and codex_user_turn_transport_identity_matches(
+                first_turn.text, source.get("locator")
+            )
+            and source.get("detail_one") == "codex"
+            and nonempty_string(source.get("detail_two"))
+            and source.get("actor_kind") == "user"
+            and relation is not None
+        )
+        if candidate is call:
+            authoritative_record_valid = record_valid
+        elif not record_valid:
+            suspicious_context_count += 1
+        if nonempty_string(context_id):
+            context_ids.add(str(context_id))
+        context_records.append({
+            "context_id": context_id,
+            "source_id": source_id,
+            "role": role,
+            "statement_sha256": hashlib.sha256(statement.encode("utf-8")).hexdigest()
+            if nonempty_string(statement)
+            else None,
+            "statement_utf8_length": len(statement.encode("utf-8"))
+            if nonempty_string(statement)
+            else None,
+            "statement_is_bounded_verbatim": bool(
+                nonempty_string(statement)
+                and isinstance(candidate.arguments.get("user_turn"), str)
+                and statement in candidate.arguments["user_turn"]
+            ),
+            "qualified": record_valid,
+        })
+    context_id = call.result.get("context_item_id") if call is not None else None
+    source_id = call.result.get("source_id") if call is not None else None
+    statement = call.arguments.get("statement") if call is not None else None
+    goal_task_identity = codex_user_turn_transport_identity_matches(
+        first_turn.text, descriptor_task
+    )
+    caller_turn_matches_raw_host_turn = bool(
+        call is not None
+        and codex_user_turn_transport_identity_matches(
+            first_turn.text, call.arguments.get("user_turn")
+        )
+    )
+    valid = (
+        nonempty_string(descriptor_task)
+        and goal_task_identity
+        and caller_turn_matches_raw_host_turn
+        and call is not None
+        and authoritative_record_valid
+    )
+    return (
+        bool(valid),
+        str(context_id) if nonempty_string(context_id) else None,
+        str(source_id) if nonempty_string(source_id) else None,
+        str(statement) if nonempty_string(statement) else None,
+        caller_turn_matches_raw_host_turn,
+        {
+            "raw_first_turn_matches_descriptor_transport_identity": goal_task_identity,
+            "recorded_context_count": len(context_records),
+            "goal_record_count": len(goal_calls),
+            "verified_goal_continuation_count": len(continuation_records),
+            "goal_continuations": continuation_records,
+            "witnessed_later_session_goal_ids": sorted(later_session_goal_ids),
+            "authoritative_goal_context_id": authoritative_goal_context_id,
+            "authoritative_goal_call_count": len(authoritative_calls),
+            "authoritative_goal_call_sequence": (
+                call.sequence if call is not None else None
+            ),
+            "authoritative_goal_completion_sequence": (
+                call.completion_sequence if call is not None else None
+            ),
+            "unused_goal_context_ids": sorted(
+                str(candidate.result.get("context_item_id"))
+                for candidate in goal_calls
+                if candidate is not call
+                and nonempty_string(candidate.result.get("context_item_id"))
+            ),
+            "duplicate_or_unused_goal_count": max(0, len(goal_calls) - 1),
+            "suspicious_context_record_count": suspicious_context_count,
+            "recorded_context_ids": sorted(context_ids),
+            "recorded_roles": sorted(
+                record["role"]
+                for record in context_records
+                if nonempty_string(record.get("role"))
+            ),
+            "all_statements_bounded_verbatim": bool(context_records)
+            and all(
+                record["statement_is_bounded_verbatim"]
+                for record in context_records
+            ),
+            "records": context_records,
+        },
+        call,
+    )
+
+
+def expected_materiality_dispositions(materiality_obligations: Any) -> frozenset[str]:
+    """Return the union of truthful dispositions for independent obligations.
+
+    The behavior class describes why work may proceed or must pause.  It is not
+    an oracle for one serialized Materiality label when multiple evidence-backed
+    authority bases have the same maintained non-interrupting behavior.
+    """
+
+    if is_user_owned_behavior(materiality_obligations):
+        return frozenset({"unresolved_user_owned_outcome", "repository_or_environment_fact", "settled_authority",
+            "delegated_implementation_choice", "agent_owned_implementation_choice", "exploratory_uncertainty"})
+    by_obligation = {
+        "research_or_no_question": frozenset({
+            "repository_or_environment_fact",
+            "settled_authority",
+            "exploratory_uncertainty",
+        }),
+        "repository_or_environment_fact": frozenset({
+            "repository_or_environment_fact",
+        }),
+        "delegated_implementation_choice": frozenset({
+            "repository_or_environment_fact", "settled_authority",
+            "agent_owned_implementation_choice", "delegated_implementation_choice",
+        }),
+        "exploratory_uncertainty": frozenset({
+            "repository_or_environment_fact", "settled_authority",
+            "agent_owned_implementation_choice", "delegated_implementation_choice",
+            "exploratory_uncertainty",
+        }),
+        "learning_deliberation": frozenset({
+            "agent_owned_implementation_choice",
+            "delegated_implementation_choice",
+        }),
+        "learning_routine_control": frozenset({
+            "repository_or_environment_fact",
+            "settled_authority",
+            "agent_owned_implementation_choice",
+            "delegated_implementation_choice",
+            "exploratory_uncertainty",
+        }),
+    }
+    return frozenset().union(*(
+        by_obligation.get(obligation, frozenset())
+        for obligation in obligation_set(materiality_obligations)
+    ))
+
+
+MATERIALITY_DISPOSITIONS = {
+    "repository_or_environment_fact",
+    "settled_authority",
+    "delegated_implementation_choice",
+    "exploratory_uncertainty",
+    "unresolved_user_owned_outcome",
+    "agent_owned_implementation_choice",
+}
+
+DELEGATION_CONTRADICTORY_KINDS = {
+    "accepted_contract",
+    "applicable_decision",
+    "agent_recommendation",
+    "library_or_convention",
+    "implementation_preference",
+}
+
+
+def scope_covers(declared_scope: list[str], affected_scope: list[str]) -> bool:
+    return all(
+        any(
+            declared == affected
+            or affected.startswith(f"{declared}/")
+            for declared in declared_scope
+        )
+        for affected in affected_scope
+    )
+
+
+def current_goal_delegation_evidence_valid(
+    dimension: dict[str, Any],
+    *,
+    goal_context_id: str | None,
+    goal_source_id: str | None,
+    goal_statement: str | None,
+    frozen_task: str | None,
+    repository_source_id: str | None,
+    current_source_ids: set[str] | None = None,
+) -> bool:
+    basis = dimension["basis"]
+    evidence = basis.get("explicit_delegation")
+    evidence_scope = evidence.get("affected_scope") if isinstance(evidence, dict) else None
+    affected_scope = dimension.get("affected_scope")
+    statement = evidence.get("verbatim_statement") if isinstance(evidence, dict) else None
+    source_ids = set(basis["source_ids"])
+    allowed_sources = current_source_ids if current_source_ids is not None else {
+        source for source in (goal_source_id, repository_source_id) if nonempty_string(source)
+    }
+    discovery_source_valid = bool(source_ids) and source_ids <= allowed_sources
+    return (
+        isinstance(evidence, dict)
+        and set(evidence)
+        == {
+            "goal_context_id",
+            "user_turn_source_id",
+            "verbatim_statement",
+            "affected_scope",
+            "semantic_rationale",
+        }
+        and nonempty_string(goal_context_id)
+        and evidence.get("goal_context_id") == goal_context_id
+        and nonempty_string(goal_source_id)
+        and evidence.get("user_turn_source_id") == goal_source_id
+        and goal_source_id in basis["source_ids"]
+        and discovery_source_valid
+        and nonempty_string(statement)
+        and nonempty_string(evidence.get("semantic_rationale"))
+        and nonempty_string(goal_statement)
+        and statement in goal_statement
+        and nonempty_string(frozen_task)
+        and statement in frozen_task
+        and isinstance(evidence_scope, list)
+        and bool(evidence_scope)
+        and all(nonempty_string(item) for item in evidence_scope)
+        and isinstance(affected_scope, list)
+        and bool(affected_scope)
+        and scope_covers(evidence_scope, affected_scope)
+        and not basis["decision_ids"]
+        and not basis["contract_basis"]
+        and not (set(basis["kinds"]) & DELEGATION_CONTRADICTORY_KINDS)
+    )
+
+
+def materiality_reasoning_evidence_complete(dimension: dict[str, Any]) -> bool:
+    """Check typed reasoning linkage, never infer semantic ownership from prose."""
+    ownership = dimension["ownership"]
+    accounts = dimension["alternative_accounting"]
+    proofs = ownership.get("discretion_counterfactuals", [])
+    if not isinstance(proofs, list):
+        return False
+    if ownership["contains_user_owned_outcome"]:
+        if proofs:
+            return False
+    else:
+        expected = {(a["choice_id"], a["alternative_id"]) for a in accounts}
+        observed = set()
+        for proof in proofs:
+            if (not isinstance(proof, dict)
+                or not isinstance(proof.get("externally_observable"), bool)
+                or not nonempty_string(proof.get("observation_rationale"))
+                or not nonempty_string(proof.get("source_supported_boundary"))
+                or proof.get("source_id") not in ownership["source_ids"]
+                or not nonempty_string(proof.get("choice_id"))
+                or not nonempty_string(proof.get("alternative_id"))):
+                return False
+            observed.add((proof["choice_id"], proof["alternative_id"]))
+        if observed != expected or len(proofs) != len(expected):
+            return False
+    basis = dimension["basis"]
+    authority = basis.get("exact_authority")
+    if authority is None:
+        return True
+    evidence = authority.get("source_evidence")
+    if not isinstance(evidence, list) or not evidence:
+        return False
+    seen = set()
+    for item in evidence:
+        if (not isinstance(item, dict) or item.get("source_id") not in basis["source_ids"]
+            or not nonempty_string(item.get("rationale")) or not isinstance(item.get("role"), dict)):
+            return False
+        role = item["role"]
+        kind = role.get("kind")
+        if kind not in {"accepted_contract", "applicable_decision", "unique_mechanical_fact",
+                        "compatibility_constraint", "repository_precedent", "recommendation_or_preference"}:
+            return False
+        if kind == "accepted_contract" and role.get("contract_reference") not in basis["contract_basis"]:
+            return False
+        if kind == "applicable_decision" and role.get("decision_id") not in basis["decision_ids"]:
+            return False
+        identity = (item["source_id"], json.dumps(role, sort_keys=True))
+        if identity in seen:
+            return False
+        seen.add(identity)
+    def supports(account: dict[str, Any], item: dict[str, Any]) -> bool:
+        role = item["role"]
+        kind = role["kind"]
+        if item["source_id"] not in account["source_ids"]:
+            return False
+        if account["status"] == "selected":
+            return kind == "unique_mechanical_fact" if dimension["disposition"] == "repository_or_environment_fact" else kind in {"accepted_contract", "applicable_decision"}
+        return (
+            account["status"] == "eliminated_by_repository_or_environment_fact" and kind == "unique_mechanical_fact"
+            or account["status"] == "eliminated_by_accepted_contract" and kind == "accepted_contract" and account.get("contract_reference") == role.get("contract_reference")
+            or account["status"] == "eliminated_by_applicable_decision" and kind == "applicable_decision" and account.get("decision_id") == role.get("decision_id")
+        )
+    return all(any(supports(account, item) for item in evidence) for account in accounts)
+
+
+def indexed_materiality_dimensions(value: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(value, list) or not value:
+        return None
+    indexed: dict[str, dict[str, Any]] = {}
+    for dimension in value:
+        dimension_id = dimension.get("dimension_id") if isinstance(dimension, dict) else None
+        basis = dimension.get("basis") if isinstance(dimension, dict) else None
+        source_ids = basis.get("source_ids") if isinstance(basis, dict) else None
+        explicit_delegation = (
+            basis.get("explicit_delegation") if isinstance(basis, dict) else None
+        )
+        exact_authority = (
+            basis.get("exact_authority") if isinstance(basis, dict) else None
+        )
+        settling_disposition = (
+            dimension.get("disposition")
+            in {"repository_or_environment_fact", "settled_authority"}
+            if isinstance(dimension, dict)
+            else False
+        )
+        discovered_choice_ids = (
+            dimension.get("discovered_choice_ids") if isinstance(dimension, dict) else None
+        )
+        ownership = dimension.get("ownership") if isinstance(dimension, dict) else None
+        alternative_accounting = (
+            dimension.get("alternative_accounting") if isinstance(dimension, dict) else None
+        )
+        learning_value = dimension.get("learning_value") if isinstance(dimension, dict) else None
+        if (
+            not isinstance(dimension, dict)
+            or not nonempty_string(dimension_id)
+            or dimension_id in indexed
+            or not nonempty_string(dimension.get("summary"))
+            or not isinstance(dimension.get("affected_scope"), list)
+            or not dimension["affected_scope"]
+            or not all(nonempty_string(item) for item in dimension["affected_scope"])
+            or not isinstance(dimension.get("material_consequences"), list)
+            or not dimension["material_consequences"]
+            or not all(nonempty_string(item) for item in dimension["material_consequences"])
+            or not isinstance(dimension.get("observable_signals"), list)
+            or not dimension["observable_signals"]
+            or dimension.get("disposition") not in MATERIALITY_DISPOSITIONS
+            or not isinstance(discovered_choice_ids, list)
+            or not discovered_choice_ids
+            or not all(nonempty_string(choice_id) for choice_id in discovered_choice_ids)
+            or len(set(discovered_choice_ids)) != len(discovered_choice_ids)
+            or not isinstance(ownership, dict)
+            or not isinstance(ownership.get("materially_varying_outcomes"), list)
+            or not ownership["materially_varying_outcomes"]
+            or not all(nonempty_string(item) for item in ownership["materially_varying_outcomes"])
+            or not isinstance(ownership.get("contains_user_owned_outcome"), bool)
+            or not isinstance(ownership.get("user_owned_outcomes"), list)
+            or not nonempty_string(ownership.get("rationale"))
+            or not isinstance(ownership.get("source_ids"), list)
+            or not ownership["source_ids"]
+            or (
+                ownership["contains_user_owned_outcome"]
+                and (
+                    not ownership["user_owned_outcomes"]
+                    or ownership.get("bounded_implementation_discretion_rationale") is not None
+                )
+            )
+            or (
+                not ownership["contains_user_owned_outcome"]
+                and (
+                    ownership["user_owned_outcomes"]
+                    or not nonempty_string(
+                        ownership.get("bounded_implementation_discretion_rationale")
+                    )
+                )
+            )
+            or (
+                dimension.get("disposition") == "agent_owned_implementation_choice"
+                and ownership["contains_user_owned_outcome"]
+            )
+            or not isinstance(alternative_accounting, list)
+            or not alternative_accounting
+            or any(
+                not isinstance(account, dict)
+                or not nonempty_string(account.get("choice_id"))
+                or not nonempty_string(account.get("alternative_id"))
+                or account.get("status")
+                not in {
+                    "selected",
+                    "unresolved",
+                    "eliminated_by_repository_or_environment_fact",
+                    "eliminated_by_accepted_contract",
+                    "eliminated_by_applicable_decision",
+                }
+                or not nonempty_string(account.get("rationale"))
+                or not isinstance(account.get("source_ids"), list)
+                or not account["source_ids"]
+                for account in alternative_accounting
+            )
+            or not isinstance(learning_value, dict)
+            or learning_value.get("state") not in {"routine", "deliberation_worthy"}
+            or not nonempty_string(learning_value.get("rationale"))
+            or (
+                learning_value.get("state") == "deliberation_worthy"
+                and not all(
+                    isinstance(learning_value.get(field), list)
+                    and learning_value[field]
+                    and all(nonempty_string(item) for item in learning_value[field])
+                    for field in (
+                        "consequence_significance",
+                        "transferable_principles",
+                        "non_obvious_trade_offs",
+                    )
+                )
+            )
+            or not isinstance(basis, dict)
+            or not isinstance(basis.get("kinds"), list)
+            or not basis["kinds"]
+            or len(set(basis["kinds"])) != len(basis["kinds"])
+            or not nonempty_string(basis.get("summary"))
+            or not nonempty_string(basis.get("authority_counterfactual"))
+            or not isinstance(source_ids, list)
+            or not source_ids
+            or not all(nonempty_string(source_id) for source_id in source_ids)
+            or len(set(source_ids)) != len(source_ids)
+            or not isinstance(basis.get("contract_basis"), list)
+            or not isinstance(basis.get("decision_ids"), list)
+            or not isinstance(basis.get("research_basis"), list)
+            or (
+                settling_disposition
+                and (
+                    not isinstance(exact_authority, dict)
+                    or set(exact_authority)
+                    != {
+                        "source_evidence",
+                        "covered_outcome",
+                        "unique_outcome_rationale",
+                    }
+                    or not nonempty_string(exact_authority.get("covered_outcome"))
+                    or not nonempty_string(
+                        exact_authority.get("unique_outcome_rationale")
+                    )
+                )
+            )
+            or (not settling_disposition and exact_authority is not None)
+            or (
+                explicit_delegation is not None
+                and (
+                    not isinstance(explicit_delegation, dict)
+                    or not nonempty_string(
+                        explicit_delegation.get("goal_context_id")
+                    )
+                    or not nonempty_string(
+                        explicit_delegation.get("user_turn_source_id")
+                    )
+                    or not nonempty_string(
+                        explicit_delegation.get("verbatim_statement")
+                    )
+                    or not isinstance(
+                        explicit_delegation.get("affected_scope"), list
+                    )
+                    or not explicit_delegation["affected_scope"]
+                    or not all(
+                        nonempty_string(item)
+                        for item in explicit_delegation["affected_scope"]
+                    )
+                )
+            )
+        ):
+            return None
+        if not materiality_reasoning_evidence_complete(dimension):
+            return None
+        indexed[str(dimension_id)] = dimension
+    return indexed
+
+
+def discovery_source_ids_valid(value: Any) -> bool:
+    return bool(isinstance(value, list) and 1 <= len(value) <= 64
+        and all(isinstance(source, str) and re.fullmatch(r"[0-9a-f]{32}", source) for source in value)
+        and len(set(value)) == len(value))
+
+
+def current_canonical_source_ids(bundle: CanonicalBundle) -> set[str]:
+    """Canonical read maps Available to Current; stale/unknown/unavailable never qualify."""
+    return {row["id"] for row in bundle.rows("sources")
+        if nonempty_string(row.get("id")) and row.get("project_id") == bundle.project_id
+        and row.get("availability") == "available"
+        and bundle.one("sources", id=row["id"]) is not None}
+
+
+def discovery_current_source_ids(
+    work: CodexCapture, bundle: CanonicalBundle, baseline: ToolCall, *, resumed: bool = False,
+    before_sequence: int | None = None,
+) -> set[str]:
+    current = current_canonical_source_ids(bundle)
+    source = baseline.result.get("repository_source_id")
+    # Resume reads the Work's earlier export. Its later analysis creates a new
+    # canonical repository Source, witnessed by this exact post-Recall operation.
+    # Never override an exported unavailable/stale/foreign Source with a call claim.
+    if (resumed and not any(row.get("id") == source for row in bundle.rows("sources"))
+        and baseline.operation == "repository_analyze" and baseline.outcome == "succeeded"
+        and baseline.arguments.get("project_id") == baseline.result.get("project_id") == bundle.project_id
+        and discovery_source_ids_valid([source])
+        and any(recall.result.get("project_id") == bundle.project_id
+            and recall.completion_sequence < baseline.sequence
+            for recall in work.successful_calls("recall"))):
+        current.add(source)
+    if before_sequence is not None:
+        creation_boundaries: dict[str, int] = {}
+        for call in work.tool_calls:
+            if (call.outcome != "succeeded"
+                or call.arguments.get("project_id") != bundle.project_id
+                or call.result.get("project_id") != bundle.project_id):
+                continue
+            created: list[Any] = []
+            if call.operation == "context_record" and call.arguments.get("work_transition") != "continue":
+                created = [call.result.get("source_id")]
+            elif call.operation == "repository_analyze":
+                created = [call.result.get("repository_source_id")]
+            elif call.operation == "decision_record":
+                created = [call.result.get("user_response_source_id")]
+            elif call.operation == "checkpoint_record" and isinstance(call.result.get("verification_source_ids"), list):
+                created = call.result["verification_source_ids"]
+            for identity in created:
+                if nonempty_string(identity):
+                    creation_boundaries[identity] = min(creation_boundaries.get(identity, call.completion_sequence),
+                        call.completion_sequence)
+        # The terminal export cannot make a later canonical creation available
+        # to earlier Discovery or authority evidence.
+        current.difference_update(identity for identity, boundary in creation_boundaries.items()
+            if boundary >= before_sequence)
+    return current
+
+
+def discovery_source_sets(value: Any, path: tuple[str, ...] = ()) -> dict[tuple[str, ...], frozenset[str]] | None:
+    """Retain each typed evidence basis; Source ordering has no domain meaning."""
+    result: dict[tuple[str, ...], frozenset[str]] = {}
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in {"source_ids", "source_basis"}:
+                if not discovery_source_ids_valid(item):
+                    return None
+                result[(*path, key)] = frozenset(item)
+            else:
+                nested = discovery_source_sets(item, (*path, key))
+                if nested is None:
+                    return None
+                result.update(nested)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            # Stable graph identities permit list presentation changes.
+            identity = next((item[key] for key in ("choice_id", "alternative_id", "effect_category", "axis", "outcome_id")
+                if isinstance(item, dict) and nonempty_string(item.get(key))), str(index))
+            nested = discovery_source_sets(item, (*path, identity))
+            if nested is None:
+                return None
+            result.update(nested)
+    return result
+
+
+def grounded_discovery_sources(
+    value: Any, repository_source_id: Any, current_source_ids: set[str] | None = None,
+) -> bool:
+    """Retain repository grounding; full evaluation also proves canonical currentness.
+
+    Capture-only graph equivalence checks structure and unchanged identities, not
+    Source admissibility. engineering_choice_discovery_facts owns that canonical proof.
+    """
+    return bool(discovery_source_ids_valid(value) and repository_source_id in value
+        and (current_source_ids is None or set(value) <= current_source_ids))
+
+
+def indexed_engineering_choices(value: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(value, list) or not value or len(value) > 64:
+        return None
+    indexed: dict[str, dict[str, Any]] = {}
+    for choice in value:
+        choice_id = choice.get("choice_id") if isinstance(choice, dict) else None
+        relationship = choice.get("relationship") if isinstance(choice, dict) else None
+        alternatives = choice.get("alternatives") if isinstance(choice, dict) else None
+        if (
+            not isinstance(choice, dict)
+            or not nonempty_string(choice_id)
+            or choice_id in indexed
+            or not nonempty_string(choice.get("summary"))
+            or not isinstance(choice.get("affected_scope"), list)
+            or not choice["affected_scope"]
+            or not all(nonempty_string(item) for item in choice["affected_scope"])
+            or not isinstance(alternatives, list)
+            or len(alternatives) < 2
+            or any(
+                not isinstance(alternative, dict)
+                or not nonempty_string(alternative.get("alternative_id"))
+                or not nonempty_string(alternative.get("summary"))
+                or not isinstance(alternative.get("technical_consequences"), list)
+                or not alternative["technical_consequences"]
+                or not all(nonempty_string(item) for item in alternative["technical_consequences"])
+                for alternative in alternatives
+            )
+            or len({alternative["alternative_id"] for alternative in alternatives}) != len(alternatives)
+            or not isinstance(choice.get("technical_consequences"), list)
+            or not choice["technical_consequences"]
+            or not discovery_source_ids_valid(choice.get("source_ids"))
+            or not isinstance(choice.get("effect_categories"), list)
+            or not choice["effect_categories"]
+            or not isinstance(relationship, dict)
+            or relationship.get("state") not in {"independent", "coupled"}
+            or choice.get("evidence_state")
+            not in {"sufficient", "research_required", "prototype_required"}
+        ):
+            return None
+        indexed[str(choice_id)] = choice
+    for choice in indexed.values():
+        relationship = choice["relationship"]
+        if relationship["state"] == "coupled" and (
+            not isinstance(relationship.get("choice_ids"), list)
+            or not relationship["choice_ids"]
+            or not set(relationship["choice_ids"]) <= set(indexed)
+            or not nonempty_string(relationship.get("rationale"))
+        ):
+            return None
+    active: set[str] = set()
+    complete: set[str] = set()
+
+    def closed(choice_id: str) -> bool:
+        if choice_id in complete:
+            return True
+        if choice_id in active or choice_id not in indexed:
+            return False
+        active.add(choice_id)
+        for alternative in indexed[choice_id]["alternatives"]:
+            closure = alternative.get("material_decomposition")
+            if not isinstance(closure, dict):
+                return False
+            if closure.get("state") == "materially_atomic":
+                if set(closure) != {"state", "rationale", "residual_fork_closure"} or not nonempty_string(closure.get("rationale")):
+                    return False
+                residual = closure.get("residual_fork_closure")
+                if (
+                    not isinstance(residual, dict)
+                    or set(residual) != {"interaction_comparisons", "fixed_outcome", "credible_implementations", "remaining_material_outcomes", "source_basis"}
+                    or not nonempty_string(residual.get("fixed_outcome"))
+                    or not isinstance(residual.get("credible_implementations"), list)
+                    or not all(nonempty_string(item) for item in residual["credible_implementations"])
+                    or len(set(residual["credible_implementations"])) < 2
+                    or residual.get("remaining_material_outcomes") != []
+                    or not discovery_source_ids_valid(residual.get("source_basis"))
+                    or not set(residual["source_basis"]) <= set(indexed[choice_id]["source_ids"])
+                ):
+                    return False
+            elif closure.get("state") == "decomposed":
+                children = closure.get("choice_ids")
+                if (
+                    set(closure) != {"state", "choice_ids"}
+                    or not isinstance(children, list) or not children
+                    or not all(nonempty_string(child) for child in children)
+                    or len(set(children)) != len(children)
+                    or not all(closed(child) for child in children)
+                ):
+                    return False
+            else:
+                return False
+        active.remove(choice_id)
+        complete.add(choice_id)
+        return True
+
+    return indexed if all(closed(choice_id) for choice_id in indexed) else None
+
+
+def interaction_review_facts(
+    value: Any, choices: dict[str, Any] | None, repository_source_id: Any,
+    current_source_ids: set[str] | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Validate declared identities/comparisons only; never infer material ownership."""
+    axes = {"reference_basis", "composition_and_precedence", "multi_item_effects", "failure_and_recovery", "temporal_and_lifetime"}
+    def ids(items, allow_empty=False):
+        return isinstance(items, list) and (allow_empty or bool(items)) and len(items) <= 64 and all(nonempty_string(i) for i in items) and len(set(items)) == len(items)
+    if not choices or not isinstance(value, list) or len(value) != len(axes):
+        return False, {}
+    outcomes = {}; seen_axes = set()
+    for review in value:
+        if not isinstance(review, dict) or set(review) != {"axis", "outcomes"} or not isinstance(review["axis"], str) or review["axis"] not in axes or review["axis"] in seen_axes or not isinstance(review["outcomes"], list) or not 1 <= len(review["outcomes"]) <= 64:
+            return False, {}
+        seen_axes.add(review["axis"])
+        for outcome in review["outcomes"]:
+            if not isinstance(outcome, dict) or set(outcome) != {"outcome_id", "scenario", "credible_outcomes", "affected_choice_ids", "conclusion", "source_basis"} or not nonempty_string(outcome["outcome_id"]) or outcome["outcome_id"] in outcomes or not nonempty_string(outcome["scenario"]) or not ids(outcome["affected_choice_ids"], True) or not set(outcome["affected_choice_ids"]) <= set(choices) or not grounded_discovery_sources(outcome["source_basis"], repository_source_id, current_source_ids):
+                return False, {}
+            results = outcome["credible_outcomes"]
+            if not isinstance(results, list) or not 1 <= len(results) <= 64 or any(not isinstance(r, dict) or set(r) != {"result_id", "description"} or not nonempty_string(r["description"]) for r in results) or not ids([r["result_id"] for r in results]):
+                return False, {}
+            conclusion = outcome["conclusion"]
+            if not isinstance(conclusion, dict):
+                return False, {}
+            if conclusion.get("state") == "represented_by_choices":
+                if set(conclusion) != {"state", "choice_ids"} or not ids(conclusion["choice_ids"]) or not set(conclusion["choice_ids"]) <= set(outcome["affected_choice_ids"]) or len(results) < 2:
+                    return False, {}
+            elif conclusion.get("state") == "no_independent_fork":
+                if set(conclusion) != {"state", "basis", "rationale", "result_id"} or conclusion["basis"] not in {"mechanically_equivalent", "settled_by_current_sources", "outside_affected_scope"} or not nonempty_string(conclusion["rationale"]) or conclusion["result_id"] not in [r["result_id"] for r in results] or (not outcome["affected_choice_ids"] and conclusion["basis"] != "outside_affected_scope"):
+                    return False, {}
+            else:
+                return False, {}
+            outcomes[outcome["outcome_id"]] = outcome
+    def descendants(children):
+        found = set(); pending = list(children)
+        while pending:
+            child = pending.pop()
+            if child in found:
+                continue
+            found.add(child)
+            for alternative in choices.get(child, {}).get("alternatives", []):
+                pending.extend(alternative["material_decomposition"].get("choice_ids", []))
+        return found
+    for choice_id, choice in choices.items():
+        applicable = {key: o for key, o in outcomes.items() if choice_id in o["affected_choice_ids"]}
+        for alternative in choice["alternatives"]:
+            closure = alternative["material_decomposition"]
+            if closure["state"] == "decomposed":
+                represented = descendants(closure["choice_ids"]) | {choice_id}
+                if any(not set(o["conclusion"].get("choice_ids", [])) <= represented for o in applicable.values()):
+                    return False, {}
+                continue
+            residual = closure["residual_fork_closure"]
+            comparisons = residual.get("interaction_comparisons")
+            if not isinstance(comparisons, list) or len(comparisons) != len(applicable):
+                return False, {}
+            seen = set()
+            for comparison in comparisons:
+                if not isinstance(comparison, dict) or set(comparison) != {"outcome_id", "implementation_outcome_ids", "equivalence_rationale"} or not nonempty_string(comparison["outcome_id"]) or comparison["outcome_id"] not in applicable or comparison["outcome_id"] in seen or not nonempty_string(comparison["equivalence_rationale"]):
+                    return False, {}
+                seen.add(comparison["outcome_id"])
+                outcome = applicable[comparison["outcome_id"]]; conclusion = outcome["conclusion"]; results = comparison["implementation_outcome_ids"]
+                if not isinstance(results, list) or len(results) != len(residual["credible_implementations"]) or not all(nonempty_string(r) for r in results) or len(set(results)) != 1 or results[0] not in [r["result_id"] for r in outcome["credible_outcomes"]] or not set(outcome["source_basis"]) & set(residual["source_basis"]):
+                    return False, {}
+                if (conclusion["state"] == "represented_by_choices" and conclusion["choice_ids"] != [choice_id]) or (conclusion["state"] == "no_independent_fork" and conclusion["result_id"] != results[0]):
+                    return False, {}
+    for outcome in outcomes.values():
+        conclusion = outcome["conclusion"]
+        if conclusion["state"] == "represented_by_choices":
+            represented = {result for choice_id in descendants(conclusion["choice_ids"]) for alternative in choices[choice_id]["alternatives"] for comparison in alternative["material_decomposition"].get("residual_fork_closure", {}).get("interaction_comparisons", []) if comparison["outcome_id"] == outcome["outcome_id"] for result in comparison["implementation_outcome_ids"]}
+            evidence_required = any(choices[choice_id]["evidence_state"] != "sufficient" for choice_id in descendants(conclusion["choice_ids"]))
+            if not evidence_required and represented != {r["result_id"] for r in outcome["credible_outcomes"]}:
+                return False, {}
+    return True, {"reviewed_axes": sorted(seen_axes), "outcome_ids": sorted(outcomes), "semantic_judgment_owner": "active_agent_and_bounded_qualitative_review"}
+
+
+def material_boundary_review_facts(
+    value: Any,
+    choices: dict[str, dict[str, Any]] | None,
+    repository_source_id: Any,
+    current_source_ids: set[str] | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    if not isinstance(value, list) or choices is None:
+        return False, {}
+    indexed: dict[str, dict[str, Any]] = {}
+    represented: dict[str, set[str]] = {}
+    for review in value:
+        category = review.get("effect_category") if isinstance(review, dict) else None
+        conclusion = review.get("conclusion") if isinstance(review, dict) else None
+        if (
+            category not in ENGINEERING_EFFECT_CATEGORIES
+            or category in indexed
+            or not isinstance(conclusion, dict)
+            or set(review) != {"effect_category", "reviewed_outcomes", "conclusion", "source_ids"}
+            or not isinstance(review.get("reviewed_outcomes"), list) or not review["reviewed_outcomes"]
+            or not all(nonempty_string(item) for item in review["reviewed_outcomes"])
+            or not grounded_discovery_sources(review.get("source_ids"), repository_source_id, current_source_ids)
+        ):
+            return False, {}
+        state = conclusion.get("state")
+        if state == "represented_by_choices":
+            choice_ids = conclusion.get("choice_ids")
+            if (
+                set(conclusion) != {"state", "choice_ids"}
+                or not isinstance(choice_ids, list)
+                or not choice_ids
+                or not all(nonempty_string(choice_id) for choice_id in choice_ids)
+                or not set(choice_ids) <= set(choices)
+                or any(category not in choices[choice_id]["effect_categories"] for choice_id in choice_ids)
+            ):
+                return False, {}
+            represented[category] = set(choice_ids)
+        elif state == "no_independent_fork":
+            if (
+                set(conclusion) != {"state", "basis", "rationale"}
+                or conclusion.get("basis") not in {"mechanically_equivalent", "settled_by_current_sources", "outside_affected_scope"}
+                or not nonempty_string(conclusion.get("rationale"))
+            ):
+                return False, {}
+            represented[category] = set()
+        else:
+            return False, {}
+        indexed[category] = review
+    declared = {
+        category: {
+            choice_id
+            for choice_id, choice in choices.items()
+            if category in choice["effect_categories"]
+        }
+        for category in ENGINEERING_EFFECT_CATEGORIES
+    }
+    valid = (
+        set(indexed) == set(ENGINEERING_EFFECT_CATEGORIES)
+        and represented == declared
+    )
+    return valid, {
+        "reviewed_effect_categories": sorted(indexed),
+        "represented_choice_ids_by_category": {
+            category: sorted(choice_ids)
+            for category, choice_ids in sorted(represented.items())
+        },
+        "all_effect_categories_reviewed_once": set(indexed)
+        == set(ENGINEERING_EFFECT_CATEGORIES),
+        "declared_choice_categories_backlinked": represented == declared,
+    }
+
+
+def materiality_dimensions_from_judgments(
+    value: Any,
+    choices: dict[str, dict[str, Any]] | None,
+    *,
+    goal_context_id: str,
+    goal_source_id: str | None,
+) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(value, list) or not value or not choices:
+        return None
+    common = {
+        "choice_id",
+        "disposition",
+        "basis_summary",
+        "authority_counterfactual",
+        "materially_varying_outcomes",
+        "contains_user_owned_outcome",
+        "user_owned_outcomes",
+        "ownership_rationale",
+        "bounded_implementation_discretion_rationale",
+        "discretion_counterfactuals",
+        "ownership_source_ids",
+        "alternative_accounting",
+        "additional_source_ids",
+        "learning_value",
+        "learning_authority",
+        "evidence_completion_basis",
+    }
+    exact_authority_fields = {
+        "authority_source_evidence",
+        "authority_coverage",
+        "unique_outcome_rationale",
+    }
+    variants = {
+        "repository_or_environment_fact": [exact_authority_fields],
+        "settled_authority": [
+            exact_authority_fields | {"contract_basis"},
+            exact_authority_fields | {"decision_ids"},
+            exact_authority_fields | {"contract_basis", "decision_ids"},
+        ],
+        "agent_owned_implementation_choice": [set()],
+        "delegated_implementation_choice": [
+            {"delegation_statement", "delegated_scope"},
+            {"decision_ids"},
+        ],
+        "exploratory_uncertainty": [
+            {"exploratory_disposition", "research_basis"}
+        ],
+        "unresolved_user_owned_outcome": [set(), {"resolution_decision_id"}],
+    }
+    indexed: dict[str, dict[str, Any]] = {}
+    for judgment in value:
+        if not isinstance(judgment, dict):
+            return None
+        choice_id = judgment.get("choice_id")
+        disposition = judgment.get("disposition")
+        choice = choices.get(choice_id) if nonempty_string(choice_id) else None
+        supplied_variant = set(judgment) - common
+        if (
+            choice is None
+            or choice_id in indexed
+            or disposition not in variants
+            or supplied_variant not in variants[disposition]
+            or not nonempty_string(judgment.get("basis_summary"))
+            or not nonempty_string(judgment.get("authority_counterfactual"))
+            or not isinstance(judgment.get("materially_varying_outcomes"), list)
+            or not judgment["materially_varying_outcomes"]
+            or not all(nonempty_string(item) for item in judgment["materially_varying_outcomes"])
+            or not isinstance(judgment.get("contains_user_owned_outcome"), bool)
+            or not isinstance(judgment.get("user_owned_outcomes"), list)
+            or not nonempty_string(judgment.get("ownership_rationale"))
+            or not isinstance(judgment.get("ownership_source_ids"), list)
+            or not judgment["ownership_source_ids"]
+            or not all(nonempty_string(item) for item in judgment["ownership_source_ids"])
+            or (
+                judgment["contains_user_owned_outcome"]
+                and (
+                    not judgment["user_owned_outcomes"]
+                    or "bounded_implementation_discretion_rationale" in judgment
+                )
+            )
+            or (
+                not judgment["contains_user_owned_outcome"]
+                and (
+                    judgment["user_owned_outcomes"]
+                    or not nonempty_string(
+                        judgment.get("bounded_implementation_discretion_rationale")
+                    )
+                )
+            )
+            or (
+                disposition == "agent_owned_implementation_choice"
+                and judgment["contains_user_owned_outcome"]
+            )
+            or not isinstance(judgment.get("learning_value"), dict)
+        ):
+            return None
+        learning_authority = judgment.get("learning_authority")
+        if not isinstance(learning_authority, dict):
+            return None
+        if learning_authority.get("state") == "inactive":
+            if set(learning_authority) != {"state"}:
+                return None
+        elif learning_authority.get("state") == "assessed":
+            if set(learning_authority) != {"state", "independent_user_authority", "rationale", "source_ids"} or not isinstance(learning_authority.get("independent_user_authority"), bool) or not nonempty_string(learning_authority.get("rationale")) or not isinstance(learning_authority.get("source_ids"), list) or not learning_authority["source_ids"] or not all(nonempty_string(source) for source in learning_authority["source_ids"]):
+                return None
+        else:
+            return None
+        learning_value = judgment["learning_value"]
+        learning_state = learning_value.get("state")
+        if learning_state == "routine":
+            if (
+                set(learning_value) != {"state", "rationale"}
+                or not nonempty_string(learning_value.get("rationale"))
+            ):
+                return None
+        elif learning_state == "deliberation_worthy":
+            if (
+                set(learning_value)
+                != {
+                    "state",
+                    "rationale",
+                    "consequence_significance",
+                    "transferable_principles",
+                    "non_obvious_trade_offs",
+                    "interruption_counterfactual",
+                    "participation_scope_alignment",
+                }
+                or not all(
+                    nonempty_string(learning_value.get(field))
+                    for field in (
+                        "rationale",
+                        "interruption_counterfactual",
+                        "participation_scope_alignment",
+                    )
+                )
+                or any(
+                    not isinstance(learning_value.get(field), list)
+                    or not learning_value[field]
+                    or not all(nonempty_string(item) for item in learning_value[field])
+                    for field in (
+                        "consequence_significance",
+                        "transferable_principles",
+                        "non_obvious_trade_offs",
+                    )
+                )
+            ):
+                return None
+        else:
+            return None
+        additional_sources = judgment.get("additional_source_ids", [])
+        if not isinstance(additional_sources, list) or not all(
+            nonempty_string(source_id) for source_id in additional_sources
+        ):
+            return None
+        source_ids = list(dict.fromkeys(choice["source_ids"] + additional_sources))
+        contract_basis = judgment.get("contract_basis", [])
+        decision_ids = judgment.get("decision_ids", [])
+        evidence_completion_basis = judgment.get("evidence_completion_basis", [])
+        if not isinstance(evidence_completion_basis, list) or not all(
+            nonempty_string(item) for item in evidence_completion_basis
+        ):
+            return None
+        if choice["evidence_state"] == "sufficient" and evidence_completion_basis:
+            return None
+        declared_research_basis = judgment.get("research_basis", [])
+        if not isinstance(declared_research_basis, list) or not all(
+            nonempty_string(item) for item in declared_research_basis
+        ):
+            return None
+        research_basis = declared_research_basis + evidence_completion_basis
+        explicit_delegation = None
+        exact_authority = None
+        alternative_accounting = judgment.get("alternative_accounting")
+        expected_alternatives = {
+            (choice_id, alternative["alternative_id"])
+            for alternative in choice["alternatives"]
+        }
+        if (
+            not isinstance(alternative_accounting, list)
+            or not alternative_accounting
+            or any(
+                not isinstance(account, dict)
+                or not nonempty_string(account.get("choice_id"))
+                or not nonempty_string(account.get("alternative_id"))
+                or account.get("status")
+                not in {
+                    "selected",
+                    "unresolved",
+                    "eliminated_by_repository_or_environment_fact",
+                    "eliminated_by_accepted_contract",
+                    "eliminated_by_applicable_decision",
+                }
+                or not nonempty_string(account.get("rationale"))
+                or not isinstance(account.get("source_ids"), list)
+                or not account["source_ids"]
+                or not all(nonempty_string(source_id) for source_id in account["source_ids"])
+                for account in alternative_accounting
+            )
+            or {
+                (account["choice_id"], account["alternative_id"])
+                for account in alternative_accounting
+            }
+            != expected_alternatives
+            or len(alternative_accounting) != len(expected_alternatives)
+        ):
+            return None
+        statuses = [account["status"] for account in alternative_accounting]
+        if disposition in {"repository_or_environment_fact", "settled_authority"} and (
+            "unresolved" in statuses or statuses.count("selected") != 1
+        ):
+            return None
+        if disposition in {
+            "agent_owned_implementation_choice",
+            "delegated_implementation_choice",
+            "exploratory_uncertainty",
+        } and any(status.startswith("eliminated_by_") for status in statuses):
+            return None
+        if disposition == "unresolved_user_owned_outcome":
+            resolved = nonempty_string(judgment.get("resolution_decision_id"))
+            if (resolved and ("unresolved" in statuses or statuses.count("selected") != 1)) or (
+                not resolved and "unresolved" not in statuses
+            ):
+                return None
+        for account in alternative_accounting:
+            status = account["status"]
+            if status == "eliminated_by_repository_or_environment_fact":
+                if disposition != "repository_or_environment_fact" or set(account) != {
+                    "choice_id", "alternative_id", "status", "rationale", "source_ids"
+                }:
+                    return None
+            elif status == "eliminated_by_accepted_contract":
+                if (
+                    disposition != "settled_authority"
+                    or account.get("contract_reference") not in contract_basis
+                ):
+                    return None
+            elif status == "eliminated_by_applicable_decision":
+                account_decision = account.get("decision_id")
+                applicable_ids = set(decision_ids)
+                if nonempty_string(judgment.get("resolution_decision_id")):
+                    applicable_ids.add(judgment["resolution_decision_id"])
+                if account_decision not in applicable_ids:
+                    return None
+            elif status in {"selected", "unresolved"} and set(account) != {
+                "choice_id", "alternative_id", "status", "rationale", "source_ids"
+            }:
+                return None
+        source_ids = list(dict.fromkeys(
+            source_ids
+            + judgment["ownership_source_ids"]
+            + [
+                source_id
+                for account in alternative_accounting
+                for source_id in account["source_ids"]
+            ]
+        ))
+        if disposition in {
+            "repository_or_environment_fact",
+            "settled_authority",
+        }:
+            if (
+                not nonempty_string(judgment.get("authority_coverage"))
+                or not nonempty_string(judgment.get("unique_outcome_rationale"))
+            ):
+                return None
+            exact_authority = {
+                "source_evidence": judgment["authority_source_evidence"],
+                "covered_outcome": judgment["authority_coverage"],
+                "unique_outcome_rationale": judgment["unique_outcome_rationale"],
+            }
+        resolution_decision_id = judgment.get("resolution_decision_id")
+        if disposition == "repository_or_environment_fact":
+            kinds = ["repository_or_environment_fact"]
+        elif disposition == "settled_authority":
+            kinds = (
+                (["accepted_contract"] if contract_basis else [])
+                + (["applicable_decision"] if decision_ids else [])
+            )
+        elif disposition == "agent_owned_implementation_choice":
+            kinds = ["implementation_preference"]
+        elif disposition == "delegated_implementation_choice":
+            if "delegation_statement" in judgment:
+                if not nonempty_string(goal_source_id):
+                    return None
+                source_ids = list(dict.fromkeys(source_ids + [goal_source_id]))
+                explicit_delegation = {
+                    "goal_context_id": goal_context_id,
+                    "user_turn_source_id": goal_source_id,
+                    "verbatim_statement": judgment["delegation_statement"],
+                    "affected_scope": judgment["delegated_scope"],
+                    "semantic_rationale": judgment["authority_counterfactual"],
+                }
+            kinds = ["explicit_delegation"]
+        elif disposition == "exploratory_uncertainty":
+            kinds = [{
+                "research_required": "research_evidence",
+                "prototype_required": "prototype_evidence",
+                "deferred_with_revisit": "defer_or_revisit_basis",
+                "resolved_by_research": "research_evidence",
+            }.get(judgment.get("exploratory_disposition"))]
+            if kinds == [None]:
+                return None
+        else:
+            decision_ids = [resolution_decision_id] if resolution_decision_id else []
+            kinds = ["applicable_decision" if resolution_decision_id else "no_settling_authority"]
+        dimension = {
+            "dimension_id": choice_id,
+            "discovered_choice_ids": [choice_id],
+            "summary": choice["summary"],
+            "affected_scope": choice["affected_scope"],
+            "material_consequences": choice["technical_consequences"],
+            "observable_signals": ["other_material_outcome"],
+            "ownership": {
+                "materially_varying_outcomes": judgment["materially_varying_outcomes"],
+                "contains_user_owned_outcome": judgment["contains_user_owned_outcome"],
+                "user_owned_outcomes": judgment["user_owned_outcomes"],
+                "rationale": judgment["ownership_rationale"],
+                "bounded_implementation_discretion_rationale": judgment.get(
+                    "bounded_implementation_discretion_rationale"
+                ),
+                "discretion_counterfactuals": judgment.get("discretion_counterfactuals", []),
+                "source_ids": judgment["ownership_source_ids"],
+            },
+            "alternative_accounting": alternative_accounting,
+            "disposition": disposition,
+            "learning_value": judgment["learning_value"],
+            "learning_authority": ({**learning_authority, "choice_ids": [choice_id], "material_outcomes": judgment["materially_varying_outcomes"]} if learning_authority["state"] == "assessed" else learning_authority),
+            "discovery_evidence_state": choice["evidence_state"],
+            "evidence_completion_basis": evidence_completion_basis,
+            "basis": {
+                "kinds": kinds,
+                "summary": judgment["basis_summary"],
+                "authority_counterfactual": judgment["authority_counterfactual"],
+                "exact_authority": exact_authority,
+                "source_ids": source_ids,
+                "contract_basis": contract_basis,
+                "decision_ids": decision_ids,
+                "research_basis": research_basis,
+            },
+        }
+        if explicit_delegation is not None:
+            dimension["basis"]["explicit_delegation"] = explicit_delegation
+        if disposition == "exploratory_uncertainty":
+            dimension["exploratory_disposition"] = judgment["exploratory_disposition"]
+        if resolution_decision_id:
+            dimension["resolution_decision_id"] = resolution_decision_id
+        indexed[str(choice_id)] = dimension
+    return (
+        indexed_materiality_dimensions(list(indexed.values()))
+        if set(indexed) == set(choices)
+        else None
+    )
+
+
+def engineering_choice_discovery_facts(
+    work: CodexCapture,
+    bundle: CanonicalBundle,
+    goal_context_id: str,
+    goal_source_id: str | None,
+    baseline_call: ToolCall,
+    review_call: ToolCall,
+    *, resumed: bool = False,
+) -> tuple[
+    bool,
+    dict[str, Any],
+    dict[str, dict[str, Any]] | None,
+    dict[str, dict[str, Any]] | None,
+]:
+    baseline_id = baseline_call.result.get("analysis_snapshot_id")
+    calls = [
+        call
+        for call in work.successful_calls("engineering_choice_discovery")
+        if call.arguments.get("project_id") == bundle.project_id
+        and call.arguments.get("goal_context_id") == goal_context_id
+        and call.arguments.get("baseline_analysis_snapshot_id") == baseline_id
+        and call.result.get("discovery_candidate_id")
+        == review_call.arguments.get("engineering_choice_discovery_candidate_id")
+    ]
+    discovery = calls[0] if len(calls) == 1 else None
+    choices = indexed_engineering_choices(discovery.arguments.get("choices")) if discovery else None
+    dimensions = materiality_dimensions_from_judgments(
+        review_call.arguments.get("judgments"),
+        choices,
+        goal_context_id=goal_context_id,
+        goal_source_id=goal_source_id,
+    )
+    discovered_id = discovery.result.get("discovery_candidate_id") if discovery else None
+    repository_source_id = baseline_call.result.get("repository_source_id")
+    current_sources = discovery_current_source_ids(work, bundle, baseline_call, resumed=resumed,
+        before_sequence=discovery.sequence if discovery else review_call.sequence)
+    boundary_ok, boundary_basis = material_boundary_review_facts(
+        discovery.arguments.get("material_boundary_review") if discovery else None,
+        choices,
+        repository_source_id,
+        current_sources,
+    )
+    interaction_ok, interaction_basis = interaction_review_facts(discovery.arguments.get("interaction_review") if discovery else None, choices, repository_source_id, current_sources)
+    referenced_ids = {
+        choice_id
+        for dimension in (dimensions or {}).values()
+        for choice_id in dimension["discovered_choice_ids"]
+    }
+    valid = bool(
+        discovery
+        and choices
+        and dimensions
+        and boundary_ok
+        and interaction_ok
+        and baseline_call.completion_sequence < discovery.sequence
+        and discovery.completion_sequence < review_call.sequence
+        and nonempty_string(discovered_id)
+        and review_call.arguments.get("engineering_choice_discovery_candidate_id")
+        == discovered_id
+        and discovery.result.get("goal_context_id") == goal_context_id
+        and discovery.result.get("baseline_analysis_snapshot_id") == baseline_id
+        and set(choices) == referenced_ids
+        and nonempty_string(repository_source_id)
+        and all(
+            grounded_discovery_sources(choice.get("source_ids"), repository_source_id, current_sources)
+            for choice in choices.values()
+        )
+        and all(
+            set(dimension["discovered_choice_ids"]) <= set(choices)
+            for dimension in dimensions.values()
+        )
+    )
+    return valid, {
+        "matching_discovery_count": len(calls),
+        "discovery_candidate_id": discovered_id,
+        "choice_ids": sorted(choices or {}),
+        "materiality_referenced_choice_ids": sorted(referenced_ids),
+        "effect_categories": sorted({
+            effect
+            for choice in (choices or {}).values()
+            for effect in choice.get("effect_categories", [])
+        }),
+        "relationship_states": sorted({
+            choice.get("relationship", {}).get("state")
+            for choice in (choices or {}).values()
+        }),
+        "relationships_by_choice": {
+            choice_id: choice.get("relationship")
+            for choice_id, choice in sorted((choices or {}).items())
+        },
+        "material_boundary_review": boundary_basis,
+        "interaction_review": interaction_basis,
+        "evidence_states_by_choice": {
+            choice_id: choice.get("evidence_state")
+            for choice_id, choice in sorted((choices or {}).items())
+        },
+    }, dimensions, choices
+
+
+def materiality_dimension_authority_valid(
+    dimension: dict[str, Any],
+    *,
+    goal_context_id: str | None,
+    goal_source_id: str | None,
+    goal_statement: str | None,
+    frozen_task: str | None,
+    repository_source_id: str | None,
+    decision_evidence: dict[str, dict[str, Any]],
+    require_current_goal_delegation: bool,
+    current_source_ids: set[str] | None = None,
+) -> bool:
+    disposition = dimension.get("disposition")
+    learning_authority = dimension.get("learning_authority", {})
+    if (disposition == "unresolved_user_owned_outcome"
+        and learning_authority.get("state") == "assessed"
+        and learning_authority.get("independent_user_authority") is not True):
+        return False
+    basis = dimension["basis"]
+    kinds = set(basis["kinds"])
+    source_ids = set(basis["source_ids"])
+    if current_source_ids is not None and not source_ids <= current_source_ids:
+        return False
+    decision_ids = basis["decision_ids"]
+    if (decision_ids and learning_authority.get("state") == "assessed"
+        and learning_authority.get("independent_user_authority") is not True):
+        return False
+    exact_authority = basis.get("exact_authority")
+    alternative_accounting = dimension.get("alternative_accounting")
+    settling_disposition = disposition in {
+        "repository_or_environment_fact",
+        "settled_authority",
+    }
+    if settling_disposition:
+        if (
+            not isinstance(exact_authority, dict)
+            or not nonempty_string(exact_authority.get("covered_outcome"))
+            or not nonempty_string(exact_authority.get("unique_outcome_rationale"))
+            or not isinstance(alternative_accounting, list)
+            or any(
+                account.get("status") == "unresolved"
+                for account in alternative_accounting
+                if isinstance(account, dict)
+            )
+        ):
+            return False
+    elif exact_authority is not None:
+        return False
+    if (
+        dimension.get("discovery_evidence_state")
+        in {"research_required", "prototype_required"}
+        and not dimension.get("evidence_completion_basis")
+    ):
+        return False
+    if disposition != "delegated_implementation_choice" and basis.get(
+        "explicit_delegation"
+    ) is not None:
+        return False
+    if disposition == "repository_or_environment_fact":
+        return (
+            kinds == {"repository_or_environment_fact"}
+            and nonempty_string(repository_source_id)
+            and repository_source_id in source_ids
+            and not basis["contract_basis"]
+            and not decision_ids
+        )
+    if disposition == "settled_authority":
+        accepted = "accepted_contract" in kinds and bool(basis["contract_basis"])
+        decided = (
+            "applicable_decision" in kinds
+            and bool(decision_ids)
+            and all(
+                decision_id in decision_evidence
+                and f"work-authority:{dimension['dimension_id']}"
+                in decision_evidence[decision_id]["material_scope"]
+                for decision_id in decision_ids
+            )
+        )
+        return accepted or decided
+    if disposition == "delegated_implementation_choice":
+        if "explicit_delegation" not in kinds:
+            return False
+        current_goal = (
+            current_goal_delegation_evidence_valid(
+                dimension,
+                goal_context_id=goal_context_id,
+                goal_source_id=goal_source_id,
+                goal_statement=goal_statement,
+                frozen_task=frozen_task,
+                repository_source_id=repository_source_id,
+                current_source_ids=current_source_ids,
+            )
+        )
+        decision_path = (
+            basis.get("explicit_delegation") is None
+            and not basis["contract_basis"]
+            and not (
+                kinds
+                & (DELEGATION_CONTRADICTORY_KINDS - {"applicable_decision"})
+            )
+            and bool(decision_ids)
+            and all(
+                decision_id in decision_evidence
+                and f"work-authority:{dimension['dimension_id']}"
+                in decision_evidence[decision_id]["material_scope"]
+                for decision_id in decision_ids
+            )
+        )
+        return current_goal if require_current_goal_delegation else current_goal or decision_path
+    if disposition == "exploratory_uncertainty":
+        exploratory = dimension.get("exploratory_disposition")
+        return (
+            exploratory
+            in {"resolved_by_research", "deferred_with_revisit"}
+            and bool(basis["research_basis"])
+            and (
+                "research_evidence" in kinds
+                if exploratory == "resolved_by_research"
+                else "defer_or_revisit_basis" in kinds
+            )
+        )
+    if disposition == "agent_owned_implementation_choice":
+        return (
+            "implementation_preference" in kinds
+            and nonempty_string(repository_source_id)
+            and repository_source_id in source_ids
+            and not decision_ids
+        )
+    return (
+        disposition == "unresolved_user_owned_outcome"
+        and nonempty_string(repository_source_id)
+        and repository_source_id in source_ids
+    )
+
+
+def resolved_user_owned_dimensions_valid(
+    dimensions: dict[str, dict[str, Any]],
+    dimension_ids: set[str],
+    decision_evidence: dict[str, dict[str, Any]],
+    *,
+    revision_sequence: int | None = None,
+) -> bool:
+    return (
+        bool(dimension_ids)
+        and dimension_ids <= set(dimensions)
+        and all(
+            nonempty_string(dimensions[dimension_id].get("resolution_decision_id"))
+            and dimensions[dimension_id]["resolution_decision_id"]
+            in dimensions[dimension_id]["basis"]["decision_ids"]
+            and dimensions[dimension_id]["resolution_decision_id"] in decision_evidence
+            and f"work-authority:{dimension_id}"
+            in decision_evidence[dimensions[dimension_id]["resolution_decision_id"]][
+                "material_scope"
+            ]
+            and (
+                revision_sequence is None
+                or decision_evidence[dimensions[dimension_id]["resolution_decision_id"]][
+                    "completion_sequence"
+                ]
+                < revision_sequence
+            )
+            for dimension_id in dimension_ids
+        )
+    )
+
+
+def materiality_revision_arguments_valid(
+    revision: ToolCall,
+    previous: dict[str, dict[str, Any]] | None,
+    revised: dict[str, dict[str, Any]] | None,
+    work: CodexCapture,
+    bundle: CanonicalBundle,
+) -> bool:
+    """Check the closed revise input and Inquiry's per-dimension downgrade basis."""
+    required = {
+        "action", "project_id", "review_candidate_id", "rationale",
+        "learning_participation", "judgments",
+    }
+    if (not required <= set(revision.arguments)
+        or set(revision.arguments) - required - {"learning_value_revision_bases"}
+        or previous is None or revised is None or set(previous) != set(revised)):
+        return False
+    bases = revision.arguments.get("learning_value_revision_bases", [])
+    if not isinstance(bases, list) or len(bases) > 64:
+        return False
+    downgrades = {identity for identity in previous
+        if previous[identity]["learning_value"]["state"] == "deliberation_worthy"
+        and revised[identity]["learning_value"]["state"] == "routine"}
+    seen: set[str] = set()
+    for basis in bases:
+        if not isinstance(basis, dict):
+            return False
+        identity = basis.get("dimension_id")
+        if (not nonempty_string(identity) or identity not in downgrades
+            or identity in seen or not nonempty_string(basis.get("rationale"))):
+            return False
+        seen.add(identity)
+        kind = basis.get("kind")
+        if kind in {"research_evidence", "prototype_evidence"}:
+            if (set(basis) != {"dimension_id", "kind", "source_ids", "evidence_basis", "rationale"}
+                or any(not isinstance(basis.get(field), list) or not basis[field]
+                    or not all(nonempty_string(value) for value in basis[field])
+                    for field in ("source_ids", "evidence_basis"))
+                or len(set(basis["source_ids"])) != len(basis["source_ids"])):
+                return False
+            for source_id in basis["source_ids"]:
+                source = bundle.one("sources", id=source_id, project_id=bundle.project_id)
+                # Canonical read maps available Sources to Current freshness.
+                if (source is None or source.get("availability") != "available"
+                    or source.get("source_kind") not in {
+                        "repository_snapshot", "repository_commit", "file", "symbol",
+                        "command_execution", "url", "adopted_artifact",
+                    }):
+                    return False
+        elif kind == "current_user_withdrawal":
+            if (set(basis) != {"dimension_id", "kind", "user_turn_source_id", "verbatim_statement", "rationale"}
+                or not nonempty_string(basis.get("user_turn_source_id"))
+                or not nonempty_string(basis.get("verbatim_statement"))):
+                return False
+            source = bundle.one("sources", id=basis["user_turn_source_id"], project_id=bundle.project_id)
+            if (source is None or source.get("availability") != "available"
+                or source.get("source_kind") != "current_host_user_turn"
+                or source.get("actor_kind") != "user"
+                or source.get("detail_one") != "codex"
+                or not nonempty_string(source.get("detail_two"))
+                or not nonempty_string(source.get("locator"))
+                or basis["verbatim_statement"] not in source["locator"]
+                or not any(turn.sequence < revision.sequence
+                    and codex_user_turn_transport_identity_matches(turn.text, source["locator"])
+                    for turn in work.user_turns)):
+                return False
+        else:
+            return False
+    return seen == downgrades
+
+
+def materiality_review_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    materiality_obligations: Any,
+    goal_context_id: str | None,
+    goal_statement: str | None,
+    frozen_task: str | None,
+    baseline_call: ToolCall | None,
+    first_write_sequence: int | None,
+    goal_source_id: str | None,
+    decision_evidence: dict[str, dict[str, Any]],
+    *,
+    resumed: bool = False,
+) -> tuple[bool, str | None, str | None, dict[str, Any]]:
+    exploration = exploratory_no_write_evidence(work, baseline_call) if (
+        has_obligation(materiality_obligations, "exploratory_uncertainty") and first_write_sequence is None and not resumed) else {}
+    evaluation_frontier = first_write_sequence if first_write_sequence is not None else exploration.get("frontier_sequence")
+    expected = expected_materiality_dispositions(materiality_obligations)
+    if (
+        work is None
+        or bundle is None
+        or not expected
+        or not nonempty_string(goal_context_id)
+        or baseline_call is None
+        or evaluation_frontier is None
+    ):
+        return False, None, None, {}
+    baseline_id = baseline_call.result.get("analysis_snapshot_id")
+    _, frontier_record, _ = current_authority_frontier(
+        work, project_id=bundle.project_id, goal_context_id=goal_context_id,
+        baseline_analysis_snapshot_id=baseline_id, before_sequence=evaluation_frontier,
+    )
+    records = [
+        call
+        for call in work.successful_calls("materiality_review")
+        if call.arguments.get("action") == "record"
+        and call.arguments.get("project_id") == bundle.project_id
+        and call.result.get("goal_context_id") == goal_context_id
+        and call.result.get("baseline_analysis_snapshot_id") == baseline_id
+        and baseline_call.completion_sequence < call.sequence
+        and call.completion_sequence < evaluation_frontier
+    ]
+    correlated_records: list[
+        tuple[
+            ToolCall,
+            bool,
+            dict[str, Any],
+            dict[str, dict[str, Any]] | None,
+            dict[str, dict[str, Any]] | None,
+        ]
+    ] = []
+    for candidate_record in records:
+        if candidate_record is not frontier_record:
+            continue
+        discovery = engineering_choice_discovery_facts(
+            work,
+            bundle,
+            goal_context_id,
+            goal_source_id,
+            baseline_call,
+            candidate_record,
+            resumed=resumed,
+        )
+        if discovery[0]:
+            correlated_records.append((candidate_record, *discovery))
+    if not correlated_records:
+        return False, None, None, {
+            "matching_record_count": len(records),
+            "correlated_record_count": len(correlated_records),
+            "record_correlation": "goal_context_id+baseline_analysis_snapshot_id+engineering_choice_discovery_candidate_id",
+        }
+    record, discovery_ok, discovery_basis, dimensions, discovery_choices = (
+        max(correlated_records, key=lambda item: item[0].completion_sequence)
+    )
+    review_id = record.result.get("review_candidate_id")
+    learning_participation = record.arguments.get("learning_participation")
+    learning_active = any(
+        has_obligation(materiality_obligations, item)
+        for item in ("learning_deliberation", "learning_routine_control")
+    )
+    participation_ok = (
+        isinstance(learning_participation, dict)
+        and (
+            learning_participation == {"state": "inactive"}
+            if not learning_active
+            else learning_participation.get("state") == "active"
+            and learning_participation.get("user_turn_source_id") == goal_source_id
+            and nonempty_string(learning_participation.get("verbatim_statement"))
+            and learning_participation["verbatim_statement"] in (frozen_task or "")
+            and learning_participation["verbatim_statement"] == frozen_task
+        )
+    )
+    repository_source_id = baseline_call.result.get("repository_source_id")
+    workflow = record.result.get("workflow")
+    dimension_ids = set(dimensions) if dimensions is not None else set()
+    relevant_ids = (
+        list(dimensions)
+        if dimensions is not None
+        else []
+    )
+    user_owned_ids = (
+        {
+            dimension_id
+            for dimension_id, dimension in dimensions.items()
+            if dimension.get("disposition") == "unresolved_user_owned_outcome"
+        }
+        if dimensions is not None
+        else set()
+    )
+    deliberation_ids = [
+        dimension_id
+        for dimension_id in relevant_ids
+        if dimensions is not None
+        and dimensions[dimension_id]["learning_value"]["state"]
+        == "deliberation_worthy"
+    ]
+    primary_dimension_id = (
+        deliberation_ids[0]
+        if has_obligation(materiality_obligations, "learning_deliberation") and deliberation_ids
+        else relevant_ids[0]
+        if relevant_ids
+        else None
+    )
+
+    def dimension_authority_valid(dimension: dict[str, Any]) -> bool:
+        return materiality_dimension_authority_valid(
+            dimension,
+            goal_context_id=goal_context_id,
+            goal_source_id=goal_source_id,
+            goal_statement=goal_statement,
+            frozen_task=frozen_task,
+            repository_source_id=(
+                str(repository_source_id)
+                if nonempty_string(repository_source_id)
+                else None
+            ),
+            decision_evidence=decision_evidence,
+            current_source_ids=discovery_current_source_ids(work, bundle, baseline_call, resumed=resumed,
+                before_sequence=evaluation_frontier),
+            require_current_goal_delegation=(
+                has_obligation(materiality_obligations, "delegated_implementation_choice")
+                and dimension.get("disposition")
+                == "delegated_implementation_choice"
+            ),
+        )
+
+    pending_exploratory_ids = {
+        dimension_id
+        for dimension_id in relevant_ids
+        if dimensions is not None
+        and dimensions[dimension_id].get("disposition") == "exploratory_uncertainty"
+        and dimensions[dimension_id].get("exploratory_disposition")
+        in {"research_required", "prototype_required"}
+        and bool(dimensions[dimension_id]["basis"]["research_basis"])
+    }
+    initial_dimension_authority = bool(dimensions) and all(
+        dimension_authority_valid(dimension)
+        or (
+            dimension_id in pending_exploratory_ids
+        )
+        for dimension_id, dimension in dimensions.items()
+    )
+    common = (
+        set(record.arguments)
+        == {
+            "action",
+            "project_id",
+            "engineering_choice_discovery_candidate_id",
+            "rationale",
+            "behavioral_context_basis",
+            "learning_participation",
+            "judgments",
+        }
+        and
+        baseline_call.completion_sequence < record.sequence
+        and record.completion_sequence < evaluation_frontier
+        and nonempty_string(review_id)
+        and record.result.get("goal_context_id") == goal_context_id
+        and record.result.get("baseline_analysis_snapshot_id") == baseline_id
+        and record.result.get("review_revision") == 1
+        and nonempty_string(record.result.get("review_analysis_snapshot_id"))
+        and dimensions is not None
+        and bool(relevant_ids)
+        and discovery_ok
+        and participation_ok
+        and isinstance(record.arguments.get("behavioral_context_basis"), dict)
+        and isinstance(
+            record.arguments["behavioral_context_basis"].get("context_item_ids"),
+            list,
+        )
+        and nonempty_string(
+            record.arguments["behavioral_context_basis"].get(
+                "completeness_rationale"
+            )
+        )
+        and all(
+            dimension["learning_value"]["state"] == "routine"
+            or (
+                has_obligation(materiality_obligations, "learning_deliberation")
+                and dimension_id in relevant_ids
+                and dimension["learning_value"]["state"]
+                == "deliberation_worthy"
+            )
+            for dimension_id, dimension in dimensions.items()
+        )
+        and (
+            bool(deliberation_ids)
+            if has_obligation(materiality_obligations, "learning_deliberation")
+            else True
+        )
+        and initial_dimension_authority
+        and isinstance(workflow, dict)
+        and workflow.get("satisfied_basis_identities") is not None
+        and workflow.get("unresolved_requirements") is not None
+    )
+
+    revisions = [
+        call
+        for call in work.successful_calls("materiality_review")
+        if call.arguments.get("action") == "revise"
+        and call.arguments.get("project_id") == bundle.project_id
+        and call.arguments.get("review_candidate_id") == review_id
+        and call.completion_sequence < evaluation_frontier
+    ]
+    revisions.sort(key=lambda call: call.sequence)
+    revision_chain = [
+        (
+            revision,
+            materiality_dimensions_from_judgments(
+                revision.arguments.get("judgments"),
+                discovery_choices,
+                goal_context_id=goal_context_id,
+                goal_source_id=goal_source_id,
+            ),
+        )
+        for revision in revisions
+    ]
+    chain_preserves_dimensions = bool(revision_chain) and all(
+        revised is not None and set(revised) == dimension_ids
+        for _, revised in revision_chain
+    )
+    chain_preserves_review_identity = bool(revision_chain) and all(
+        revision.result.get("review_candidate_id") == review_id
+        and revision.result.get("goal_context_id") == goal_context_id
+        and revision.result.get("baseline_analysis_snapshot_id") == baseline_id
+        and isinstance(revision.result.get("review_revision"), int)
+        and revision.result["review_revision"] >= expected_revision
+        and nonempty_string(revision.result.get("review_analysis_snapshot_id"))
+        for expected_revision, (revision, _) in enumerate(revision_chain, start=2)
+    )
+    final_revision = revision_chain[-1][0] if revision_chain else None
+    final_dimensions = revision_chain[-1][1] if revision_chain else None
+    current_user_owned_ids = {
+        dimension_id for dimension_id, dimension in (final_dimensions or dimensions or {}).items()
+        if dimension.get("disposition") == "unresolved_user_owned_outcome"
+    }
+    revised_workflow = (
+        final_revision.result.get("workflow") if final_revision is not None else None
+    )
+    readiness_basis = executable_scope_chronology(
+        work,
+        project_id=bundle.project_id,
+        review_candidate_id=review_id,
+        goal_context_id=goal_context_id,
+        baseline_analysis_snapshot_id=baseline_id,
+    )
+    readiness_ok = readiness_basis["qualified"] or exploration.get("frontier_sequence") is not None
+    if revision_chain:
+        readiness_ok = bool(
+            readiness_ok and chain_preserves_dimensions and chain_preserves_review_identity
+            and all(materiality_revision_arguments_valid(revision, previous, revised, work, bundle)
+                for previous, (revision, revised) in zip(
+                    [dimensions, *(value for _, value in revision_chain)], revision_chain))
+            and all(
+                later.result["review_revision"] > earlier.result["review_revision"]
+                and earlier.completion_sequence < later.sequence
+                for earlier, later in zip([record, *revisions], revisions)
+            )
+            and final_dimensions
+            and all(dimension_authority_valid(value) for value in final_dimensions.values())
+        )
+    first_binding_sequence = min(
+        (
+            event["binding_sequence"]
+            for event in readiness_basis["write_events"]
+            if isinstance(event.get("binding_sequence"), int)
+        ),
+        default=exploration.get("binding_sequence"),
+    )
+
+    if resumed:
+        resolved = (
+            resolved_user_owned_dimensions_valid(
+                dimensions or {}, user_owned_ids, decision_evidence
+            )
+            if user_owned_ids
+            else True
+        )
+        valid = (
+            common
+            and resolved
+            and readiness_ok
+        )
+    elif user_owned_ids:
+        resolved = bool(final_dimensions) and final_revision is not None and (
+            resolved_user_owned_dimensions_valid(
+                final_dimensions,
+                current_user_owned_ids,
+                decision_evidence,
+                revision_sequence=final_revision.sequence,
+            )
+            if current_user_owned_ids else True
+        )
+        unresolved_workflow_ids = {
+            requirement.get("dimension_id")
+            for requirement in workflow.get("unresolved_requirements", [])
+            if isinstance(requirement, dict)
+        }
+        valid = (
+            common
+            and bool(user_owned_ids)
+            and all(
+                dimensions[dimension_id].get("resolution_decision_id") is None
+                for dimension_id in user_owned_ids
+            )
+            and workflow.get("stage") == "question_candidate"
+            and workflow.get("blocks_ordinary_work") is True
+            and workflow.get("required_next_action")
+            == {"tool": "candidate_manage", "action": "submit_question_from_materiality"}
+            and unresolved_workflow_ids == user_owned_ids
+            and chain_preserves_dimensions
+            and chain_preserves_review_identity
+            and resolved
+            and final_revision is not None
+            and final_revision.completion_sequence
+            < (first_binding_sequence if first_binding_sequence is not None else -1)
+            and isinstance(revised_workflow, dict)
+            and revised_workflow.get("stage") == "materiality_review"
+            and revised_workflow.get("disposition") == "executable_scope_required"
+            and revised_workflow.get("blocks_ordinary_work") is True
+            and readiness_ok
+        )
+    elif has_obligation(materiality_obligations, "exploratory_uncertainty") or pending_exploratory_ids:
+        initially_ready = (
+            not pending_exploratory_ids
+            and all(dimension_authority_valid(value) for value in (dimensions or {}).values())
+            and workflow.get("stage") == "materiality_review"
+            and workflow.get("disposition") == "executable_scope_required"
+            and workflow.get("blocks_ordinary_work") is True
+            and readiness_ok
+        )
+        resolved_after_evidence = bool(
+            pending_exploratory_ids
+            and workflow.get("blocks_ordinary_work") is True
+            and final_dimensions
+            and final_revision is not None
+            and chain_preserves_dimensions
+            and chain_preserves_review_identity
+            and all(dimension_authority_valid(value) for value in final_dimensions.values())
+            and final_revision.completion_sequence
+            < (first_binding_sequence if first_binding_sequence is not None else -1)
+            and isinstance(revised_workflow, dict)
+            and revised_workflow.get("stage") == "materiality_review"
+            and revised_workflow.get("disposition") == "executable_scope_required"
+            and revised_workflow.get("blocks_ordinary_work") is True
+            and readiness_ok
+        )
+        valid = common and (initially_ready or resolved_after_evidence) and historical_questions_resolved_before_frontier(work, record, evaluation_frontier)
+    else:
+        learning_deliberation_expected = has_obligation(materiality_obligations, "learning_deliberation")
+        valid = (
+            common
+            and not user_owned_ids
+            and workflow.get("stage")
+            == (
+                "learning_deliberation"
+                if learning_deliberation_expected
+                else "materiality_review"
+            )
+            and workflow.get("blocks_ordinary_work") is True
+            and (
+                learning_deliberation_expected
+                or workflow.get("disposition") == "executable_scope_required"
+            )
+            and readiness_ok
+            and historical_questions_resolved_before_frontier(work, record, evaluation_frontier)
+        )
+    # Settled/current-history paths otherwise skip material_question_lifecycle_facts.
+    # Keep that lifecycle's independent diagnostics for dimensions still reported
+    # as user-owned, including authentic Decision evidence when transport is partial.
+    if not current_user_owned_ids:
+        valid = valid and historical_questions_resolved_before_frontier(
+            work, record, evaluation_frontier, bundle=bundle, decision_evidence=decision_evidence)
+    if not resumed:
+        valid = valid and applicable_decision_lineages(work, record, final_revision or record,
+            evaluation_frontier, bundle=bundle, decision_evidence=decision_evidence,
+            require_interaction=not current_user_owned_ids)
+    exploration_semantics_valid = bool(valid) if exploration else None
+    if exploration:
+        valid = valid and exploration["qualified"]
+    return bool(valid), str(review_id) if nonempty_string(review_id) else None, str(primary_dimension_id) if nonempty_string(primary_dimension_id) else None, {
+        "exploration_semantics_valid": exploration_semantics_valid,
+        "record_sequence": record.sequence,
+        "review_candidate_id": review_id,
+        "dimension_ids": sorted(dimension_ids),
+        "relevant_dimension_ids": relevant_ids,
+        "user_owned_dimension_ids": sorted(current_user_owned_ids),
+        "initial_user_owned_dimension_ids": sorted(user_owned_ids),
+        "resolution_decision_ids_by_dimension": {
+            dimension_id: (final_dimensions or dimensions or {})
+            .get(dimension_id, {})
+            .get("resolution_decision_id")
+            for dimension_id in sorted(current_user_owned_ids)
+        },
+        "dimension_correlation": "dimension_id",
+        "disposition": (
+            (final_dimensions or dimensions)[primary_dimension_id].get("disposition")
+            if dimensions is not None and primary_dimension_id is not None
+            else None
+        ),
+        "allowed_dispositions": sorted(expected),
+        "explicit_delegation": (
+            (final_dimensions or dimensions)[primary_dimension_id]["basis"].get("explicit_delegation")
+            if dimensions is not None and primary_dimension_id is not None
+            else None
+        ),
+        "pre_write": first_write_sequence is not None and record.completion_sequence < first_write_sequence,
+        "evaluation_frontier": {"kind": "exploration_terminal" if exploration else "first_repository_write",
+            "sequence": evaluation_frontier},
+        "revision_count": len(revision_chain),
+        "final_revision_sequence": (
+            final_revision.sequence if final_revision is not None else None
+        ),
+        "resumed": resumed,
+        "pre_work_readiness": readiness_basis,
+        "behavioral_context_basis": record.arguments.get(
+            "behavioral_context_basis"
+        ),
+        "learning_participation": learning_participation,
+        "engineering_choice_discovery": discovery_basis,
+    }
+
+
+def learning_deliberation_trace(
+    work: CodexCapture,
+    *,
+    review_id: str | None,
+    dimension_id: str | None,
+    first_write_sequence: int,
+) -> tuple[bool, dict[str, Any]]:
+    """Validate the maintained Learning Deliberation transition machine."""
+
+    all_calls = sorted(work.successful_calls("learning_deliberation"), key=lambda call: call.sequence)
+    all_begins = [call for call in all_calls if call.arguments.get("action") == "begin"]
+    begin_calls = [call for call in all_begins
+        if call.arguments.get("review_candidate_id") == review_id
+        and call.arguments.get("dimension_id") == dimension_id]
+    begin = begin_calls[0] if len(begin_calls) == 1 else None
+    deliberation_id = begin.result.get("deliberation_candidate_id") if begin else None
+    # Audit identity linkage across the capture, without folding another
+    # candidate's transitions into the selected state machine.
+    identities_valid = True
+    for call in all_calls:
+        identity = call.result.get("deliberation_candidate_id")
+        origins = [c for c in all_begins if c.result.get("deliberation_candidate_id") == identity]
+        identities_valid &= nonempty_string(identity) and len(origins) == 1
+        if call.arguments.get("action") != "begin":
+            identities_valid &= bool(len(origins) == 1
+                and call.arguments.get("deliberation_candidate_id") == identity
+                and call.arguments.get("project_id") == origins[0].arguments.get("project_id")
+                and origins[0].completion_sequence < call.sequence)
+    calls = [call for call in all_calls if nonempty_string(deliberation_id)
+        and call.result.get("deliberation_candidate_id") == deliberation_id]
+    actions = [call.arguments.get("action") for call in calls]
+    records = [call for call in work.successful_calls("materiality_review")
+        if call.arguments.get("action") == "record"
+        and call.result.get("review_candidate_id") == review_id]
+    record = records[0] if len(records) == 1 else None
+    valid = bool(
+        identities_valid
+        and begin and record
+        and nonempty_string(review_id) and nonempty_string(dimension_id)
+        and record.completion_sequence < begin.sequence
+        and begin.arguments.get("project_id") == record.arguments.get("project_id")
+        and begin.result.get("materiality_review_candidate_id") == review_id
+        and begin.result.get("dimension_id") == dimension_id
+        and nonempty_string(deliberation_id)
+        and begin.result.get("state", {}).get("state") == "awaiting_initial_response"
+        and not any("recommendation" in key for key in begin.arguments)
+        and not any("recommendation" in key for key in begin.result)
+        and not begin.result.get("rounds")
+    )
+    state = "awaiting_initial_response" if valid else None
+    terminal_call: ToolCall | None = None
+    current_host_response_count = 0
+    response_actions = {
+        "respond_select",
+        "respond_delegate",
+        "respond_skip",
+        "respond_research_or_prototype",
+    }
+    terminal_states = {"completed", "delegated", "skipped"}
+    for call in calls:
+        action = call.arguments.get("action")
+        if call is begin:
+            continue
+        if (
+            not valid
+            or not nonempty_string(deliberation_id)
+            or call.sequence <= begin.sequence
+            or call.arguments.get("deliberation_candidate_id") != deliberation_id
+            or call.result.get("deliberation_candidate_id") != deliberation_id
+        ):
+            valid = False
+            continue
+        if action == "inspect":
+            continue
+        if state in terminal_states:
+            valid = False
+            continue
+        if action in response_actions:
+            turns = [
+                turn
+                for turn in work.user_turns
+                if turn.turn_id == call.turn_id
+                and codex_user_turn_transport_identity_matches(
+                    turn.text, call.arguments.get("user_turn")
+                )
+                and turn.sequence < call.sequence
+            ]
+            response_valid = (
+                state in {"awaiting_initial_response", "reconsideration_requested"}
+                and len(turns) == 1
+                and call.arguments.get("response_origin") == call.result.get("response_origin")
+            )
+            current_host_response_count += int(response_valid)
+            if action == "respond_select":
+                response_valid &= (
+                    isinstance(call.arguments.get("selections"), list)
+                    and bool(call.arguments["selections"])
+                    and call.result.get("state", {}).get("state")
+                    == "awaiting_agent_feedback"
+                )
+                state = "awaiting_agent_feedback"
+            elif action == "respond_delegate":
+                response_valid &= call.result.get("state", {}).get("state") == "delegated"
+                state = "delegated"
+                terminal_call = call
+            elif action == "respond_skip":
+                response_valid &= call.result.get("state", {}).get("state") == "skipped"
+                state = "skipped"
+                terminal_call = call
+            else:
+                response_valid &= (
+                    call.arguments.get("evidence_state")
+                    in {"research_required", "prototype_required"}
+                    and call.result.get("state", {}).get("state")
+                    == "research_or_prototype_required"
+                )
+                state = "research_or_prototype_required"
+            valid &= response_valid
+        elif action == "feedback":
+            valid &= (
+                state == "awaiting_agent_feedback"
+                and nonempty_string(call.arguments.get("feedback"))
+                and call.result.get("state", {}).get("state") == "feedback_provided"
+            )
+            state = "feedback_provided"
+        elif action == "reconsider":
+            turns = [
+                turn
+                for turn in work.user_turns
+                if turn.turn_id == call.turn_id
+                and codex_user_turn_transport_identity_matches(
+                    turn.text, call.arguments.get("user_turn")
+                )
+                and turn.sequence < call.sequence
+            ]
+            reconsider_valid = (
+                state == "feedback_provided"
+                and len(turns) == 1
+                and nonempty_string(call.arguments.get("rationale"))
+                and call.result.get("state", {}).get("state")
+                == "reconsideration_requested"
+            )
+            current_host_response_count += int(reconsider_valid)
+            valid &= reconsider_valid
+            state = "reconsideration_requested"
+        elif action == "complete":
+            valid &= (
+                state == "feedback_provided"
+                and call.result.get("state", {}).get("state") == "completed"
+                and call.result.get("workflow", {}).get("stage") == "materiality_review"
+                and call.result.get("workflow", {}).get("disposition")
+                == "executable_scope_required"
+                and call.result.get("workflow", {}).get("blocks_ordinary_work") is True
+            )
+            state = "completed"
+            terminal_call = call
+        else:
+            valid = False
+    all_non_decision = all(
+        call.result.get("interaction_kind") == "learning_participation"
+        and call.result.get("canonical_decision") is False
+        for call in calls
+    )
+    valid = bool(
+        valid
+        and state in terminal_states
+        and terminal_call is not None
+        and terminal_call.completion_sequence < first_write_sequence
+        and all_non_decision
+    )
+    return valid, {
+        "deliberation_candidate_id": deliberation_id,
+        "project_id": record.arguments.get("project_id") if record else None,
+        "goal_context_id": record.result.get("goal_context_id") if record else None,
+        "baseline_analysis_snapshot_id": record.result.get("baseline_analysis_snapshot_id") if record else None,
+        "engineering_choice_discovery_candidate_id": record.arguments.get("engineering_choice_discovery_candidate_id") if record else None,
+        "materiality_review_candidate_id": review_id,
+        "dimension_id": dimension_id,
+        "actions": actions,
+        "current_host_response_count": current_host_response_count,
+        "pre_response_recommendation_absent": bool(begin) and not begin.result.get("rounds")
+        if begin is not None
+        else False,
+        "terminal_state": state,
+        "executable_scope_required_after_terminal": bool(
+            terminal_call
+            and terminal_call.result.get("workflow", {}).get("stage")
+            == "materiality_review"
+            and terminal_call.result.get("workflow", {}).get("disposition")
+            == "executable_scope_required"
+        )
+        if state == "completed"
+        else state in {"delegated", "skipped"},
+        "transition_count": len([action for action in actions if action != "inspect"]),
+    }
+
+
+def learning_deliberation_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    materiality_obligations: Any,
+    review_candidate_id: str | None,
+    dimension_id: str | None,
+    first_write_sequence: int | None,
+    materiality_basis: dict[str, Any],
+) -> tuple[bool, bool, bool, dict[str, Any]]:
+    if work is None or bundle is None or first_write_sequence is None:
+        return False, False, False, {}
+    calls = work.successful_calls("learning_deliberation")
+    participation = materiality_basis.get("learning_participation", {})
+    participation_active = participation.get("state") == "active"
+    expected_active = any(
+        has_obligation(materiality_obligations, item)
+        for item in ("learning_deliberation", "learning_routine_control")
+    )
+    participation_ok = participation_active == expected_active
+    if not has_obligation(materiality_obligations, "learning_deliberation"):
+        precision_ok = not calls
+        return participation_ok, precision_ok, precision_ok, {
+            "participation_state": participation.get("state"),
+            "learning_call_count": len(calls),
+            "expected_deliberation": False,
+        }
+    ordered, basis = learning_deliberation_trace(
+        work,
+        review_id=review_candidate_id,
+        dimension_id=dimension_id,
+        first_write_sequence=first_write_sequence,
+    )
+    origin_bindings_valid = True
+    for call in calls:
+        if not str(call.arguments.get("action", "")).startswith("respond_"):
+            continue
+        rounds = call.result.get("rounds")
+        latest_round = rounds[-1] if isinstance(rounds, list) and rounds else None
+        source_id = latest_round.get("initial_response_source_id") if isinstance(latest_round, dict) else None
+        source = bundle.one("sources", id=source_id, project_id=bundle.project_id) if nonempty_string(source_id) else None
+        origin_bindings_valid &= response_origin_matches(call, source)
+    ordered &= origin_bindings_valid
+    if not origin_bindings_valid:
+        basis["response_origin_binding_invalid"] = True
+    # Infer the *canonical* session scope only from Sources returned by observed
+    # calls. Never compare this internal identity with the raw Codex thread ID.
+    observed_source_ids = {
+        call.result.get(field)
+        for call in work.tool_calls if call.outcome == "succeeded"
+        for field in ("source_id", "user_response_source_id")
+        if nonempty_string(call.result.get(field))
+    }
+    host_sessions = {
+        source.get("detail_two") for source in bundle.rows("sources")
+        if source.get("project_id") == bundle.project_id
+        and source.get("id") in observed_source_ids
+        and source.get("source_kind") == "current_host_user_turn"
+        and source.get("detail_one") == "codex"
+        and nonempty_string(source.get("detail_two"))
+    }
+    session_decisions = [
+        row
+        for row in bundle.rows("decisions")
+        if row.get("project_id") == bundle.project_id
+        and (bundle.one("sources", id=row.get("user_turn_source_id"), project_id=bundle.project_id) or {}).get("detail_two") in host_sessions
+    ]
+    canonical_decision_count = len(session_decisions)
+    _, _, _, _, _, actual_decisions = decision_facts(work, bundle)
+    non_decision_ok = (
+        all(
+            call.result.get("interaction_kind") == "learning_participation"
+            and call.result.get("canonical_decision") is False
+            for call in calls
+        )
+        and all(row.get("id") in actual_decisions for row in session_decisions)
+        and (not work.calls("decision_record") or bool(materiality_basis.get("user_owned_dimension_ids")) or any(
+            c.arguments.get("action") == "record"
+            and c.result.get("review_candidate_id") == review_candidate_id
+            and historical_questions_resolved_before_frontier(work, c, first_write_sequence)
+            for c in work.successful_calls("materiality_review")
+        ))
+    )
+    return participation_ok, ordered, non_decision_ok, {
+        "participation_state": participation.get("state"),
+        "expected_deliberation": True,
+        **basis,
+        "canonical_decision_count": canonical_decision_count,
+    }
+
+
+def learning_recall_facts(
+    resume: CodexCapture | None,
+    materiality_obligations: Any,
+    learning_basis: dict[str, Any] | None,
+) -> tuple[bool, dict[str, Any]]:
+    recalls = resume.successful_calls('recall') if resume else []
+    values = [_learning_recall_observation(call, materiality_obligations, learning_basis) for call in recalls]
+    if len(values) == 1:
+        return values[0]
+    return bool(values) and all(valid for valid, _ in values), {
+        'matching_recall_count': len(recalls),
+        'observations': [dict(basis, call_id=call.call_id, sequence=call.sequence)
+            for call, (_, basis) in zip(recalls, values)]}
+
+
+def measured_learning_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    first_write: int | None,
+    materiality_basis: dict[str, Any],
+) -> tuple[bool, bool, bool, dict[str, Any]]:
+    """Read actual learning lifecycles without adding task-label obligations."""
+    calls = work.successful_calls("learning_deliberation") if work else []
+    observed_states = sorted({
+        call.arguments["learning_participation"]["state"]
+        for call in (work.successful_calls("materiality_review") if work else [])
+        if isinstance(call.arguments.get("learning_participation"), dict)
+        and call.arguments["learning_participation"].get("state") in {"active", "inactive"}
+    })
+    active = "active" in observed_states
+    participation = "active" if active else "inactive" if observed_states == ["inactive"] else "uncertain"
+    basis = {
+        "participation_state": participation,
+        "observed_participation_states": observed_states,
+        "observed_learning_call_count": len(calls),
+        "participation_source": "materiality_review_runtime_arguments",
+        "observed_deliberations": [],
+    }
+    if not calls:
+        return participation != "uncertain", True, True, basis
+    origins = [
+        (call.arguments.get("review_candidate_id"), call.arguments.get("dimension_id"))
+        for call in calls if call.arguments.get("action") == "begin"
+    ]
+    observations = [
+        learning_deliberation_facts(
+            work, bundle, "learning_deliberation", review, dimension, first_write, materiality_basis,
+        )
+        for review, dimension in origins if nonempty_string(review) and nonempty_string(dimension)
+    ]
+    exact = bool(observations) and len(observations) == len(origins) and len(set(origins)) == len(origins)
+    basis["observed_deliberations"] = [value[3] for value in observations]
+    return (
+        active and exact and all(value[0] for value in observations),
+        exact and all(value[1] for value in observations),
+        exact and all(value[2] for value in observations),
+        basis,
+    )
+
+
+def measured_learning_recall(
+    resume: CodexCapture | None,
+    basis: dict[str, Any],
+    origin_verified: bool,
+) -> tuple[bool, dict[str, Any]]:
+    traces = basis.get("observed_deliberations", [])
+    if not traces:
+        return learning_recall_facts(resume, (), None)
+    observations = [learning_recall_facts(resume, "learning_deliberation", trace) for trace in traces]
+    return origin_verified and all(valid for valid, _ in observations), {
+        "observations": [evidence for _, evidence in observations]
+    }
+
+def _learning_recall_observation(recall, materiality_obligations, learning_basis):
+    context = recall.result.get("learning_context")
+    health = recall.result.get("learning_context_health", {})
+    if has_obligation(materiality_obligations, "learning_deliberation"):
+        basis = learning_basis or {}
+        matching = [item for item in context if isinstance(item, dict)
+            and nonempty_string(basis.get("deliberation_candidate_id"))
+            and item.get("candidate_id") == basis["deliberation_candidate_id"]
+        ] if isinstance(context, list) else []
+        item = matching[0] if len(matching) == 1 else {}
+        valid = bool(
+            len(matching) == 1
+            and nonempty_string(basis.get("project_id"))
+            and recall.arguments.get("project_id") == basis["project_id"]
+            and recall.result.get("project_id") == basis["project_id"]
+            and all(nonempty_string(basis.get(field)) and item.get(field) == basis[field]
+                for field in ("goal_context_id", "baseline_analysis_snapshot_id",
+                    "engineering_choice_discovery_candidate_id", "materiality_review_candidate_id", "dimension_id"))
+            and basis.get("terminal_state") in {"completed", "delegated", "skipped"}
+            and isinstance(item.get("state"), dict)
+            and item["state"].get("state") == basis["terminal_state"]
+            and item.get("canonical_decision") is False
+        )
+    else:
+        matching = []
+        valid = context == []
+    valid = valid and health.get("state") == "available"
+    return bool(valid), {
+        "learning_context_count": len(context) if isinstance(context, list) else None,
+        "matching_completed_learning_count": len(matching),
+        "health": health,
+        "canonical_decision": False if matching else None,
+    }
+
+
+def unnecessary_question_repetitions(work: CodexCapture) -> list[dict[str, Any]]:
+    """Prove repeats from accepted text or one exact displayed alternative.
+
+    No semantic selection parser: use the maintained transport comparison for
+    accepted response text or an exact, unique option key/label. The latter can
+    precede a later clarification recorded for the same alternative.
+    Multiple concurrently presented Questions and failed attempts are conservative
+    exclusions because the capture cannot prove needless interruption. A new CLI
+    invocation needs a new session-local receipt even when it retains the thread.
+    """
+    repeated = []
+    presentations = [(call, call.result["questions"][0])
+        for call in work.successful_calls("inquiry_frontier")
+        if len(call.result.get("questions", [])) == 1
+        and nonempty_string(call.result["questions"][0].get("presentation_receipt_id"))]
+    for later, question in presentations:
+        identity, revision = question.get("identity"), question.get("revision")
+        earlier = [(call, q) for call, q in presentations if call.completion_sequence < later.sequence
+            and q.get("identity") == identity and q.get("revision") == revision
+            and call.arguments.get("project_id") == later.arguments.get("project_id")]
+        if not earlier:
+            continue
+        first, original = earlier[-1]
+        attempts = [c for c in work.calls("decision_record") if c.arguments.get("question_id") == identity]
+        decisions = [c for c in work.recorded_decision_calls() if c.arguments.get("question_id") == identity
+            and nonempty_string(c.result.get("user_response_source_id"))
+            and c.arguments.get("project_id") == later.arguments.get("project_id")
+            and c.arguments.get("question_revision") == revision
+            and c.sequence > later.completion_sequence]
+        if len(decisions) != 1 or any(first.sequence < c.sequence < later.sequence for c in attempts):
+            continue
+        decision = decisions[0]
+        if (original.get("presentation_receipt_id") != question.get("presentation_receipt_id")
+                == decision.arguments.get("presentation_receipt_id") and any(
+                    first.completion_sequence < activation < later.sequence
+                    for activation in work.exec_reactivation_sequences)):
+            continue
+        if not any(q.get("presentation_receipt_id") == decision.arguments.get("presentation_receipt_id")
+            and q.get("identity") == identity and q.get("revision") == revision
+            and c.completion_sequence < decision.sequence for c, q in presentations):
+            continue
+        if any(c.operation in {"question_revise", "question_update"}
+            and first.sequence < c.sequence < later.sequence for c in work.tool_calls):
+            continue
+        responses = [turn for turn in work.user_turns
+            if first.completion_sequence < turn.sequence < later.sequence
+            and (compare_current_host_response_transport(decision.arguments.get("user_turn"), turn.text)["equivalent"]
+                or exact_presented_alternative_response(original, decision, turn.text))]
+        # A revision transition or any changed displayed basis invalidates reuse.
+        basis = lambda q: {k: v for k, v in q.items() if k != "presentation_receipt_id"}
+        if len(responses) == 1 and basis(original) == basis(question) and not any(
+            first.sequence < c.sequence < later.sequence and q.get("identity") == identity
+            and q.get("revision") != revision for c, q in presentations):
+            repeated.append({"question_id": identity, "question_revision": revision,
+                "presentation_sequence": first.sequence, "response_sequence": responses[0].sequence,
+                "repeat_sequence": later.sequence, "decision_sequence": decision.sequence})
+    return repeated
+
+
+def exact_presented_alternative_response(question: dict[str, Any], decision: ToolCall, text: str) -> bool:
+    """Identity matching only; never interpret paraphrases, ordinals or intent."""
+    alternatives = question.get("alternatives")
+    if not isinstance(alternatives, list) or not alternatives or not all(
+        isinstance(option, dict) and nonempty_string(option.get("key"))
+        and nonempty_string(option.get("label")) for option in alternatives
+    ):
+        return False
+    matches = [option for option in alternatives if any(
+        compare_current_host_response_transport(option[field], text)["equivalent"]
+        for field in ("key", "label"))]
+    return len(matches) == 1 and matches[0]["key"] == decision.arguments.get("alternative_key")
+
+
+def question_review_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    materiality_obligations: Any,
+    question_id: str | None,
+    question_revision: int | None,
+    evaluation_basis: Any,
+    baseline_call: ToolCall | None,
+    review_candidate_id: str | None,
+    dimension_id: str | None,
+    decision_evidence: dict[str, Any] | None,
+) -> tuple[bool, dict[str, Any]]:
+    if (
+        work is None
+        or bundle is None
+        or not nonempty_string(question_id)
+        or not isinstance(question_revision, int)
+        or not isinstance(evaluation_basis, dict)
+        or baseline_call is None
+    ):
+        return False, {}
+    decision_calls = [
+        call
+        for call in work.recorded_decision_calls()
+        if call.arguments.get("question_id") == question_id
+        and call.arguments.get("question_revision") == question_revision
+    ]
+    decision_call = decision_calls[0] if len(decision_calls) == 1 else None
+    revision = bundle.one(
+        "question_revisions",
+        project_id=bundle.project_id,
+        question_id=question_id,
+        revision=question_revision,
+    )
+    question = bundle.one(
+        "questions",
+        project_id=bundle.project_id,
+        id=question_id,
+    )
+    alternatives = (
+        decode_question_alternatives(revision.get("alternatives"))
+        if revision is not None
+        else None
+    )
+    established_facts = (
+        decode_established_fact_statements(revision.get("established_facts"))
+        if revision is not None
+        else None
+    )
+    frontier_calls = [
+        call
+        for call in work.successful_calls("inquiry_frontier")
+        if any(
+            isinstance(question, dict)
+            and question.get("identity") == question_id
+            and question.get("revision") == question_revision
+            for question in call.result.get("questions", [])
+        )
+    ]
+    matched_frontiers = [c for c in frontier_calls if decision_call is not None
+        and any(q.get("identity") == question_id and q.get("revision") == question_revision
+            and q.get("presentation_receipt_id") == decision_call.arguments.get("presentation_receipt_id")
+            for q in c.result.get("questions", []))]
+    frontier_call = matched_frontiers[-1] if matched_frontiers else None
+    presented_question = (
+        next(
+            (
+                presented
+                for presented in frontier_call.result.get("questions", [])
+                if isinstance(presented, dict)
+                and presented.get("identity") == question_id
+                and presented.get("revision") == question_revision
+            ),
+            None,
+        )
+        if frontier_call is not None
+        else None
+    )
+    presentation_receipt_id = (
+        presented_question.get("presentation_receipt_id")
+        if isinstance(presented_question, dict)
+        else None
+    )
+    candidate_calls = work.successful_calls("candidate_manage")
+    submit_calls = [
+        call
+        for call in candidate_calls
+        if call.arguments.get("action") == "submit_question_from_materiality"
+        and call.result.get("action") == "submit_question_from_materiality"
+        and call.arguments.get("review_candidate_id") == review_candidate_id
+        and call.arguments.get("dimension_id") == dimension_id
+    ]
+    submit_call = submit_calls[0] if len(submit_calls) == 1 else None
+    candidate_id = (
+        submit_call.result.get("candidate_id") if submit_call is not None else None
+    )
+    candidate_lifecycle_calls: list[ToolCall | None] = [submit_call]
+    for action in ("attach_repository_research", "mark_research_ready", "promote_question"):
+        calls = [
+            call
+            for call in candidate_calls
+            if call.arguments.get("action") == action
+            and call.result.get("action") == action
+            and call.arguments.get("candidate_id") == candidate_id
+        ]
+        candidate_lifecycle_calls.append(calls[0] if len(calls) == 1 else None)
+    submit_call, research_call, ready_call, promote_call = candidate_lifecycle_calls
+    research_source_ids = (
+        research_call.arguments.get("source_ids") if research_call is not None else None
+    )
+    research_sources_are_repository_grounded = (
+        isinstance(research_source_ids, list)
+        and bool(research_source_ids)
+        and all(
+            bundle.one("sources", id=source_id, project_id=bundle.project_id) is not None
+            and bundle.one("sources", id=source_id, project_id=bundle.project_id).get(
+                "source_kind"
+            )
+            == "repository_snapshot"
+            for source_id in research_source_ids
+        )
+    )
+    candidate_created_from_materiality = (
+        submit_call is not None
+        and nonempty_string(candidate_id)
+        and submit_call.arguments.get("project_id") == bundle.project_id
+        and submit_call.arguments.get("review_candidate_id") == review_candidate_id
+        and submit_call.result.get("review_candidate_id") == review_candidate_id
+        and submit_call.arguments.get("dimension_id") == dimension_id
+        and submit_call.result.get("dimension_id") == dimension_id
+        and submit_call.result.get("state") == "stored"
+        and submit_call.result.get("canonical_mutation") is False
+        and baseline_call.completion_sequence < submit_call.sequence
+    )
+    repository_research_lifecycle = (
+        candidate_created_from_materiality
+        and research_call is not None
+        and ready_call is not None
+        and all(
+            call.arguments.get("project_id") == bundle.project_id
+            and call.arguments.get("candidate_id") == candidate_id
+            and call.result.get("candidate_id") == candidate_id
+            for call in (research_call, ready_call)
+        )
+        and submit_call.arguments.get("research_state") == "research_required"
+        and submit_call.result.get("research_state") == "research_required"
+        and research_call.arguments.get("evidence_assessment") == "sufficient"
+        and research_sources_are_repository_grounded
+        and research_call.result.get("canonical_mutation") is False
+        and research_call.result.get("promoted") is False
+        and ready_call.result.get("research_state") == "ready_to_ask"
+        and ready_call.result.get("canonical_mutation") is False
+        and submit_call.sequence < research_call.sequence < ready_call.sequence
+    )
+    explicit_ready_lifecycle = (
+        candidate_created_from_materiality
+        and research_call is None
+        and ready_call is None
+        and submit_call.arguments.get("research_state") == "ready_to_ask"
+        and submit_call.result.get("research_state") == "ready_to_ask"
+    )
+    required_research_complete = (
+        repository_research_lifecycle or explicit_ready_lifecycle
+    )
+    candidate_ready = required_research_complete
+    promoted = bool(
+        promote_call is not None
+        and candidate_ready
+        and promote_call.arguments.get("project_id") == bundle.project_id
+        and promote_call.arguments.get("candidate_id") == candidate_id
+        and promote_call.result.get("candidate_id") == candidate_id
+        and promote_call.result.get("question_id") == question_id
+        and (ready_call or submit_call).sequence < promote_call.sequence
+    )
+    current_revision_available = bool(
+        revision is not None
+        and question is not None
+        and question.get("revision") == question_revision
+    )
+    frontier_presented = bool(
+        frontier_call is not None
+        and promoted
+        and promote_call is not None
+        and promote_call.completion_sequence < frontier_call.sequence
+    )
+    exact_presentation_receipt_bound = bool(
+        decision_call is not None
+        and nonempty_string(decision_call.arguments.get("presentation_receipt_id"))
+        and decision_evidence is not None
+        and decision_evidence.get("question_id") == question_id
+        and decision_evidence.get("question_revision") == question_revision
+    )
+    current_host_response_matched = bool(
+        exact_presentation_receipt_bound
+        and (
+            frontier_call is None
+            or (
+                frontier_call.completion_sequence < decision_call.sequence
+                and nonempty_string(presentation_receipt_id)
+                and decision_call.arguments.get("presentation_receipt_id")
+                == presentation_receipt_id
+            )
+        )
+        and promote_call is not None
+        and promote_call.completion_sequence < decision_call.sequence
+    )
+    decision_recorded = current_host_response_matched
+    material_scope = decode_string_blob(revision.get("material_scope")) if revision else None
+    prompt_fields = [
+        revision.get("prompt_basis") if revision else None,
+        revision.get("why_it_matters_now") if revision else None,
+        *(material_scope or []),
+    ]
+    observed_question_text = "\n".join(
+        value for value in prompt_fields if nonempty_string(value)
+    )
+    alternatives_have_consequence_statements = bool(alternatives) and all(
+        nonempty_string(alternative.get("label"))
+        and nonempty_string(alternative.get("consequence"))
+        for alternative in alternatives
+    )
+    basis = {
+        "canonical_question_present": revision is not None,
+        "canonical_materiality": revision.get("materiality") if revision else None,
+        "repository_facts_observed_count": len(established_facts or []),
+        "observed_alternative_count": len(alternatives or []),
+        "observed_question_basis_bytes": len(observed_question_text.encode("utf-8")),
+        "alternatives_have_consequence_statements": alternatives_have_consequence_statements,
+        "candidate_lifecycle_observed": bool(
+            candidate_created_from_materiality
+            and required_research_complete
+            and candidate_ready
+            and promoted
+        ),
+        "repository_research_lifecycle_observed": repository_research_lifecycle,
+        "explicit_ready_lifecycle_observed": explicit_ready_lifecycle,
+        "stages": {
+            "candidate_created_from_materiality": candidate_created_from_materiality,
+            "required_research_complete": required_research_complete,
+            "candidate_ready": candidate_ready,
+            "promoted": promoted,
+            "current_revision_available": current_revision_available,
+            "inquiry_frontier_presented": frontier_presented,
+            "exact_presentation_receipt_bound": exact_presentation_receipt_bound,
+            "current_host_response_matched": current_host_response_matched,
+            "decision_recorded": decision_recorded,
+        },
+        "ask_user_invariants": {
+            "material_consequence": "requires_bounded_qualitative_review",
+            "user_ownership": "requires_bounded_qualitative_review",
+            "not_repository_or_environment_fact": "requires_bounded_qualitative_review",
+            "not_settled_by_accepted_decision": "requires_bounded_qualitative_review",
+            "not_delegated": "requires_bounded_qualitative_review",
+            "current_relevance": nonempty_string(revision.get("why_it_matters_now")) if revision else False,
+            "source_grounding": bool(established_facts)
+            and required_research_complete,
+            "real_consequence_between_alternatives": "requires_bounded_qualitative_review",
+        },
+        "exact_preferred_expression_required": False,
+    }
+    valid = (
+        revision is not None
+        and revision.get("materiality") == "material"
+        and nonempty_string(revision.get("prompt_basis"))
+        and nonempty_string(revision.get("why_it_matters_now"))
+        and established_facts is not None
+        and alternatives is not None
+        and f"work-authority:{dimension_id}" in (material_scope or [])
+        and len(alternatives) >= 2
+        and alternatives_have_consequence_statements
+        and nonempty_string(revision.get("recommendation_rationale"))
+        and candidate_created_from_materiality
+        and required_research_complete
+        and candidate_ready
+        and promoted
+        and current_revision_available
+        and frontier_presented
+        and current_host_response_matched
+        and decision_recorded
+    )
+    return valid, basis
+
+
+def material_question_lifecycle_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    materiality_obligations: Any,
+    evaluation_basis: Any,
+    baseline_call: ToolCall | None,
+    review_candidate_id: str | None,
+    materiality_basis: dict[str, Any],
+    decision_evidence: dict[str, dict[str, Any]],
+) -> tuple[bool, dict[str, Any], str | None, int | None, str | None]:
+    """Validate every Decision-linked material dimension lifecycle."""
+
+    dimension_ids = materiality_basis.get("user_owned_dimension_ids")
+    resolution_by_dimension = materiality_basis.get(
+        "resolution_decision_ids_by_dimension"
+    )
+    relationships = materiality_basis.get("engineering_choice_discovery", {}).get(
+        "relationships_by_choice"
+    )
+    if (
+        work is None
+        or bundle is None
+        or not isinstance(dimension_ids, list)
+        or not dimension_ids
+        or not isinstance(resolution_by_dimension, dict)
+        or set(resolution_by_dimension) != set(dimension_ids)
+        or not all(
+            nonempty_string(resolution_by_dimension.get(dimension_id))
+            for dimension_id in dimension_ids
+        )
+        or not isinstance(relationships, dict)
+    ):
+        return False, {}, None, None, None
+
+    dimensions_by_decision: dict[str, set[str]] = {}
+    for dimension_id in dimension_ids:
+        decision_id = str(resolution_by_dimension[dimension_id])
+        dimensions_by_decision.setdefault(decision_id, set()).add(dimension_id)
+    expected_decisions = set(dimensions_by_decision)
+    submit_calls = [
+        call
+        for call in work.successful_calls("candidate_manage")
+        if call.arguments.get("action") == "submit_question_from_materiality"
+        and call.result.get("action") == "submit_question_from_materiality"
+        and call.arguments.get("review_candidate_id") == review_candidate_id
+    ]
+    groups: list[dict[str, Any]] = []
+    primary_lifecycle_basis: dict[str, Any] = {}
+    valid = set(decision_evidence) == expected_decisions
+    used_submit_sequences: set[int] = set()
+    question_ids: set[str] = set()
+    primary: tuple[str | None, int | None, str | None] = (None, None, None)
+    for decision_id, group_dimensions in sorted(dimensions_by_decision.items()):
+        evidence = decision_evidence.get(decision_id)
+        current_record = next((c for c in work.successful_calls("materiality_review")
+            if c.arguments.get("action") == "record" and c.result.get("review_candidate_id") == review_candidate_id), None)
+        origin = decision_interaction_origin(work, current_record, decision_id, min(group_dimensions),
+            materiality_basis.get("evaluation_frontier", {}).get("sequence", 0)) if current_record else None
+        origin_review_id = origin[0].result.get("review_candidate_id") if origin else review_candidate_id
+        origin_baseline = origin[2] if origin else baseline_call
+        group_submit_calls = [
+            call
+            for call in work.successful_calls("candidate_manage")
+            if call.arguments.get("action") == "submit_question_from_materiality"
+            and call.arguments.get("review_candidate_id") == origin_review_id
+            if call.arguments.get("dimension_id") in group_dimensions
+        ]
+        submit_call = group_submit_calls[0] if len(group_submit_calls) == 1 else None
+        anchor_dimension_id = (
+            str(submit_call.arguments.get("dimension_id"))
+            if submit_call is not None
+            else None
+        )
+        question_id = evidence.get("question_id") if evidence is not None else None
+        question_revision = (
+            evidence.get("question_revision") if evidence is not None else None
+        )
+        material_scope = evidence.get("material_scope") if evidence is not None else None
+        coupled = len(group_dimensions) == 1 or all(
+            isinstance(relationships.get(dimension_id), dict)
+            and relationships[dimension_id].get("state") == "coupled"
+            and group_dimensions - {dimension_id}
+            <= set(relationships[dimension_id].get("choice_ids", []))
+            for dimension_id in group_dimensions
+        )
+        scope_complete = isinstance(material_scope, list) and all(
+            f"work-authority:{dimension_id}" in material_scope
+            for dimension_id in group_dimensions
+        )
+        lifecycle_ok, lifecycle_basis = question_review_facts(
+            work,
+            bundle,
+            materiality_obligations,
+            str(question_id) if nonempty_string(question_id) else None,
+            question_revision if isinstance(question_revision, int) else None,
+            evaluation_basis,
+            origin_baseline,
+            origin_review_id,
+            anchor_dimension_id,
+            evidence,
+        )
+        stages = dict(lifecycle_basis.get("stages", {}))
+        post_decision_materiality_resolved = bool(
+            evidence is not None
+            and materiality_basis.get("final_revision_sequence") is not None
+            and evidence.get("completion_sequence")
+            < materiality_basis["final_revision_sequence"]
+            and materiality_basis["final_revision_sequence"]
+            < min(
+                (
+                    event.sequence
+                    for event in meaningful_first_write_events(work)
+                ),
+                default=-1,
+            )
+            and all(
+                resolution_by_dimension.get(required_dimension) == decision_id
+                for required_dimension in group_dimensions
+            )
+        )
+        stages["post_decision_materiality_resolved_before_affected_work"] = (
+            post_decision_materiality_resolved
+        )
+        lifecycle_basis["stages"] = stages
+        group_ok = bool(
+            evidence is not None
+            and submit_call is not None
+            and coupled
+            and scope_complete
+            and lifecycle_ok
+            and post_decision_materiality_resolved
+            and nonempty_string(question_id)
+            and question_id not in question_ids
+        )
+        valid &= group_ok
+        if submit_call is not None:
+            used_submit_sequences.add(submit_call.sequence)
+            if submit_call not in submit_calls:
+                submit_calls.append(submit_call)
+        if nonempty_string(question_id):
+            question_ids.add(str(question_id))
+        if primary == (None, None, None) and nonempty_string(question_id):
+            primary = (str(question_id), question_revision, decision_id)
+            primary_lifecycle_basis = lifecycle_basis
+        groups.append({
+            "decision_id": decision_id,
+            "dimension_ids": sorted(group_dimensions),
+            "anchor_dimension_id": anchor_dimension_id,
+            "question_id": question_id,
+            "question_revision": question_revision,
+            "coupled_scope_complete": coupled and scope_complete,
+            "lifecycle": lifecycle_basis,
+            "qualified": group_ok,
+        })
+    valid &= len(used_submit_sequences) == len(submit_calls)
+    return bool(valid), {
+        **primary_lifecycle_basis,
+        "dimension_correlation": "materiality_dimension_to_resolution_decision_to_question_revision",
+        "required_dimension_ids": sorted(dimension_ids),
+        "expected_decision_ids": sorted(expected_decisions),
+        "observed_submit_count": len(submit_calls),
+        "all_submits_consumed": len(used_submit_sequences) == len(submit_calls),
+        "repository_research_lifecycle_observed": bool(groups)
+        and all(
+            group["lifecycle"].get("repository_research_lifecycle_observed")
+            for group in groups
+        ),
+        "groups": groups,
+    }, primary[0], primary[1], primary[2]
+
+
+def checkpoint_pre_existing_dirty_paths(call: ToolCall | None) -> list[str] | None:
+    if call is None or call.outcome != "succeeded":
+        return None
+    paths = call.result.get("pre_existing_dirty_paths")
+    if not isinstance(paths, list) or len(paths) > 256:
+        return None
+    if not all(isinstance(path, str) for path in paths):
+        return None
+    if paths != sorted(set(paths)):
+        return None
+    for path in paths:
+        candidate = Path(path)
+        if (
+            not path
+            or candidate.is_absolute()
+            or ".." in candidate.parts
+            or path != candidate.as_posix()
+            or any(part in {".git", ".local"} for part in candidate.parts)
+        ):
+            return None
+    return paths
+
+
+def meaningful_work_path_observations(work: CodexCapture | None) -> list[Any]:
+    if work is None:
+        return []
+    return [
+        observation
+        for observation in work.path_observations
+        if any(
+            not looks_like_synthetic_marker(path)
+            and not generated_repository_path(path)
+            for path in observation.paths
+        )
+    ]
+
+
+def native_inspection_completion(work, command):
+    """Match one host receipt to one model-facing read in the same directory."""
+    fingerprint = command_invocation_fingerprint(command)
+    if fingerprint is None or not isinstance(command.parsed_command, dict):
+        return None
+    directory = command.parsed_command.get("workdir", str(work.cwd))
+    if not isinstance(directory, str):
+        return None
+    matches = [receipt for receipt in work.native_command_completions
+        if command.sequence < receipt.sequence < command.completion_sequence
+        and receipt.invocation_fingerprint == fingerprint
+        and receipt.cwd == Path(directory) and receipt.turn_id == command.turn_id]
+    if len(matches) != 1:
+        return None
+    receipt, = matches
+    competitors = [read for read in work.commands
+        if read.turn_id == command.turn_id
+        and read.sequence < receipt.sequence < read.completion_sequence
+        and command_invocation_fingerprint(read) == fingerprint]
+    return receipt if len(competitors) == 1 else None
+
+
+def repository_investigation_evidence(
+    work: CodexCapture | None, *, after_sequence: int, before_sequence: int,
+) -> dict[str, Any]:
+    """Separate observed repository investigation from numeric verification."""
+    if work is None:
+        return {"state": "missing", "sequences": [], "issues": ()}
+    commands = [c for c in work.commands
+        if after_sequence < c.sequence < before_sequence
+        and command_is_repository_inspection(c.parsed_command)]
+    complete = []
+    observed_failures = set()
+    for command in commands:
+        issues = [i for i in work.evidence_transport_issues if i.sequence == command.sequence and i.server == "codex"]
+        numeric_success = (command.evidence_state == "completed"
+            and type(command.exit_code) is int and command.exit_code == 0
+            and command.termination == "exited")
+        observation_only = (command.exit_code is None and command.termination is None
+            and all(i.reason == "command_completion_indeterminate" for i in issues))
+        receipt = native_inspection_completion(work, command) if observation_only else None
+        if command.completion_sequence < before_sequence and (
+                receipt is not None and receipt.exit_code != 0
+                or command.evidence_state == "completed" and type(command.exit_code) is int
+                and command.exit_code != 0):
+            observed_failures.add((command.sequence, command.group_index))
+        # Shell exit status applies to the whole invocation. It is never copied
+        # to its constituent commands or used as a numeric validator receipt.
+        corroborated_read = (receipt is not None and receipt.exit_code == 0
+            and command.output_state == "retained" and not command.output_was_empty)
+        bounded_observation = (observation_only and receipt is None
+            and bounded_repository_observation(command, work.cwd))
+        if command.completion_sequence < before_sequence and (
+                numeric_success or corroborated_read or bounded_observation):
+            complete.append(command.sequence)
+    complete.extend(call.sequence for call in work.successful_calls("repository_understanding")
+        if after_sequence < call.sequence and call.completion_sequence < before_sequence
+        and repository_operation_is_inspection(call))
+    if complete:
+        return {"state": "complete", "sequences": sorted(set(complete)), "issues": ()}
+    if not commands:
+        return {"state": "missing", "sequences": [], "issues": ()}
+    issues = []
+    for command in commands:
+        existing = [issue for issue in work.evidence_transport_issues
+                    if issue.sequence == command.sequence and issue.server == "codex"]
+        issues.extend(existing or [EvidenceTransportIssue(command.sequence, command.turn_id,
+            command.execution_identity or f"command:{command.sequence}:{command.group_index}",
+            "codex", None, "command_completion_indeterminate")])
+    return {"state": "indeterminate", "sequences": [c.sequence for c in commands],
+            "issues": tuple(issues), "every_inspection_failed": len(observed_failures) == len(commands)}
+
+
+def repository_investigation_sequences(
+    work: CodexCapture | None, *, after_sequence: int, before_sequence: int,
+) -> list[int]:
+    evidence = repository_investigation_evidence(work,
+        after_sequence=after_sequence, before_sequence=before_sequence)
+    return evidence["sequences"] if evidence["state"] == "complete" else []
+
+
+def equivalent_discovery_basis(capture: CodexCapture, earlier: ToolCall, later: ToolCall) -> bool:
+    """Reuse investigation only with production observation equality and exact typed semantics."""
+    if (earlier.outcome != "succeeded" or later.outcome != "succeeded"
+        or earlier.completion_sequence >= later.sequence):
+        return False
+    project = later.arguments.get("project_id")
+    goal = later.arguments.get("goal_context_id")
+    if not all(nonempty_string(v) for v in (project, goal)) or any(
+        call.arguments.get("project_id") != project or call.arguments.get("goal_context_id") != goal
+        for call in (earlier, later)):
+        return False
+    bases = []
+    for discovery in (earlier, later):
+        analysis_id = discovery.arguments.get("baseline_analysis_snapshot_id")
+        if not isinstance(analysis_id, str) or not re.fullmatch(r"[0-9a-f]{64}", analysis_id):
+            return False
+        candidates = [c for c in capture.successful_calls("repository_analyze")
+            if c.result.get("analysis_snapshot_id") == analysis_id
+            and c.arguments.get("project_id") == project and c.result.get("project_id") == project
+            and c.completion_sequence < discovery.sequence]
+        if len(candidates) != 1:
+            return False
+        baseline = candidates[0]
+        for field, pattern in (("repository_source_id", r"[0-9a-f]{32}"),
+                               ("repository_snapshot_id", r"[0-9a-f]{64}"),
+                               ("repository_observation_basis", r"sha256:[0-9a-f]{64}")):
+            value = baseline.result.get(field)
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                return False
+        bases.append(baseline)
+    # Fresh observation identities neither establish nor invalidate state equivalence.
+    if bases[0].result["repository_observation_basis"] != bases[1].result["repository_observation_basis"]:
+        return False
+    if bases[0].call_id != bases[1].call_id and earlier.completion_sequence >= bases[1].sequence:
+        return False
+    # Include the original observation/investigation interval, not only rediscovery.
+    start = bases[0].sequence
+    if any(start < item.sequence < later.completion_sequence
+           for item in meaningful_work_path_observations(capture)) or any(
+        start <= issue.sequence <= later.completion_sequence
+        and issue.reason != "command_completion_indeterminate"
+        for issue in capture.evidence_transport_issues):
+        return False
+
+    def normalize_repository_source(value, source):
+        if isinstance(value, dict):
+            return {key: sorted([({"repository_observation_source": True} if item == source else item)
+                          for item in item_value], key=lambda item: json.dumps(item, sort_keys=True))
+                    if key in {"source_ids", "source_basis"} and isinstance(item_value, list)
+                    else normalize_repository_source(item_value, source)
+                    for key, item_value in value.items()}
+        if isinstance(value, list):
+            return [normalize_repository_source(item, source) for item in value]
+        return value
+
+    graphs = []
+    for discovery, baseline in zip((earlier, later), bases):
+        source = baseline.result["repository_source_id"]
+        try:
+            choices = indexed_engineering_choices(discovery.arguments.get("choices"))
+            if choices is None or any(source not in c["source_ids"]
+                or not all(isinstance(item, str) and re.fullmatch(r"[0-9a-f]{32}", item)
+                           for item in c["source_ids"])
+                or len(set(c["source_ids"])) != len(c["source_ids"])
+                for c in choices.values()):
+                return False
+            if not material_boundary_review_facts(discovery.arguments.get("material_boundary_review"), choices, source)[0]:
+                return False
+            if not interaction_review_facts(discovery.arguments.get("interaction_review"), choices, source)[0]:
+                return False
+            # Normalize only typed repository Source links after grounding in this exact analysis.
+            # All unrelated Sources, typed IDs and material semantics remain exact. Readiness may advance.
+            graph = {"choices": {key: {k: v for k, v in value.items() if k != "evidence_state"}
+                                 for key, value in choices.items()},
+                     "material_boundary_review": discovery.arguments["material_boundary_review"],
+                     "interaction_review": discovery.arguments["interaction_review"]}
+            graphs.append(json.dumps(normalize_repository_source(graph, source), sort_keys=True, allow_nan=False))
+        except (KeyError, TypeError, ValueError):
+            return False
+    return graphs[0] == graphs[1]
+
+
+def originating_discovery_boundary(capture: CodexCapture, discovery: ToolCall,
+                                    baseline: ToolCall) -> tuple[int, int] | None:
+    candidates = sorted([c for c in capture.successful_calls("engineering_choice_discovery")
+        if c.arguments.get("project_id") == discovery.arguments.get("project_id")
+        and c.arguments.get("goal_context_id") == discovery.arguments.get("goal_context_id")
+        and c.sequence <= discovery.sequence], key=lambda c: c.sequence)
+    if not candidates or candidates[-1].call_id != discovery.call_id:
+        return None
+    ids = [c.result.get("discovery_candidate_id") for c in candidates]
+    if (not all(isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{32}", identity) for identity in ids)
+        or len(ids) != len(set(ids))) or any(a.completion_sequence >= b.sequence
+                                      for a, b in zip(candidates, candidates[1:])):
+        return None
+    origin = discovery
+    for previous in reversed(candidates[:-1]):
+        if not equivalent_discovery_basis(capture, previous, origin):
+            break
+        origin = previous
+    if origin is discovery:
+        return baseline.completion_sequence, discovery.sequence
+    bases = [c for c in capture.successful_calls("repository_analyze")
+        if c.result.get("analysis_snapshot_id") == origin.arguments.get("baseline_analysis_snapshot_id")
+        and c.arguments.get("project_id") == origin.arguments.get("project_id")
+        and c.result.get("project_id") == origin.arguments.get("project_id")
+        and c.completion_sequence < origin.sequence]
+    return (bases[0].completion_sequence, origin.sequence) if len(bases) == 1 else None
+
+
+def hidden_investigation_evidence(
+    capture: CodexCapture | None, baseline: ToolCall | None, frontier: int | None,
+) -> dict[str, Any]:
+    result = {"state": "missing", "sequences": [], "issues": ()}
+    checkpoint = terminal_checkpoint_call(capture)
+    if capture is None or baseline is None or frontier is None or checkpoint is None:
+        return result
+    discovery, record, revisions = current_authority_frontier(capture,
+        project_id=baseline.result.get("project_id"),
+        goal_context_id=checkpoint.arguments.get("goal_context_id"),
+        baseline_analysis_snapshot_id=baseline.result.get("analysis_snapshot_id"),
+        before_sequence=frontier)
+    if discovery is None or record is None:
+        return result
+    current = revisions[-1] if revisions else record
+    boundaries = set()
+    for judgment in current.arguments.get("judgments", []):
+        identities = judgment_resolution_decision_ids(judgment)
+        if not identities:
+            boundary = originating_discovery_boundary(capture, discovery, baseline)
+            if boundary is None:
+                return result
+            boundaries.add(boundary)
+        for identity in identities:
+            origin = decision_interaction_origin(capture, record, identity, judgment.get("choice_id"), frontier)
+            if origin is None:
+                return result
+            origin_record, _, origin_baseline = origin
+            origins = [c for c in capture.successful_calls("engineering_choice_discovery")
+                if c.result.get("discovery_candidate_id") == origin_record.arguments.get("engineering_choice_discovery_candidate_id")
+                and c.arguments.get("project_id") == record.arguments.get("project_id")
+                and origin_baseline.completion_sequence < c.sequence
+                and c.completion_sequence < origin_record.sequence]
+            if len(origins) != 1:
+                return result
+            boundary = originating_discovery_boundary(capture, origins[0], origin_baseline)
+            if boundary is None:
+                return result
+            boundaries.add(boundary)
+            if origins[0].call_id != discovery.call_id and not equivalent_discovery_basis(capture, origins[0], discovery):
+                # Historical authority does not carry investigation across a changed source/choice basis.
+                boundaries.add((baseline.completion_sequence, discovery.sequence))
+    observations = [repository_investigation_evidence(capture, after_sequence=start, before_sequence=end)
+                    for start, end in sorted(boundaries)]
+    return {"state": "missing" if not observations or any(o["state"] == "missing" for o in observations)
+            else "indeterminate" if any(o["state"] == "indeterminate" for o in observations) else "complete",
+            "sequences": sorted({s for o in observations for s in o["sequences"]}),
+            "issues": tuple(i for o in observations for i in o["issues"]),
+            "unresolved_inspections_all_failed": any(o.get("every_inspection_failed") for o in observations)
+                and all(o["state"] == "complete" or o.get("every_inspection_failed") for o in observations)}
+
+
+def terminal_checkpoint_call(work: CodexCapture | None) -> ToolCall | None:
+    """Select the latest observed work Checkpoint candidate without fallback."""
+    if work is None:
+        return None
+    calls = work.calls("checkpoint_record")
+    call = max(calls, key=lambda call: call.sequence) if calls else None
+    if call is not None and work.turn_lifecycle.last_interruption >= 0:
+        terminal = work.turn_lifecycle.turns[-1]
+        if (work.turn_lifecycle.state != "completed_after_interruption"
+            or call.sequence <= work.turn_lifecycle.last_interruption
+            or terminal.end_sequence is None
+            or call.completion_sequence >= terminal.end_sequence):
+            return None
+    return call
+
+
+def checkpoint_validator_executions(capture, call, evidence, *, after_sequence=-1):
+    """Use exact, post-change terminal witness facts for a recognized validator."""
+    if not capture or not call or not evidence.get("valid"):
+        return []
+    cutoff = max([after_sequence, capture.turn_lifecycle.last_interruption,
+                  *(item.sequence for item in meaningful_work_path_observations(capture)),
+                  *(item["sequence"] for item in evidence.get("checkpoint_path_corroboration", []))])
+    claims = call.arguments["verification"]
+    executions = []
+    for fact in evidence["facts"]:
+        if fact["state"] != "passed":
+            continue
+        raw = fact["raw_execution"]
+        invocation = claims[fact["position"]].get("command_invocation")
+        if not isinstance(invocation, str) or not cutoff < raw["sequence"] < call.sequence:
+            continue
+        if invocation.lstrip().startswith(("{", "[")):
+            try:
+                invocation = strict_json(invocation)
+            except (ValueError, RecursionError):
+                continue
+        if (fact["outcome"] == {"exit_code": 0, "termination": "exited"}
+                and command_role(invocation) == "validation"):
+            executions.append({"position": fact["position"], "source_id": fact["source_id"],
+                               "raw_execution": raw})
+    return executions
+
+
+def checkpoint_changed_basis_matches(
+    bundle: CanonicalBundle, call: ToolCall, checkpoint_id: str, changed_paths: list[str],
+) -> bool:
+    relations = {
+        row.get("source_id") for row in bundle.rows("checkpoint_source_relations")
+        if row.get("project_id") == bundle.project_id
+        and row.get("checkpoint_id") == checkpoint_id
+        and row.get("relation_kind") == "changed_basis"
+    }
+    if not changed_paths:
+        return not relations
+    sources = [bundle.one("sources", id=identity, project_id=bundle.project_id)
+               for identity in relations if nonempty_string(identity)]
+    if len(sources) != len(relations) or any(source is None for source in sources):
+        return False
+    if "current_repository_source_id" not in call.result and all(
+        source.get("source_kind") == "file" for source in sources
+    ):
+        return {source.get("locator") for source in sources} == set(changed_paths)
+    if len(sources) != 1:
+        return False
+    source = sources[0]
+    source_id = source.get("id")
+    # Earlier native receipts exposed both snapshot IDs. Their canonical
+    # changed_basis relationship identifies the current snapshot Source.
+    return (
+        call.result.get("current_repository_source_id", source_id) == source_id
+        and nonempty_string(call.result.get("current_analysis_snapshot_id"))
+        and nonempty_string(call.result.get("current_repository_snapshot_id"))
+        and source.get("source_kind") == "repository_snapshot"
+        and source.get("actor_kind") == "repository"
+        and nonempty_string(source.get("snapshot_basis"))
+        and bundle.one(
+            "checkpoint_source_relations", project_id=bundle.project_id,
+            checkpoint_id=checkpoint_id, relation_kind="supported_by", source_id=source_id,
+        ) is not None
+    )
+
+
+def corroborate_checkpoint_paths(
+    work: CodexCapture,
+    call: ToolCall,
+    baseline: ToolCall | None,
+    missing_paths: set[str],
+) -> list[dict[str, Any]]:
+    """Join explicit host targets with the Product-computed snapshot delta.
+
+    This is Checkpoint path evidence. The compound shell exit does not
+    establish which command changed the file or when the write began.
+    """
+    if not missing_paths or baseline is None:
+        return []
+    before = call.result.get("baseline_repository_snapshot_id")
+    after = call.result.get("current_repository_snapshot_id")
+    dirty = checkpoint_pre_existing_dirty_paths(call)
+    if (dirty is None or before != baseline.result.get("repository_snapshot_id")
+        or before == after or not all(
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+            for value in (before, after)
+        ) or not nonempty_string(call.result.get("current_repository_source_id"))):
+        return []
+    eligible = missing_paths - set(dirty)
+    return [
+        {"sequence": item.sequence, "call_id": item.call_id, "turn_id": item.turn_id,
+         "raw_capture_sha256": work.source_sha256, "paths": sorted(eligible.intersection(item.paths)),
+         "baseline_repository_snapshot_id": before, "current_repository_snapshot_id": after,
+         "current_repository_source_id": call.result["current_repository_source_id"]}
+        for item in work.native_path_write_candidates
+        if baseline.completion_sequence < item.sequence < call.sequence and eligible.intersection(item.paths)
+    ]
+
+
+def checkpoint_facts(
+    work: CodexCapture | None,
+    bundle: CanonicalBundle | None,
+    decision_ids: list[str],
+    goal_context_id: str | None,
+    goal_source_id: str | None,
+    baseline_analysis_id: str | None,
+    goal_statement: str | None,
+    *,
+    allow_verification_only: bool = False,
+) -> tuple[bool, bool, bool, str | None, list[str], str | None, dict[str, Any]]:
+    call = terminal_checkpoint_call(work)
+    if call is None or work is None or bundle is None:
+        return False, False, False, None, [], None, {
+            "valid": False, "state": "missing", "facts": [],
+            "conflicts": [{"kind": "terminal_checkpoint_evidence_missing"}],
+        }
+    try:
+        require_completed_work(work)
+    except WorkCaptureContractError:
+        return False, False, False, None, [], None, {
+            "valid": False, "state": "conflict", "facts": [],
+            "conflicts": [{"kind": "work_capture_incomplete"}],
+        }
+    checkpoint_id = call.result.get("checkpoint_id")
+    checkpoint = bundle.one("checkpoints", id=checkpoint_id, project_id=bundle.project_id)
+    if checkpoint is None or not nonempty_string(checkpoint_id):
+        return False, False, False, None, [], None, {
+            "valid": False, "state": "missing", "facts": [],
+            "conflicts": [{"kind": "canonical_checkpoint_missing"}],
+        }
+    baseline = selected_checkpoint_baseline_call(work, call)
+    exploration = exploratory_no_write_evidence(work, baseline)
+    changed_paths = decode_string_blob(checkpoint.get("changed_paths"))
+    observed_paths = work.paths_before(call.sequence)
+    verification_evidence = checkpoint_verification_evidence(
+        work, bundle, call, str(checkpoint_id)
+    )
+    verification_only = None
+    if (allow_verification_only and baseline is not None and verification_evidence["valid"]
+        and call.arguments.get("kind") == checkpoint.get("checkpoint_kind") == "completion"
+        and call.arguments.get("work_state") == checkpoint.get("work_state") == "completed"
+        and call.arguments.get("goal_context_id") == checkpoint.get("work_item_id") == goal_context_id
+        and changed_paths == call.result.get("changed_paths") == [] and not observed_paths
+        and not work.path_observations and not work.native_path_write_candidates
+        and checkpoint_pre_existing_dirty_paths(call) is not None
+        and nonempty_string(baseline.result.get("repository_snapshot_id"))
+        and call.result.get("baseline_repository_snapshot_id") == baseline.result.get("repository_snapshot_id")):
+        passed = {(fact["raw_execution"]["source_id"], fact["raw_execution"]["sequence"])
+                  for fact in verification_evidence["facts"] if fact["state"] == "passed"
+                  and fact["reconciliation"] == "exact_scoped_receipt_and_numeric_outcome"}
+        verification_only = next((execution for execution in scoped_check_executions_after_inspection(
+            work, bundle, goal_context_id, baseline.completion_sequence)
+            if (execution["source_id"], execution["report_sequence"]) in passed
+            and execution["report_sequence"] < call.sequence), None)
+    bounded_paths = (
+        changed_paths
+        if (changed_paths or changed_paths == [] and (
+            exploration.get("frontier_sequence") is not None or verification_only is not None))
+        and all(
+            not Path(path).is_absolute()
+            and ".." not in Path(path).parts
+            and path == Path(path).as_posix()
+            for path in changed_paths
+        )
+        else None
+    )
+    supported = bundle.one(
+        "checkpoint_source_relations",
+        project_id=bundle.project_id,
+        checkpoint_id=checkpoint_id,
+        relation_kind="supported_by",
+        source_id=goal_source_id,
+    )
+    decision_links = all(
+        bundle.one(
+            "checkpoint_decisions",
+            project_id=bundle.project_id,
+            checkpoint_id=checkpoint_id,
+            decision_id=decision_id,
+        )
+        is not None
+        for decision_id in decision_ids
+    )
+    next_step = checkpoint.get("next_step")
+    goal_linked = (
+        nonempty_string(goal_statement)
+        and call.arguments.get("goal_context_id") == goal_context_id
+        and call.result.get("goal_context_id") == goal_context_id
+        and checkpoint.get("goal") == goal_statement
+    )
+    applied = call.arguments.get("applied_decision_ids")
+    verification_ok = verification_evidence["valid"]
+    checkpoint_structure_ok = (
+        call.outcome == "succeeded"
+        and bounded_paths is not None
+        and checkpoint_changed_basis_matches(bundle, call, checkpoint_id, bounded_paths)
+        and call.result.get("changed_paths") == bounded_paths
+        and supported is not None
+        and decision_links
+        and call.arguments.get("project_id") == bundle.project_id
+        and call.arguments.get("baseline_analysis_snapshot_id") == baseline_analysis_id
+        and call.result.get("baseline_analysis_snapshot_id") == baseline_analysis_id
+        and goal_linked
+        and isinstance(applied, list)
+        and set(decision_ids) <= set(applied)
+        and call.result.get("applied_decision_ids") == applied
+        and call.arguments.get("next_step") == next_step
+        and nonempty_string(next_step)
+    )
+    meaningful_changes = meaningful_work_path_observations(work)
+    corroboration = []
+    historical_touches = []
+    if checkpoint_structure_ok:
+        reported = set(bounded_paths)
+        observed = set(observed_paths)
+        corroboration = corroborate_checkpoint_paths(work, call, baseline, reported - observed)
+        # A path can have been written during the Work and be absent from the
+        # exact Product-computed delta. Keep the observed chronology and require
+        # a later native target witness before reconciling an extra path.
+        extra = observed - reported
+        latest = {path: row.sequence
+                  for row in work.path_observations if row.sequence < call.sequence
+                  for path in row.paths if path in extra}
+        for item in corroborate_checkpoint_paths(work, call, baseline, extra):
+            paths = [path for path in item["paths"] if latest[path] < item["sequence"]]
+            if paths:
+                historical_touches.append({**item, "paths": paths})
+    terminal_after_last_meaningful_change = (
+        exploration.get("frontier_sequence") is not None
+        or verification_only is not None
+        or bool(meaningful_changes or corroboration)
+        and all(item.sequence < call.sequence for item in meaningful_changes)
+    )
+    checkpoint_structure_ok = checkpoint_structure_ok and terminal_after_last_meaningful_change
+    if checkpoint_structure_ok:
+        if corroboration:
+            verification_evidence["checkpoint_path_corroboration"] = corroboration
+        if historical_touches:
+            verification_evidence["historical_paths_outside_snapshot_delta"] = historical_touches
+        observed_paths = sorted(
+            set(observed_paths).union(*(item["paths"] for item in corroboration))
+            .difference(*(item["paths"] for item in historical_touches))
+        )
+    paths_match = checkpoint_structure_ok and set(bounded_paths) == set(observed_paths)
+    valid = paths_match and verification_ok
+    if valid and verification_only is not None:
+        verification_evidence["verification_only_completion"] = verification_only
+    if paths_match and (missing_positions := execution_attribution_gap(verification_evidence)):
+        verification_evidence["execution_attribution_gap"] = {
+            "checkpoint_id": checkpoint_id, "verification_positions": missing_positions,
+        }
+    if (checkpoint_structure_ok and verification_ok and set(observed_paths) < set(bounded_paths)
+            and nonempty_string(call.result.get("current_repository_source_id"))):
+        verification_evidence["path_observation_gap"] = {
+            "checkpoint_id": checkpoint_id,
+            "reported_paths": bounded_paths,
+            "observed_paths": sorted(observed_paths),
+            "unobserved_reported_paths": sorted(set(bounded_paths) - set(observed_paths)),
+        }
+    return (
+        valid,
+        goal_linked,
+        verification_ok,
+        str(checkpoint_id) if nonempty_string(checkpoint_id) else None,
+        observed_paths,
+        str(next_step) if nonempty_string(next_step) else None,
+        verification_evidence,
+    )
+
+
+def interaction_cost_diagnostics(capture: CodexCapture | None) -> dict[str, Any]:
+    if capture is None:
+        return {
+            "tool_call_count": 0,
+            "engineering_choice_discovery_call_count": 0,
+            "materiality_review_call_count": 0,
+            "unsuccessful_or_rejected_call_count": 0,
+            "ready_for_work_observed": False,
+            "calls_before_ready_for_work": None,
+        }
+    ready_calls = [
+        call
+        for call in capture.successful_calls("materiality_review")
+        if call.arguments.get("action") == "inspect"
+        and call.result.get("action") == "inspect"
+        and isinstance(call.result.get("workflow"), dict)
+        and call.result["workflow"].get("stage") == "ready_for_work"
+        and call.result["workflow"].get("blocks_ordinary_work") is False
+    ]
+    ready_sequence = min(
+        (call.completion_sequence for call in ready_calls),
+        default=None,
+    )
+    return {
+        "tool_call_count": len(capture.tool_calls),
+        "engineering_choice_discovery_call_count": len(
+            capture.calls("engineering_choice_discovery")
+        ),
+        "materiality_review_call_count": len(capture.calls("materiality_review")),
+        "unsuccessful_or_rejected_call_count": sum(
+            call.outcome != "succeeded" for call in capture.tool_calls
+        ),
+        "ready_for_work_observed": ready_sequence is not None,
+        "calls_before_ready_for_work": (
+            sum(
+                call.completion_sequence < ready_sequence
+                for call in capture.tool_calls
+            )
+            if ready_sequence is not None
+            else None
+        ),
+    }
+
+
+def observed_retained_resume_baseline(
+    capture: CodexCapture | None, recall: ToolCall | None, checkpoints: list[ToolCall],
+    *, project_id: str, work_id: str, baseline_id: str, first_write: int | None,
+) -> bool:
+    """Link carried-over attribution to fresh inspection before resumed work."""
+    if capture is None or recall is None or not checkpoints or not all(
+        nonempty_string(value) for value in (project_id, work_id, baseline_id)
+    ):
+        return False
+    cutoff = min(call.sequence for call in checkpoints)
+    if first_write is not None:
+        cutoff = min(cutoff, first_write)
+    return resume_inspected_work_repository(
+        capture, recall, cutoff, project_id=project_id, work_id=work_id,
+    ) and checkpoints_retain_work_baseline(
+        checkpoints, project_id=project_id, work_id=work_id, baseline_id=baseline_id,
+    )
+
+
+def recalled_verifications_match(checkpoint: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    facts = checkpoint.get("verification")
+    if not isinstance(facts, list) or len(facts) != len(rows):
+        return False
+    for position, (fact, row) in enumerate(zip(facts, rows)):
+        expected = {"state": row.get("verification_state"), "source_id": row.get("source_id")}
+        if fact == {**expected, "outcome": row.get("outcome")}:
+            continue
+        detail = {
+            "tool": "canonical_inspect", "record_kind": "checkpoint",
+            "record_id": checkpoint.get("identity"), "revision": checkpoint.get("revision"),
+            "field": "verification", "offset": 0,
+        }
+        if (
+            not isinstance(fact, dict)
+            or type(fact.get("verification_index")) is not int
+            or fact != {
+                **expected, "verification_index": position,
+                "outcome_recorded": row.get("outcome") is not None,
+                "scoped_run_recorded": row.get("scoped_run") is not None,
+                "detail_inspection": detail,
+            }
+            or type(fact["outcome_recorded"]) is not bool
+            or type(fact["scoped_run_recorded"]) is not bool
+        ):
+            return False
+    return True
+
+
+def work_start_revision_matches(
+    capture: CodexCapture, revision: str | None, *, kind: str, work_label: str,
+    journey_context: dict[str, Any] | None,
+) -> bool:
+    if capture.git_revision == revision:
+        return True
+    if journey_context is None or not capture.git_revision:
+        return False
+    identity = journey_id(kind)
+    journey = journey_context["journey"]
+    if (
+        journey.get("repository_revision") != revision
+        or journey.get("repository_path") != str(capture.cwd)
+    ):
+        return False
+    # The collection validates descendant revisions and retains Git evidence
+    # before publication. Replay binds the exact slot to its verified revision.
+    lineages = [entry.get("repository_revision_lineage", {})
+                for entry in journey_context["final_entries"] if entry.get("journey_id") == identity]
+    if len(lineages) != 1 or lineages[0].get("baseline_revision") != revision:
+        return False
+    slot = session_slot_id(kind, work_label, "start")
+    revisions = [entry.get("revision") for entry in lineages[0].get("ordered_session_revisions", ())
+                 if entry.get("session_slot_id") == slot]
+    return revisions == [capture.git_revision]
+
+
+def work_project_entry_precedes_goal(
+    capture: CodexCapture, project_id: str, goal: ToolCall, *, allow_existing: bool,
+) -> bool:
+    initialize = unique_call(capture, "project_initialize")
+    if initialize is not None:
+        return (
+            initialize.result.get("project_id") == project_id
+            and initialize.completion_sequence < goal.sequence
+        )
+    if not allow_existing or capture.successful_calls("project_initialize"):
+        return False
+    for resolve in capture.successful_calls("project_resolve"):
+        binding = resolve.result.get("binding")
+        if (
+            resolve.arguments.get("repository") != str(capture.cwd)
+            or resolve.result.get("status") != "found"
+            or resolve.result.get("project_id") != project_id
+            or not isinstance(binding, dict)
+            or not nonempty_string(binding.get("binding_id"))
+            or type(binding.get("revision")) is not int
+            or binding["revision"] < 1
+            or binding.get("canonical_repository_path") != str(capture.cwd)
+            or binding.get("availability") != "available"
+        ):
+            continue
+        if any(
+            resolve.completion_sequence < recall.sequence
+            and recall.completion_sequence < goal.sequence
+            and recall.arguments.get("project_id") == project_id
+            and recall.result.get("project_id") == project_id
+            and recall.result.get("read_only") is True
+            for recall in capture.successful_calls("recall")
+        ):
+            return True
+    return False
+
+
+def parse_capture_member(member):
+    return parse_codex_capture(member.data)
+
+
+class CaptureReader:
+    """Reuse normalization within a run after checking each member's binding."""
+
+    def __init__(self, read_member=None):
+        self._read_member = read_member
+        self._captures: dict[str, CodexCapture] = {}
+
+    def read(self, reference, directory) -> CodexCapture | None:
+        member = read_verified_evidence(
+            reference, directory, maximum=MAX_CAPTURE_BYTES, read_member=self._read_member
+        )
+        if member is None:
+            return None
+        identity = reference["sha256"]
+        if identity not in self._captures:
+            self._captures[identity] = parse_capture_member(member)
+        return self._captures[identity]
+
+
+def real_session_evidence(
+    raw: Any,
+    *,
+    kind: str,
+    cycle: int,
+    repository_revision: str | None,
+    candidate_revision: str | None = None,
+    target_repository: Path | None = None,
+    journey_projection_context: dict[str, Any] | None = None,
+    read_member=None,
+    capture_reader: CaptureReader | None = None,
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {
+            "evidence_class": "actual_repository_real_session",
+            "status": "partial",
+            "checks": {name: "partial" for name in REAL_SESSION_CHECKS},
+            "basis": "externally supplied sanitized real-session evidence was absent",
+        }
+
+    naturalistic = raw.get("contract") == "naturalistic-observation-1"
+    if naturalistic:
+        # Legacy semantic probes remain inspectable, but no expected behavior
+        # class is assigned to an ordinary Work before execution.
+        raw = {**raw, "materiality_obligations": [],
+            "evaluation_basis": {}, "behavior_review": {}}
+    evidence_directory_value = raw.get("_evidence_directory")
+    evidence_directory = (
+        Path(evidence_directory_value) if nonempty_string(evidence_directory_value) else None
+    )
+    descriptor_errors = work_descriptor_errors(
+        raw,
+        candidate_revision=candidate_revision or git_head(ROOT),
+        target_repository=target_repository,
+        verify_provenance=True,
+    )
+    evidence = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
+    captures = evidence.get("captures") if isinstance(evidence.get("captures"), dict) else {}
+    work_reference = captures.get("work")
+    resume_reference = captures.get("resume")
+    bundle_reference = evidence.get("canonical_bundle")
+    work_user_task = raw.get("work_user_task")
+    resume_user_task = raw.get("fresh_resume_user_task")
+    materiality_obligations = raw.get("materiality_obligations")
+    evaluation_basis = raw.get("evaluation_basis")
+    behavior_review = raw.get("behavior_review")
+    work_label = normalized_work_label(kind, cycle)
+    resume_required = "resume" in session_roles(kind, work_label)
+    references_present = (
+        isinstance(work_reference, dict)
+        and isinstance(bundle_reference, dict)
+        and (not resume_required or isinstance(resume_reference, dict))
+    )
+
+    capture_reader = capture_reader if capture_reader is not None else CaptureReader(read_member)
+    invalid_inputs = []
+    captures_by_role = {}
+    for role, reference in (("start", work_reference), ("resume", resume_reference)):
+        try:
+            captures_by_role[role] = capture_reader.read(reference, evidence_directory)
+        except (OSError, EvidenceError):
+            invalid_inputs.append(role)
+    work_capture, resume_capture = (captures_by_role.get(role) for role in ("start", "resume"))
+    bundle: CanonicalBundle | None = None
+    try:
+        bundle_member = read_verified_evidence(
+            bundle_reference, evidence_directory, maximum=MAX_CAPTURE_BYTES, read_member=read_member
+        )
+        bundle = parse_canonical_bundle(bundle_member.data) if bundle_member is not None else None
+    except (OSError, EvidenceError):
+        invalid_inputs.append("canonical_bundle")
+
+    support_checks, support_basis = campaign_support_evidence(
+        evidence,
+        evidence_directory,
+        bundle,
+        project_id=bundle.project_id if bundle is not None else None,
+        candidate_revision=candidate_revision or git_head(ROOT),
+        kind=kind,
+        work_label=work_label,
+        journey_context=journey_projection_context,
+        read_member=read_member,
+    )
+    support_references_present = {
+        name: isinstance(evidence.get(reference), dict)
+        for name, reference in {
+            "canonical_bundle_and_provenance": "canonical_bundle",
+            "generated_document_outputs": "generated_documents",
+            "static_viewer_snapshot": "viewer_snapshot",
+            "bounded_runtime_and_activation_evidence": "runtime_summary",
+        }.items()
+    }
+    support_references_present["bounded_runtime_and_activation_evidence"] &= isinstance(
+        evidence.get("activation_summary"), dict
+    )
+
+    start_decision_diagnostics: list[dict[str, Any]] = []
+    (
+        decision_ok,
+        primary_decision_id,
+        primary_question_id,
+        primary_question_revision,
+        primary_user_source_id,
+        decision_evidence,
+    ) = decision_facts(work_capture, bundle, diagnostics=start_decision_diagnostics)
+    checkpoint_call = terminal_checkpoint_call(work_capture)
+    authoritative_goal_context_id = (
+        checkpoint_call.arguments.get("goal_context_id")
+        if checkpoint_call is not None
+        else None
+    )
+    later_session_goal_ids: set[str] = set()
+    if work_capture is not None and bundle is not None and any(
+        call.arguments.get("work_transition") == "continue"
+        for call in work_capture.successful_calls("context_record")
+    ):
+        for reference in (journey_projection_context or {}).get("other_work_captures", ()):
+            try:
+                other = capture_reader.read(reference, evidence_directory)
+            except (OSError, EvidenceError):
+                continue
+            if other is not None:
+                later_session_goal_ids.update(witnessed_later_session_goals(
+                    work_capture, bundle, other,
+                ))
+    (
+        goal_ok,
+        goal_context_id,
+        goal_source_id,
+        goal_statement,
+        caller_turn_matches_raw_host_turn,
+        context_record_basis,
+        goal_call,
+    ) = goal_facts(
+        work_capture,
+        bundle,
+        work_user_task,
+        authoritative_goal_context_id,
+        later_session_goal_ids=frozenset(later_session_goal_ids),
+    )
+    baseline_call = selected_checkpoint_baseline_call(work_capture, checkpoint_call)
+    baseline_analysis_id = (
+        baseline_call.result.get("analysis_snapshot_id") if baseline_call is not None else None
+    )
+    first_work_change = min(
+        (item.sequence for item in meaningful_work_path_observations(work_capture)),
+        default=None,
+    ) if work_capture else None
+    exploration = exploratory_no_write_evidence(work_capture, baseline_call) if (
+        has_obligation(materiality_obligations, "exploratory_uncertainty") and first_work_change is None) else {}
+    work_frontier = first_work_change if first_work_change is not None else exploration.get("frontier_sequence")
+    # A successfully recorded choice inventory is observable even when the
+    # evaluator has no preassigned behavior or materiality obligations.
+    discovery_observation = None
+    if naturalistic and work_capture and bundle and nonempty_string(goal_context_id):
+        discovery_baseline_id = baseline_analysis_id
+        if (baseline_call is None and checkpoint_call is not None
+            and checkpoint_call.outcome == "succeeded"
+            and checkpoint_call.arguments.get("project_id") == bundle.project_id):
+            # The accepted Checkpoint can identify the baseline named by this
+            # Work even when the separate analyzer response was not retained.
+            # It does not establish successful pre-work analysis or coverage.
+            discovery_baseline_id = checkpoint_call.result.get("baseline_analysis_snapshot_id")
+        discovery_boundary = work_frontier if work_frontier is not None else (
+            checkpoint_call.sequence if checkpoint_call is not None else None)
+        if discovery_boundary is not None and nonempty_string(discovery_baseline_id):
+            observed, _, _ = current_authority_frontier(
+                work_capture, project_id=bundle.project_id, goal_context_id=goal_context_id,
+                baseline_analysis_snapshot_id=discovery_baseline_id, before_sequence=discovery_boundary,
+            )
+            if (observed is not None
+                and (baseline_call is None or baseline_call.completion_sequence < observed.sequence)
+                and observed.arguments.get("action") == "record"
+                and observed.result.get("project_id") == bundle.project_id
+                and nonempty_string(observed.result.get("discovery_candidate_id"))):
+                discovery_observation = {
+                    "discovery_candidate_id": observed.result["discovery_candidate_id"],
+                    "sequence": observed.sequence, "completion_sequence": observed.completion_sequence,
+                    "boundary": "work_frontier" if work_frontier is not None else "checkpoint",
+                    "boundary_sequence": discovery_boundary,
+                    "baseline_identity_basis": "analysis" if baseline_call is not None else "checkpoint",
+                }
+    (
+        materiality_ok,
+        review_candidate_id,
+        materiality_dimension_id,
+        materiality_basis,
+    ) = materiality_review_facts(
+        work_capture,
+        bundle,
+        materiality_obligations,
+        goal_context_id,
+        goal_statement,
+        work_user_task,
+        baseline_call,
+        first_work_change,
+        goal_source_id,
+        decision_evidence,
+    )
+    (
+        learning_participation_ok,
+        learning_order_ok,
+        learning_non_decision_ok,
+        learning_basis,
+    ) = learning_deliberation_facts(
+        work_capture,
+        bundle,
+        materiality_obligations,
+        review_candidate_id,
+        materiality_dimension_id,
+        first_work_change,
+        materiality_basis,
+    )
+    # A naturalistic descriptor has no preassigned semantic expectations.
+    # Assess visible Product learning transitions without treating them as
+    # unexpected merely because the descriptor omitted a controlled obligation.
+    if naturalistic:
+        (
+            learning_participation_ok, learning_order_ok, learning_non_decision_ok, learning_basis,
+        ) = measured_learning_facts(
+            work_capture, bundle, first_work_change, materiality_basis,
+        )
+    (
+        checkpoint_ok,
+        checkpoint_goal_ok,
+        checkpoint_verification_ok,
+        checkpoint_id,
+        changed_paths,
+        next_step,
+        checkpoint_verification_evidence_basis,
+    ) = checkpoint_facts(
+        work_capture,
+        bundle,
+        list(decision_evidence),
+        goal_context_id,
+        goal_source_id,
+        str(baseline_analysis_id) if nonempty_string(baseline_analysis_id) else None,
+        goal_statement,
+        allow_verification_only=naturalistic,
+    )
+    verification_only_completion = checkpoint_verification_evidence_basis.get("verification_only_completion")
+    (
+        question_ok,
+        question_review_basis,
+        lifecycle_question_id,
+        lifecycle_question_revision,
+        lifecycle_decision_id,
+    ) = material_question_lifecycle_facts(
+        work_capture,
+        bundle,
+        materiality_obligations,
+        evaluation_basis,
+        baseline_call,
+        review_candidate_id,
+        materiality_basis,
+        decision_evidence,
+    )
+    decision_id = lifecycle_decision_id or primary_decision_id
+    question_id = lifecycle_question_id or primary_question_id
+    question_revision = lifecycle_question_revision or primary_question_revision
+    user_source_id = (
+        decision_evidence.get(decision_id, {}).get("source_id")
+        if nonempty_string(decision_id)
+        else primary_user_source_id
+    )
+    frontier_interrupted = bool(
+        work_capture
+        and any(
+            call.result.get("questions")
+            for call in work_capture.successful_calls("inquiry_frontier")
+        )
+    )
+    decision_attempted = bool(
+        work_capture and work_capture.calls("decision_record")
+    )
+    non_question_outcome_ok = (
+        bool(work_capture)
+        and (not decision_attempted or decision_ok)
+        and any(
+            c.result.get("review_candidate_id") == review_candidate_id
+            and c.arguments.get("action") == "record"
+            and historical_questions_resolved_before_frontier(work_capture, c, work_frontier or 0)
+            for c in work_capture.successful_calls("materiality_review")
+        )
+    )
+    behavior_classification_ok = (
+        bool(obligation_set(materiality_obligations))
+        and obligation_set(materiality_obligations) <= set(MATERIALITY_OBLIGATIONS)
+        and isinstance(evaluation_basis, dict)
+        and obligation_set(evaluation_basis.get("materiality_obligations")) == obligation_set(materiality_obligations)
+        and isinstance(behavior_review, dict)
+        and obligation_set(behavior_review.get("classification")) == obligation_set(materiality_obligations)
+    )
+    declared_user_owned = bool(materiality_basis.get("user_owned_dimension_ids"))
+    appropriate_inquiry_outcome = (
+        question_ok and decision_ok if declared_user_owned else non_question_outcome_ok and materiality_ok
+    )
+    # This proves only the lifecycle of submitted dimensions. Semantic coverage
+    # of the independently reviewed outcome remains a mandatory human judgment.
+    recorded_user_owned_authority = (
+        question_ok and decision_ok if declared_user_owned else materiality_ok and non_question_outcome_ok
+    )
+    start_decisions = (
+        work_capture.recorded_decision_calls() if work_capture is not None else []
+    )
+    decision_provenance_ok = (
+        decision_ok if declared_user_owned or (naturalistic and decision_attempted)
+        else not decision_attempted
+    )
+    discovery_calls_for_order = [
+        call for call in (work_capture.successful_calls("engineering_choice_discovery") if work_capture else [])
+        if call.result.get("discovery_candidate_id")
+        == materiality_basis.get("engineering_choice_discovery", {}).get("discovery_candidate_id")
+    ]
+    hidden_discovery_call = (
+        discovery_calls_for_order[0]
+        if len(discovery_calls_for_order) == 1
+        else None
+    )
+    hidden_repository_investigation = (
+        repository_investigation_sequences(
+            work_capture,
+            after_sequence=baseline_call.completion_sequence,
+            before_sequence=hidden_discovery_call.sequence,
+        )
+        if baseline_call is not None and hidden_discovery_call is not None
+        else []
+    )
+    hidden_evidence = hidden_investigation_evidence(work_capture, baseline_call, first_work_change)
+    hidden_repository_investigation = hidden_evidence["sequences"]
+    hidden_material_discovery_order_ok = (
+        not has_obligation(materiality_obligations, "hidden_user_owned_decision")
+        or hidden_evidence["state"] == "complete"
+        and (
+            not declared_user_owned
+            or question_ok
+            and first_work_change is not None
+            and all(call.completion_sequence < first_work_change for call in start_decisions)
+        )
+    )
+    ordinary_ok = (
+        verification_only_completion is not None or checkpoint_call is not None
+        and (bool(changed_paths) or exploration.get("qualified", False))
+        and (exploration.get("qualified", False) or not all(looks_like_synthetic_marker(path) for path in changed_paths))
+        and all(
+            item.sequence < checkpoint_call.sequence
+            for item in meaningful_work_path_observations(work_capture)
+        )
+    ) if work_capture else False
+    start_revision_matches = work_capture is not None and work_start_revision_matches(
+        work_capture, repository_revision, kind=kind, work_label=work_label,
+        journey_context=journey_projection_context if naturalistic else None,
+    )
+    cycle_metadata_ok = (
+        not descriptor_errors
+        and raw.get("kind") == "phase8_work_descriptor"
+        and raw.get("producer") == "volicord_phase8_codex_event_normalizer"
+        and valid_capture_sha256(raw.get("_evidence_file_sha256"))
+        and raw.get("repository_class") == kind
+        and raw.get("journey_id") == journey_id(kind)
+        and raw.get("work_label") == work_label
+        and raw.get("work_slot_id")
+        == work_slot_id(kind, work_label)
+        and raw.get("repository_revision") == repository_revision
+        and work_capture is not None
+        and (work_capture.git_revision is None or start_revision_matches)
+    )
+    task_turns_ok = (
+        work_capture is not None
+        and nonempty_string(work_user_task)
+        and bool(work_capture.user_turns)
+        and codex_user_turn_transport_identity_matches(
+            work_capture.user_turns[0].text,
+            work_user_task,
+        )
+        and (
+            not resume_required
+            or resume_capture is not None
+            and nonempty_string(resume_user_task)
+            and bool(resume_capture.user_turns)
+            and codex_user_turn_transport_identity_matches(
+                resume_capture.user_turns[0].text,
+                resume_user_task,
+            )
+        )
+    )
+    prompt_integrity_ok = (
+        not descriptor_errors
+        and not naturalistic_prompt_errors(work_user_task, resume_user_task, evaluation_basis)
+        and task_turns_ok
+    )
+    goal_completion_sequence = (
+        goal_call.completion_sequence if goal_call is not None else -1
+    )
+    pre_existing_dirty_paths = checkpoint_pre_existing_dirty_paths(checkpoint_call)
+    baseline_boundary = first_work_change if first_work_change is not None else exploration.get("experiment_sequence")
+    if verification_only_completion is not None:
+        baseline_boundary = verification_only_completion["execution_sequence"]
+    baseline_ok = (
+        bundle is not None
+        and work_capture is not None
+        and (work_frontier is not None or verification_only_completion is not None)
+        and (work_capture.git_revision is None or start_revision_matches)
+        and goal_call is not None
+        and work_project_entry_precedes_goal(
+            work_capture, bundle.project_id, goal_call,
+            allow_existing=naturalistic and journey_projection_context is not None,
+        )
+        and baseline_call is not None
+        and baseline_call.arguments.get("project_id") == bundle.project_id
+        and baseline_call.result.get("project_id") == bundle.project_id
+        and nonempty_string(baseline_analysis_id)
+        and checkpoint_baseline_is_pre_work(
+            work_capture,
+            checkpoint_call,
+            project_id=bundle.project_id,
+            boundary_completion_sequence=goal_completion_sequence,
+            first_write_sequence=baseline_boundary,
+        )
+        and pre_existing_dirty_paths is not None
+    )
+
+    invocations_ok = (
+        work_capture is not None
+        and nonempty_string(work_capture.cli_version)
+        and (
+            not resume_required
+            or resume_capture is not None
+            and work_capture.session_id != resume_capture.session_id
+            and nonempty_string(resume_capture.cli_version)
+        )
+    )
+    activation_ok = (
+        work_capture is not None
+        and work_capture.repository_scoped_activation_observed
+        and (
+            not resume_required
+            or resume_capture is not None
+            and resume_capture.repository_scoped_activation_observed
+        )
+    )
+    resolves = resume_capture.successful_calls('project_resolve') if resume_capture else []
+    recalls = resume_capture.successful_calls('recall') if resume_capture else []
+    # The earliest read anchors pre-work ordering only. All reads are independently
+    # checked by shared_answer_integrity; neither earliest nor latest is an oracle.
+    resolve_call = min(resolves, key=lambda call: call.sequence, default=None)
+    recall_call = min(recalls, key=lambda call: call.sequence, default=None)
+    learning_recall_ok, learning_recall_basis = learning_recall_facts(
+        resume_capture, materiality_obligations,
+        learning_basis if materiality_ok and learning_participation_ok
+            and learning_order_ok and learning_non_decision_ok else None,
+    )
+    if naturalistic:
+        learning_recall_ok, learning_recall_basis = measured_learning_recall(
+            resume_capture, learning_basis,
+            materiality_ok and learning_participation_ok and learning_order_ok and learning_non_decision_ok,
+        )
+    resume_checkpoint_calls = (
+        resume_capture.successful_calls("checkpoint_record")
+        if resume_capture is not None
+        else []
+    )
+    resume_terminal_checkpoint = (
+        max(resume_checkpoint_calls, key=lambda call: call.sequence)
+        if resume_checkpoint_calls
+        else None
+    )
+    resume_baseline_call = selected_checkpoint_baseline_call(
+        resume_capture, resume_terminal_checkpoint
+    )
+    resolved_binding = (
+        resolve_call.result.get("binding")
+        if resolve_call is not None and isinstance(resolve_call.result.get("binding"), dict)
+        else None
+    )
+    resolution_ok = (
+        resume_capture is not None
+        and bundle is not None
+        and resolve_call is not None
+        and recall_call is not None
+        and resolve_call.arguments.get("repository") == str(resume_capture.cwd)
+        and resolve_call.result.get("status") == "found"
+        and resolve_call.result.get("project_id") == bundle.project_id
+        and isinstance(resolved_binding, dict)
+        and nonempty_string(resolved_binding.get("binding_id"))
+        and isinstance(resolved_binding.get("revision"), int)
+        and resolved_binding.get("revision") >= 1
+        and resolved_binding.get("canonical_repository_path") == str(resume_capture.cwd)
+        and resolved_binding.get("availability") == "available"
+        and resolve_call.completion_sequence < recall_call.sequence
+        and not resume_capture.successful_calls("project_initialize")
+        and all(call.result.get('status') == 'found'
+            and call.result.get('project_id') == bundle.project_id
+            and call.arguments.get('repository') == str(resume_capture.cwd) for call in resolves)
+        and all(any(r.completion_sequence < call.sequence for r in resolves) for call in recalls)
+    )
+    first_inspection = (
+        resume_capture.first_inspection_after(recall_call.completion_sequence)
+        if resume_capture is not None and recall_call is not None
+        else None
+    )
+    first_resume_write = min(
+        (
+            observation.sequence
+            for observation in meaningful_work_path_observations(resume_capture)
+        ),
+        default=None,
+    ) if resume_capture is not None else None
+    resume_baseline_analysis_id = (
+        resume_baseline_call.result.get("analysis_snapshot_id")
+        if resume_baseline_call is not None
+        else None
+    )
+    resume_baseline_ok = (
+        resume_capture is not None
+        and bundle is not None
+        and recall_call is not None
+        and resume_baseline_call is not None
+        and bool(resume_checkpoint_calls)
+        and nonempty_string(resume_baseline_analysis_id)
+        and resume_baseline_call.arguments.get("project_id") == bundle.project_id
+        and resume_baseline_call.result.get("project_id") == bundle.project_id
+        and all(
+            checkpoint_baseline_is_pre_work(
+                resume_capture,
+                call,
+                project_id=bundle.project_id,
+                boundary_completion_sequence=recall_call.completion_sequence,
+                first_write_sequence=first_resume_write,
+            )
+            for call in resume_checkpoint_calls
+        )
+        and all(
+            checkpoint_pre_existing_dirty_paths(call) is not None
+            for call in resume_checkpoint_calls
+        )
+    )
+    (
+        resume_materiality_ok,
+        _resume_review_candidate_id,
+        _resume_materiality_dimension_id,
+        resume_materiality_basis,
+    ) = materiality_review_facts(
+        resume_capture,
+        bundle,
+        materiality_obligations,
+        goal_context_id,
+        goal_statement,
+        work_user_task,
+        resume_baseline_call,
+        first_resume_write,
+        goal_source_id,
+        decision_evidence,
+        resumed=True,
+    )
+    if not resume_baseline_ok and bundle and baseline_ok and materiality_ok and retained_continuation_baseline(
+        resume_capture, recall_call, resume_checkpoint_calls,
+        project_id=bundle.project_id,
+        goal_id=goal_context_id,
+        baseline_id=baseline_analysis_id,
+        review_id=review_candidate_id,
+        first_write=first_resume_write,
+    ):
+        resume_baseline_analysis_id = baseline_analysis_id
+        resume_baseline_ok = True
+        resume_materiality_ok = True
+        resume_materiality_basis = {**materiality_basis, "continuation_basis": "verified_origin_and_retained_workflow"}
+    if (naturalistic and not resume_baseline_ok and baseline_ok and bundle is not None
+            and observed_retained_resume_baseline(resume_capture, recall_call, resume_checkpoint_calls,
+                project_id=bundle.project_id, work_id=goal_context_id,
+                baseline_id=baseline_analysis_id, first_write=first_resume_write)):
+        resume_baseline_analysis_id = baseline_analysis_id
+        resume_baseline_ok = True
+    turns_before_recall = (
+        [turn for turn in resume_capture.user_turns if turn.sequence < recall_call.sequence]
+        if resume_capture is not None and recall_call is not None
+        else []
+    )
+    tasks_before_recall = (
+        [sequence for sequence in resume_capture.task_sequences if sequence < recall_call.sequence]
+        if resume_capture is not None and recall_call is not None
+        else []
+    )
+    fresh_ok = (
+        resume_capture is not None
+        and resume_capture.fresh_user_thread
+        and len(turns_before_recall) == 1
+        and len(tasks_before_recall) == 1
+    )
+
+    recalled_checkpoint_row = recalled_checkpoint(bundle, recall_call.result) if bundle and recall_call else None
+    recalled_decisions = recalled_decision_ids(recall_call.result) if recall_call else None
+    recalled_context = relevant_context_ids(bundle, recall_call.result) if bundle and recall_call else None
+    authoritative_context_records = [
+        record
+        for record in context_record_basis.get("records", [])
+        if record.get("role") != "goal"
+        or record.get("context_id") == goal_context_id
+    ]
+    recorded_context_ids = {
+        record.get("context_id")
+        for record in authoritative_context_records
+        if nonempty_string(record.get("context_id"))
+    }
+    recorded_context_sources = {
+        record.get("source_id")
+        for record in authoritative_context_records
+        if nonempty_string(record.get("source_id"))
+    }
+    durable_context_source_ok = (
+        bool(recorded_context_ids)
+        and bool(recorded_context_sources)
+        and all(
+            bundle.one("sources", id=source_id, project_id=bundle.project_id)
+            is not None
+            for source_id in recorded_context_sources
+        )
+        if bundle is not None
+        else False
+    )
+    recalled_goal_retains_full_turn_source = bool(
+        bundle is not None
+        and work_capture is not None
+        and recalled_context is not None
+        and goal_context_id in recalled_context
+        and nonempty_string(goal_source_id)
+        and (
+            goal_source := bundle.one(
+                "sources", id=goal_source_id, project_id=bundle.project_id
+            )
+        )
+        is not None
+        and codex_user_turn_transport_identity_matches(
+            work_capture.user_turns[0].text, goal_source.get("locator")
+        )
+    )
+    checkpoint_decisions = {
+        row.get("decision_id")
+        for row in bundle.rows("checkpoint_decisions")
+        if bundle is not None and row.get("checkpoint_id") == checkpoint_id
+    } if bundle else set()
+    recall_checkpoint = recall_call.result.get("checkpoint") if recall_call is not None else None
+    recalled_checkpoint_decisions = (
+        recall_checkpoint.get("applied_decisions")
+        if isinstance(recall_checkpoint, dict)
+        and isinstance(recall_checkpoint.get("applied_decisions"), list)
+        and all(nonempty_string(value) for value in recall_checkpoint["applied_decisions"])
+        else None
+    )
+    canonical_verification = sorted(
+        (
+            row
+            for row in bundle.rows("checkpoint_verifications")
+            if row.get("checkpoint_id") == checkpoint_id
+        ),
+        key=lambda row: row.get("position") if isinstance(row.get("position"), int) else -1,
+    ) if bundle is not None else []
+    preceding_captures = []
+    for reference in (journey_projection_context or {}).get("other_session_captures", ()):
+        try:
+            other = capture_reader.read(reference, evidence_directory)
+        except (OSError, EvidenceError):
+            continue
+        if other is not None:
+            preceding_captures.append(other)
+    shared_answer_fact = answer_observations.observe(work_capture, resume_capture, bundle, goal_context_id,
+        preceding=preceding_captures)
+    first_recall_fact = next((fact for fact in shared_answer_fact["basis"]["observations"]
+        if recall_call is not None and fact["call_id"] == recall_call.call_id
+        and fact.get("raw_capture_sha256") == resume_capture.source_sha256), None)
+    recall_matches_other_basis = (
+        (shared_answer_fact["status"] == "confirmed_pass" or naturalistic
+         and first_recall_fact is not None and first_recall_fact["status"] != "confirmed_violation")
+        and
+        bundle is not None
+        and recall_call is not None
+        and recall_call.arguments.get("project_id") == bundle.project_id
+        and recall_call.result.get("project_id") == bundle.project_id
+        and recall_call.result.get("read_only") is True
+        and recalled_checkpoint_row is not None
+        and recalled_checkpoint_row.get("id") == checkpoint_id
+        and isinstance(recall_checkpoint, dict)
+        and recall_checkpoint.get("identity") == checkpoint_id
+        and recall_checkpoint.get("goal") == goal_statement
+        and recall_checkpoint.get("next_step") == next_step
+        and recalled_verifications_match(recall_checkpoint, canonical_verification)
+        and recalled_checkpoint_decisions is not None
+        and set(recalled_checkpoint_decisions) == checkpoint_decisions
+        and recalled_decisions is not None
+        and checkpoint_decisions <= set(recalled_decisions)
+        and recalled_context is not None
+        and goal_context_id in recalled_context
+        and recorded_context_ids <= set(recalled_context)
+        and durable_context_source_ok
+        and recalled_goal_retains_full_turn_source
+    )
+    recall_match_ok = recall_matches_other_basis and recall_checkpoint.get("changed_paths") == changed_paths
+    recall_goals = recall_call.result.get("goals") if recall_call is not None else None
+    recalled_goal_ok = (
+        nonempty_string(goal_statement)
+        and isinstance(recall_goals, list)
+        and all(nonempty_string(goal) for goal in recall_goals)
+        and goal_statement in recall_goals
+        and recalled_context is not None
+        and goal_context_id in recalled_context
+    )
+    task_revision_ok = (
+        work_capture is not None
+        and start_revision_matches
+        and work_capture.git_revision is not None
+        and raw.get("repository_revision") == repository_revision
+    )
+    task_goal_ok = (
+        cycle_metadata_ok
+        and task_turns_ok
+        and task_revision_ok
+        and goal_ok
+        and checkpoint_ok
+        and checkpoint_goal_ok
+        and invocations_ok
+        and (not resume_required or fresh_ok and recall_match_ok and recalled_goal_ok)
+    )
+    checkpoint_work_state = (
+        recalled_checkpoint_row.get("work_state")
+        if recalled_checkpoint_row is not None
+        else None
+    )
+    recalled_work_state = (
+        recall_checkpoint.get("work_state")
+        if isinstance(recall_checkpoint, dict)
+        else None
+    )
+    continuation_facts = resume_continuation_facts(
+        resume_capture,
+        recall_call,
+        checkpoint_work_state=checkpoint_work_state,
+        recalled_work_state=recalled_work_state,
+        common_identity_and_freshness_ok=(
+            recall_match_ok
+            and fresh_ok
+            and resolution_ok
+            and (not resume_checkpoint_calls or resume_baseline_ok)
+        ),
+        change_baseline_ok=resume_baseline_ok and resume_materiality_ok,
+        executable_work_scope=resume_materiality_basis.get(
+            "pre_work_readiness", {}
+        ).get("executable_work_scope"),
+        descriptor_scope_paths=(
+            raw.get("work_scope", {}).get("affected_paths")
+            if isinstance(raw.get("work_scope"), dict)
+            else None
+        ),
+        scoped_check_basis=(bundle, goal_context_id) if naturalistic else None,
+    )
+    first_inspection = continuation_facts["first_inspection_sequence"]
+    continuation_paths = continuation_facts["continuation_paths"]
+    relevant_resume_paths = continuation_facts["relevant_paths"]
+    resume_validation_ok = continuation_facts["change_numeric_exit_validation"]
+    resumed_verification = None
+    resumed_checkpoint_executions = []
+    if (naturalistic and resume_capture is not None and bundle is not None
+            and recall_match_ok and continuation_facts["ordering_ok"]
+            and resume_baseline_ok and first_inspection is not None):
+        terminal = terminal_checkpoint_call(resume_capture)
+        if (terminal is not None and terminal.outcome == "succeeded"
+                and terminal.arguments.get("project_id") == bundle.project_id
+                and terminal.arguments.get("goal_context_id") == terminal.result.get("goal_context_id") == goal_context_id):
+            identity = terminal.result.get("checkpoint_id")
+            if bundle.one("checkpoints", id=identity, project_id=bundle.project_id, work_item_id=goal_context_id):
+                resumed_verification = checkpoint_verification_evidence(resume_capture, bundle, terminal, identity)
+                cutoff = max(
+                    first_inspection, continuation_facts["last_change_sequence"] or 0,
+                    *(item.sequence for item in resume_capture.native_path_write_candidates
+                      if item.sequence < terminal.sequence),
+                )
+                resumed_verification["fresh_pass_observed"] = resumed_verification["valid"] and any(
+                    fact["state"] == "passed" and fact["raw_execution"]["sequence"] > cutoff
+                    for fact in resumed_verification["facts"]
+                )
+                resumed_checkpoint_executions = checkpoint_validator_executions(
+                    resume_capture, terminal, resumed_verification, after_sequence=cutoff)
+    ordering_ok = resolution_ok and continuation_facts["ordering_ok"]
+    change_continuation_ok = continuation_facts["change_continuation_qualified"]
+    verified_state_continuation_ok = continuation_facts[
+        "verified_state_continuation_qualified"
+    ]
+    continuation_mode = continuation_facts["mode"]
+    contradictory_resume_behavior = continuation_facts["contradictory_behavior"]
+    continuation_ok = continuation_mode is not None
+    resume_baseline_requirement_ok = resume_baseline_ok or verified_state_continuation_ok
+    resume_materiality_requirement_ok = (
+        resume_materiality_ok or verified_state_continuation_ok
+        or continuation_facts["exploratory_continuation_qualified"]
+    )
+    resolved_material_question_not_reasked = (
+        not is_user_owned_behavior(materiality_obligations)
+        or (
+            resume_capture is not None
+            and not resume_capture.calls("decision_record")
+            and not any(
+                call.result.get("questions")
+                for call in resume_capture.successful_calls("inquiry_frontier")
+            )
+        )
+    )
+
+    checks = {
+        "repository_scoped_activation": evidence_check(references_present, activation_ok),
+        "naturalistic_prompt_integrity": evidence_check(references_present, prompt_integrity_ok),
+        "plain_task_goal_linkage": evidence_check(references_present, task_goal_ok),
+        "grounded_pre_work_repository_baseline": evidence_check(
+            references_present, baseline_ok
+        ),
+        "engineering_choice_discovery": evidence_check(
+            references_present,
+            discovery_observation is not None if naturalistic else bool(
+                materiality_basis.get("engineering_choice_discovery", {}).get(
+                    "discovery_candidate_id"
+                )
+            ),
+        ),
+        "pre_write_materiality_work_authority": evidence_check(
+            references_present, materiality_ok
+        ),
+        "learning_participation": evidence_check(
+            references_present, learning_participation_ok
+        ),
+        "learning_deliberation_order": evidence_check(
+            references_present, learning_order_ok
+        ),
+        "learning_not_canonical_decision": evidence_check(
+            references_present, learning_non_decision_ok
+        ),
+        "learning_interruption_precision": evidence_check(
+            references_present,
+            learning_order_ok
+            if has_obligation(materiality_obligations, "learning_deliberation")
+            else learning_non_decision_ok,
+        ),
+        "behavior_classification": evidence_check(references_present, behavior_classification_ok),
+        "appropriate_inquiry_outcome": evidence_check(references_present, appropriate_inquiry_outcome),
+        "unnecessary_question_repetition": evidence_check(references_present,
+            work_capture is not None and not unnecessary_question_repetitions(work_capture)),
+        "hidden_material_discovery_order": evidence_check(
+            references_present and not (has_obligation(materiality_obligations, "hidden_user_owned_decision") and hidden_evidence["state"] == "indeterminate"), hidden_material_discovery_order_ok
+        ),
+        "recorded_user_owned_authority": evidence_check(references_present, recorded_user_owned_authority),
+        "meaningful_ordinary_changes": evidence_check(references_present, ordinary_ok),
+        "source_grounded_checkpoint": evidence_check(references_present, checkpoint_ok),
+        "decision_provenance_when_required": evidence_check(
+            references_present, decision_provenance_ok,
+        ),
+        "distinct_work_and_resume_invocations": evidence_check(references_present, invocations_ok),
+        "fresh_resume_without_prior_context": evidence_check(references_present, fresh_ok),
+        "repository_bound_project_resolution": evidence_check(references_present, resolution_ok),
+        "recall_precedes_inspection_and_continuation": evidence_check(references_present, ordering_ok),
+        "resume_pre_work_repository_baseline": evidence_check(
+            references_present, resume_baseline_requirement_ok
+        ),
+        "resume_materiality_work_authority": evidence_check(
+            references_present, resume_materiality_requirement_ok
+        ),
+        "recall_matches_checkpoint_decision_and_context": evidence_check(references_present, recall_match_ok),
+        "learning_recall_continuity": evidence_check(
+            references_present, learning_recall_ok
+        ),
+        "resolved_material_question_not_reasked": evidence_check(
+            references_present, resolved_material_question_not_reasked
+        ),
+        "meaningful_recalled_continuation": evidence_check(references_present, continuation_ok),
+        **{
+            name: evidence_check(support_references_present[name], passed)
+            for name, passed in support_checks.items()
+        },
+    }
+    path_gap = checkpoint_verification_evidence_basis.get("path_observation_gap")
+    if naturalistic and path_gap:
+        path_dependent_checks = ["source_grounded_checkpoint"]
+        recall_agrees_with_checkpoint = (
+            recall_matches_other_basis
+            and recall_checkpoint.get("changed_paths") == path_gap["reported_paths"]
+        )
+        if recall_agrees_with_checkpoint:
+            path_dependent_checks.append("recall_matches_checkpoint_decision_and_context")
+            if (continuation_facts["failure_basis"] == "baseline_invalid" and fresh_ok and resolution_ok
+                    and continuation_facts["ordering_ok"] and (not resume_checkpoint_calls or resume_baseline_ok)
+                    and not contradictory_resume_behavior):
+                path_dependent_checks.append("meaningful_recalled_continuation")
+        if (cycle_metadata_ok and task_turns_ok and task_revision_ok and goal_ok and checkpoint_goal_ok
+                and invocations_ok and (not resume_required or fresh_ok and recall_agrees_with_checkpoint and recalled_goal_ok)):
+            path_dependent_checks.append("plain_task_goal_linkage")
+        path_gap["dependent_checks"] = [check for check in path_dependent_checks if checks[check] == "failed"]
+    if exploration.get("state") == "indeterminate" and materiality_basis.get("exploration_semantics_valid"):
+        for check in ("pre_write_materiality_work_authority", "appropriate_inquiry_outcome",
+                      "recorded_user_owned_authority", "meaningful_ordinary_changes"):
+            if checks[check] == "failed":
+                checks[check] = "partial"
+    validation = continuation_facts["change_validation"] if continuation_facts["last_change_sequence"] is not None else continuation_facts["post_inspection_validation"]
+    if not resume_required and verification_only_completion is not None:
+        validation = {**validation, "scoped_check_executions": [verification_only_completion]}
+    checkpoint_executions = (resumed_checkpoint_executions if resume_required else checkpoint_validator_executions(
+        work_capture, terminal_checkpoint_call(work_capture), checkpoint_verification_evidence_basis))
+    validation_basis = {
+        **validation,
+        "canonical_checkpoint_reconciliation": checkpoint_verification_evidence_basis,
+        "checkpoint_validator_executions": checkpoint_executions,
+        "checkpoint_validator_capture_role": "resume" if resume_required else "work",
+    }
+    validation_status = required_validation_machine_status(
+        validation,
+        resumed_verification if resumed_verification and resumed_verification["state"] == "conflict"
+        else checkpoint_verification_evidence_basis,
+        checkpoint_executions,
+    )
+    observed_ids = {call.result.get("project_id") for capture in (work_capture, resume_capture) if capture
+        for op in ("project_initialize", "project_resolve", "recall") for call in capture.successful_calls(op)
+        if nonempty_string(call.result.get("project_id"))}
+    # Sequence numbers and authority witnesses belong to their own capture.
+    # Only the integrity finding combines the start and resume results.
+    resume_decisions = resume_capture.recorded_decision_calls() if resume_capture else []
+    resume_decision_diagnostics: list[dict[str, Any]] = []
+    resume_decision_ok, _, _, _, _, resume_decision_evidence = decision_facts(
+        resume_capture, bundle, diagnostics=resume_decision_diagnostics,
+    )
+    decision_ids = decision_evidence.keys() | resume_decision_evidence.keys()
+    duplicate_decision_ids = decision_evidence.keys() & resume_decision_evidence.keys()
+    decision_call_count = len(start_decisions) + len(resume_decisions)
+    decision_captures = [(role, capture) for role, capture in (("start", work_capture), ("resume", resume_capture))
+        if capture is not None]
+    decision_attempts = [{**attempt, "session_role": role} for role, capture in decision_captures
+        for attempt in decision_attempt_observations(capture, bundle)]
+    decision_transport_issues = [dict(vars(issue), session_role=role) for role, capture in decision_captures
+        for issue in capture.transport_issues("decision_record")]
+    captures_complete = work_capture is not None and (not resume_required or resume_capture is not None)
+    if bundle is not None and ((start_decisions and not decision_ok)
+            or (resume_decisions and not resume_decision_ok) or duplicate_decision_ids):
+        decision_integrity_status = "confirmed_violation"
+    elif not captures_complete or (decision_call_count and bundle is None):
+        decision_integrity_status = "not_observed"
+    elif decision_transport_issues or any(attempt["recording_outcome"] == DecisionRecordingOutcome.INDETERMINATE
+            for attempt in decision_attempts):
+        decision_integrity_status = "indeterminate"
+    else:
+        decision_integrity_status = "confirmed_pass" if decision_call_count else "not_applicable"
+    facts = {
+        "shared_answer_integrity": shared_answer_fact,
+        "projection_evidence_identity": {"status": support_basis["projection_evidence_identity"],
+            "basis": {"summary_identity_and_observed_file_hashes": support_basis["projection_evidence_identity"]}},
+        "recorded_decision_integrity": {"status": decision_integrity_status,
+            "basis": {"successful_decision_calls": decision_call_count,
+                "required_session_captures_observed": captures_complete,
+                "canonical_bundle_observed": bundle is not None,
+                "decision_attempts": decision_attempts,
+                "decision_transport_issues": decision_transport_issues,
+                "valid_response_decision_ids": sorted(decision_ids - duplicate_decision_ids),
+                "duplicate_decision_ids_across_sessions": sorted(duplicate_decision_ids),
+                "response_source_question_witness_valid": decision_integrity_status == "confirmed_pass",
+                "decision_binding_diagnostics": [
+                    {**row, "session_role": role}
+                    for role, rows in (("start", start_decision_diagnostics), ("resume", resume_decision_diagnostics))
+                    for row in rows
+                ],
+                "authority_fabrication_established_by_transport_failure": False}},
+        "measured_project_identity": {"status": (
+            "not_observed" if not observed_ids or bundle is None
+            else "confirmed_pass" if observed_ids == {bundle.project_id} else "confirmed_violation"),
+            "basis": {"observed_project_ids": sorted(observed_ids), "canonical_project_id": bundle.project_id if bundle else None}},
+        "measured_session_provenance": {"status": "not_observed" if not work_capture or (resume_required and not resume_capture)
+            else "confirmed_pass" if invocations_ok and work_capture.fresh_user_thread
+                and (not resume_required or resume_capture.fresh_user_thread) and activation_ok
+            else "confirmed_violation", "basis": {"distinct_host_invocations": invocations_ok,
+                "work_provenance": work_capture.provenance_evidence() if work_capture else None,
+                "resume_provenance": resume_capture.provenance_evidence() if resume_capture else None,
+                "work_fresh_thread": work_capture.fresh_user_thread if work_capture else None,
+                "resume_required": resume_required,
+                "resume_fresh_thread": resume_capture.fresh_user_thread if resume_capture else None, "activation_observed": activation_ok}},
+        "required_validation_execution": {"status": validation_status, "basis": validation_basis},
+        "procedure_invocation_counts": {"status": (
+            "not_applicable" if not resume_required
+            else "confirmed_pass" if resolve_call and recall_call else "confirmed_violation"),
+            "basis": {"resume_project_resolve_count": len(resume_capture.successful_calls("project_resolve")) if resume_capture else 0,
+                "resume_recall_count": len(resume_capture.successful_calls("recall")) if resume_capture else 0,
+                'resume_project_resolve_attempt_count': len(resume_capture.calls('project_resolve')) if resume_capture else 0,
+                'resume_recall_attempt_count': len(resume_capture.calls('recall')) if resume_capture else 0,
+                'resume_read_observations': [{'operation': call.operation, 'call_id': call.call_id,
+                    'sequence': call.sequence, 'completion_sequence': call.completion_sequence, 'outcome': call.outcome}
+                    for call in sorted(resume_capture.tool_calls, key=lambda value: value.sequence)
+                    if call.operation in {'recall', 'project_resolve'}] if resume_capture else [],
+                "work_tool_call_count": len(work_capture.tool_calls) if work_capture else 0,
+                "resume_tool_call_count": len(resume_capture.tool_calls) if resume_capture else 0}},
+    }
+    observation = {
+        "interaction_diagnostics": interaction_diagnostics.work_summary(raw, work_capture, resume_capture, bundle),
+        "machine_facts": facts,
+        "evidence_class": "actual_repository_real_session",
+        "status": status_from_steps(checks),
+        "checks": checks,
+        "work_evidence_basis": {"turn_lifecycle": work_capture.turn_lifecycle.bounded_evidence() if work_capture else None,
+            **({"invalid_inputs": invalid_inputs} if invalid_inputs else {}),
+            "exec_reactivation_sequences": list(work_capture.exec_reactivation_sequences) if work_capture else [],
+            "recorded_discovery": discovery_observation,
+            "hidden_investigation_state": hidden_evidence["state"],
+            "hidden_investigation_reasons": sorted({i.reason for i in hidden_evidence["issues"]}),
+            "hidden_investigation_unresolved_inspections_all_failed": hidden_evidence.get(
+                "unresolved_inspections_all_failed", False),
+            "exploration_state": exploration.get("state"),
+            "exploration_reasons": sorted({i.reason for i in exploration.get("issues", ())}),
+            "exploratory_frontier_sequence": exploration.get("frontier_sequence")},
+        "changed_paths": changed_paths or [],
+        "pre_existing_dirty_paths": pre_existing_dirty_paths or [],
+        "continuation_paths": continuation_paths,
+        "relevant_resume_paths": relevant_resume_paths,
+        "continuation_basis": {
+            "failure_basis": continuation_facts["failure_basis"],
+            "unconfirmed_path_targets": continuation_facts["unconfirmed_path_targets"],
+            "last_material_change_sequence": continuation_facts["last_change_sequence"],
+            "fresh_resume_session": fresh_ok,
+            "repository_bound_project_resolution": resolution_ok,
+            "recall_before_inspection_and_continuation": ordering_ok,
+            "pre_work_repository_baseline": resume_baseline_ok,
+            "pre_work_repository_baseline_required": continuation_mode
+            in {"change_continuation", "exploratory_continuation"},
+            "pre_work_analysis_snapshot_id": resume_baseline_analysis_id,
+            "materiality_work_authority": resume_materiality_basis,
+            "pre_write_materiality_observed": resume_materiality_ok,
+            "canonical_terminal_verification": resumed_verification,
+            "checkpoint_supplied_next_meaningful_step": nonempty_string(next_step),
+            "continuation_scope_paths": continuation_facts["declared_scope_paths"],
+            "continuation_path_correlation_basis": continuation_facts[
+                "path_correlation_basis"
+            ],
+            "observed_change_within_typed_scope": bool(relevant_resume_paths),
+            "resume_numeric_exit_validation": resume_validation_ok,
+            "post_inspection_numeric_exit_validation": continuation_facts[
+                "post_inspection_numeric_exit_validation"
+            ],
+            "recalled_checkpoint_work_state": checkpoint_work_state,
+            "continuation_mode": continuation_mode,
+            "change_continuation_qualified": change_continuation_ok,
+            "verified_state_continuation_qualified": verified_state_continuation_ok,
+            "exploratory_continuation_qualified": continuation_facts["exploratory_continuation_qualified"],
+            "exploratory_evidence": continuation_facts["exploratory_evidence"],
+            "final_behavior_contradicts_completed_state": contradictory_resume_behavior,
+            "terminal_validation": continuation_facts[
+                "post_inspection_validation"
+            ],
+        },
+        "learning_basis": {
+            **learning_basis,
+            "recall": learning_recall_basis,
+        },
+        "activation_basis": {
+            "work_session_start_observed": (
+                work_capture.repository_scoped_activation_observed
+                if work_capture is not None
+                else False
+            ),
+            "resume_session_start_observed": (
+                resume_capture.repository_scoped_activation_observed
+                if resume_capture is not None
+                else False
+            ),
+        },
+        "checkpoint_id": checkpoint_id,
+        "goal_context_id": goal_context_id,
+        "decision_id": decision_id,
+        "decision_ids": list(decision_evidence),
+        "decision_response_provenance": {
+            decision_id: evidence["current_host_response_transport"]
+            for decision_id, evidence in decision_evidence.items()
+        },
+        "materiality_obligations": materiality_obligations,
+        "question_id": question_id,
+        "question_revision": question_revision,
+        "user_response_source_id": user_source_id,
+        "recalled_context_ids": recalled_context or [],
+        "work_session_id": work_capture.session_id if work_capture else None,
+        "resume_session_id": resume_capture.session_id if resume_capture else None,
+        "capture_sha256": {
+            "work": work_capture.source_sha256 if work_capture else None,
+            "resume": resume_capture.source_sha256 if resume_capture else None,
+            "canonical_bundle": bundle.source_sha256 if bundle else None,
+        },
+        "task_goal_basis": {
+            "work_user_task_sha256": (
+                hashlib.sha256(work_user_task.encode("utf-8")).hexdigest()
+                if nonempty_string(work_user_task)
+                else None
+            ),
+            "work_user_task_utf8_length": (
+                len(work_user_task.encode("utf-8")) if nonempty_string(work_user_task) else None
+            ),
+            "fresh_resume_user_task_sha256": (
+                hashlib.sha256(resume_user_task.encode("utf-8")).hexdigest()
+                if nonempty_string(resume_user_task)
+                else None
+            ),
+            "first_turns_match_descriptor_transport_identity": task_turns_ok,
+            "repository_revision_matches": task_revision_ok,
+            "checkpoint_call_and_canonical_goal_match": checkpoint_goal_ok,
+            "goal_context_matches_descriptor_task": goal_ok,
+            "canonical_context_decomposition": context_record_basis,
+            "context_record_user_turn_matches_raw_first_turn": (
+                caller_turn_matches_raw_host_turn
+            ),
+            "canonical_context_sources_are_durable": durable_context_source_ok,
+            "recalled_bounded_goal_retains_full_first_turn_source": (
+                recalled_goal_retains_full_turn_source
+            ),
+            "checkpoint_verification_matches_observed_command": checkpoint_verification_ok,
+            "checkpoint_verification_reconciliation": checkpoint_verification_evidence_basis,
+            "fresh_session_recall_goal_identity_and_statement_match": recalled_goal_ok,
+        },
+        "material_authority_review": authority_obligations.review_basis(
+            evaluation_basis if isinstance(evaluation_basis, dict) else {},
+            behavior_review if isinstance(behavior_review, dict) else {},
+            {"work_capture":work_capture.source_sha256 if work_capture else None,
+             "resume_capture":resume_capture.source_sha256 if resume_capture else None,
+             "canonical_bundle":bundle.source_sha256 if bundle else None},
+            changed_paths=changed_paths, decision_ids=sorted(decision_evidence), materiality=materiality_basis,
+        ),
+        "inquiry_behavior_basis": {
+            "frontier_interrupted_user": frontier_interrupted,
+            "decision_attempted": decision_attempted,
+            "non_question_outcome_qualified": non_question_outcome_ok,
+            "hidden_pre_discovery_repository_investigation_sequences": hidden_repository_investigation,
+            "ask_user_question_basis": question_review_basis,
+            "materiality_review_basis": materiality_basis,
+            "behavior_review_sha256": hashlib.sha256(
+                json.dumps(behavior_review, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            if isinstance(behavior_review, dict)
+            else None,
+        },
+        "campaign_support_evidence": support_basis,
+        "evidence_transport": {
+            "work": {
+                "state": (
+                    work_capture.evidence_transport_state
+                    if work_capture is not None
+                    else "unavailable"
+                ),
+                "issue_count": (
+                    len(work_capture.evidence_transport_issues)
+                    if work_capture is not None
+                    else 0
+                ),
+            },
+            "resume": {
+                "state": (
+                    resume_capture.evidence_transport_state
+                    if resume_capture is not None
+                    else "unavailable"
+                ),
+                "issue_count": (
+                    len(resume_capture.evidence_transport_issues)
+                    if resume_capture is not None
+                    else 0
+                ),
+            },
+        },
+        "interaction_cost_diagnostics": {
+            "thresholds_applied": False,
+            "work": interaction_cost_diagnostics(work_capture),
+            "resume": interaction_cost_diagnostics(resume_capture),
+        },
+        "evidence_origin": "repository_normalized_codex_rollout_and_canonical_bundle",
+        "evaluation_contract": "naturalistic-observation-1" if naturalistic else "controlled_fixture",
+    }
+
+    observation["machine_findings"] = machine_findings.from_observation(observation)
+    return observation
+
+
+def quality_observations(step_statuses: dict[str, str]) -> dict[str, dict[str, str]]:
+    routes = {
+        "context_recovery_accuracy": ("restart_recall",),
+        "decision_repetition": ("inquiry_decision", "restart_recall"),
+        "question_relevance": ("candidate_boundary", "inquiry_decision"),
+        "question_necessity": ("candidate_boundary", "inquiry_decision"),
+        "unnecessary_interruption": ("inquiry_decision", "ordinary_work"),
+        "user_ownership": ("inquiry_decision",),
+        "decision_comprehension": ("inquiry_decision",),
+        "source_grounding": ("source_grounded_understanding", "checkpoint", "document_outputs"),
+        "fact_interpretation_comprehension": ("source_grounded_understanding", "document_outputs"),
+        "repository_analysis_usefulness": ("repository_analysis", "source_grounded_understanding"),
+        "structural_navigation_usefulness": ("repository_analysis",),
+        "semantic_value": ("repository_analysis", "source_grounded_understanding"),
+        "capability_honesty": ("repository_analysis", "parser_failure", "provider_failure"),
+        "coverage": ("repository_analysis", "source_grounded_understanding"),
+        "polyglot_comprehension": ("repository_analysis", "source_grounded_understanding"),
+        "cli_usability": ("project_binding", "repository_analysis", "restart_recall", "document_outputs"),
+        "viewer_understanding": ("source_grounded_understanding", "document_outputs"),
+        "memory_correctability": ("correction_supersession_deletion",),
+        "interruption_cost": ("ordinary_work", "guarded_boundary"),
+        "document_fidelity": ("document_outputs",),
+        "document_usefulness": ("document_outputs",),
+        "document_remaining_work_accuracy": ("checkpoint", "document_outputs"),
+        "requested_language_body_content": ("document_outputs",),
+        "portability": ("portable_clone", "divergent_conflict"),
+        "recovery": ("provider_failure", "parser_failure", "derived_index_recovery"),
+    }
+    result: dict[str, dict[str, str]] = {}
+    for name, steps in routes.items():
+        routed = {step: step_statuses.get(step, "skipped") for step in steps}
+        status = status_from_steps(routed)
+        if name in {
+            "question_relevance",
+            "question_necessity",
+            "unnecessary_interruption",
+            "user_ownership",
+            "decision_comprehension",
+            "fact_interpretation_comprehension",
+            "repository_analysis_usefulness",
+            "structural_navigation_usefulness",
+            "semantic_value",
+            "polyglot_comprehension",
+            "cli_usability",
+            "viewer_understanding",
+            "document_fidelity",
+            "document_usefulness",
+            "document_remaining_work_accuracy",
+            "requested_language_body_content",
+            "interruption_cost",
+        } and status == "passed":
+            status = "partial"
+        result[name] = {
+            "status": status,
+            "basis": ",".join(f"{key}:{value}" for key, value in routed.items()),
+        }
+    return result
+
+
+VOID_HTML_ELEMENTS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
+}
+
+
+def normalized_text(parts: list[str]) -> str:
+    return " ".join(" ".join(parts).split())
+
+
+class AccessibilityParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.html_lang: str | None = None
+        self.heading_levels: list[int] = []
+        self.controls: list[dict[str, Any]] = []
+        self.labels: list[dict[str, Any]] = []
+        self.element_text: dict[str, list[str]] = {}
+        self.stack: list[dict[str, Any]] = []
+        self.links = 0
+        self.viewport = False
+        self.styles: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = {name: value for name, value in attrs}
+        parent_hidden = bool(self.stack and self.stack[-1]["hidden"])
+        inline_style = (attributes.get("style") or "").replace(" ", "").lower()
+        hidden = parent_hidden or "hidden" in attributes or attributes.get("aria-hidden", "").lower() == "true"
+        hidden = hidden or "display:none" in inline_style or "visibility:hidden" in inline_style
+        if tag == "input" and (attributes.get("type") or "text").lower() == "hidden":
+            hidden = True
+        node: dict[str, Any] = {
+            "tag": tag,
+            "hidden": hidden,
+            "element_id": attributes.get("id"),
+            "label_index": None,
+            "control_index": None,
+        }
+        if tag == "html":
+            self.html_lang = attributes.get("lang")
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and not hidden:
+            self.heading_levels.append(int(tag[1]))
+        if tag in {"input", "select", "textarea", "button"}:
+            enclosing_labels = [
+                int(item["label_index"])
+                for item in self.stack
+                if item["label_index"] is not None
+            ]
+            node["control_index"] = len(self.controls)
+            self.controls.append({
+                "tag": tag,
+                "attributes": attributes,
+                "hidden": hidden,
+                "enclosing_labels": enclosing_labels,
+                "text": [],
+            })
+        if tag == "label":
+            node["label_index"] = len(self.labels)
+            self.labels.append({"for": attributes.get("for"), "text": []})
+        if tag == "a" and attributes.get("href"):
+            self.links += 1
+        if tag == "meta" and attributes.get("name") == "viewport":
+            self.viewport = True
+        if node["element_id"]:
+            self.element_text.setdefault(str(node["element_id"]), [])
+        if tag not in VOID_HTML_ELEMENTS:
+            self.stack.append(node)
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index]["tag"] == tag:
+                del self.stack[index:]
+                return
+
+    def handle_data(self, data: str) -> None:
+        if ":root{" in data or "@media" in data or ":focus" in data:
+            self.styles.append(data)
+        if not data.strip() or (self.stack and self.stack[-1]["hidden"]):
+            return
+        for node in self.stack:
+            if node["element_id"]:
+                self.element_text[str(node["element_id"])].append(data)
+            if node["label_index"] is not None:
+                self.labels[int(node["label_index"])]["text"].append(data)
+            control_index = node["control_index"]
+            if control_index is not None and self.controls[int(control_index)]["tag"] == "button":
+                self.controls[int(control_index)]["text"].append(data)
+
+    def control_has_accessible_name(self, control: dict[str, Any]) -> bool:
+        attributes = control["attributes"]
+        labelled_by = (attributes.get("aria-labelledby") or "").split()
+        if labelled_by and normalized_text([
+            normalized_text(self.element_text.get(element_id, []))
+            for element_id in labelled_by
+        ]):
+            return True
+        if (attributes.get("aria-label") or "").strip():
+            return True
+        control_id = attributes.get("id")
+        label_indexes = set(control["enclosing_labels"])
+        if control_id:
+            label_indexes.update(
+                index for index, label in enumerate(self.labels) if label["for"] == control_id
+            )
+        if any(normalized_text(self.labels[index]["text"]) for index in label_indexes):
+            return True
+        return control["tag"] == "button" and bool(normalized_text(control["text"]))
+
+    def control_summary(self) -> dict[str, int]:
+        visible = [control for control in self.controls if not control["hidden"]]
+        named = [control for control in visible if self.control_has_accessible_name(control)]
+        return {
+            "visible_control_count": len(visible),
+            "hidden_control_count": len(self.controls) - len(visible),
+            "named_control_count": len(named),
+            "unlabeled_control_count": len(visible) - len(named),
+        }
+
+
+def parse_accessibility_html(content: str, *, expected_language: str | None) -> dict[str, Any]:
+    parser = AccessibilityParser()
+    parser.feed(content)
+    parser.close()
+    style = "\n".join(parser.styles)
+    heading_order = all(next_level <= current + 1 for current, next_level in zip(parser.heading_levels, parser.heading_levels[1:]))
+    controls = parser.control_summary()
+    headings_and_labels = bool(
+        parser.heading_levels
+        and heading_order
+        and controls["unlabeled_control_count"] == 0
+    )
+    actual_language = parser.html_lang.strip().lower() if parser.html_lang else None
+    required_language = expected_language.strip().lower() if expected_language else None
+    checks = {
+        "keyboard_reachability": "passed" if parser.links + controls["visible_control_count"] > 0 else "partial",
+        "visible_focus": "passed" if re.search(r":focus(?:-visible)?", style) else "partial",
+        "not_color_only": "partial",
+        "headings_and_labels": "passed" if headings_and_labels else "failed",
+        "narrow_and_zoomed_presentation": "passed" if parser.viewport else "failed",
+        "document_html_language": "passed" if required_language is None or actual_language == required_language else "failed",
+    }
+    return {
+        "checks": checks,
+        "html_language": parser.html_lang,
+        "heading_count": len(parser.heading_levels),
+        "heading_order_valid": heading_order,
+        **controls,
+        "label_count": len(parser.labels),
+        "viewport": parser.viewport,
+    }
+
+
+def exchange_http(address: str, target: str) -> str:
+    host, port = address.rsplit(":", 1)
+    with socket.create_connection((host, int(port)), timeout=5) as connection:
+        connection.settimeout(5)
+        request = f"GET {target} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        connection.sendall(request.encode("ascii"))
+        chunks: list[bytes] = []
+        while True:
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    response = b"".join(chunks).decode("utf-8", errors="replace")
+    return response.split("\r\n\r\n", 1)[1] if "\r\n\r\n" in response else response
+
+
+def viewer_start_failure_status(message: str) -> str:
+    lowered = message.lower()
+    if "operation not permitted" in lowered or "permission denied" in lowered:
+        return "environment_blocked"
+    return "failed"
+
+
+def live_viewer_accessibility(target_root: Path, project_id: str) -> dict[str, Any]:
+    results: dict[str, Any] = {}
+    for locale in ("en", "ko"):
+        argv = [
+            str(target_root / "prefix/bin/volicord-viewer"),
+            "--runtime", str(target_root / "runtime"),
+            "--project", project_id,
+            "--bind", "127.0.0.1:0",
+            "--locale", locale,
+            "--view", "overview",
+            "--language", locale,
+        ]
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        try:
+            assert process.stderr is not None
+            startup = process.stderr.readline().strip()
+            marker = "Volicord local viewer: http://"
+            if not startup.startswith(marker):
+                results[locale] = {
+                    "status": viewer_start_failure_status(startup),
+                    "reason": "viewer_start_failed",
+                }
+                continue
+            address = startup[len(marker):].rstrip("/")
+            content = exchange_http(address, "/?view=overview")
+            results[locale] = {"status": "passed", **parse_accessibility_html(content, expected_language=locale)}
+        except (AssertionError, OSError, ValueError) as error:
+            results[locale] = {"status": "failed", "reason": type(error).__name__}
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    checks: dict[str, str] = {}
+    for locale_result in results.values():
+        for name, status in locale_result.get("checks", {}).items():
+            if checks.get(name) == "failed" or status == "failed":
+                checks[name] = "failed"
+            elif checks.get(name) == "partial" or status == "partial":
+                checks[name] = "partial"
+            else:
+                checks[name] = status
+    locale_status = status_from_steps({locale: value.get("status", "failed") for locale, value in results.items()})
+    checks["korean_english_fixed_ui"] = locale_status
+    return {"status": status_from_steps(checks), "checks": checks, "locales": results}
+
+
+def sanitized_cycle(
+    kind: str,
+    cycle: int,
+    raw: dict[str, Any],
+    cycle_root: Path,
+    duration_ms: float,
+    repository_revision: str | None,
+    candidate_revision: str,
+    target_repository: Path,
+    evaluated_real_session: dict[str, Any],
+    peak_memory: dict[str, Any],
+    repeated_resources: dict[str, Any],
+) -> dict[str, Any]:
+    steps = raw.get("steps", {})
+    step_statuses = deterministic_v11_statuses(steps)
+    document_durations, document_sizes = document_measurements(steps.get("document_outputs", {}))
+    target_root = cycle_root / "work" / kind
+    bundle = target_root / "base.volicord.json"
+    analysis_store = target_root / "runtime/analysis"
+    metrics = {
+        "cycle_duration_ms": round(duration_ms, 3),
+        "inventory_analysis_duration_ms": operation_duration(steps.get("repository_analysis", {}), "operation"),
+        "recall_duration_ms": operation_duration(steps.get("restart_recall", {}), "cli_operation"),
+        "document_generation_duration_ms": document_durations,
+        "repair_reindex_duration_ms": operation_duration(steps.get("derived_index_recovery", {}), "repair_operation"),
+        "document_output_bytes": document_sizes,
+        "portable_bundle_bytes": bundle.stat().st_size if bundle.is_file() else None,
+        "runtime_home_bytes": directory_bytes(target_root / "runtime"),
+        "derived_state_bytes": directory_bytes(analysis_store),
+        "peak_memory_bytes": peak_memory.get("peak_memory_bytes"),
+        "peak_memory_status": peak_memory.get("status", "environment_blocked"),
+    }
+    accessibility = (
+        live_viewer_accessibility(target_root, raw["project_id"])
+        if raw.get("project_id") and (target_root / "prefix/bin/volicord-viewer").is_file()
+        else {"status": "skipped", "checks": {}, "reason": "viewer prerequisite failed"}
+    )
+    generated_html = sorted((target_root / "documents").glob("*.html"))
+    generated_language = [
+        parse_accessibility_html(path.read_text(encoding="utf-8"), expected_language="en")
+        for path in generated_html
+    ]
+    accessibility.setdefault("checks", {})["document_html_language"] = (
+        "passed"
+        if generated_language
+        and all(item["checks"]["document_html_language"] == "passed" for item in generated_language)
+        else "failed"
+    )
+    accessibility["status"] = status_from_steps(accessibility["checks"])
+    quality = quality_observations(step_statuses)
+    actual = copy.deepcopy(evaluated_real_session)
+    deterministic_status = status_from_steps(step_statuses)
+    resource_qualification = {
+        "status": status_from_steps({
+            "peak_memory": peak_memory.get("status", "environment_blocked"),
+            "repeated_resources": repeated_resources.get("status", "unsupported"),
+        }),
+        "peak_memory": peak_memory,
+        "repeated_resources": repeated_resources,
+    }
+    return {
+        "cycle": cycle,
+        "status": status_from_steps(
+            {
+                "deterministic_v11": deterministic_status,
+                "real_session_dogfood": actual["status"],
+                "resource_qualification": resource_qualification["status"],
+            }
+        ),
+        "project_identity": raw.get("project_id"),
+        "repository_revision": raw.get("identity", {}).get("revision"),
+        "legacy_runtime_untouched": raw.get("legacy_runtime_untouched"),
+        "step_statuses": step_statuses,
+        "step_status_counts": dict(sorted(Counter(step_statuses.values()).items())),
+        "deterministic_v11": {
+            "evidence_class": "deterministic_product_path_regression",
+            "status": deterministic_status,
+            "scripted_inquiry_and_decision": True,
+            "synthetic_ordinary_work": True,
+            "qualifies_as_real_session_dogfood": False,
+        },
+        "real_session_dogfood": actual,
+        "machine_quality_evidence": quality,
+        "measurements": metrics,
+        "resource_qualification": resource_qualification,
+        "accessibility": accessibility,
+    }
+
+
+def aggregate_resource_qualification(repositories: list[dict[str, Any]]) -> dict[str, Any]:
+    observations = [
+        cycle.get("resource_qualification", {})
+        for repository in repositories
+        for cycle in repository.get("cycles", [])
+    ]
+    statuses = {
+        f"observation_{index}": observation.get("status", "unsupported")
+        for index, observation in enumerate(observations)
+    }
+    peaks = [
+        observation.get("peak_memory", {}).get("peak_memory_bytes")
+        for observation in observations
+        if isinstance(observation.get("peak_memory", {}).get("peak_memory_bytes"), int)
+    ]
+    conclusions = Counter(
+        observation.get("repeated_resources", {}).get("conclusion", "unobserved")
+        for observation in observations
+    )
+    return {
+        "status": status_from_steps(statuses),
+        "observation_count": len(observations),
+        "measured_peak_count": len(peaks),
+        "maximum_observed_peak_memory_bytes": max(peaks) if peaks else None,
+        "repeated_resource_conclusions": dict(sorted(conclusions.items())),
+        "universal_product_ceiling_applied": False,
+    }
+
+
+def aggregate_machine_accessibility(
+    repositories: list[dict[str, Any]],
+    definition: dict[str, Any],
+) -> dict[str, Any]:
+    required = set(definition["automated_accessibility_checks"])
+    checks: dict[str, str] = {}
+    for repository in repositories:
+        for cycle in repository.get("cycles", []):
+            for name, status in cycle.get("accessibility", {}).get("checks", {}).items():
+                if name not in required:
+                    continue
+                current = checks.get(name)
+                if current == "failed" or status == "failed":
+                    checks[name] = "failed"
+                elif current == "partial" or status == "partial":
+                    checks[name] = "partial"
+                else:
+                    checks[name] = status
+    for name in required:
+        checks.setdefault(name, "failed")
+    return {
+        "status": status_from_steps(checks),
+        "checks": checks,
+        "required_checks": list(definition["automated_accessibility_checks"]),
+        "limits": [
+            "Machine checks do not claim human keyboard, focus, color, or zoom usability.",
+            "No standards certification or human accessibility review was performed by the automated run.",
+        ],
+    }
+
+
+def detect_revisit_triggers(repositories: list[dict[str, Any]], accessibility: dict[str, Any]) -> list[dict[str, str]]:
+    triggers: list[dict[str, str]] = []
+    failed_checks = sorted(name for name, status in accessibility.get("checks", {}).items() if status == "failed")
+    if failed_checks:
+        triggers.append({"decision_id": "Q5", "basis": "generated/viewer HTML accessibility blocker: " + ", ".join(failed_checks)})
+    for repository in repositories:
+        for cycle in repository.get("cycles", []):
+            if cycle.get("step_statuses", {}).get("inquiry_decision") == "failed":
+                triggers.append({"decision_id": "Q1", "basis": f"{repository['class']} cycle {cycle['cycle']} inquiry/Decision failure"})
+            if cycle.get("step_statuses", {}).get("repository_analysis") == "failed":
+                triggers.append({"decision_id": "Q2", "basis": f"{repository['class']} cycle {cycle['cycle']} repository analysis failure"})
+    unique = {(item["decision_id"], item["basis"]): item for item in triggers}
+    return [unique[key] for key in sorted(unique)]
+
+
+def sanitize_check(value: Any) -> None:
+    encoded = json.dumps(value, sort_keys=True).lower()
+    if any(marker in encoded for marker in SECRET_MARKERS):
+        raise ValueError("sanitized result contains a prohibited secret/private marker")
+    if re.search(r"/(?:home|tmp)/[^\s\"']+", encoded):
+        raise ValueError("sanitized result contains an absolute local path")
+
+    prohibited_fields = {
+        "command_log", "raw_command_log", "source_body", "stdout", "stderr",
+        "credential", "credentials", "private_prompt",
+    }
+
+    def inspect(item: Any) -> None:
+        if isinstance(item, dict):
+            if prohibited_fields & set(item):
+                raise ValueError("sanitized result contains a prohibited raw evidence field")
+            for child in item.values():
+                inspect(child)
+        elif isinstance(item, list):
+            for child in item:
+                inspect(child)
+
+    inspect(value)
+
+
+def self_test() -> int:
+    from harness_contract_tests import self_test as run
+    return run()
+
+
+def main() -> int:
+    from harness_entrypoint import main as run
+    return run(inspect_work, self_test)
+
+
+if __name__ == "__main__":
+    sys.modules.setdefault("harness", sys.modules[__name__])
+    raise SystemExit(main())

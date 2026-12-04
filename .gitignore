@@ -29,7 +29,6 @@
 /scratch/
 *.log
 
-# Reconstruction workspace output and local state
-/rebuild/target/
+# Local validation and review state
 /.local/
-/rebuild/.local/
+__pycache__/

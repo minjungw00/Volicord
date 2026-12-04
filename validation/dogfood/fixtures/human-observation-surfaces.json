@@ -1,0 +1,175 @@
+{
+  "origin": "authored_changed_surface_inventory_not_human_evidence",
+  "diagnostic_candidate": "b57b47a5ced212d2867c4f0b8bcf856841381e33",
+  "observation_blocks": [
+    {
+      "id": "overview",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs",
+        "crates/volicord-viewer/src/render.rs"
+      ],
+      "required_views": [
+        {
+          "view": "overview"
+        }
+      ],
+      "prompt": "From Overview, explain the Project purpose, current work, state and next step in your own words. Describe what is easy or hard to scan.",
+      "claims": [
+        "project_purpose_vs_current_work_comprehension",
+        "information_hierarchy_comprehension"
+      ]
+    },
+    {
+      "id": "multi-work",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs"
+      ],
+      "required_views": [
+        {
+          "view": "work"
+        }
+      ],
+      "prompt": "Select and compare at least two actual Works in the list, including pagination when present. Describe how you distinguish their goals, boundaries and state and find the selected Work.",
+      "claims": [
+        "multiple_work_comprehension",
+        "information_hierarchy_comprehension"
+      ]
+    },
+    {
+      "id": "work",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs",
+        "crates/volicord-projections/src/explanation.rs",
+        "crates/volicord-projections/src/answers.rs"
+      ],
+      "required_views": [
+        {
+          "view": "work"
+        }
+      ],
+      "prompt": "Describe the actual problem, reported change/investigation, supported effect, verification limits and next step of the selected Work. Say where the explanation fails to explain that work or where information is unavailable. Distinguish current verification and action from retained historical failures; inspect history disclosure when needed and describe whether it burdens ordinary reading.",
+      "claims": [
+        "work_state_and_next_action_comprehension",
+        "evidence_and_analysis_comprehension",
+        "work_meaning_comprehension",
+        "information_hierarchy_comprehension"
+      ]
+    },
+    {
+      "id": "decision",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs",
+        "crates/volicord-projections/src/explanation.rs"
+      ],
+      "required_views": [
+        {
+          "view": "work"
+        }
+      ],
+      "prompt": "Within the actual related Work, describe the recorded choice, alternatives, recommendation, consequences and scope. Distinguish the user’s recorded reason, an absent reason and the agent’s rationale. Unassociated Decisions remain outside Viewer.",
+      "claims": [
+        "displayed_decision_comprehension"
+      ]
+    },
+    {
+      "id": "code-analysis",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs",
+        "crates/volicord-projections/src/understanding.rs",
+        "crates/volicord-operations/src/lib.rs"
+      ],
+      "required_views": [
+        {
+          "view": "repository"
+        }
+      ],
+      "prompt": "Read Repository explanation and follow its exact cited code/Source details. Explain the supported responsibilities, mechanism, relevant analysis freshness/limitations and usable remainder. General diagnostics are available outside Viewer; do not seek a Code catalog or Analysis tool page.",
+      "claims": [
+        "architecture_flow_comprehension",
+        "code_behavior_comprehension",
+        "diagram_usefulness_comprehension",
+        "diagram_readability_comprehension",
+        "evidence_and_analysis_comprehension"
+      ]
+    },
+    {
+      "id": "color-grouping",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs",
+        "crates/volicord-viewer/src/render.rs"
+      ],
+      "required_views": [
+        {
+          "view": "overview"
+        },
+        {
+          "view": "work"
+        }
+      ],
+      "prompt": "First, does any meaning depend only on color with no text/shape cue? Separately, are Works, Decisions or information groups hard to distinguish despite other cues? Describe concrete examples of either.",
+      "claims": [
+        "not_color_only",
+        "multiple_work_comprehension",
+        "information_hierarchy_comprehension"
+      ]
+    },
+    {
+      "id": "keyboard-presentation",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs",
+        "crates/volicord-viewer/src/render.rs"
+      ],
+      "required_views": [
+        {
+          "view": "overview"
+        },
+        {
+          "view": "work"
+        },
+        {
+          "view": "repository"
+        }
+      ],
+      "prompt": "Navigate this same path by keyboard and describe reachability and visible focus. Inspect 390/768/1440 base widths and actual native browser 200% zoom; describe wrapping, readability, grouping and ordinary overflow, separately from diagram scrolling. State interactions you did not inspect.",
+      "claims": [
+        "keyboard_reachability",
+        "visible_focus",
+        "narrow_and_zoomed_presentation"
+      ]
+    },
+    {
+      "id": "input-paint",
+      "affected_paths": [
+        "crates/volicord-viewer/src/reading.rs",
+        "crates/volicord-viewer/src/render.rs",
+        "crates/volicord-viewer/src/http.rs"
+      ],
+      "required_views": [
+        {
+          "view": "overview"
+        },
+        {
+          "view": "work"
+        },
+        {
+          "view": "repository"
+        }
+      ],
+      "prompt": "While selecting Works, following Decisions/code and opening evidence, describe the response to your input and resulting paint. Report delay or disruption you actually experienced and any uninspected interaction; server/export timings are separate evidence.",
+      "claims": [
+        "browser_input_and_paint_responsiveness"
+      ]
+    }
+  ],
+  "separate_evidence": [
+    "Retained snapshot plus canonical history for multiple_work_organization",
+    "Retained original conversation plus canonical Decision for historical user comprehension/rationale fidelity",
+    "Actual execution/authority/context evidence and explicit conflict resolution for high-impact insufficiency",
+    "Fresh exact-candidate five-Work/eight-session Naturalistic campaign, independent Agent review and exact-candidate technical archive"
+  ],
+  "unaffected_historical_claims": [
+    "Historical raw integrity, frozen tasks, actual interaction/authority and setup/resource observations retain their original candidate/time scope",
+    "Historical keyboard/focus/narrow/zoom/input-paint successes remain valid descriptions of the old display; changed controls and layout require fresh observations",
+    "All 26 historical direct answers and recorded not_color_only violation remain unchanged; no old answer formally qualifies the new candidate"
+  ]
+}

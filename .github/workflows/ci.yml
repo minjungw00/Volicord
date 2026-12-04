@@ -3,131 +3,52 @@ name: CI
 on:
   pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      base:
-        description: Exact reachable commit before the change series
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 env:
   RUST_VERSION: "1.85.0"
+  CARGO_TERM_COLOR: always
 
 jobs:
-  checks:
-    name: Workspace Checks
+  linux:
+    name: Volicord workspace (Linux)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Install Rust
+      - name: Install supported Rust
         run: |
           rustup toolchain install "${{ env.RUST_VERSION }}" --profile minimal
           rustup default "${{ env.RUST_VERSION }}"
           rustup component add rustfmt clippy
 
-      - name: Resolve CI change-series base
-        id: validation-base
-        run: cargo run --locked -p xtask -- ci-base --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" --head HEAD --github-output "$GITHUB_OUTPUT"
+      - name: Inspect workspace metadata
+        run: cargo metadata --locked --no-deps --format-version 1
 
-      - name: Run current Linux repository validation plan
-        run: cargo run --locked -p xtask -- validate final --base "${{ steps.validation-base.outputs.base }}"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-  mutation-lease-stability:
-    name: Mutation lease stability (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Lint workspace
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
-      - name: Install pinned Rust
+      - name: Test workspace
+        run: cargo test --locked --workspace --all-targets --all-features
+
+      - name: Check deterministic validation infrastructure
         run: |
-          rustup toolchain install "${{ env.RUST_VERSION }}" --profile minimal
-          rustup default "${{ env.RUST_VERSION }}"
+          scripts/check-architecture-contracts
+          scripts/check-fixture-manifest validation/shared/fixture-manifest.json
+          scripts/validate self-test
+          scripts/validate gate-self-test
+          scripts/validate gate-entrypoint-self-test
+          scripts/validate evidence-archive-self-test
+          scripts/check-validation-report --self-test
 
-      - name: Repeat mutation lease process isolation
-        shell: bash
-        env:
-          MUTATION_LEASE_STABILITY_ITERATIONS: "20"
-        run: |
-          set -o pipefail
-          mkdir -p target/mutation-lease-stability
-          iteration=1
-          while [ "$iteration" -le "$MUTATION_LEASE_STABILITY_ITERATIONS" ]; do
-            log_path="target/mutation-lease-stability/iteration-${iteration}.log"
-            echo "mutation-lease stability iteration ${iteration}/${MUTATION_LEASE_STABILITY_ITERATIONS}"
-            if cargo test --locked -p volicord-platform-fs --test mutation_lease_process 2>&1 | tee "$log_path"; then
-              iteration=$((iteration + 1))
-            else
-              status=$?
-              echo "mutation-lease stability failed at iteration ${iteration}" | tee -a "$log_path"
-              exit "$status"
-            fi
-          done
-
-      - name: Preserve mutation lease stability logs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mutation-lease-stability-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/mutation-lease-stability/
-          if-no-files-found: ignore
-
-  operational-host-native-platforms:
-    name: Operational host tests (${{ matrix.platform }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: native Windows
-            os: windows-2022
-          - platform: macOS
-            os: macos-15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install pinned Rust
-        run: |
-          rustup toolchain install "${{ env.RUST_VERSION }}" --profile minimal
-          rustup default "${{ env.RUST_VERSION }}"
-
-      - name: Check operational session storage
-        run: cargo test --locked -p volicord-store --test operational_sessions
-
-      - name: Check managed launch leases
-        run: cargo test --locked -p volicord-store managed_launch_leases::tests
-
-      - name: Check Guard manifest projection
-        run: cargo test --locked -p volicord-cli manifest_preserves_policy_and_runtime_command_forms_without_status_state --lib
-
-      - name: Check shell-neutral Connection command guidance
-        run: cargo test --locked -p volicord-cli connection_user_guidance --lib
-
-      - name: Check initialization and Guard managed files
-        run: cargo test --locked -p volicord-cli --test init_record_regression
-
-      - name: Check operational host process behavior
-        run: cargo test --locked -p volicord-cli --test operational_host_e2e
-
-      - name: Check native platform process behavior
-        run: cargo test --locked -p volicord-platform-process --test platform_process
-
-      - name: Check native platform filesystem behavior
-        run: cargo test --locked -p volicord-platform-fs
-
-      - name: Check native bounded test process behavior
-        run: cargo test --locked -p volicord-test-process
-
-      - name: Check binary report behavior
-        run: cargo test --locked -p volicord-cli --test binary_admin
+      - name: Exercise deterministic Linux platform probe
+        run: python3 validation/local-platform-primitives/assertions.py

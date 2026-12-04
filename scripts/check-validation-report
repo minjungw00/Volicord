@@ -1,0 +1,1175 @@
+#!/usr/bin/env python3
+"""Check maintained validation report shape and optional V11 capsule semantics."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+from pathlib import Path
+import re
+import runpy
+import shlex
+import subprocess
+import sys
+import tempfile
+from typing import Any, Sequence
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/shared"))
+import gate_evidence
+
+from capsule_contract import (DEPENDENCY_IDENTITIES, FLOW_KEYS, HEAD, PERFORMANCE, REHEARSAL,
+                              REQUIRED_TOOLS, SHA256, V11_CONTRACT, capsule_contract_errors)
+from final_commands import FINAL_COMMANDS, FINAL_COMMAND_LABELS
+
+SECTIONS = (
+    "Status",
+    "Goal",
+    "Accepted decisions being validated",
+    "Input repositories and revisions",
+    "Environment and tool versions",
+    "Candidate approaches",
+    "Commands and configuration",
+    "Observed results",
+    "Coverage and failures",
+    "Performance and resource observations",
+    "Privacy and external transmission",
+    "Acceptance results",
+    "Known limits",
+    "Recommended implementation choice",
+    "Rejected alternatives and reasons",
+    "Reusable primitive decision",
+    "Decision revisit trigger status",
+    "Follow-up work",
+    "Artifacts",
+)
+V11_TEST_FIXTURE = runpy.run_path(str(
+    Path(__file__).resolve().parents[1] /
+    "validation/end-to-end/multi-repository/multi_work_self_test.py"
+))
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+
+
+def report_sections(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    headings = {
+        line.removeprefix("## "): index
+        for index, line in enumerate(lines)
+        if line.startswith("## ")
+    }
+    result: dict[str, str] = {}
+    for section in SECTIONS:
+        start = headings.get(section)
+        if start is None:
+            continue
+        end = next(
+            (index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")),
+            len(lines),
+        )
+        result[section] = "\n".join(lines[start + 1 : end])
+    return result
+
+
+def check_shape_text(text: str) -> list[str]:
+    errors: list[str] = []
+    lines = text.splitlines()
+    if not lines or not re.fullmatch(r"# V\d{2} — .+", lines[0]):
+        errors.append("first line must be '# VNN — <title>'")
+    positions: list[int] = []
+    for section in SECTIONS:
+        heading = f"## {section}"
+        matching = [index for index, line in enumerate(lines) if line == heading]
+        if len(matching) != 1:
+            errors.append(f"expected exactly one heading: {heading}")
+            continue
+        positions.append(matching[0])
+        next_nonblank = next((line for line in lines[matching[0] + 1 :] if line.strip()), "")
+        if not next_nonblank or next_nonblank.startswith("## "):
+            errors.append(f"section has no content: {heading}")
+    if positions != sorted(positions):
+        errors.append("required headings are out of order")
+    return errors
+
+
+def check(path: Path) -> list[str]:
+    return check_shape_text(path.read_text(encoding="utf-8"))
+
+
+def copied_evidence_path(path: Path) -> Path:
+    resolved = path.resolve(strict=True)
+    try:
+        resolved.relative_to(REPOSITORY_ROOT)
+    except ValueError:
+        pass
+    else:
+        ignored = subprocess.run(
+            ["git", "check-ignore", "--quiet", "--no-index", "--", str(resolved)],
+            cwd=REPOSITORY_ROOT,
+            check=False,
+        )
+        if ignored.returncode not in {0, 1}:
+            raise ValueError("could not establish the capsule's ignored-path state")
+        if ignored.returncode == 0:
+            raise ValueError(
+                "capsule-backed documentation validation requires an explicit copy "
+                "outside ignored repository runtime evidence"
+            )
+    return resolved
+
+
+def copied_capsule(path: Path) -> dict[str, Any]:
+    resolved = copied_evidence_path(path)
+    capsule = gate_evidence.read_artifact(resolved)
+    if capsule.value is None:
+        raise ValueError("capsule must be a bounded JSON object")
+    terminal_path = resolved.with_name("gate-result.json")
+    if not terminal_path.is_file():
+        raise ValueError("capsule requires its matching terminal gate result")
+    terminal = gate_evidence.read_artifact(copied_evidence_path(terminal_path)).value
+    if not gate_evidence.terminal_result_matches(terminal, capsule.value, capsule.sha256):
+        raise ValueError("capsule requires its matching terminal gate result")
+    return capsule.value
+
+
+def scalar_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+REPORT_ASSIGNMENT = re.compile(r"^(?P<quote>`?)(?P<label>[a-zA-Z][a-zA-Z0-9_./-]*)(?P=quote)\s*=\s*(?P<value>.+)$")
+
+
+def report_fields(section: str) -> dict[str, list[str]]:
+    fields: dict[str, list[str]] = {}
+    for line in section.splitlines():
+        standalone = re.sub(r"^(?:[-*+] |[0-9]+\. )", "", line.strip())
+        direct = REPORT_ASSIGNMENT.fullmatch(standalone)
+        assignments = ([direct] if direct else
+                       [match for span in re.findall(r"`([^`]+)`", standalone)
+                        if (match := REPORT_ASSIGNMENT.fullmatch(span))])
+        for match in assignments:
+            label, value = match.group("label", "value")
+            value = value.strip()
+            if value.startswith("`") and value.endswith("`"):
+                value = value[1:-1]
+            fields.setdefault(label, []).append(value)
+    return fields
+
+
+def require_values(section: dict[str, list[str]], section_name: str, label: str,
+                   values: list[Any], errors: list[str]) -> None:
+    rendered = [scalar_text(value) for value in values]
+    if sorted(section.get(label, [])) != sorted(rendered):
+        errors.append(
+            f"capsule-backed report section '{section_name}' must record {label} = {', '.join(rendered)}"
+        )
+
+
+def require(section: dict[str, list[str]], section_name: str, label: str, value: Any, errors: list[str]) -> None:
+    require_values(section, section_name, label, [value], errors)
+
+
+def check_capsule_semantics(text: str, capsule: dict[str, Any]) -> list[str]:
+    errors = capsule_contract_errors(capsule)
+    if errors:
+        return errors
+    sections = {name: report_fields(section) for name, section in report_sections(text).items()}
+    inputs = sections.get("Input repositories and revisions", {})
+    environment_section = sections.get("Environment and tool versions", {})
+    commands_section = sections.get("Commands and configuration", {})
+    observed = sections.get("Observed results", {})
+    coverage = sections.get("Coverage and failures", {})
+    privacy = sections.get("Privacy and external transmission", {})
+    acceptance = sections.get("Acceptance results", {})
+    revisit = sections.get("Decision revisit trigger status", {})
+
+    head = capsule["validated_candidate_head"]
+    if head is not None:
+        require(inputs, "Input repositories and revisions", "validated_candidate_head", head, errors)
+    dependencies = capsule["dependency_snapshot"]
+    for path in gate_evidence.QUALIFICATION_INPUTS:
+        for key, value in gate_evidence.qualification_input(capsule, path).items():
+            if key in ("bytes", "sha256", "content_sha256"):
+                require(inputs, "Input repositories and revisions", f"qualification_inputs.{path}.{key}", value, errors)
+    for name in DEPENDENCY_IDENTITIES:
+        identity = dependencies[name]
+        require(inputs, "Input repositories and revisions", f"{name}.path", identity["path"], errors)
+        require(inputs, "Input repositories and revisions", f"{name}.status", identity["status"], errors)
+        if identity["sha256"] is not None:
+            require(inputs, "Input repositories and revisions", f"{name}.sha256", identity["sha256"], errors)
+    fixtures = capsule.get("required_identities", {}).get("fixtures", [])
+    for fixture in fixtures:
+        require(inputs, "Input repositories and revisions",
+                f"fixture.{fixture['id']}.content_sha256", fixture["content_sha256"], errors)
+
+    environment = capsule["execution_environment"]
+    for key, value in environment["platform"].items():
+        require(environment_section, "Environment and tool versions", f"platform.{key}", value, errors)
+    for key, value in environment["python_runtime"].items():
+        require(environment_section, "Environment and tool versions", f"python_runtime.{key}", value, errors)
+    for name in REQUIRED_TOOLS:
+        tool = environment["tools"][name]
+        require(environment_section, "Environment and tool versions", f"tools.{name}.status", tool["status"], errors)
+        require(
+            environment_section,
+            "Environment and tool versions",
+            f"tools.{name}.version" if tool["status"] == "available" else f"tools.{name}.error",
+            tool["version"] if tool["status"] == "available" else tool["error"],
+            errors,
+        )
+    configuration = capsule["gate_configuration"]
+    require(commands_section, "Commands and configuration", "gate_configuration.argv", shlex.join(configuration["argv"]), errors)
+    require(
+        commands_section,
+        "Commands and configuration",
+        "technical_external_network_assertion",
+        configuration["technical_external_network_assertion"],
+        errors,
+    )
+    if configuration["authorization_assertion_id"] is not None:
+        require(
+            commands_section,
+            "Commands and configuration",
+            "authorization_assertion_id",
+            configuration["authorization_assertion_id"],
+            errors,
+        )
+    for key in ("provider_authorization_assertion_id", "provider_model"):
+        if configuration.get(key) is not None:
+            require(
+                commands_section,
+                "Commands and configuration",
+                key,
+                configuration[key],
+                errors,
+            )
+    for key, value in configuration["same_session_artifact_flow"].items():
+        require(commands_section, "Commands and configuration", f"same_session_artifact_flow.{key}", value, errors)
+    final = capsule["final_aggregate"]
+    contract_execution = capsule.get("contract_coverage_execution", {})
+    if isinstance(contract_execution, dict) and contract_execution.get("status") == "passed":
+        for key in ("execution_owner", "mapping_sha256", "mapped_test_count"):
+            require(coverage, "Coverage and failures", f"contract_coverage_execution.{key}",
+                    contract_execution["details"][key], errors)
+    if final["status"] != "not_run":
+        for key in ("status", "command_count", "failure_count"):
+            require(commands_section, "Commands and configuration", f"final_aggregate.{key}", final[key], errors)
+        for command in final["commands"]:
+            label = f"final_command.{command['name']}"
+            require(commands_section, "Commands and configuration", label, shlex.join(command["argv"]), errors)
+            for key in ("outcome", "exit_code", "termination", "spawn_error", "duration_ms"):
+                require(commands_section, "Commands and configuration", f"{label}.{key}", command[key], errors)
+        require(commands_section, "Commands and configuration", "final_summary_sha256", capsule["final_summary_sha256"], errors)
+
+    transmission = configuration["external_transmission"]
+    for key in ("destination", "purpose", "source_scope"):
+        require(privacy, "Privacy and external transmission", f"external_transmission.{key}", transmission[key], errors)
+    require_values(privacy, "Privacy and external transmission", "external_transmission.scope",
+                   transmission["scope"], errors)
+    require(
+        privacy,
+        "Privacy and external transmission",
+        "external_transmission.authorization_assertion",
+        transmission["authorization_assertion"],
+        errors,
+    )
+    provider_transmission = configuration["provider_external_transmission"]
+    for key in ("destination", "purpose", "source_scope", "authorization_assertion"):
+        require(
+            privacy,
+            "Privacy and external transmission",
+            f"provider_external_transmission.{key}",
+            provider_transmission[key],
+            errors,
+        )
+    require_values(privacy, "Privacy and external transmission", "provider_external_transmission.scope",
+                   provider_transmission["scope"], errors)
+    audit = capsule["credential_retention_audit"]
+    if audit["status"] != "not_run":
+        for key in ("status", "reported_status", "execution", *gate_evidence.AUDIT_COUNTS):
+            if key in audit:
+                require(privacy, "Privacy and external transmission", f"credential_retention_audit.{key}", audit[key], errors)
+
+    official = capsule["official_v11"]
+    def projection_fields(value, prefix):
+        for key, item in value.items():
+            label = prefix + "." + key
+            if isinstance(item, dict):
+                yield from projection_fields(item, label)
+            elif not isinstance(item, list):
+                yield label, item
+    for label, value in projection_fields(capsule["dogfood_rehearsal"], "dogfood_rehearsal"):
+        require(observed, "Observed results", label, value, errors)
+    for label, value in projection_fields(dependencies["dogfood_rehearsal"], "dogfood_rehearsal"):
+        require(inputs, "Input repositories and revisions", label, value, errors)
+    provider_qualification = capsule["live_provider_qualification"]
+    require(
+        acceptance,
+        "Acceptance results",
+        "live_provider_qualification.status",
+        provider_qualification["status"],
+        errors,
+    )
+    if provider_qualification["status"] != "not_run":
+        require(
+            observed,
+            "Observed results",
+            "live_provider_qualification.evidence_sha256",
+            provider_qualification["evidence_sha256"],
+            errors,
+        )
+    if official["status"] != "not_run":
+        for key in ("status", "result_sha256", "schema_version",
+                    "technical_contract", "workload_identity",
+                    "required_step_count", "phase_8_ready"):
+            require(observed, "Observed results", f"official_v11.{key}", official[key], errors)
+        for target, count in official["required_by_target"].items():
+            require(coverage, "Coverage and failures",
+                    f"official_v11.required_by_target.{target}", count, errors)
+        for status, count in official["status_counts"].items():
+            require(coverage, "Coverage and failures", f"official_v11.status_counts.{status}", count, errors)
+    require(acceptance, "Acceptance results", "admission_status", capsule.get("admission_status"), errors)
+    require(acceptance, "Acceptance results", "blocking_classification", capsule.get("blocking_classification"), errors)
+    require(acceptance, "Acceptance results", "phase_8_ready", capsule["phase_8_ready"], errors)
+    for key, value in capsule["evidence_archive"].items():
+        require(
+            acceptance,
+            "Acceptance results",
+            f"evidence_archive.{key}",
+            value,
+            errors,
+        )
+    for admission_check in capsule["admission_checks"]:
+        require(
+            acceptance,
+            "Acceptance results",
+            f"admission_check.{admission_check['name']}.status",
+            admission_check["status"],
+            errors,
+        )
+    pre_final = capsule.get("pre_final_candidate_check")
+    if pre_final is not None:
+        require(
+            acceptance,
+            "Acceptance results",
+            "pre_final_candidate_check.status",
+            pre_final["status"],
+            errors,
+        )
+    outcomes = capsule.get("authenticated_codex_outcomes", [])
+    require_values(acceptance, "Acceptance results", "authenticated_codex_outcomes.target",
+                   [outcome["target"] for outcome in outcomes], errors)
+    for outcome in outcomes:
+        require(acceptance, "Acceptance results", f"authenticated_codex_outcomes.{outcome.get('target')}.status", outcome.get("status"), errors)
+        require(acceptance, "Acceptance results", f"authenticated_codex_outcomes.{outcome.get('target')}.classification", outcome.get("classification"), errors)
+    if official["status"] != "not_run":
+        require(
+            revisit,
+            "Decision revisit trigger status",
+            "active_decision_revisit_triggers",
+            capsule["active_decision_revisit_triggers"],
+            errors,
+        )
+        require(
+            revisit,
+            "Decision revisit trigger status",
+            "decision_revisit_trigger_assessment",
+            capsule["decision_revisit_trigger_assessment"],
+            errors,
+        )
+        source = capsule.get("decision_revisit_trigger_source")
+        if isinstance(source, dict):
+            for key, value in source.items():
+                require(
+                    revisit,
+                    "Decision revisit trigger status",
+                    f"decision_revisit_trigger_source.{key}",
+                    value,
+                    errors,
+                )
+    return errors
+
+
+def self_test_capsule() -> dict[str, Any]:
+    head = "a" * 40
+    provider_authorization = gate_evidence.PROVIDER_AUTHORIZATION_ASSERTION
+    qualification_inputs = {
+        path: gate_evidence.qualification_input_identity(path, (REPOSITORY_ROOT / path).read_bytes())
+        for path in gate_evidence.QUALIFICATION_INPUTS
+    }
+    provider_source = qualification_inputs[gate_evidence.PROVIDER_SOURCE_PATH]
+    decision_input = qualification_inputs[gate_evidence.DECISION_REGISTER_PATH]
+    decision_ids = decision_input["decision_register"]["assessed_decision_ids"]
+    fake = runpy.run_path(str(Path(__file__).resolve().parents[1] / "validation/dogfood/rehearsal_test_support.py"))
+    tools = {
+        name: {
+            "argv": [name if name != "python" else "python3", "--version"],
+            "status": "available",
+            "version": f"{name} 1.2.3",
+            "exit_code": 0,
+        }
+        for name in REQUIRED_TOOLS
+    }
+    final_commands = [
+        {
+            "name": name,
+            **fake["fake_final_interval"](index),
+            "argv": list(argv),
+            "outcome": "succeeded",
+            "exit_code": 0,
+            "wrapper_exit_code": 0,
+            "termination": None,
+            "spawn_error": False,
+            "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+            "duration_ms": float(index),
+            "streams": {name: gate_evidence.bytes_identity(b"") for name in gate_evidence.STREAM_NAMES},
+        }
+        for index, (name, argv) in enumerate(
+            zip(FINAL_COMMAND_LABELS, FINAL_COMMANDS), start=1
+        )
+    ]
+    fake["attach_fake_test_targets"](final_commands, qualification_inputs[gate_evidence.COVERAGE_MAPPING_PATH])
+    capsule = {
+        "kind": "validation_handoff_capsule",
+        "gate_invocation": "fixture-gate",
+        "validated_candidate_head": head,
+        "admission_status": "eligible",
+        "blocking_classification": None,
+        "admission_checks": [
+            {"name": "candidate_identity_and_clean_worktree", "status": "passed"},
+            {"name": "operator_external_transmission_authorization", "status": "passed"},
+            {"name": "operator_provider_source_transmission_authorization", "status": "passed"},
+        ],
+        "pre_final_candidate_check": {
+            "name": "pre_final_candidate_identity_and_clean_worktree",
+            "status": "passed",
+        },
+        "execution_environment": {
+            "platform": {
+                "operating_system": "Linux", "release": "6.12.0", "platform_version": "#1 test",
+                "machine": "x86_64", "architecture": "64bit",
+            },
+            "python_runtime": {"implementation": "CPython", "version": "3.13.0", "executable_basename": "python3"},
+            "tools": tools,
+        },
+        "dependency_snapshot": {
+            "candidate_head": head,
+            "qualification_inputs": qualification_inputs,
+            "cargo_lock": {"path": "Cargo.lock", "status": "available", "sha256": "b" * 64},
+            "workspace_manifest": {"path": "Cargo.toml", "status": "available", "sha256": "c" * 64},
+            "fixture_manifest": {"path": "validation/shared/fixture-manifest.json", "status": "available", "sha256": "d" * 64},
+        },
+        "gate_configuration": {
+            "argv": ["scripts/validate", "gate", "--external-network", "available", "--authorize-external-transmission", "v11-test-authorization", "--authorize-provider-source-transmission", provider_authorization, "--provider-model", "test-model"],
+            "argv_status": "complete",
+            "technical_external_network_assertion": "available",
+            "authorization_assertion_id": "v11-test-authorization",
+            "provider_authorization_assertion_id": provider_authorization,
+            "provider_model": "test-model",
+            "external_transmission": {
+                "required": True,
+                "destination": "test Codex service",
+                "purpose": "three bounded health turns",
+                "scope": ["volicord", "small-python", "polyglot-medium"],
+                "source_scope": "bounded prompt and tool result; no source body",
+                "authorization_assertion": "v11-test-authorization",
+            },
+            "provider_external_transmission": {
+                "required": True,
+                "destination": "test Codex service",
+                "purpose": "one bounded provider qualification",
+                "scope": ["validation/privacy/background-provider-qualification/fixtures/bounded-rust/src/lib.rs"],
+                "source_scope": "one bounded maintained Rust source body",
+                "authorization_assertion": provider_authorization,
+            },
+            "same_session_artifact_flow": {
+                "final_artifact_produced_by_gate": True,
+                "v11_preflight_consumed_same_gate_final_artifact": True,
+                "official_v11_consumed_same_gate_final_artifact": True,
+            },
+        },
+        "final_aggregate": {
+            **fake["fake_final_interval"](),
+            "status": "succeeded", "command_count": len(final_commands), "failure_count": 0,
+            "commands": final_commands,
+        },
+        "final_summary_sha256": "e" * 64,
+        "live_provider_qualification": {
+            "status": "passed",
+            "evidence_sha256": "6" * 64,
+            "evidence": {
+                "schema_version": 1,
+                "qualification_id": "background-provider-openai-codex-v1",
+                "production_head": head,
+                "authorization": {
+                    "assertion_id": provider_authorization,
+                    "distinct_from_v11": True,
+                    "supplied_by": "current_invocation",
+                },
+                "provider": {"identity": "openai-codex", "model": "test-model"},
+                "fixture": {"id": "background-provider-bounded-rust-v1", "source_locator": "src/lib.rs",
+                            "source_count": 1, "transmitted_bytes": provider_source["bytes"],
+                            "original_bytes": provider_source["bytes"], "maintained_bytes": provider_source["bytes"],
+                            "content_sha256": provider_source["content_sha256"]},
+                "success": {
+                    "guarded_outcome": "dispatched_and_completed",
+                    "provider_request_outcome": "completed",
+                    "transmission_outcome": "transmitted",
+                    "semantic_annotation_count": 3,
+                    "annotation_provenance_complete": True,
+                },
+                "degradation": {
+                    "guarded_confirmation_consumed": True,
+                    "provider_request_outcome": "provider_unavailable",
+                    "transmission_outcome": "not_transmitted",
+                    "local_canonical_continuity": True,
+                },
+                "retained_evidence": {"source_body": False, "provider_response_body": False, "credential": False},
+            },
+        },
+        "official_v11": {
+            "status": "passed", "result_sha256": "f" * 64,
+            "schema_version": V11_CONTRACT["SCHEMA_VERSION"],
+            "technical_contract": V11_CONTRACT["TECHNICAL_CONTRACT"],
+            "workload_identity": V11_CONTRACT["WORKLOAD_IDENTITY"],
+            "required_by_target": V11_CONTRACT["required_counts"](),
+            "required_step_count": V11_CONTRACT["required_total"](),
+            "status_counts": {"passed": V11_CONTRACT["required_total"](), "partial": 0,
+                              "unsupported": 0, "failed": 0,
+                              "environment_blocked": 0, "skipped": 0},
+            "multi_work_continuity": V11_TEST_FIXTURE["contract_fixture"](
+                SimpleNamespace(**V11_CONTRACT))[2],
+            "phase_8_ready": True,
+            "performance": PERFORMANCE["qualify"]({
+                **{key: 1 for key in PERFORMANCE["METRICS"]},
+                "mcp_sample_count": 1, "mcp_call_count": 1,
+                "sampling_error_count": 0, "analysis_snapshot_count": 1,
+                "analysis_graph_item_count": 1,
+            }, PERFORMANCE["maintained_limits"]()),
+        },
+        "required_identities": {"candidate_head": head, "fixtures": [{"id": "fixture-one", "validation_id": "V11", "content_sha256": "1" * 64}]},
+        "credential_retention_audit": {"status": "passed", "auth_named_file_count": 0, "credential_content_match_count": 0, "scan_error_count": 0},
+        "authenticated_codex_outcomes": [
+            {"target": target, "project_id": "p" * 32,
+             "status": "passed", "classification": "passed"}
+            for target in ("volicord", "small-python", "polyglot-medium")
+        ],
+        "active_decision_revisit_triggers": [],
+        "decision_revisit_trigger_assessment": "reported_by_official_v11",
+        "decision_revisit_trigger_source": {
+            "kind": "accepted_decision_register",
+            "path": "docs/design/open-decisions.md",
+            "content_sha256": qualification_inputs[gate_evidence.DECISION_REGISTER_PATH]["sha256"],
+            "assessed_decision_ids": decision_ids,
+            "assessed_decision_count": len(decision_ids),
+        },
+        "evidence_archive": {
+            "status": "verified",
+            "prerequisites_passed": True,
+            "candidate_head": head,
+            "filename": "validation-evidence-aaaaaaaaaaaa.tar.gz",
+            "sha256": "3" * 64,
+            "size_bytes": 4096,
+            "member_count": 8,
+            "verification_status": "passed",
+        },
+        "phase_8_ready": True,
+    }
+
+
+    provider_stage = capsule["live_provider_qualification"]
+    provider_stage["evidence_sha256"] = gate_evidence.evidence_sha256(provider_stage["evidence"])
+    capsule["preflight"] = {}
+    for name in ("preflight", "official_v11"):
+        capsule[name]["final_use"] = gate_evidence.final_use_view(capsule["gate_invocation"], capsule["final_summary_sha256"])
+    capsule["preflight"]["stdout_identity"] = gate_evidence.bytes_identity(b"fixture preflight response")
+    for stage in gate_evidence.STAGE_INVOCATIONS:
+        capsule[stage].update(gate_evidence.stage_view(True, "passed", {
+            "exit_code": 0, "wrapper_exit_code": 0, "outcome": "succeeded",
+            "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+            "streams": {"stdout": capsule[stage].get("stdout_identity", gate_evidence.bytes_identity(b"")),
+                        "stderr": gate_evidence.bytes_identity(b"")},
+        }))
+    capsule["candidate_continuity_checks"] = fake["fake_candidate_observations"](head, terminal=True)
+    capsule["pre_final_candidate_check"]["details"] = dict(capsule["candidate_continuity_checks"][0]["details"])
+    capsule["official_v11"]["qualification"] = fake["fake_v11_qualification"](
+        head, capsule["gate_invocation"], capsule["final_summary_sha256"])
+    capsule["dependency_snapshot"]["dogfood_rehearsal"] = REHEARSAL["dependencies"](Path(__file__).resolve().parents[1])
+    capsule["contract_coverage_execution"] = fake["fake_contract_evidence"](
+        final_commands, qualification_inputs[gate_evidence.COVERAGE_MAPPING_PATH])
+    with tempfile.TemporaryDirectory(prefix="explicit-fake-rehearsal-") as directory:
+        _, execution, path = fake["fake_owner"](Path(directory) / "dogfood-rehearsal", head,
+            capsule["final_summary_sha256"], "fixture-gate", fake["FIXTURE_PARENT_BINDING_SHA256"])
+        capsule["dogfood_rehearsal"] = REHEARSAL["stage_evidence"](execution, path, head,
+            capsule["final_summary_sha256"], "fixture-gate", capsule["dependency_snapshot"]["dogfood_rehearsal"],
+            parent_binding_sha256=fake["FIXTURE_PARENT_BINDING_SHA256"])
+    return capsule
+
+
+def self_test_report(capsule: dict[str, Any]) -> str:
+    def flat_lines(value: dict[str, Any], prefix: str = "") -> list[str]:
+        lines: list[str] = []
+        for key, item in value.items():
+            label = f"{prefix}.{key}" if prefix else key
+            if isinstance(item, dict):
+                lines.extend(flat_lines(item, label))
+            elif not isinstance(item, list):
+                lines.append(f"{label} = {scalar_text(item)}")
+        return lines
+
+    content = {section: "Maintained test content." for section in SECTIONS}
+    content["Input repositories and revisions"] = "\n".join((
+        *(
+            (f"validated_candidate_head = {capsule['validated_candidate_head']}",)
+            if capsule["validated_candidate_head"] is not None
+            else ()
+        ),
+        *flat_lines({key: value for key, value in capsule["dependency_snapshot"].items()
+                     if key != "qualification_inputs"}),
+        *(f"qualification_inputs.{path}.{key} = {scalar_text(value)}"
+          for path, identity in capsule["dependency_snapshot"].get("qualification_inputs", {}).items()
+          for key, value in identity.items() if key in ("bytes", "sha256", "content_sha256")),
+        *(f"fixture.{fixture['id']}.content_sha256 = {fixture['content_sha256']}"
+          for fixture in capsule["required_identities"]["fixtures"]),
+    ))
+    content["Environment and tool versions"] = "\n".join(flat_lines(capsule["execution_environment"]))
+    final = capsule["final_aggregate"]
+    final_lines = (
+        (
+            *(
+                line
+                for command in final["commands"]
+                for line in (
+                    f"final_command.{command['name']} = {shlex.join(command['argv'])}",
+                    *(
+                        f"final_command.{command['name']}.{key} = {scalar_text(command[key])}"
+                        for key in ("outcome", "exit_code", "termination", "spawn_error", "duration_ms")
+                    ),
+                )
+            ),
+            *flat_lines({"final_aggregate": {key: value for key, value in final.items() if key != "commands"}}),
+            f"final_summary_sha256 = {capsule['final_summary_sha256']}",
+        )
+        if final["status"] != "not_run"
+        else ()
+    )
+    content["Commands and configuration"] = "\n".join((
+        f"gate_configuration.argv = {shlex.join(capsule['gate_configuration']['argv'])}",
+        *flat_lines(capsule["gate_configuration"]),
+        *final_lines,
+    ))
+    official = capsule["official_v11"]
+    observed_values: dict[str, Any] = {"dogfood_rehearsal": capsule["dogfood_rehearsal"]}
+    provider_qualification = capsule["live_provider_qualification"]
+    if provider_qualification["status"] != "not_run":
+        observed_values["live_provider_qualification"] = {
+            "evidence_sha256": provider_qualification["evidence_sha256"]
+        }
+    if official["status"] != "not_run":
+        observed_values["official_v11"] = {
+            key: value for key, value in official.items() if key != "status_counts"
+        }
+        content["Coverage and failures"] = "\n".join(flat_lines({
+            "official_v11": {
+                "status_counts": official["status_counts"],
+                "required_by_target": official["required_by_target"],
+            },
+        }))
+    coverage = capsule.get("contract_coverage_execution", {})
+    if coverage.get("status") == "passed" and isinstance(coverage.get("details"), dict):
+        content["Coverage and failures"] += "\n" + "\n".join(
+            f"contract_coverage_execution.{key} = {scalar_text(coverage['details'][key])}"
+            for key in ("execution_owner", "mapping_sha256", "mapped_test_count"))
+    if observed_values:
+        content["Observed results"] = "\n".join(flat_lines(observed_values))
+    audit_lines = (
+        flat_lines({"credential_retention_audit": {
+            key: value for key, value in capsule["credential_retention_audit"].items() if key not in ("execution", "streams")
+        }}) + ([f"credential_retention_audit.execution = {scalar_text(capsule['credential_retention_audit']['execution'])}"]
+                if "execution" in capsule["credential_retention_audit"] else [])
+        if capsule["credential_retention_audit"]["status"] != "not_run"
+        else []
+    )
+    content["Privacy and external transmission"] = "\n".join((
+        *flat_lines({"external_transmission": capsule["gate_configuration"]["external_transmission"]}),
+        *(f"external_transmission.scope = {target}" for target in capsule["gate_configuration"]["external_transmission"]["scope"]),
+        *flat_lines({"provider_external_transmission": capsule["gate_configuration"]["provider_external_transmission"]}),
+        *(f"provider_external_transmission.scope = {source}" for source in capsule["gate_configuration"]["provider_external_transmission"]["scope"]),
+        *audit_lines,
+    ))
+    content["Acceptance results"] = "\n".join((
+        *flat_lines({
+            "admission_status": capsule["admission_status"],
+            "blocking_classification": capsule["blocking_classification"],
+            "evidence_archive": capsule["evidence_archive"],
+            "live_provider_qualification": {
+                "status": capsule["live_provider_qualification"]["status"]
+            },
+            "phase_8_ready": capsule["phase_8_ready"],
+        }),
+        *(
+            f"admission_check.{value['name']}.status = {value['status']}"
+            for value in capsule["admission_checks"]
+        ),
+        *(
+            (
+                "pre_final_candidate_check.status = "
+                f"{capsule['pre_final_candidate_check']['status']}",
+            )
+            if capsule["pre_final_candidate_check"] is not None
+            else ()
+        ),
+        *(
+            line
+            for outcome in capsule["authenticated_codex_outcomes"]
+            for line in (
+                f"authenticated_codex_outcomes.target = {outcome['target']}",
+                f"authenticated_codex_outcomes.{outcome['target']}.status = {outcome['status']}",
+                f"authenticated_codex_outcomes.{outcome['target']}.classification = {outcome['classification']}",
+            )
+        ),
+    ))
+    if official["status"] != "not_run":
+        content["Decision revisit trigger status"] = "\n".join((
+            f"active_decision_revisit_triggers = {scalar_text(capsule['active_decision_revisit_triggers'])}",
+            f"decision_revisit_trigger_assessment = {capsule['decision_revisit_trigger_assessment']}",
+            *flat_lines(capsule["decision_revisit_trigger_source"], "decision_revisit_trigger_source"),
+            "decision_revisit_trigger_source.assessed_decision_ids = "
+            f"{scalar_text(capsule['decision_revisit_trigger_source']['assessed_decision_ids'])}",
+        ))
+    return "# V11 — Semantic checker self-test\n\n" + "\n\n".join(
+        f"## {section}\n\n{content[section]}" for section in SECTIONS
+    ) + "\n"
+
+
+def self_test() -> int:
+    fully_passed = self_test_capsule()
+    fully_passed_report = self_test_report(fully_passed)
+    assert check_shape_text(fully_passed_report) == []
+    assert check_capsule_semantics(fully_passed_report, fully_passed) == []
+    readiness = "\nphase_8_ready = true\n"
+    assert readiness in fully_passed_report
+    for changed in ("\nphase_8_ready = false\n", "\nother.phase_8_ready = true\n",
+                    "\nphase_8_ready = true\nphase_8_ready = false\n",
+                    "\nphase_8_ready = trueish\n", "\n"):
+        report = fully_passed_report.replace(readiness, changed, 1)
+        assert any("phase_8_ready" in error for error in check_capsule_semantics(report, fully_passed))
+    assert not check_capsule_semantics(fully_passed_report.replace(
+        readiness, "\n| Readiness | `phase_8_ready = true` |\n", 1), fully_passed)
+    malformed_archive = copy.deepcopy(fully_passed)
+    malformed_archive["evidence_archive"]["status"] = []
+    assert any("archive lifecycle" in error for error in capsule_contract_errors(malformed_archive))
+
+    for mutation in ('missing', 'execution', 'inner', 'summary', 'dependency', 'duplicate', 'binding', 'private'):
+        invalid = copy.deepcopy(fully_passed)
+        stage = invalid['dogfood_rehearsal']
+        if mutation == 'missing': del invalid['dogfood_rehearsal']
+        elif mutation == 'execution': stage['execution'] = None
+        elif mutation == 'inner': stage['result']['pipeline']['expected_inner_verdict'] = 'qualified'
+        elif mutation == 'summary': stage['result_sha256'] = '0' * 64
+        elif mutation == 'dependency': del invalid['dependency_snapshot']['dogfood_rehearsal']
+        elif mutation == 'duplicate': stage['invocation_count'] = 2
+        elif mutation == 'binding': stage['result']['gate_binding']['gate_invocation'] = 'another-gate'
+        elif mutation == 'private': stage['result']['raw_rollout'] = 'must remain private'
+        assert capsule_contract_errors(invalid), mutation
+
+    for metric in ("v11_duration_ms", "post_warmup_analysis_growth_bytes"):
+        invalid = copy.deepcopy(fully_passed)
+        invalid["official_v11"]["performance"]["observed"][metric] = (
+            PERFORMANCE["maintained_limits"]()[metric] + 1
+        )
+        assert capsule_contract_errors(invalid)
+        invalid["official_v11"]["performance"] = PERFORMANCE["qualify"](
+            invalid["official_v11"]["performance"]["observed"], PERFORMANCE["maintained_limits"]()
+        )
+        assert capsule_contract_errors(invalid)
+
+    def without_official_v11(capsule: dict[str, Any]) -> None:
+        capsule["preflight"] = {"status": "not_run"}
+        capsule["official_v11"] = {
+            "status": "not_run",
+            "result_sha256": None,
+            "required_step_count": 0,
+            "status_counts": {},
+            "phase_8_ready": False,
+        }
+        capsule["credential_retention_audit"] = {
+            "status": "not_run",
+            "auth_named_file_count": 0,
+            "credential_content_match_count": 0,
+            "scan_error_count": 0,
+        }
+        capsule["authenticated_codex_outcomes"] = []
+        capsule["active_decision_revisit_triggers"] = None
+        capsule["decision_revisit_trigger_assessment"] = "not_run"
+        capsule["decision_revisit_trigger_source"] = None
+        capsule["evidence_archive"]["prerequisites_passed"] = False
+        capsule["phase_8_ready"] = False
+
+    def without_provider(capsule: dict[str, Any]) -> None:
+        capsule["dogfood_rehearsal"] = REHEARSAL["not_run_stage"]()
+        capsule["live_provider_qualification"] = {
+            "status": "not_run",
+            "evidence_sha256": None,
+            "evidence": None,
+        }
+
+    admission_blocked = copy.deepcopy(fully_passed)
+    admission_blocked["admission_status"] = "blocked"
+    admission_blocked["blocking_classification"] = "authorization_blocked"
+    admission_blocked["admission_checks"][1]["status"] = "authorization_blocked"
+    admission_blocked["pre_final_candidate_check"] = None
+    admission_blocked["gate_configuration"]["authorization_assertion_id"] = None
+    admission_blocked["gate_configuration"]["argv"] = admission_blocked[
+        "gate_configuration"
+    ]["argv"][:-2]
+    admission_blocked["gate_configuration"]["same_session_artifact_flow"] = {
+        key: False for key in FLOW_KEYS
+    }
+    admission_blocked["final_aggregate"] = {
+        "status": "not_run", "command_count": 0, "failure_count": 0, "commands": [],
+    }
+    admission_blocked["final_summary_sha256"] = None
+    admission_blocked["contract_coverage_execution"] = {"status": "not_run"}
+    without_official_v11(admission_blocked)
+    without_provider(admission_blocked)
+    assert check_capsule_semantics(
+        self_test_report(admission_blocked), admission_blocked
+    ) == []
+
+    impossible_admission = copy.deepcopy(admission_blocked)
+    impossible_admission["phase_8_ready"] = True
+    assert any(
+        "phase_8_ready" in error
+        for error in capsule_contract_errors(impossible_admission)
+    )
+
+    coverage_failed = copy.deepcopy(fully_passed)
+    without_official_v11(coverage_failed)
+    without_provider(coverage_failed)
+    coverage_failed['blocking_classification'] = 'contract_coverage_execution_failed'
+    coverage_failed['contract_coverage_execution'] = {'status': 'failed'}
+    coverage_failed['gate_configuration']['same_session_artifact_flow'] = {
+        key: index == 0 for index, key in enumerate(FLOW_KEYS)}
+    assert check_capsule_semantics(self_test_report(coverage_failed), coverage_failed) == []
+    coverage_failed['contract_coverage_execution']['status'] = 'passed'
+    assert check_capsule_semantics(self_test_report(coverage_failed), coverage_failed)
+
+    final_failed = copy.deepcopy(fully_passed)
+    without_official_v11(final_failed)
+    without_provider(final_failed)
+    final_failed["blocking_classification"] = "final_failed"
+    final_failed["gate_configuration"]["same_session_artifact_flow"] = {
+        FLOW_KEYS[0]: True,
+        FLOW_KEYS[1]: False,
+        FLOW_KEYS[2]: False,
+    }
+    final_failed["final_aggregate"]["status"] = "failed"
+    final_failed["contract_coverage_execution"] = {"status": "not_run"}
+    final_failed["final_aggregate"]["failure_count"] = 1
+    final_failed["final_aggregate"]["commands"][0].update({
+        "outcome": "failed", "exit_code": 9, "wrapper_exit_code": 9,
+    })
+    assert check_capsule_semantics(self_test_report(final_failed), final_failed) == []
+
+    dirty_cleanup = {"complete": True, "signals_sent": [15], "error_kinds": []}
+    final_failed["final_aggregate"]["commands"][0].update(exit_code=0, wrapper_exit_code=1, cleanup=dirty_cleanup)
+    assert check_capsule_semantics(self_test_report(final_failed), final_failed) == []
+    forged_cleanup_success = copy.deepcopy(fully_passed)
+    forged_cleanup_success["final_aggregate"]["commands"][0]["cleanup"] = dirty_cleanup
+    assert capsule_contract_errors(forged_cleanup_success)
+    del forged_cleanup_success["final_aggregate"]["commands"][0]["cleanup"]
+    assert capsule_contract_errors(forged_cleanup_success)
+
+    provider_failed = copy.deepcopy(fully_passed)
+    without_official_v11(provider_failed)
+    provider_failed["blocking_classification"] = "provider_live_qualification_failed"
+    provider_failed["live_provider_qualification"] = {
+        **gate_evidence.stage_view(False, None, {
+            "exit_code": 1, "wrapper_exit_code": 1, "outcome": "failed",
+            "cleanup": {"complete": True, "signals_sent": [], "error_kinds": []},
+        }),
+        "evidence_sha256": "6" * 64,
+        "evidence": None,
+    }
+    provider_failed["gate_configuration"]["same_session_artifact_flow"] = {
+        FLOW_KEYS[0]: True,
+        FLOW_KEYS[1]: False,
+        FLOW_KEYS[2]: False,
+    }
+    assert check_capsule_semantics(
+        self_test_report(provider_failed), provider_failed
+    ) == []
+
+    impossible_final = copy.deepcopy(final_failed)
+    impossible_final["official_v11"] = copy.deepcopy(fully_passed["official_v11"])
+    impossible_final["authenticated_codex_outcomes"] = copy.deepcopy(
+        fully_passed["authenticated_codex_outcomes"]
+    )
+    impossible_final["gate_configuration"]["same_session_artifact_flow"][FLOW_KEYS[2]] = True
+    assert any(
+        "final failure" in error.lower() or "artifact flow" in error
+        for error in capsule_contract_errors(impossible_final)
+    )
+
+    preflight_failed = copy.deepcopy(fully_passed)
+    without_official_v11(preflight_failed)
+    preflight_failed["blocking_classification"] = "v11_preflight_failed"
+    preflight_failed["preflight"] = gate_evidence.stage_view(False, None, {
+        "exit_code": 1, "wrapper_exit_code": 1, "outcome": "failed",
+    })
+    preflight_failed["gate_configuration"]["same_session_artifact_flow"] = {
+        FLOW_KEYS[0]: True,
+        FLOW_KEYS[1]: False,
+        FLOW_KEYS[2]: False,
+    }
+    assert check_capsule_semantics(
+        self_test_report(preflight_failed), preflight_failed
+    ) == []
+
+    official_failed = copy.deepcopy(fully_passed)
+    official_failed["blocking_classification"] = "v11_failed"
+    official_failed["official_v11"].update({
+        "status": "failed",
+        "required_step_count": V11_CONTRACT["required_total"](),
+        "status_counts": {"passed": V11_CONTRACT["required_total"]() - 1, "failed": 1, "partial": 0, "unsupported": 0, "environment_blocked": 0, "skipped": 0},
+        "phase_8_ready": False,
+    })
+    official_failed["authenticated_codex_outcomes"] = [
+        {"target": "volicord", "project_id": "p" * 32,
+         "status": "passed", "classification": "passed"},
+        {"target": "small-python", "project_id": "p" * 32,
+         "status": "failed", "classification": "failed"},
+        {"target": "polyglot-medium", "project_id": "p" * 32,
+         "status": "passed", "classification": "passed"},
+    ]
+    official_failed["evidence_archive"]["prerequisites_passed"] = False
+    official_failed["phase_8_ready"] = False
+    assert check_capsule_semantics(
+        self_test_report(official_failed), official_failed
+    ) == []
+
+    active_trigger = copy.deepcopy(official_failed)
+    active_trigger["active_decision_revisit_triggers"] = ["Q3"]
+    active_trigger["dependency_snapshot"]["qualification_inputs"][gate_evidence.DECISION_REGISTER_PATH][
+        "decision_register"]["active_decision_revisit_triggers"] = ["Q3"]
+    assert check_capsule_semantics(
+        self_test_report(active_trigger), active_trigger
+    ) == []
+
+    unassessable = copy.deepcopy(official_failed)
+    unassessable["active_decision_revisit_triggers"] = None
+    unassessable["decision_revisit_trigger_assessment"] = (
+        "official_v11_assessment_failed"
+    )
+    unassessable_identity = unassessable["dependency_snapshot"]["qualification_inputs"][gate_evidence.DECISION_REGISTER_PATH]
+    unassessable_identity["decision_register"] = None
+    unassessable["decision_revisit_trigger_source"] = {
+        "kind": "accepted_decision_register",
+        "path": "docs/design/open-decisions.md",
+        "content_sha256": unassessable_identity["sha256"],
+        "assessed_decision_ids": [],
+        "assessed_decision_count": 0,
+    }
+    assert check_capsule_semantics(
+        self_test_report(unassessable), unassessable
+    ) == []
+    for conflicting_digest in ("2" * 64, None):
+        conflicting = copy.deepcopy(unassessable)
+        conflicting["decision_revisit_trigger_source"]["content_sha256"] = conflicting_digest
+        assert any("candidate Decision register" in error for error in capsule_contract_errors(conflicting))
+
+    missing_revisit_evidence = copy.deepcopy(fully_passed)
+    missing_revisit_evidence["active_decision_revisit_triggers"] = None
+    missing_revisit_evidence["decision_revisit_trigger_assessment"] = (
+        "official_v11_assessment_failed"
+    )
+    assert any(
+        "revisit" in error or "assessment" in error
+        for error in capsule_contract_errors(missing_revisit_evidence)
+    )
+
+    for field, value in (("outcome", "failed"), ("exit_code", 9),
+                         ("termination", {"kind": "signal"}), ("spawn_error", True)):
+        mutated = copy.deepcopy(fully_passed)
+        mutated["final_aggregate"]["commands"][0][field] = value
+        assert capsule_contract_errors(mutated), field
+    for field, value in (("required_step_count", 3), ("phase_8_ready", False),
+                         ("status_counts", {"passed": 53, "failed": 1})):
+        mutated = copy.deepcopy(fully_passed)
+        mutated["official_v11"][field] = value
+        assert capsule_contract_errors(mutated), field
+
+    for label, mutate in (
+        ("old_schema", lambda value: value.update(schema_version=1)),
+        ("wrong_contract", lambda value: value.update(technical_contract="historical-v11")),
+        ("wrong_workload", lambda value: value.update(workload_identity="old-54-workload")),
+        ("target_count_forgery", lambda value: value.update(required_by_target={
+            "volicord": 18, "small-python": 18, "polyglot-medium": 18})),
+        ("missing_lifecycle", lambda value: value.update(multi_work_continuity=None)),
+        ("contradictory_lifecycle", lambda value: value["multi_work_continuity"]["authority"].update(
+            decision_work_id="wrong")),
+    ):
+        mutated = copy.deepcopy(fully_passed)
+        mutate(mutated["official_v11"])
+        assert capsule_contract_errors(mutated), label
+
+    mutated_candidate = copy.deepcopy(fully_passed)
+    mutated_candidate["phase_8_ready"] = False
+    mutated_candidate["blocking_classification"] = "candidate_changed_during_qualification"
+    mutated_candidate["evidence_archive"]["prerequisites_passed"] = False
+    mutated_candidate["candidate_continuity_checks"] = [{
+        "boundary": "archive_publication", "status": "environment_blocked",
+        "details": {"head_unchanged": False, "dirty_entry_count": 0},
+    }]
+    assert capsule_contract_errors(mutated_candidate) == []
+    contradictory_candidate = copy.deepcopy(mutated_candidate)
+    contradictory_candidate["phase_8_ready"] = True
+    assert capsule_contract_errors(contradictory_candidate)
+
+    archive_failed = copy.deepcopy(fully_passed)
+    archive_failed["blocking_classification"] = "evidence_archive_verification_failed"
+    archive_failed["evidence_archive"]["status"] = "verification_failed"
+    archive_failed["evidence_archive"]["verification_status"] = "failed"
+    archive_failed["phase_8_ready"] = False
+    archive_failed["candidate_continuity_checks"].pop()
+    assert check_capsule_semantics(
+        self_test_report(archive_failed), archive_failed
+    ) == []
+    missing_archive = copy.deepcopy(fully_passed)
+    missing_archive.pop("evidence_archive")
+    assert any(
+        "evidence_archive" in error
+        for error in capsule_contract_errors(missing_archive)
+    )
+
+    missing_version = fully_passed_report.replace(
+        "cargo 1.2.3", "version omitted from report"
+    )
+    version_errors = check_capsule_semantics(missing_version, fully_passed)
+    assert any("tools.cargo.version" in error for error in version_errors)
+
+    command = fully_passed["final_aggregate"]["commands"][0]
+    command_text = shlex.join(command["argv"])
+    missing_argv = fully_passed_report.replace(command_text, "command vector omitted")
+    argv_errors = check_capsule_semantics(missing_argv, fully_passed)
+    assert any(f"final_command.{command['name']}" in error for error in argv_errors)
+
+    incomplete_capsule = copy.deepcopy(fully_passed)
+    incomplete_capsule["execution_environment"]["platform"]["release"] = None
+    assert any(
+        "platform.release" in error
+        for error in capsule_contract_errors(incomplete_capsule)
+    )
+    incomplete_capsule = copy.deepcopy(fully_passed)
+    incomplete_capsule["execution_environment"]["tools"]["rustc"]["version"] = None
+    assert any("tools.rustc.version" in error for error in capsule_contract_errors(incomplete_capsule))
+    incomplete_capsule = copy.deepcopy(fully_passed)
+    incomplete_capsule["dependency_snapshot"]["cargo_lock"]["sha256"] = None
+    assert any("cargo_lock.sha256" in error for error in capsule_contract_errors(incomplete_capsule))
+    incomplete_capsule = copy.deepcopy(fully_passed)
+    incomplete_capsule["final_aggregate"]["commands"][0]["argv"] = []
+    assert any("final command argv" in error for error in capsule_contract_errors(incomplete_capsule))
+
+    with tempfile.TemporaryDirectory(prefix="validation-report-checker-self-test-") as directory:
+        path = Path(directory) / "generic-report.md"
+        path.write_text(fully_passed_report, encoding="utf-8")
+        assert check(path) == []
+        external_capsule = Path(directory) / "copied-capsule.json"
+        capsule_bytes = (json.dumps(fully_passed, sort_keys=True) + "\n").encode("utf-8")
+        external_capsule.write_bytes(capsule_bytes)
+        terminal = Path(directory) / "gate-result.json"
+        for premature in (None, {"status": "blocked", "evidence_archive_status": "pending"}):
+            if premature is not None:
+                terminal.write_bytes(gate_evidence.encoded(premature))
+            try:
+                copied_capsule(external_capsule)
+            except ValueError as error:
+                assert "matching terminal gate result" in str(error)
+            else:
+                raise AssertionError("uncommitted documentation capsule was accepted")
+        terminal.write_bytes(gate_evidence.encoded({
+            **gate_evidence.gate_result_projection(fully_passed),
+            "capsule_sha256": gate_evidence.read_artifact(external_capsule).sha256,
+        }))
+        external_value = copied_capsule(external_capsule)
+        assert external_value == fully_passed
+        assert check_capsule_semantics(fully_passed_report, external_value) == []
+        command = [sys.executable, __file__, str(path), "--capsule", str(external_capsule)]
+        assert subprocess.run(command, capture_output=True).returncode == 0
+        path.write_text(fully_passed_report.replace(readiness, "\nphase_8_ready = false\n", 1), encoding="utf-8")
+        rejected = subprocess.run(command, capture_output=True, text=True)
+        assert rejected.returncode == 1 and "phase_8_ready = true" in rejected.stderr, rejected.stderr
+        ignored_parent = REPOSITORY_ROOT / ".local/validation"
+        ignored_parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix="report-capsule-boundary-self-test-", dir=ignored_parent
+        ) as ignored_directory:
+            ignored_capsule = Path(ignored_directory) / "capsule.json"
+            ignored_capsule.write_bytes(capsule_bytes)
+            assert ignored_capsule.read_bytes() == external_capsule.read_bytes()
+            try:
+                copied_capsule(ignored_capsule)
+            except ValueError as error:
+                assert "explicit copy" in str(error)
+            else:
+                raise AssertionError("ignored local capsule was accepted")
+    print(
+        "validation report checker self-test passed; lifecycle scenarios: 8; "
+        "copied-capsule boundary: passed"
+    )
+    return 0
+
+
+def parse_args(arguments: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="scripts/check-validation-report",
+        description="Check maintained report shape and optional capsule-backed V11 semantics.",
+    )
+    parser.add_argument("report", nargs="?", type=Path)
+    parser.add_argument("--capsule", type=Path)
+    parser.add_argument("--self-test", action="store_true")
+    return parser.parse_args(arguments)
+
+
+def main(arguments: Sequence[str]) -> int:
+    args = parse_args(arguments)
+    if args.self_test:
+        if args.report is not None or args.capsule is not None:
+            print("--self-test does not accept report or capsule arguments", file=sys.stderr)
+            return 2
+        try:
+            return self_test()
+        except (AssertionError, OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"validation report checker self-test failed: {error}", file=sys.stderr)
+            return 1
+    if args.report is None:
+        print("a report path is required", file=sys.stderr)
+        return 2
+    if not args.report.is_file():
+        print(f"report does not exist: {args.report}", file=sys.stderr)
+        return 2
+    errors = check(args.report)
+    if args.capsule is not None:
+        if not args.capsule.is_file():
+            print(f"capsule does not exist: {args.capsule}", file=sys.stderr)
+            return 2
+        try:
+            capsule = copied_capsule(args.capsule)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"capsule input is invalid: {error}", file=sys.stderr)
+            return 2
+        errors.extend(check_capsule_semantics(args.report.read_text(encoding="utf-8"), capsule))
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+    mode = "capsule-backed semantics" if args.capsule is not None else "shape"
+    print(f"validation report {mode} passed: {args.report}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,0 +1,935 @@
+#!/usr/bin/env python3
+"""Independently verify one sanitized validation evidence archive."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import tarfile
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/shared"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation/end-to-end/multi-repository"))
+from final_commands import FINAL_COMMANDS
+from capsule_contract import REHEARSAL, capsule_contract_errors
+import gate_evidence
+
+ROOT = "validation-evidence"
+MAX_ARCHIVE_BYTES = 512 * 1024
+MAX_MEMBER_BYTES = 256 * 1024
+SHA256 = re.compile(r"[0-9a-f]{64}")
+SECRET_PATTERNS = (
+    re.compile(rb"sk-[A-Za-z0-9_-]{16,}"),
+    re.compile(rb"Bearer[ \t]+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
+    re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+)
+ABSOLUTE_HOST_PATH = re.compile(rb'(?<![A-Za-z0-9_.-])/(?:home|Users|private|tmp|var/tmp)/[^\s"\\]+')
+PROHIBITED_KEYS = {
+    "api_key",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "authorization_header",
+    "credential_value",
+    "credential_fingerprint",
+    "auth_json_contents",
+    "environment_variables",
+    "environment_dump",
+    "credential",
+    "provider_response_body",
+    "source_body",
+    "raw_repository_source_body",
+    "raw_prompt",
+    "private_prompt",
+    "prompt_body",
+    "raw_provider_payload",
+    "full_command_log",
+}
+NEGATIVE_RETENTION_ATTESTATION_PATH = (
+    "live_provider_qualification",
+    "evidence",
+    "retained_evidence",
+)
+NEGATIVE_RETENTION_ATTESTATION_FIELDS = {
+    "source_body",
+    "provider_response_body",
+    "credential",
+}
+REQUIRED_PAYLOADS = {
+    "admission.json",
+    "capsule.json",
+    "file-modes.json",
+    "gate-result.json",
+    "processes.json",
+    "tracked-files.json",
+}
+OWNED_PYTHON_SCRIPTS = ('./validation/shared/contract_coverage.py', './validation/dogfood/assertions.py', './validation/dogfood/campaign_self_test.py', './validation/dogfood/remediation_integration.py', './validation/dogfood/rehearsal_self_test.py', './validation/repository-intelligence/realistic-qualification/assertions.py', './validation/privacy/background-provider-qualification/harness.py')
+OPTIONAL_PAYLOADS = {"final-summary.json", "dogfood-rehearsal.json"}
+PORTABLE_EXECUTABLES = {
+    "bash",
+    "cargo",
+    "check-fixture-manifest",
+    "check-architecture-contracts",
+    "codex",
+    "git",
+    "harness.py",
+    "rehearsal.py",
+    "assertions.py",
+    "campaign_self_test.py",
+    "remediation_integration.py",
+    "install.sh",
+    "python",
+    "python3",
+    "sh",
+    "validate",
+    "verify-validation-archive",
+    "volicord",
+    "zsh",
+}
+CARGO_SHAPES = (
+    ("metadata", "--manifest-path", None, "--no-deps", "--format-version", "1"),
+    ("fmt", "--manifest-path", None, "--all", "--", "--check"),
+    (
+        "clippy",
+        "--manifest-path",
+        None,
+        "--workspace",
+        "--all-targets",
+        "--all-features",
+        "--",
+        "-D",
+        "warnings",
+    ),
+    (
+        "test",
+        "--manifest-path",
+        None,
+        "--workspace",
+        "--all-targets",
+        "--all-features",
+    ),
+    (
+        "test",
+        "--manifest-path",
+        None,
+        "-p",
+        "volicord-operations",
+        "--test",
+        "v11_fixture_control",
+        "--all-features",
+        "--",
+        "--exact",
+        "seed_and_inspect_v11_forgetting_control",
+        "--nocapture",
+    ),
+)
+VOLICORD_SHAPES = (
+    ("codex", "enable"),
+    ("init", ("redacted", "sensitive_operand")),
+    ("bind",),
+    ("status",),
+    ("analyze",),
+    ("analyze", "--summary"),
+    (
+        "advanced", "records", "source", "--host",
+        ("redacted", "sensitive_operand"), "--session",
+        ("redacted", "sensitive_operand"), "--text",
+        ("redacted", "sensitive_operand"),
+    ),
+    (
+        "privacy", "enable", ("redacted", "sensitive_operand"),
+        ("redacted", "sensitive_operand"), "--source",
+        ("redacted", "sensitive_operand"), "--scope",
+        ("redacted", "sensitive_operand"),
+    ),
+    (
+        "advanced", "checkpoint", ("redacted", "sensitive_operand"), "--source",
+        ("redacted", "sensitive_operand"), "--goal",
+        ("redacted", "sensitive_operand"), "--next-step",
+        ("redacted", "sensitive_operand"), "--handoff-to",
+        ("redacted", "sensitive_operand"),
+    ),
+    ("recall",),
+    ("context", "export", "--output", ("path",)),
+    ("context", "import", "--input", ("path",)),
+    (
+        "advanced", "records", "supersede-decision",
+        ("redacted", "sensitive_operand"), "--source",
+        ("redacted", "sensitive_operand"), "--alternative",
+        ("redacted", "sensitive_operand"), "--rationale",
+        ("redacted", "sensitive_operand"),
+    ),
+    ("context", "compare", "--input", ("path",), "--base", ("path",)),
+    (
+        "context", "resolve", "--input", ("path",), "--conflict-set",
+        ("redacted", "sensitive_operand"), "--revision",
+        ("redacted", "sensitive_operand"), "--source",
+        ("redacted", "sensitive_operand"), "--mode",
+        ("redacted", "sensitive_operand"), "--base", ("path",),
+    ),
+    (
+        "advanced", "records", "correct-decision",
+        ("redacted", "sensitive_operand"), "--revision",
+        ("redacted", "sensitive_operand"), "--source",
+        ("redacted", "sensitive_operand"), "--text",
+        ("redacted", "sensitive_operand"),
+    ),
+    (
+        "advanced", "records", "forget",
+        ("redacted", "sensitive_operand"),
+        ("redacted", "sensitive_operand"), "--source",
+        ("redacted", "sensitive_operand"),
+    ),
+    ("advanced", "records", "list"),
+    (
+        "document", "export", ("redacted", "sensitive_operand"), "--format",
+        ("redacted", "sensitive_operand"), "--output", ("path",), "--language",
+        ("redacted", "sensitive_operand"),
+    ),
+    ("privacy", "status"),
+    ("doctor", "check"),
+    ("doctor", "repair"),
+    ("advanced", "candidates"),
+    (
+        "viewer", "export", "--output", ("path",), "--language",
+        ("redacted", "sensitive_operand"),
+    ),
+)
+PORTABLE_ROLE_CLASSIFICATIONS = {"projected", "redacted"}
+PORTABLE_ROLES = {
+    "candidate_identity",
+    "closed_structural_value",
+    "command",
+    "config_flag",
+    "config_payload",
+    "escaping_relative_path",
+    "executable",
+    "executable_path",
+    "external_absolute_path",
+    "flag",
+    "gate_path",
+    "inline_program",
+    "local_validation_path",
+    "message_payload",
+    "module_operand",
+    "official_v11_path",
+    "owned_path",
+    "payload_flag",
+    "private_prompt",
+    "project_identity",
+    "provider_model",
+    "program_argument",
+    "repository_path",
+    "sensitive_operand",
+    "structural_token",
+    "subcommand",
+    "unknown_executable",
+    "unknown_operand",
+    "unrecognized_relative_path",
+}
+PORTABLE_PATH_PREFIXES = (
+    "./",
+    "<gate-artifact>",
+    "<local-validation-artifact>",
+    "<official-v11:",
+)
+PROJECTED_ROLES = {
+    "executable_path",
+    "gate_path",
+    "local_validation_path",
+    "official_v11_path",
+    "repository_path",
+}
+LEGACY_EXECUTION_ARGV_KEYS = {
+    "argument_classifications",
+    "argv_completeness",
+    "argv_projection_policy",
+    "raw_argv_retained_locally",
+    "sanitization_applied",
+    "sanitized_argument_count",
+    "sanitizations",
+}
+
+
+def fail(message: str) -> None:
+    raise ValueError(message)
+
+
+def load_json(contents: dict[str, bytes], name: str) -> dict[str, Any]:
+    try:
+        return gate_evidence.decode_json_object(contents[name])
+    except KeyError:
+        fail(f"missing archive member: {name}")
+    except ValueError as error:
+        fail(f"invalid JSON in {name}: {error}")
+
+
+def verify_negative_retention_attestation(value: Any, location: str) -> None:
+    if (
+        not isinstance(value, dict)
+        or set(value) != NEGATIVE_RETENTION_ATTESTATION_FIELDS
+        or any(value.get(field) is not False for field in NEGATIVE_RETENTION_ATTESTATION_FIELDS)
+    ):
+        fail(f"invalid negative-retention attestation in {location}")
+
+
+def inspect_keys(value: Any, location: str, path: tuple[str | int, ...] = ()) -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            normalized_key = str(key).lower()
+            child_path = (*path, normalized_key)
+            if (
+                location == "capsule.json"
+                and child_path == NEGATIVE_RETENTION_ATTESTATION_PATH
+            ):
+                verify_negative_retention_attestation(child, location)
+                continue
+            if normalized_key in PROHIBITED_KEYS:
+                fail(f"prohibited content key in {location}: {key}")
+            inspect_keys(child, location, child_path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            inspect_keys(child, location, (*path, index))
+
+
+def verify_argv_policy(value: Any, location: str) -> None:
+    expected = {
+        "kind": "sanitized_argv_policy",
+        "completeness": "sanitized_portable_projection",
+        "projection": "explicit_semantic_argument_roles",
+        "raw_argv": "ignored_local_execution_evidence",
+        "structural_arguments": {
+            "classification": "structural",
+            "role": "approved_structural_token",
+            "encoding": "omitted_from_non_structural_argument_roles",
+        },
+        "non_structural_argument_roles": {
+            "encoding": "argument_index_classification_semantic_role",
+            "classifications": ["projected", "redacted"],
+        },
+    }
+    if value != expected:
+        fail(f"invalid portable argv policy in {location}")
+
+
+def argument_matches(
+    argv: list[str],
+    roles_by_index: dict[int, tuple[str, str]],
+    index: int,
+    expected: object,
+) -> bool:
+    argument = argv[index]
+    role = roles_by_index.get(index)
+    if expected == ("executable",):
+        return argument in PORTABLE_EXECUTABLES and role in {
+            None,
+            ("projected", "executable_path"),
+        }
+    if expected == ("path",):
+        return (
+            role is not None
+            and (
+                (role[0] == "projected" and role[1] in PROJECTED_ROLES - {"executable_path"})
+                or (
+                    role[0] == "redacted"
+                    and role[1]
+                    in {
+                        "escaping_relative_path",
+                        "external_absolute_path",
+                        "unrecognized_relative_path",
+                    }
+                )
+            )
+        )
+    if isinstance(expected, tuple) and len(expected) == 2 and expected[0] == "redacted":
+        return role == expected and argument == f"<redacted:{expected[1].replace('_', '-')}>"
+    return isinstance(expected, str) and role is None and argument == expected
+
+
+def argv_matches(
+    argv: list[str],
+    roles_by_index: dict[int, tuple[str, str]],
+    expected: tuple[object, ...] | list[object],
+) -> bool:
+    return len(argv) == len(expected) and all(
+        argument_matches(argv, roles_by_index, index, item)
+        for index, item in enumerate(expected)
+    )
+
+
+def verify_git_argv(
+    argv: list[str], roles_by_index: dict[int, tuple[str, str]]
+) -> bool:
+    expected: list[object] = [("executable",)]
+    index = 1
+    while index + 1 < len(argv) and argv[index] == "-c":
+        expected.extend(("-c", ("redacted", "config_payload")))
+        index += 2
+    if index >= len(argv):
+        return False
+    suffixes: dict[str, tuple[object, ...]] = {
+        "add": (("path",),),
+        "clone": ("--quiet", "--no-hardlinks", ("path",), ("path",)),
+        "commit": ("--quiet", "-m", ("redacted", "message_payload")),
+        "init": (),
+        "rev-parse": ("HEAD",),
+    }
+    subcommand = argv[index]
+    suffix = suffixes.get(subcommand)
+    if suffix is None:
+        return False
+    expected.append(subcommand)
+    if subcommand == "init" and argv[index + 1 :] == ["--quiet"]:
+        expected.append("--quiet")
+    else:
+        expected.extend(suffix)
+    return argv_matches(argv, roles_by_index, expected)
+
+
+def verify_volicord_argv(
+    argv: list[str], roles_by_index: dict[int, tuple[str, str]]
+) -> bool:
+    expected_prefix: list[object] = [("executable",)]
+    offset = 1
+    while offset < len(argv):
+        if argv[offset] == "--json":
+            expected_prefix.append("--json")
+            offset += 1
+        elif argv[offset] in {"--runtime", "--repository"} and offset + 1 < len(argv):
+            expected_prefix.extend((argv[offset], ("path",)))
+            offset += 2
+        elif argv[offset] == "--project" and offset + 1 < len(argv):
+            expected_prefix.extend(("--project", ("redacted", "project_identity")))
+            offset += 2
+        elif (
+            argv[offset] == "--locale"
+            and offset + 1 < len(argv)
+            and argv[offset + 1] in {"en", "ko"}
+        ):
+            expected_prefix.extend(("--locale", argv[offset + 1]))
+            offset += 2
+        else:
+            break
+    return any(
+        argv_matches(argv, roles_by_index, [*expected_prefix, *shape])
+        for shape in VOLICORD_SHAPES
+    )
+
+
+def verify_current_command_grammar(
+    argv: list[str],
+    roles_by_index: dict[int, tuple[str, str]],
+    location: str,
+) -> None:
+    unknown_executable = ("redacted", "unknown_executable")
+    if roles_by_index.get(0) == unknown_executable:
+        if argv[0] != "<redacted:unknown-executable>" or any(
+            roles_by_index.get(index) != ("redacted", "unknown_operand")
+            for index in range(1, len(argv))
+        ):
+            fail(f"portable unknown command is not conservatively redacted in {location}")
+        return
+
+    executable = argv[0]
+    if executable not in PORTABLE_EXECUTABLES or roles_by_index.get(0) not in {
+        None,
+        ("projected", "executable_path"),
+    }:
+        fail(f"portable argv executable is not approved in {location}")
+
+    matched = False
+    if executable in {"python", "python3", "bash", "sh", "zsh"}:
+        if len(argv) >= 3 and argv[1] in {"-c", "-m"}:
+            expected = [
+                ("executable",),
+                argv[1],
+                ("redacted", "inline_program" if argv[1] == "-c" else "module_operand"),
+                *[("redacted", "program_argument") for _ in argv[3:]],
+            ]
+            matched = argv_matches(argv, roles_by_index, expected)
+        if executable in {'python', 'python3'}:
+            index = 2 if len(argv) > 1 and argv[1] == '-B' else 1
+            if index < len(argv) and argv[index] in OWNED_PYTHON_SCRIPTS:
+                prefix = [("executable",)] + (['-B'] if index == 2 else []) + [("path",)]
+                matched = any(argv_matches(argv, roles_by_index, shape)
+                    for shape in (prefix, prefix + ['--self-test']))
+    elif executable == "codex":
+        matched = argv_matches(
+            argv,
+            roles_by_index,
+            (
+                ("executable",),
+                "--dangerously-bypass-hook-trust",
+                "--ask-for-approval",
+                "never",
+                "--config",
+                ("redacted", "config_payload"),
+                "exec",
+                "--model",
+                ("redacted", "provider_model"),
+                "--ephemeral",
+                "--json",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "-C",
+                ("path",),
+                ("redacted", "private_prompt"),
+            ),
+        )
+    elif executable == "cargo":
+        matched = any(
+            argv_matches(
+                argv,
+                roles_by_index,
+                (("executable",), *[("path",) if item is None else item for item in shape]),
+            )
+            for shape in CARGO_SHAPES
+        )
+    elif executable == "git":
+        matched = verify_git_argv(argv, roles_by_index)
+    elif executable == "volicord":
+        matched = verify_volicord_argv(argv, roles_by_index)
+    elif executable == "rehearsal.py":
+        matched = argv_matches(argv, roles_by_index, (("executable",), "--candidate-head",
+            ("redacted", "candidate_identity"), "--final-artifact", ("path",), "--output", ("path",)))
+    elif executable == "harness.py":
+        shapes = (
+            (("executable",), "self-check"),
+            (("executable",), "self-test"),
+            (("executable",), "credential-audit", "--artifact-dir", ("path",)),
+            (
+                ("executable",), "preflight", "--validated-head",
+                ("redacted", "candidate_identity"), "--final-artifact", ("path",),
+            ),
+            (
+                ("executable",), "run", "--validated-head",
+                ("redacted", "candidate_identity"), "--final-artifact", ("path",),
+                "--output-dir", ("path",), "--model", ("redacted", "provider_model"),
+            ),
+            (
+                ("executable",), "--live", "--authorize-source-transmission",
+                "openai-codex-background-semantic-bounded-rust-v1", "--model",
+                ("redacted", "provider_model"), "--evidence-output", ("path",),
+            ),
+        )
+        matched = any(argv_matches(argv, roles_by_index, shape) for shape in shapes)
+    elif executable == "verify-validation-archive":
+        matched = argv_matches(
+            argv,
+            roles_by_index,
+            (
+                ("executable",), ("path",), "--expected-candidate",
+                ("redacted", "candidate_identity"),
+            ),
+        )
+    elif executable == "check-fixture-manifest":
+        matched = argv_matches(argv, roles_by_index, (("executable",), ("path",)))
+    elif executable == "check-architecture-contracts":
+        matched = any(
+            argv_matches(argv, roles_by_index, shape)
+            for shape in (
+                (("executable",),),
+                (("executable",), "--self-test"),
+            )
+        )
+    elif executable in {"assertions.py", "campaign_self_test.py", "remediation_integration.py"}:
+        matched = argv_matches(argv, roles_by_index, (("executable",),))
+    elif executable == "install.sh":
+        matched = argv_matches(
+            argv,
+            roles_by_index,
+            (("executable",), "--prefix", ("path",), "--runtime-dir", ("path",)),
+        )
+    elif executable == "validate":
+        matched = len(argv) == 2 and argv[1] in {
+            "evidence-archive-self-test",
+            "gate-entrypoint-self-test",
+            "gate-self-test",
+            "self-test",
+        } and argv_matches(argv, roles_by_index, (("executable",), argv[1]))
+
+    if matched:
+        return
+    if all(
+        roles_by_index.get(index) == ("redacted", "unknown_operand")
+        for index in range(1, len(argv))
+    ):
+        return
+    fail(f"portable argv violates the current {executable} command-family grammar in {location}")
+
+
+def verify_portable_execution(value: Any, location: str) -> None:
+    if not isinstance(value, dict):
+        fail(f"invalid portable execution in {location}")
+    if LEGACY_EXECUTION_ARGV_KEYS & set(value):
+        fail(f"portable execution uses non-current argv metadata in {location}")
+    argv = value.get("argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(item, str) for item in argv):
+        fail(f"portable execution argv is invalid in {location}")
+    role_entries = value.get("non_structural_argument_roles")
+    if not isinstance(role_entries, list):
+        fail(f"portable argv role records are invalid in {location}")
+    roles_by_index: dict[int, tuple[str, str]] = {}
+    for entry in role_entries:
+        if (
+            not isinstance(entry, list)
+            or len(entry) != 3
+            or type(entry[0]) is not int
+            or entry[0] < 0
+            or entry[0] >= len(argv)
+            or entry[0] in roles_by_index
+            or not isinstance(entry[1], str) or entry[1] not in PORTABLE_ROLE_CLASSIFICATIONS
+            or not isinstance(entry[2], str) or entry[2] not in PORTABLE_ROLES
+        ):
+            fail(f"portable argv role record is invalid in {location}")
+        roles_by_index[entry[0]] = (entry[1], entry[2])
+    for index in range(len(argv)):
+        classification, role = roles_by_index.get(
+            index, ("structural", "approved_structural_token")
+        )
+        argument = argv[index]
+        if classification == "structural":
+            if argument.startswith("<redacted:"):
+                fail(f"portable argv marks a redaction as structural in {location}")
+        elif classification == "redacted":
+            if role in PROJECTED_ROLES:
+                fail(f"portable argv redaction uses a projected role in {location}")
+            expected_marker = f"<redacted:{str(role).replace('_', '-')}>"
+            if argument != expected_marker:
+                fail(f"portable argv redaction marker is invalid in {location}")
+        elif role not in PROJECTED_ROLES:
+            fail(f"portable argv projection uses a non-path role in {location}")
+        elif role == "executable_path":
+            if argument not in PORTABLE_EXECUTABLES:
+                fail(f"portable projected executable is unapproved in {location}")
+        elif argument != "." and not argument.startswith(PORTABLE_PATH_PREFIXES):
+            fail(f"portable projected path is invalid in {location}")
+    executable = argv[0]
+    if executable == "codex" and "exec" in argv and not argv[-1].startswith("<redacted:"):
+        fail(f"portable Codex execution retains a prompt-bearing argument in {location}")
+    if executable.startswith("python") and "-c" in argv:
+        code_index = argv.index("-c") + 1
+        if code_index >= len(argv) or not argv[code_index].startswith("<redacted:"):
+            fail(f"portable Python execution retains an inline program in {location}")
+    verify_current_command_grammar(argv, roles_by_index, location)
+    spawn = value.get("spawn")
+    if not isinstance(spawn, dict) or spawn.get("status") not in ("started", "failed"):
+        fail(f"portable execution spawn evidence is invalid in {location}")
+    cleanup = value.get("cleanup")
+    if cleanup is not None and not gate_evidence.valid_cleanup(cleanup):
+        fail(f"portable execution cleanup evidence is invalid in {location}")
+
+
+def verify_process_payloads(payloads: dict[str, dict]) -> tuple[list, dict | None]:
+    processes = payloads["processes.json"]
+    if processes.get("kind") != "sanitized_gate_processes" or not isinstance(
+        processes.get("processes"), list
+    ):
+        fail("invalid sanitized process evidence")
+    verify_argv_policy(processes.get("argv_policy"), "processes.json")
+    for index, process in enumerate(processes["processes"]):
+        verify_portable_execution(process, f"processes.json.processes[{index}]")
+    final = payloads.get("final-summary.json")
+    if final is not None:
+        if final.get("kind") != "sanitized_exact_final_summary" or not isinstance(
+            final.get("commands"), list
+        ):
+            fail("invalid sanitized final summary")
+        verify_argv_policy(final.get("argv_policy"), "final-summary.json")
+        for index, command in enumerate(final["commands"]):
+            verify_portable_execution(command, f"final-summary.json.commands[{index}]")
+    return processes["processes"], final
+
+
+def verify_qualification_wrappers(final, processes):
+    locations = gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES
+    wrappers = {}
+    for stage in gate_evidence.GATE_STAGE_ORDER:
+        if stage not in locations:
+            continue
+        directory = locations[stage]
+        matches = [process for process in processes if process.get("artifact") == f"{directory}/result.json"]
+        if len(matches) > 1:
+            fail(f"{stage} has duplicate wrapper receipts")
+        if matches:
+            wrappers[stage] = matches[0]
+    if not wrappers:
+        return
+
+    def argument(stage, name):
+        argv = wrappers[stage]["argv"]
+        return next((value for flag, value in zip(argv, argv[1:]) if flag == name), None)
+
+    artifact = final.get("artifact") if final else None
+    prefixes = ("<gate-artifact>/", "<local-validation-artifact>/")
+    final_users = (stage for stage in ("dogfood_rehearsal", "preflight", "official_v11") if stage in wrappers)
+    if (not isinstance(artifact, str) or not artifact.startswith(prefixes)
+            or not artifact.endswith("/summary.json")
+            or ".." in PurePosixPath(artifact).parts
+            or any(argument(stage, "--final-artifact") != artifact for stage in final_users)):
+        fail("qualification wrappers must identify the retained Final artifact")
+    route_errors = {
+        "dogfood_rehearsal": "rehearsal must identify its gate-owned output directory",
+        "live_provider_qualification": "provider qualification must identify its gate-owned evidence file",
+        "official_v11": "official V11 must identify its gate-owned output directory",
+        "credential_retention_audit": "credential audit must inspect the official V11 output directory",
+    }
+    for stage in gate_evidence.STAGE_ARTIFACT_ARGUMENTS:
+        if stage not in wrappers:
+            continue
+        flag, expected = gate_evidence.stage_artifact_argument(stage, PurePosixPath("<gate-artifact>"))
+        if argument(stage, flag) != expected:
+            fail(route_errors[stage])
+    if "credential_retention_audit" in wrappers and "official_v11" not in wrappers:
+        fail("credential audit must inspect the official V11 output directory")
+
+    _, previous_end = gate_evidence.execution_interval(final, "Final")
+    previous = "Final"
+    for stage, process in wrappers.items():
+        start, end = gate_evidence.execution_interval(process, stage)
+        if start < previous_end:
+            if (previous, stage) == ("preflight", "official_v11"):
+                fail("successful preflight must complete before the official V11 run starts")
+            fail(f"{stage} started before {previous} completed")
+        previous, previous_end = stage, end
+
+
+def verify_snapshot(path: Path, expected_candidate: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    archive_bytes = gate_evidence.bounded_artifact_bytes(path, MAX_ARCHIVE_BYTES)
+    contents: dict[str, bytes] = {}
+    observed_modes: dict[str, tuple[str, str]] = {}
+    allowed = {ROOT, *(f"{ROOT}/{name}" for name in REQUIRED_PAYLOADS | OPTIONAL_PAYLOADS),
+               f"{ROOT}/archive-manifest.json"}
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
+        for member in archive:
+            pure = PurePosixPath(member.name)
+            if pure.is_absolute() or ".." in pure.parts or not pure.parts or pure.parts[0] != ROOT:
+                fail(f"unsafe archive member path: {member.name}")
+            if member.name in observed_modes:
+                fail(f"duplicate archive member: {member.name}")
+            if member.name not in allowed:
+                fail(f"archive member is outside the bounded evidence contract: {member.name}")
+            if member.isdir():
+                observed_modes[member.name] = ("directory", f"{member.mode & 0o7777:04o}")
+                continue
+            if not member.isfile():
+                fail(f"unsupported archive member type: {member.name}")
+            if member.size > MAX_MEMBER_BYTES:
+                fail(f"archive member exceeds its bound: {member.name}")
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                fail(f"could not read archive member: {member.name}")
+            value = extracted.read(MAX_MEMBER_BYTES + 1)
+            if len(value) != member.size:
+                fail(f"archive member size mismatch: {member.name}")
+            contents[member.name] = value
+            observed_modes[member.name] = ("file", f"{member.mode & 0o7777:04o}")
+
+    manifest_name = f"{ROOT}/archive-manifest.json"
+    modes_name = f"{ROOT}/file-modes.json"
+    manifest = load_json(contents, manifest_name)
+    modes = load_json(contents, modes_name)
+    if manifest.get("kind") != "validation_evidence_archive_manifest":
+        fail("invalid archive manifest kind")
+    if manifest.get("member_size_limit_bytes") != MAX_MEMBER_BYTES:
+        fail("archive manifest member-size contract is invalid")
+    candidate = manifest.get("candidate_head")
+    if not isinstance(candidate, str) or re.fullmatch(r"[0-9a-f]{40}", candidate) is None:
+        fail("archive manifest candidate is invalid")
+    if expected_candidate is not None and candidate != expected_candidate:
+        fail("archive candidate does not match the expected candidate")
+
+    expected_modes: dict[str, tuple[str, str]] = {}
+    if modes.get("kind") != "archive_file_modes" or not isinstance(modes.get("entries"), list):
+        fail("invalid file-mode manifest")
+    for entry in modes["entries"]:
+        if not isinstance(entry, dict):
+            fail("invalid file-mode manifest entry")
+        item = (entry.get("type"), entry.get("mode"))
+        name = entry.get("path")
+        if not isinstance(name, str) or name in expected_modes:
+            fail("invalid or duplicate file-mode manifest path")
+        expected_modes[name] = item
+    if observed_modes != expected_modes:
+        fail("archive members or POSIX modes do not match the file-mode manifest")
+
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        fail("archive manifest file identities are invalid")
+    names = set(files)
+    if not REQUIRED_PAYLOADS <= names or not names <= REQUIRED_PAYLOADS | OPTIONAL_PAYLOADS:
+        fail("archive payload names do not match the bounded evidence contract")
+    expected_files = {manifest_name, *[f"{ROOT}/{name}" for name in files]}
+    if set(contents) != expected_files:
+        fail("archive payload is incomplete or has unlisted files")
+    payloads = {}
+    for name, identity in files.items():
+        member_name = f"{ROOT}/{name}"
+        body = contents[member_name]
+        if (
+            not isinstance(identity, dict)
+            or identity.get("size_bytes") != len(body)
+            or identity.get("mode") != "0644"
+            or identity.get("sha256") != hashlib.sha256(body).hexdigest()
+        ):
+            fail(f"archive payload identity mismatch: {name}")
+        for pattern in SECRET_PATTERNS:
+            if pattern.search(body):
+                fail(f"credential-like prohibited content in {name}")
+        if ABSOLUTE_HOST_PATH.search(body):
+            fail(f"absolute host path is prohibited in {name}")
+        payloads[name] = modes if member_name == modes_name else load_json(contents, member_name)
+        inspect_keys(payloads[name], name)
+
+    processes, final = verify_process_payloads(payloads)
+
+    capsule = payloads["capsule.json"]
+    stage_errors = (capsule_contract_errors(capsule)
+                    + gate_evidence.retained_stage_errors(capsule, processes))
+    if stage_errors:
+        fail("gate stage evidence: " + ", ".join(stage_errors))
+    admission = payloads["admission.json"]
+    gate_result = payloads["gate-result.json"]
+    tracked = payloads["tracked-files.json"]
+    candidates = (
+        capsule.get("validated_candidate_head"),
+        admission.get("candidate_head"),
+        gate_result.get("candidate_head"),
+        tracked.get("candidate_head"),
+    )
+    if any(observed != candidate for observed in candidates):
+        fail("candidate identities disagree inside the archive")
+    admission_errors = gate_evidence.admission_receipt_errors(capsule, admission)
+    if admission_errors:
+        fail("; ".join(admission_errors))
+    pending_errors = gate_evidence.pending_archive_errors(capsule)
+    if pending_errors:
+        fail("; ".join(pending_errors))
+    evidence = capsule["evidence_archive"]
+    if (evidence.get("verification_status") != "not_run"
+            or any(key not in evidence or evidence[key] is not None for key in ("filename", "sha256", "size_bytes", "member_count"))
+            or gate_evidence.encoded(gate_result) != gate_evidence.encoded(gate_evidence.gate_result_projection(capsule))):
+        fail("archive does not contain a truthful pre-verification gate snapshot")
+    capsule_bytes = contents[f"{ROOT}/capsule.json"]
+    if manifest.get("capsule_sha256") != hashlib.sha256(capsule_bytes).hexdigest():
+        fail("capsule hash does not match the archive manifest")
+    if manifest.get("source_final_summary_sha256") != capsule.get("final_summary_sha256"):
+        fail("source final-summary hash does not match the capsule")
+    final_stage = capsule.get("final_aggregate", {})
+    if not isinstance(final_stage, dict):
+        fail("invalid Final aggregate evidence in the capsule")
+    final_error = final_stage.get("result_error")
+    usable_final = ((capsule.get("final_summary_sha256") is not None and final_error is None)
+                    or final_error == gate_evidence.SUMMARY_WRITE_FAILED)
+    if usable_final != (final is not None):
+        fail("sanitized final-summary presence disagrees with the capsule")
+    if final is not None:
+        final_errors = gate_evidence.final_evidence_errors(final_stage, final, FINAL_COMMANDS)
+        if final_errors:
+            fail("; ".join(final_errors))
+    verify_qualification_wrappers(final, processes)
+
+    tracked_files = tracked.get("files")
+    if tracked.get("kind") != "candidate_tracked_file_modes" or not isinstance(tracked_files, list):
+        fail("invalid tracked-file mode evidence")
+    by_path = {}
+    for entry in tracked_files:
+        if not isinstance(entry, dict):
+            fail("invalid tracked/executable file-mode evidence")
+        mode = entry.get("git_mode")
+        relative = entry.get("path")
+        if (
+            not isinstance(relative, str) or relative in by_path
+            or entry.get("tracked") is not True
+            or mode not in ("100644", "100755")
+            or entry.get("executable") is not (mode == "100755")
+            or not isinstance(entry.get("git_object_id"), str)
+            or re.fullmatch(r"[0-9a-f]{40}", entry["git_object_id"]) is None
+            or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])
+        ):
+            fail("invalid tracked/executable file-mode evidence")
+        by_path[relative] = entry
+
+    rehearsal = REHEARSAL
+    required_paths = set(gate_evidence.required_archive_paths(rehearsal["dependency_paths"]().values()))
+    if not required_paths <= by_path.keys() <= required_paths | gate_evidence.QUALIFICATION_INPUTS.keys():
+        fail("tracked-file paths disagree with the required evidence inventory")
+    for path in gate_evidence.QUALIFICATION_INPUTS:
+        if path not in by_path:
+            continue
+        entry = by_path[path]
+        identity = entry.get("qualification_input")
+        if not gate_evidence.valid_qualification_input(path, identity) or identity["sha256"] != entry["sha256"]:
+            fail("invalid candidate qualification input identity")
+    qualification_errors = gate_evidence.qualification_input_errors(capsule, by_path)
+    if qualification_errors:
+        fail("; ".join(qualification_errors))
+    try:
+        # The capsule contract has already validated the rehearsal stage shape.
+        stage = capsule['dogfood_rehearsal']
+        member = 'dogfood-rehearsal.json'
+        if (stage['result'] is not None) != (member in names):
+            fail('rehearsal retained result presence differs from capsule')
+        if member in names:
+            body = contents[f'{ROOT}/{member}']
+            if hashlib.sha256(body).hexdigest() != stage['result_sha256'] or payloads[member] != stage['result']:
+                fail('rehearsal retained result hash/body differs from capsule')
+        for entry in capsule['dependency_snapshot']['dogfood_rehearsal']['inputs'].values():
+            if by_path.get(entry['path'], {}).get('sha256') != entry['sha256']:
+                fail('rehearsal dependency differs from candidate source manifest')
+        directory = gate_evidence.QUALIFICATION_WRAPPER_DIRECTORIES['dogfood_rehearsal']
+        invocations = [p for p in processes if p['artifact'] == f'{directory}/result.json']
+        if len(invocations) != stage['invocation_count']:
+            fail('rehearsal invocation count lacks matching process evidence')
+        if invocations:
+            process, execution = invocations[0], stage['execution']
+            if (process['argv'][0] != 'rehearsal.py'
+                or "termination" not in process
+                or gate_evidence.portable_process_view(process) != execution['process']
+                or any(process[k] != execution[k] for k in rehearsal['EXECUTION_TIMES'])
+                or process['streams'] != {k: execution[k] for k in rehearsal['EXECUTION_STREAMS']}):
+                fail('rehearsal execution is inconsistent with retained wrapper')
+            # The ordered command contract was already checked against the Final capsule.
+            if final is None or final.get('outcome') != 'succeeded':
+                fail('rehearsal lacks successful ordered Final execution')
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        fail('rehearsal current contract: ' + str(error))
+
+    verification = {
+        "kind": "validation_evidence_archive_verification",
+        "status": "passed",
+        "candidate_head": candidate,
+        "archive_sha256": hashlib.sha256(archive_bytes).hexdigest(),
+        "archive_size_bytes": len(archive_bytes),
+        "member_count": len(observed_modes),
+    }
+    return verification, capsule
+
+
+def verify(path: Path, expected_candidate: str | None) -> dict[str, Any]:
+    verification, _ = verify_snapshot(path, expected_candidate)
+    return verification
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--expected-candidate")
+    arguments = parser.parse_args()
+    try:
+        result = verify(arguments.archive, arguments.expected_candidate)
+    except (OSError, tarfile.TarError, ValueError) as error:
+        print(f"validation evidence archive verification failed: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
