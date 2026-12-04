@@ -1,5 +1,29 @@
 # Linux and Codex setup
 
+## Install from a Linux release archive
+
+Find the archive for your architecture (`uname -m`) on the
+[GitHub Releases page](https://github.com/minjungw00/Volicord/releases). Download it,
+`validation-evidence.tar.gz` and `SHA256SUMS` into the same directory. Run
+`sha256sum --check SHA256SUMS` there and continue when both archives verify.
+
+```sh
+archive=volicord-0.1.0-x86_64-linux.tar.gz
+mkdir -p "$HOME/.local/opt"
+tar -xzf "$archive" -C "$HOME/.local/opt"
+export PATH="$HOME/.local/opt/${archive%.tar.gz}/bin:$PATH"
+volicord doctor check
+```
+
+Use the filename you downloaded. Keep `volicord`, `volicord-mcp` and
+`volicord-viewer` together in the extracted `bin/`. Add its absolute path to
+your shell startup file to use the same release in new terminals. The archive
+also includes the layout licenses and a release manifest. Git, Rust, Cargo, a
+C compiler and Python are unnecessary for archive installation. To activate
+Codex integration inside a Git worktree, provide `git` on `PATH`.
+
+## Install from source
+
 From the repository root, use the Linux source installer:
 
 ```text
@@ -33,15 +57,6 @@ each repository that should expose Volicord to Codex:
 ```text
 volicord --repository /absolute/repository codex enable
 ```
-
-## Linux release archive
-
-Verify the accompanying `SHA256SUMS` before unpacking. The archive contains
-`bin/volicord`, `bin/volicord-mcp`, `bin/volicord-viewer`, bundled layout
-notices, and a release manifest. Unpack into a location you control and use
-the three sibling executables from the archive's `bin/` directory. Runtime
-selection and repository-local Codex setup are the same as for a source
-installation.
 
 ## Repository workflow CLI
 

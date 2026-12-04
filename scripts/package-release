@@ -9,12 +9,14 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+ELF_MACHINES = {62: 'x86_64', 183: 'aarch64'}
 sys.path.insert(0, str(ROOT / 'validation/shared'))
 sys.path.insert(0, str(ROOT / 'validation/dogfood'))
 
@@ -35,11 +37,61 @@ def recorded_archive(capsule_path):
     return capsule_path.with_name(filename)
 
 
+def executable_architecture(path):
+    with path.open('rb') as executable:
+        header = executable.read(20)
+    machine = int.from_bytes(header[18:20], 'little')
+    if len(header) != 20 or header[:7] != b'\x7fELF\x02\x01\x01' or machine not in ELF_MACHINES:
+        raise ValueError(f'unsupported Linux release executable: {path.name}')
+    return ELF_MACHINES[machine]
+
+
+def smoke_install(archive, name, directory):
+    """Exercise the unpacked distribution with no build tools on PATH."""
+    directory.mkdir()
+    with tarfile.open(archive, 'r:gz') as stream:
+        stream.extractall(directory, filter='data')
+    bin_dir = directory / name / 'bin'
+    project = directory / 'project'
+    project.mkdir()
+    (project / 'lib.rs').write_text('pub fn sample() -> u32 { 42 }\n', encoding='utf-8')
+    home = directory / 'home'
+    home.mkdir()
+    environment = {'HOME': str(home), 'PATH': str(bin_dir),
+                   'VOLICORD_RUNTIME_DIR': str(directory / 'runtime')}
+
+    def run(binary, *arguments, request=None):
+        if binary == 'volicord':
+            arguments = ('--repository', str(project), *arguments)
+        completed = subprocess.run([bin_dir / binary, *arguments], cwd=project,
+                                   env=environment, input=request, text=True,
+                                   capture_output=True, timeout=60)
+        if completed.returncode != 0:
+            raise ValueError(f'release smoke failed for {binary} {" ".join(arguments)}: '
+                             f'{completed.stderr.strip()[:1000]}')
+        return completed.stdout
+
+    health = json.loads(run('volicord', '--json', 'doctor', 'check'))
+    if health.get('state') != 'healthy':
+        raise ValueError('release smoke requires a healthy fresh Runtime Home')
+    run('volicord', 'init', 'Release smoke')
+    run('volicord', 'analyze')
+    viewer_html = directory / 'viewer.html'
+    run('volicord', 'viewer', 'export', '--output', str(viewer_html))
+    if not viewer_html.is_file() or viewer_html.stat().st_size == 0:
+        raise ValueError('release smoke did not export the Viewer publication')
+    initialize = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                  'params': {'protocolVersion': '2025-06-18', 'capabilities': {}}}
+    response = json.loads(run('volicord-mcp', request=json.dumps(initialize) + '\n'))
+    if response.get('result', {}).get('serverInfo', {}).get('name') != 'volicord':
+        raise ValueError('release smoke did not initialize the installed MCP server')
+
+
 def package(args):
     if platform.system() != 'Linux':
         raise ValueError('Volicord release packaging requires Linux')
-    architecture = {'x86_64': 'x86_64', 'aarch64': 'aarch64'}.get(platform.machine())
-    if not architecture:
+    architecture = platform.machine()
+    if architecture not in ELF_MACHINES.values():
         raise ValueError('unsupported Linux release architecture')
     candidate, changes = observe(ROOT)
     if candidate is None or changes is None or changes:
@@ -53,12 +105,15 @@ def package(args):
         source = args.binaries / name
         if source.is_symlink() or not source.is_file() or not os.access(source, os.X_OK):
             raise ValueError(f'missing executable: {name}')
+        if executable_architecture(source) != architecture:
+            raise ValueError(f'release executable does not match the packaging host: {name}')
         artifacts[name] = {'sha256': digest(source)}
     gate.verify_executables(artifacts)
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
     name = f'volicord-{version}-{architecture}-linux'
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.release-', dir=args.output.parent) as temporary:
+    output = args.output.absolute()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.release-', dir=output.parent) as temporary:
         folder = Path(temporary)
         prefix = folder / name
         (prefix / 'bin').mkdir(parents=True)
@@ -87,18 +142,19 @@ def package(args):
                 data = stream.extractfile(member)
                 if not member.isfile() or not member.mode & 0o111 or data is None or sha256(data.read()).hexdigest() != evidence['sha256']:
                     raise ValueError(f'packaged executable did not verify: {binary}')
+        smoke_install(archive, name, folder / 'smoke')
         technical = folder / 'validation-evidence.tar.gz'
         shutil.copyfile(gate_archive, technical)
         if digest(technical) != manifest['technical_evidence_sha256']:
             raise ValueError('validation archive changed during packaging')
         sums = folder / 'SHA256SUMS'
         sums.write_text(''.join(f'{digest(p)}  {p.name}\n' for p in (archive, technical)))
-        args.output.mkdir()
+        output.mkdir()
         try:
             for artifact in (archive, technical, sums):
-                os.link(artifact, args.output / artifact.name)
+                os.link(artifact, output / artifact.name)
         except OSError:
-            shutil.rmtree(args.output)
+            shutil.rmtree(output)
             raise
     return manifest
 
@@ -112,7 +168,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     try:
         print(json.dumps(package(parser.parse_args()), sort_keys=True))
-    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired, tarfile.TarError) as error:
         print(f'Volicord release package refused: {error}', file=sys.stderr)
         return 1
     return 0

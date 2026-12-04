@@ -6,10 +6,14 @@ supported environment is Linux with the Codex CLI or IDE extension.
 
 ## Install on Linux
 
-From this repository, run `./install.sh`. The source installer requires Rust
-and Cargo, a C compiler, and Python 3.11 or newer. It installs the command,
-Viewer and Codex MCP server under `$HOME/.local/bin` by default. An optional
-`--prefix` changes the binary location. [Installation and Codex setup](docs/linux-codex-setup.md)
+Download the archive for your architecture from
+[GitHub Releases](https://github.com/minjungw00/Volicord/releases) and follow the
+[archive installation instructions](docs/linux-codex-setup.md#install-from-a-linux-release-archive).
+The archive includes the CLI, Viewer and Codex MCP server and requires no build tools.
+
+To build from source, run `./install.sh` from this repository. The source
+installer requires Rust and Cargo, a C compiler, and Python 3.11 or newer.
+[Source installation and Codex setup](docs/linux-codex-setup.md)
 
 ## Start in a repository
 

@@ -192,16 +192,52 @@ scripts/package-release \
 Keep `gate-result.json` and the original evidence archive beside `capsule.json`.
 The packager selects the archive by the filename recorded in the capsule.
 When passing `--gate-archive` for a different directory, keep that filename.
-Verify `SHA256SUMS` in the new release directory and smoke-test its unpacked
-executables with a fresh Runtime Home. Run
+Run packaging on the native Linux architecture used by the gate. The packager
+checks all three executable headers and exercises the unpacked CLI, Viewer and
+MCP server with a fresh Runtime Home and only the archive's `bin/` on `PATH`.
+Verify `SHA256SUMS` in the new release directory. Run
 `python3 -B validation/linux-codex-integration/harness.py` to verify
 source installation, repository-scoped Codex activation, removal, and reinstall.
 This journey compares complete portable and Work records separately from the
 bounded Resume Brief and checks the SessionStart contract against the installed
-CLI for all four supported events. The manual Linux packaging workflow takes the
-same gate files, including the archive's original filename, and executables under
-`bin/` in a workflow artifact. Its output includes the Linux archive, the
-sanitized technical evidence archive and checksums.
+CLI for all four supported events.
+
+### Publish the verified archives
+
+Use the packaging output directly as the release assets. Keep the terminal gate
+capsule, full gate run directory and any private result lineage on the release
+operator's side. The assets are the Linux archive, the sanitized technical
+evidence archive and `SHA256SUMS`.
+
+Set `release_dir` to the packaging output directory. Read the packaged commit
+and version from its release manifest before tagging. With `gh` authenticated
+for the release repository:
+
+```sh
+release_dir=/absolute/new-release-directory
+(cd "$release_dir" && sha256sum --check SHA256SUMS) || exit 1
+set -- "$release_dir"/volicord-*-linux.tar.gz
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 1
+archive=$1
+archive_root=$(basename "$archive" .tar.gz)
+manifest=$(tar -xOzf "$archive" "$archive_root/release.json") || exit 1
+candidate=$(printf '%s' "$manifest" | python3 -c 'import json, sys; print(json.load(sys.stdin)["candidate_head"])') || exit 1
+tag=v$(printf '%s' "$manifest" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])') || exit 1
+if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+  [ "$(git rev-parse "refs/tags/$tag^{commit}")" = "$candidate" ] || exit 1
+else
+  git tag -a "$tag" "$candidate" -m "Volicord $tag" || exit 1
+fi
+git push origin "refs/tags/$tag" || exit 1
+gh release create "$tag" --draft --verify-tag --generate-notes \
+  "$archive" \
+  "$release_dir/validation-evidence.tar.gz" "$release_dir/SHA256SUMS"
+```
+
+Verify the draft's tag and download its assets into a clean directory. Follow
+the [archive installation instructions](../docs/linux-codex-setup.md#install-from-a-linux-release-archive)
+on the declared Linux architecture. Publish the verified draft with
+`gh release edit "$tag" --draft=false` and confirm the public download path.
 
 ## Commands
 
