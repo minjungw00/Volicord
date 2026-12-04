@@ -24,8 +24,7 @@ const OBSERVED_AT: i64 = 1_725_000_000_000_000;
 fn external_receiver_does_not_bind_to_a_sole_local_declaration() -> Result<(), Box<dyn Error>> {
     let root = tempdir()?;
     fs::copy(
-        repository_root()
-            .join("validation/repository-intelligence/semantic-binding/receiver.ts"),
+        repository_root().join("validation/repository-intelligence/semantic-binding/receiver.ts"),
         root.path().join("receiver.ts"),
     )?;
     let (_, analysis) = analyze_repository_semantics(SemanticAnalysisRequest::new(

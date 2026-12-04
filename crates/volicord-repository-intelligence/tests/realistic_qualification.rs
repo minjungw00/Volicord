@@ -19,8 +19,7 @@ fn repository_root() -> PathBuf {
 }
 
 fn fixtures() -> PathBuf {
-    repository_root()
-        .join("validation/repository-intelligence/realistic-qualification/fixtures")
+    repository_root().join("validation/repository-intelligence/realistic-qualification/fixtures")
 }
 
 fn inventory(root: &Path) -> Result<InventoryRequest<'_>, Box<dyn Error>> {
@@ -426,11 +425,9 @@ fn external_repositories_when_provided_are_bounded_and_honest() -> Result<(), Bo
         eprintln!("external corpus: environment_blocked (ignored checkout root not provided)");
         return Ok(());
     };
-    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(
-        repository_root().join(
-            "validation/repository-intelligence/realistic-qualification/external-repositories.json",
-        ),
-    )?)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(repository_root().join(
+        "validation/repository-intelligence/realistic-qualification/external-repositories.json",
+    ))?)?;
     let repositories = manifest["repositories"]
         .as_array()
         .ok_or("external repositories missing")?;

@@ -1714,11 +1714,9 @@ fn portable_rejects_current_snapshot_mismatch_and_semantic_correction(
                 .find(|row| row[revision_index]["value"] == 1)
         })
         .ok_or("initial Decision revision missing")?;
-    let encoded = first[applicability_index]["value"]
-        .as_str()
-        .ok_or("applicability blob missing")?
-        .replace("72656275696c642f", "72656275696c782f");
-    first[applicability_index]["value"] = Value::String(encoded);
+    let altered_scope = portable_strings(&["different-scope/"]);
+    assert_ne!(first[applicability_index], altered_scope);
+    first[applicability_index] = altered_scope;
     assert_portable_write_boundaries_reject(root.path(), &fixture, "semantic-correction", mutation)
 }
 

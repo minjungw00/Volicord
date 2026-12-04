@@ -1858,9 +1858,7 @@ fn project_surface_and_four_documents_are_grounded_equivalent_and_read_only(
     // projection while the public realization plan carries representative
     // identifiers and exact omission accounting within its smaller budget.
     let affected_paths = (0..640)
-        .map(|index| {
-            format!("crates/volicord-projections/src/volicord-scale-{index:04}.rs")
-        })
+        .map(|index| format!("crates/volicord-projections/src/volicord-scale-{index:04}.rs"))
         .collect::<Vec<_>>();
     let mut large_realization_projection = projection.clone();
     large_realization_projection.repository_map.gaps[0].affected_areas = affected_paths.clone();
