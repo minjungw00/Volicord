@@ -138,7 +138,7 @@ fn fixture(root: &Path) -> Result<Fixture, Box<dyn std::error::Error>> {
                 },
                 work_scope: volicord_context::DecisionWorkScope::Unresolved,
                 applicability: ApplicabilityScope {
-                    paths: vec!["rebuild/".to_owned()],
+                    paths: vec!["crates/".to_owned()],
                     components: vec!["context".to_owned()],
                     work_contexts: vec!["portable validation".to_owned()],
                 },
@@ -213,7 +213,7 @@ fn semantic_fixture(root: &Path) -> Result<Fixture, Box<dyn std::error::Error>> 
                 },
                 source_basis: vec![fixture.file_source_id],
                 applicability: ApplicabilityScope {
-                    paths: vec!["rebuild/".to_owned()],
+                    paths: vec!["crates/".to_owned()],
                     components: vec!["context".to_owned()],
                     work_contexts: vec!["semantic admission".to_owned()],
                 },

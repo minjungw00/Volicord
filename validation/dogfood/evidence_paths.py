@@ -21,6 +21,12 @@ def valid_capture_sha256(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
+def valid_producer_name(name: Any) -> bool:
+    return (isinstance(name, str) and '\\' not in name and '\x00' not in name
+        and (name == 'install.sh' or name.startswith(('validation/', 'scripts/', 'docs/design/', 'crates/')))
+        and all(part not in {'', '.', '..'} for part in name.split('/')))
+
+
 def _reference_path(reference: Any, evidence_directory: Path | None) -> Path | None:
     if not isinstance(reference, dict) or evidence_directory is None:
         return None

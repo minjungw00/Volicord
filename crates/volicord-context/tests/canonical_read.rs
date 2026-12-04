@@ -300,7 +300,7 @@ fn populate(store: &mut Store) -> Result<Fixture, Box<dyn std::error::Error>> {
                 },
                 work_scope: volicord_context::DecisionWorkScope::Unresolved,
                 applicability: ApplicabilityScope {
-                    paths: vec!["rebuild/".to_owned()],
+                    paths: vec!["crates/".to_owned()],
                     components: vec!["context".to_owned()],
                     work_contexts: vec!["recall basis".to_owned()],
                 },

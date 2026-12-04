@@ -2,7 +2,7 @@ const {execFileSync,spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
 const {tmpdir}=require('node:os');
-const {reconstructionSourceEvidence}=require('../../shared/source_worktree.cjs');
+const {gitSourceEvidence}=require('../../shared/source_worktree.cjs');
 
 const activeViewers=new Map();
 let handlesSignals=false,stopping=false;
@@ -47,7 +47,7 @@ function browserRunIdentity({driver,config,viewer,cli}) {
   const digest=file=>hash(fs.readFileSync(file));
   return {
     candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
-    ...reconstructionSourceEvidence(),
+    ...gitSourceEvidence(),
     viewer_sha256:digest(viewer),
     ...(cli?{cli_sha256:digest(cli)}:{}),
     driver_sha256:digest(driver),

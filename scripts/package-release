@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Package the Linux executables proven by an exact-candidate gate."""
+
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import sys
+import tarfile
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'validation/shared'))
+sys.path.insert(0, str(ROOT / 'validation/dogfood'))
+
+from build_boundary import PRODUCT_BINARIES, digest, install_layout_notices
+from candidate_repository import observe
+from qualification_policy import read_technical
+
+
+def package(args):
+    if platform.system() != 'Linux':
+        raise ValueError('Volicord release packaging requires Linux')
+    architecture = {'x86_64': 'x86_64', 'aarch64': 'aarch64'}.get(platform.machine())
+    if not architecture:
+        raise ValueError('unsupported Linux release architecture')
+    candidate, changes = observe(ROOT)
+    if candidate is None or changes is None or changes:
+        raise ValueError('release packaging requires an exact, clean workspace')
+    gate = read_technical(candidate, args.gate_capsule, args.gate_archive)
+    if gate.observation['state'] != 'passed':
+        raise ValueError('release packaging requires a passed Final and official V11 gate')
+    artifacts = {}
+    for name in PRODUCT_BINARIES:
+        source = args.binaries / name
+        if not os.access(source, os.X_OK) or source.is_symlink():
+            raise ValueError(f'missing executable: {name}')
+        artifacts[name] = {'sha256': digest(source)}
+    gate.verify_executables(artifacts)
+    version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
+    name = f'volicord-{version}-{architecture}-linux'
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.release-', dir=args.output.parent) as temporary:
+        folder = Path(temporary)
+        prefix = folder / name
+        (prefix / 'bin').mkdir(parents=True)
+        for binary, evidence in artifacts.items():
+            destination = prefix / 'bin' / binary
+            shutil.copyfile(args.binaries / binary, destination)
+            destination.chmod(0o755)
+            if digest(destination) != evidence['sha256']:
+                raise ValueError(f'executable changed during packaging: {binary}')
+        install_layout_notices(ROOT, prefix, {
+            'path': 'bin/volicord-viewer',
+            'sha256': artifacts['volicord-viewer']['sha256'],
+        })
+        manifest = {
+            'candidate_head': candidate, 'version': version, 'platform': 'linux',
+            'architecture': architecture, 'executables': artifacts,
+            'technical_evidence_sha256': gate.observation['archive_sha256'],
+        }
+        (prefix / 'release.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        archive = folder / f'{name}.tar.gz'
+        with tarfile.open(archive, 'x:gz') as stream:
+            stream.add(prefix, arcname=name)
+        with tarfile.open(archive, 'r:gz') as stream:
+            for binary, evidence in artifacts.items():
+                member = stream.getmember(f'{name}/bin/{binary}')
+                data = stream.extractfile(member)
+                if not member.isfile() or not member.mode & 0o111 or data is None or sha256(data.read()).hexdigest() != evidence['sha256']:
+                    raise ValueError(f'packaged executable did not verify: {binary}')
+        technical = folder / 'validation-evidence.tar.gz'
+        shutil.copyfile(args.gate_archive, technical)
+        if digest(technical) != manifest['technical_evidence_sha256']:
+            raise ValueError('validation archive changed during packaging')
+        sums = folder / 'SHA256SUMS'
+        sums.write_text(''.join(f'{digest(p)}  {p.name}\n' for p in (archive, technical)))
+        args.output.mkdir()
+        try:
+            for artifact in (archive, technical, sums):
+                os.link(artifact, args.output / artifact.name)
+        except OSError:
+            shutil.rmtree(args.output)
+            raise
+    return manifest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--gate-capsule', type=Path, required=True)
+    parser.add_argument('--gate-archive', type=Path, required=True)
+    parser.add_argument('--binaries', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    try:
+        print(json.dumps(package(parser.parse_args()), sort_keys=True))
+    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+        print(f'Volicord release package refused: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -70,7 +70,7 @@ test('untracked reconstruction contents bind browser source evidence',()=>{
       '-c','commit.gpgSign=false','-c','core.hooksPath=/dev/null','commit','--allow-empty','-qm','fixture');
     const helper=require.resolve('../../shared/source_worktree.cjs');
     const evidence=(cwd=root)=>JSON.parse(execFileSync(process.execPath,['-e',
-      'console.log(JSON.stringify(require(process.argv[1]).reconstructionSourceEvidence()))',helper],{cwd}));
+      'console.log(JSON.stringify(require(process.argv[1]).gitSourceEvidence()))',helper],{cwd}));
     assert.equal(evidence().source_worktree_clean,true);
     fs.writeFileSync(scratch,'first');
     const first=evidence();

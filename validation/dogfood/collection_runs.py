@@ -387,10 +387,11 @@ def recorded_producer_names(root, read_member=evidence_paths.bounded_read):
             raise CampaignError('recorded producer declaration malformed')
         return value
     base = 'validation/dogfood/'
-    names = {posixpath.normpath(base + name) for name in declaration(base + 'rehearsal_contract.py', 'PRODUCER_FILES')}
+    names = {posixpath.normpath(posixpath.join(base, name))
+        for name in declaration(base + 'rehearsal_contract.py', 'PRODUCER_FILES')}
     names.update(declaration(base + 'collection_runs.py', 'OWNER_FILES'))
     names.add(base + 'collection_runs.py')
-    if any(not name.startswith(('validation/', 'scripts/')) or '..' in name.split('/') for name in names):
+    if any(not evidence_paths.valid_producer_name(name) for name in names):
         raise CampaignError('unsafe recorded producer dependency')
     return names
 

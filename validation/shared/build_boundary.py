@@ -25,6 +25,8 @@ CONTEXT_HASH = "VOLICORD_BUILD_CONTEXT_SHA256"
 FINAL_TEST_SCOPE = "VOLICORD_FINAL_TEST_SCOPE"
 ROOT = Path(__file__).resolve().parents[2]
 
+PRODUCT_BINARIES = ("volicord", "volicord-viewer", "volicord-mcp")
+
 LAYOUT_NOTICES = {
     'elkjs-LICENSE.md': 'elkjs/LICENSE.md',
     'elkjs-provenance.json': 'elkjs/provenance.json',
@@ -594,7 +596,7 @@ def build_binaries(root, names, *, release=False):
 
 def install_binaries(prefix):
     layout_dependency_metadata(ROOT)
-    artifacts = build_binaries(ROOT, ('volicord', 'volicord-viewer', 'volicord-mcp'), release=True)
+    artifacts = build_binaries(ROOT, PRODUCT_BINARIES, release=True)
     destination = Path(prefix) / 'bin'
     destination.mkdir(parents=True, exist_ok=True)
     for name, artifact in artifacts.items():

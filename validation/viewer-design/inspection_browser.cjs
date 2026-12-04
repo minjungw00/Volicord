@@ -1,4 +1,4 @@
-const {reconstructionSourceEvidence}=require('../shared/source_worktree.cjs');
+const {gitSourceEvidence}=require('../shared/source_worktree.cjs');
 // Supporting browser review of the actual Rust Product, using maintained control records.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawn,execFileSync}=require('node:child_process');
@@ -9,7 +9,7 @@ const fixture=JSON.parse(fs.readFileSync(config.fixture,'utf8'));
 const {chromium}=require(config.playwright);
 const outputRoot=path.resolve(config.output);fs.mkdirSync(outputRoot,{recursive:true});const output=fs.mkdtempSync(path.join(outputRoot,'run-'));
 const result={candidate:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
-  ...reconstructionSourceEvidence(),
+  ...gitSourceEvidence(),
   viewer_sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(config.viewer)).digest('hex'),
   fixture_sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(config.fixture)).digest('hex'),
   driver_sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'),synthetic_controls:true,human_acceptance:'pending',cases:[],screenshots:[],listeners:[]};

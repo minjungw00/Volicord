@@ -6,7 +6,6 @@ Historical Python is never executed, and unrelated file bodies are not copied.
 import base64
 import binascii
 import hashlib
-from pathlib import Path
 import re
 import subprocess
 
@@ -74,10 +73,7 @@ def check(value, proof, producer_bytes):
     require(set(producer_bytes) == set(value['producers']), 'producer inventory mismatch')
     used = set()
     for name, expected in value['producers'].items():
-        path = Path(name)
-        require(isinstance(name, str) and name.startswith(('validation/', 'scripts/')) and not path.is_absolute()
-            and path.as_posix() == name and all(p not in {'', '.', '..'} for p in name.split('/')),
-            'unsafe producer path')
+        require(operations.valid_producer_name(name), 'unsafe producer path')
         body = producer_bytes[name]
         require(isinstance(expected, dict) and set(expected) == {'bytes', 'sha256'}
             and type(expected['bytes']) is int and expected['bytes'] >= 0

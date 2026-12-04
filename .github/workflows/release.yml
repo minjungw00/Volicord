@@ -1,0 +1,46 @@
+name: Linux release packaging
+
+on:
+  workflow_dispatch:
+    inputs:
+      gate_run_id:
+        description: Workflow run containing the completed gate artifact for this commit
+        required: true
+        type: string
+      gate_artifact:
+        description: Artifact with capsule.json, gate-result.json, validation-evidence.tar.gz, and bin/
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the completed technical gate
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.gate_run_id }}
+          name: ${{ inputs.gate_artifact }}
+          path: ${{ runner.temp }}/volicord-gate
+      - name: Check fixtures
+        run: scripts/check-fixture-manifest validation/shared/fixture-manifest.json
+      - name: Package the evaluated executables
+        env:
+          GATE_INPUT: ${{ runner.temp }}/volicord-gate
+          RELEASE_OUTPUT: ${{ runner.temp }}/volicord-release
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          scripts/package-release --gate-capsule "$GATE_INPUT/capsule.json" \
+            --gate-archive "$GATE_INPUT/validation-evidence.tar.gz" \
+            --binaries "$GATE_INPUT/bin" --output "$RELEASE_OUTPUT"
+          (cd "$RELEASE_OUTPUT" && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: volicord-linux-release
+          path: ${{ runner.temp }}/volicord-release

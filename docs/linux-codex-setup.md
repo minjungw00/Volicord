@@ -3,7 +3,7 @@
 From the repository root, use the Linux source installer:
 
 ```text
-install.sh
+./install.sh
 ```
 
 The local installer requires Cargo/Rust, a native C compiler (for bundled SQLite and QuickJS), and Python 3.11 or newer. It preserves
@@ -33,6 +33,15 @@ each repository that should expose Volicord to Codex:
 ```text
 volicord --repository /absolute/repository codex enable
 ```
+
+## Linux release archive
+
+Verify the accompanying `SHA256SUMS` before unpacking. The archive contains
+`bin/volicord`, `bin/volicord-mcp`, `bin/volicord-viewer`, bundled layout
+notices, and a release manifest. Unpack into a location you control and use
+the three sibling executables from the archive's `bin/` directory. Runtime
+selection and repository-local Codex setup are the same as for a source
+installation.
 
 ## Repository workflow CLI
 

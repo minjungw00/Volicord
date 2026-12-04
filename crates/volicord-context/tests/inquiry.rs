@@ -134,7 +134,7 @@ fn response(
         response: explicit,
         work_scope: volicord_context::DecisionWorkScope::Unresolved,
         applicability: ApplicabilityScope {
-            paths: vec!["rebuild/".to_owned()],
+            paths: vec!["crates/".to_owned()],
             components: vec!["Canonical Context Kernel".to_owned()],
             work_contexts: vec!["initial implementation".to_owned()],
         },

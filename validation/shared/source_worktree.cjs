@@ -39,7 +39,7 @@ function* pathnames(descriptor){
   if(remaining.length)throw Error('incomplete Git pathname record');
 }
 
-function reconstructionSourceEvidence(){
+function gitSourceEvidence(){
   const root=execFileSync('git',['rev-parse','--show-toplevel']).toString().replace(/\r?\n$/,'');
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'volicord-source-evidence-'));
   function gitOutput(args,consume){
@@ -87,4 +87,4 @@ function reconstructionSourceEvidence(){
   }
 }
 
-module.exports={reconstructionSourceEvidence};
+module.exports={gitSourceEvidence};

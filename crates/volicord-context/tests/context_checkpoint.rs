@@ -119,7 +119,7 @@ fn context_draft(
         author: principal(author, "item-author"),
         source_basis: vec![source_id],
         applicability: ApplicabilityScope {
-            paths: vec!["rebuild/".to_owned()],
+            paths: vec!["crates/".to_owned()],
             components: vec!["context".to_owned()],
             work_contexts: vec!["implementation".to_owned()],
         },

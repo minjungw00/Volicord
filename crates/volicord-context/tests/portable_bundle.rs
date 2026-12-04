@@ -105,7 +105,7 @@ fn populate(
                 author: principal(PrincipalKind::Agent, "observer"),
                 source_basis: vec![repository.id],
                 applicability: ApplicabilityScope {
-                    paths: vec!["rebuild/".to_owned()],
+                    paths: vec!["crates/".to_owned()],
                     components: vec!["context".to_owned()],
                     work_contexts: vec![],
                 },

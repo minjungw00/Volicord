@@ -168,6 +168,34 @@ cache and host conditions still need their own evidence. Never infer a profile
 from a directory name or relabel old failures. `build_profile_self_test.py` exercises
 real Cargo builds and the actual comparison CLI; use it through `validate focused`.
 
+
+## Verify and package a Linux release
+
+Run the maintained technical gate from the root workspace on the exact candidate.
+The gate verifies the official fixture manifest and includes the Product-backed
+Dogfood evidence rehearsal. Where a release depends on a separately approved
+replacement result, retain and verify its private result lineage alongside the
+technical evidence. It contains measured conversation evidence and belongs in
+private release records.
+
+Use the binaries built by the successful gate, not a separate rebuild. The
+packager checks their hashes against the rehearsal's executable identities and
+verifies the candidate's terminal capsule and sanitized evidence archive:
+
+```sh
+scripts/package-release \
+  --gate-capsule /absolute/gate/capsule.json \
+  --gate-archive /absolute/validation-evidence.tar.gz \
+  --binaries /absolute/gate/build/target/release \
+  --output /absolute/new-release-directory
+```
+
+Keep `gate-result.json` beside `capsule.json`. Verify `SHA256SUMS` in the new
+release directory and smoke-test its unpacked executables with a fresh Runtime
+Home. The manual Linux packaging workflow takes the same gate files and
+executables under `bin/` in a workflow artifact. Its output includes the Linux
+archive, the sanitized technical evidence archive and checksums.
+
 ## Commands
 
 `node validation/end-to-end/multi-repository/work_history_browser.cjs
