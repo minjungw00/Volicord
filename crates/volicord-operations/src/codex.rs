@@ -1124,38 +1124,36 @@ fn git(repository: &Path, args: &[&str]) -> Result<(i32, Vec<u8>), Error> {
         .tempdir()
         .map_err(|error| Error::with_source("cannot create private Codex Git capture", error))?;
     let output = ProcessRequest::new(
-        "env",
+        "git",
         capture.path().join("stdout"),
         capture.path().join("stderr"),
         Duration::from_secs(2),
         Duration::from_secs(1),
     )
-    .args([
-        "-u",
-        "GIT_DIR",
-        "-u",
-        "GIT_WORK_TREE",
-        "-u",
-        "GIT_COMMON_DIR",
-        "-u",
-        "GIT_INDEX_FILE",
-        "-u",
-        "GIT_CONFIG",
-        "-u",
-        "GIT_CONFIG_PARAMETERS",
-        "-u",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_CONFIG_COUNT=0",
-        "GIT_OPTIONAL_LOCKS=0",
-        "GIT_TERMINAL_PROMPT=0",
-        "git",
-        "--no-pager",
-        "--literal-pathspecs",
-    ])
+    .env_remove("GIT_DIR")
+    .env_remove("GIT_WORK_TREE")
+    .env_remove("GIT_COMMON_DIR")
+    .env_remove("GIT_INDEX_FILE")
+    .env_remove("GIT_CONFIG")
+    .env_remove("GIT_CONFIG_PARAMETERS")
+    .env_remove("GIT_CEILING_DIRECTORIES")
+    .env("GIT_CONFIG_COUNT", "0")
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .args(["--no-pager", "--literal-pathspecs"])
     .args(args)
     .current_dir(repository)
     .run()
-    .map_err(|error| Error::with_source("cannot execute Git for Codex integration", error))?;
+    .map_err(|error| {
+        let message = match error.spawn_error_kind() {
+            Some(std::io::ErrorKind::NotFound) => "git was not found on PATH for Codex integration",
+            Some(std::io::ErrorKind::PermissionDenied) => {
+                "permission denied while starting git for Codex integration"
+            }
+            _ => "cannot execute Git for Codex integration",
+        };
+        Error::with_source(message, error)
+    })?;
     if let Some(trigger) = output.stop_trigger() {
         return Err(conflict(format!("Git inspection stopped: {trigger:?}")));
     }

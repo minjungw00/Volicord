@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -148,6 +149,7 @@ impl ProcessObservation {
 pub struct ProcessStartError {
     detail: String,
     duration: Duration,
+    spawn_error_kind: Option<io::ErrorKind>,
 }
 
 impl ProcessStartError {
@@ -157,6 +159,10 @@ impl ProcessStartError {
 
     pub const fn duration(&self) -> Duration {
         self.duration
+    }
+
+    pub const fn spawn_error_kind(&self) -> Option<io::ErrorKind> {
+        self.spawn_error_kind
     }
 }
 
@@ -171,6 +177,7 @@ impl std::error::Error for ProcessStartError {}
 pub struct ProcessRequest {
     program: OsString,
     arguments: Vec<OsString>,
+    environment: BTreeMap<OsString, Option<OsString>>,
     current_dir: Option<PathBuf>,
     stdout_path: PathBuf,
     stderr_path: PathBuf,
@@ -191,6 +198,7 @@ impl ProcessRequest {
         Self {
             program: program.as_ref().to_owned(),
             arguments: Vec::new(),
+            environment: BTreeMap::new(),
             current_dir: None,
             stdout_path: stdout_path.into(),
             stderr_path: stderr_path.into(),
@@ -221,6 +229,17 @@ impl ProcessRequest {
         self
     }
 
+    pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.environment
+            .insert(key.as_ref().to_owned(), Some(value.as_ref().to_owned()));
+        self
+    }
+
+    pub fn env_remove(mut self, key: impl AsRef<OsStr>) -> Self {
+        self.environment.insert(key.as_ref().to_owned(), None);
+        self
+    }
+
     pub fn cancellation(mut self, cancellation: CancellationFlag) -> Self {
         self.cancellation = cancellation;
         self
@@ -242,6 +261,7 @@ fn start_error(started: Instant, detail: impl Into<String>) -> ProcessStartError
     ProcessStartError {
         detail: detail.into(),
         duration: started.elapsed(),
+        spawn_error_kind: None,
     }
 }
 
@@ -258,6 +278,7 @@ fn run_request(_request: ProcessRequest) -> Result<ProcessObservation, ProcessSt
     Err(ProcessStartError {
         detail: "local process observation is supported only on Linux".to_owned(),
         duration: Duration::ZERO,
+        spawn_error_kind: None,
     })
 }
 
@@ -297,10 +318,18 @@ fn run_request(request: ProcessRequest) -> Result<ProcessObservation, ProcessSta
     if let Some(directory) = &request.current_dir {
         command.current_dir(directory);
     }
+    for (key, value) in request.environment {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
     command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| start_error(started, format!("cannot spawn child process: {error}")))?;
+    let mut child = command.spawn().map_err(|error| ProcessStartError {
+        detail: format!("cannot spawn child process: {error}"),
+        duration: started.elapsed(),
+        spawn_error_kind: Some(error.kind()),
+    })?;
     let raw_pid = match i32::try_from(child.id()) {
         Ok(pid) => pid,
         Err(_) => {

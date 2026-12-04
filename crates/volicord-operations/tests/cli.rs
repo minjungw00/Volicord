@@ -927,3 +927,61 @@ fn viewer_help_distinguishes_reading_language_and_interface_locale() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn codex_cli_can_use_git_without_an_env_executable() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{env, os::unix::fs::symlink, process::Command};
+
+    let temporary = tempfile::tempdir()?;
+    let repository = temporary.path().join("repository");
+    fs::create_dir(&repository)?;
+    assert!(Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(&repository)
+        .status()?
+        .success());
+    let tools = temporary.path().join("tools");
+    fs::create_dir(&tools)?;
+    let command = || {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_volicord"));
+        cli.current_dir(&repository)
+            .env("PATH", &tools)
+            .env("XDG_STATE_HOME", temporary.path().join("state"))
+            .env("GIT_DIR", repository.join("incorrect-git-dir"))
+            .arg("--runtime")
+            .arg(temporary.path().join("runtime"))
+            .arg("codex");
+        cli
+    };
+    let missing = command().arg("enable").output()?;
+    assert!(!missing.status.success());
+    let detail = String::from_utf8(missing.stderr)?;
+    assert!(detail.contains("git was not found on PATH"), "{detail}");
+    assert!(!repository.join(".codex").exists());
+    let git_entry = tools.join("git");
+    fs::write(&git_entry, "unexecutable Git placeholder")?;
+    let denied = command().arg("enable").output()?;
+    assert!(!denied.status.success());
+    let detail = String::from_utf8(denied.stderr)?;
+    assert!(
+        detail.contains("permission denied while starting git"),
+        "{detail}"
+    );
+    assert!(!repository.join(".codex").exists());
+    fs::remove_file(&git_entry)?;
+    let git = env::split_paths(&env::var_os("PATH").ok_or("PATH")?)
+        .map(|path| path.join("git"))
+        .find(|path| path.is_file())
+        .ok_or("git on PATH")?;
+    symlink(fs::canonicalize(git)?, git_entry)?;
+    for action in ["enable", "disable"] {
+        let result = command().arg(action).output()?;
+        assert!(
+            result.status.success(),
+            "{action}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    Ok(())
+}
