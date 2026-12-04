@@ -2178,7 +2178,7 @@ impl HostAdapter {
         }))
     }
 
-    fn candidate_manage(&self, args: &Value) -> Result<Value, HostError> {
+    fn question_candidate(&self, args: &Value) -> Result<Value, HostError> {
         let project_id = project(args)?;
         match required_str(args, "action")? {
             "submit_question" => {
@@ -2345,6 +2345,13 @@ impl HostAdapter {
                     },
                 )
             }
+            _ => Err(HostError::new("unknown Question Candidate action")),
+        }
+    }
+
+    fn candidate_manage(&self, args: &Value) -> Result<Value, HostError> {
+        let project_id = project(args)?;
+        match required_str(args, "action")? {
             "supersede_question" => {
                 let result = self
                     .operations
@@ -2410,7 +2417,7 @@ impl HostAdapter {
                     "canonical_mutation": false
                 }))
             }
-            _ => Err(HostError::new("unknown Candidate lifecycle action")),
+            _ => self.question_candidate(args),
         }
     }
 
@@ -5232,7 +5239,7 @@ fn materiality_review_schemas() -> Vec<Value> {
     ]
 }
 
-fn candidate_management_schemas() -> Vec<Value> {
+fn question_candidate_schemas() -> Vec<Value> {
     let submit = object_schema(
         vec![
             (
@@ -5363,21 +5370,6 @@ fn candidate_management_schemas() -> Vec<Value> {
             "presentation_order",
         ],
     );
-    let candidate_action = |action: &'static str, detail: (&'static str, Value)| {
-        let (detail_name, detail_schema) = detail;
-        object_schema(
-            vec![
-                (
-                    "action",
-                    enum_schema("Candidate lifecycle action", &[action]),
-                ),
-                ("project_id", identity_schema("Project identity")),
-                ("candidate_id", identity_schema("Candidate identity")),
-                (detail_name, detail_schema),
-            ],
-            &["action", "project_id", "candidate_id", detail_name],
-        )
-    };
     vec![
         submit,
         object_schema(
@@ -5556,6 +5548,27 @@ fn candidate_management_schemas() -> Vec<Value> {
             ],
             &["action", "project_id", "candidate_id"],
         ),
+    ]
+}
+
+fn candidate_management_schemas() -> Vec<Value> {
+    let candidate_action = |action: &'static str, detail: (&'static str, Value)| {
+        let (detail_name, detail_schema) = detail;
+        object_schema(
+            vec![
+                (
+                    "action",
+                    enum_schema("Candidate lifecycle action", &[action]),
+                ),
+                ("project_id", identity_schema("Project identity")),
+                ("candidate_id", identity_schema("Candidate identity")),
+                (detail_name, detail_schema),
+            ],
+            &["action", "project_id", "candidate_id", detail_name],
+        )
+    };
+    let mut schemas = question_candidate_schemas();
+    schemas.extend([
         candidate_action(
             "dismiss",
             (
@@ -5581,7 +5594,8 @@ fn candidate_management_schemas() -> Vec<Value> {
                 text_schema("Explicit Candidate-local content deletion basis", 1, 4096),
             ),
         ),
-    ]
+    ]);
+    schemas
 }
 
 fn canonical_mutation_schemas() -> Vec<Value> {
@@ -8891,7 +8905,7 @@ fn workflow_input_guidance(workflow: &WorkflowDirective) -> Value {
                     "authority":"agent_owned_or_explicitly_delegated",
                     "selection_kind":"bounded_learning_and_implementation_basis",
                     "canonical_decision":false,
-                    "forbidden_substitute_operations":["candidate_manage.submit_question_from_materiality","decision_record"],
+                    "forbidden_substitute_operations":["question_candidate.submit_question_from_materiality","candidate_manage.submit_question_from_materiality","decision_record"],
                     "warning":"Do not create a Question Candidate or call decision_record merely to record this learning selection. A genuinely user-owned material outcome must have remained on the Question/current-host Decision path instead."
                 },
             })

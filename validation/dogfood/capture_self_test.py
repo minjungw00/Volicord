@@ -20,6 +20,16 @@ HERE = Path(__file__).resolve().parent
 
 
 class CaptureProvenanceTests(unittest.TestCase):
+    def test_question_candidate_host_route_preserves_candidate_evidence(self):
+        result = {"state": "stored", "candidate_id": "1" * 32}
+        payload = {"type": "item_completed", "thread_id": "session", "turn_id": "turn",
+                   "item": {"type": "McpToolCall", "id": "call", "server": "volicord",
+                            "tool": "question_candidate", "status": "completed",
+                            "arguments": {"action": "submit_question_from_materiality"},
+                            "result": {"isError": False, "structuredContent": result, "content": []}}}
+        self.assertEqual(normalize_current_mcp_completion(payload, "session"),
+                         ("call", "candidate_manage", payload["item"]["arguments"], result, "succeeded", None))
+
     def test_native_source_read_anchors_resume_without_decoding_dynamic_wrapper(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

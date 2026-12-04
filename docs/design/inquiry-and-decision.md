@@ -777,6 +777,11 @@ duplicate/materiality readiness, promotion, frontier, explicit current-host resp
 invariant를 우회하지 않는다. Resolution Decision은 same dimension token과 current applicability,
 exact current-host response provenance를 모두 만족해야 한다.
 
+MCP `question_candidate`는 질문 후보 제출, research 추가, 준비 완료, 승격에 쓰는
+출처 검증이 유지되는 추가·전이 경로다. 삭제, dismiss와 기존 Question의 supersession은
+승인이 필요한 `candidate_manage`에서 수행한다. 기존 호출의 receipt와 workflow 의미는
+유지하며, 캠페인 수집기는 양쪽의 같은 질문 후보 동작을 같은 근거로 해석한다.
+
 `DelegatedImplementationChoice` label만으로는 authority가 생기지 않는다. Current-task
 경로는 unrelated 또는 stale user turn, Goal basis에 없는 Source, agent-authored Context,
 recommendation, convention과 implementation preference를 거부한다. Inquiry-time 경로는

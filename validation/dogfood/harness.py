@@ -7477,8 +7477,10 @@ def materiality_review_facts(
             )
             and workflow.get("stage") == "question_candidate"
             and workflow.get("blocks_ordinary_work") is True
-            and workflow.get("required_next_action")
-            == {"tool": "candidate_manage", "action": "submit_question_from_materiality"}
+            and workflow.get("required_next_action") in (
+                {"tool": "candidate_manage", "action": "submit_question_from_materiality"},
+                {"tool": "question_candidate", "action": "submit_question_from_materiality"},
+            )
             and unresolved_workflow_ids == user_owned_ids
             and chain_preserves_dimensions
             and chain_preserves_review_identity

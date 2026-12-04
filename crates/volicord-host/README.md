@@ -96,13 +96,14 @@ that omit a known override/default-propagation hook are insufficient. The existi
 source-linked verification outcomes retain this review for fresh Recall. Select
 surfaces from repository evidence, without imposing irrelevant categories.
 
-`candidate_manage` requires `submit_question` to declare `research_required` or
+`question_candidate` requires `submit_question` to declare `research_required` or
 `ready_to_ask` with an explicit `research_state_basis`.
 `attach_repository_research` binds evidence to the current Project Analysis
 Snapshot and canonical Repository Source, while
 `mark_research_ready` invokes the Candidate owner's sufficient-evidence guard.
-Neither action promotes the Candidate. `promote_question` remains the explicit
-canonical Question transition, and `dismiss`/`delete` remain Candidate-local.
+`promote_question` performs the explicit canonical Question transition.
+`candidate_manage` exposes disposition and supersession with a destructive
+annotation and continues to accept existing lifecycle calls.
 `candidate_inspect` exposes the current research state and attached repository
 basis; an explicit current-host answer continues separately through
 `decision_record` and its Question-revision/User-Source linkage.

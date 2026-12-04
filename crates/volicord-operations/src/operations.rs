@@ -6260,8 +6260,12 @@ fn question_workflow(
         })
         .max_by_key(|candidate| (candidate.created_at, candidate.id));
     let Some(candidate) = question_candidate else {
-        let action = review_candidate_id
-            .map(|_| workflow_action("candidate_manage", Some("submit_question_from_materiality")));
+        let action = review_candidate_id.map(|_| {
+            workflow_action(
+                "question_candidate",
+                Some("submit_question_from_materiality"),
+            )
+        });
         return (
             WorkflowStage::QuestionCandidate,
             WorkflowDisposition::QuestionRequired,
@@ -6280,7 +6284,7 @@ fn question_workflow(
                     WorkflowStage::QuestionCandidate,
                     WorkflowDisposition::CandidateResearchRequired,
                     Some(workflow_action(
-                        "candidate_manage",
+                        "question_candidate",
                         Some("attach_repository_research"),
                     )),
                 )
@@ -6289,7 +6293,7 @@ fn question_workflow(
                     WorkflowStage::QuestionCandidate,
                     WorkflowDisposition::CandidatePromotionRequired,
                     Some(workflow_action(
-                        "candidate_manage",
+                        "question_candidate",
                         Some("promote_question"),
                     )),
                 )
@@ -6322,7 +6326,7 @@ fn question_workflow(
             WorkflowStage::QuestionCandidate,
             WorkflowDisposition::QuestionRequired,
             Some(workflow_action(
-                "candidate_manage",
+                "question_candidate",
                 Some("submit_question_from_materiality"),
             )),
         ),

@@ -293,6 +293,9 @@ def normalize_operation(value: Any) -> str | None:
     operation = str(value)
     if operation.startswith("volicord_"):
         operation = operation[len("volicord_") :]
+    if operation == "question_candidate":
+        # Both host routes expose the same Question Candidate actions and receipts.
+        return "candidate_manage"
     return operation if operation in VOLICORD_OPERATIONS else None
 
 

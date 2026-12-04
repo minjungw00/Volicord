@@ -1165,6 +1165,10 @@ fn mcp_workflow_guides_material_question_to_explicit_decision_and_ready_work() {
         review["workflow"]["required_next_action"]["action"],
         "submit_question_from_materiality"
     );
+    assert_eq!(
+        review["workflow"]["required_next_action"]["tool"],
+        "question_candidate"
+    );
     let unresolved_candidates = structured(&call(
         &mut adapter,
         "candidate_inspect",
@@ -1231,7 +1235,7 @@ fn mcp_workflow_guides_material_question_to_explicit_decision_and_ready_work() {
 
     let candidate = call(
         &mut adapter,
-        "candidate_manage",
+        "question_candidate",
         json!({
             "action":"submit_question_from_materiality",
             "project_id":project,
@@ -1261,10 +1265,26 @@ fn mcp_workflow_guides_material_question_to_explicit_decision_and_ready_work() {
     let candidate_id = candidate["candidate_id"]
         .as_str()
         .expect("Question Candidate identity");
+    assert_eq!(
+        candidate["workflow"]["required_next_action"]["tool"],
+        "question_candidate"
+    );
+    let refused = call(
+        &mut adapter,
+        "question_candidate",
+        json!({
+            "action":"delete","project_id":project,"candidate_id":candidate_id,"basis":"fixture"
+        }),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(
+        structured(&refused)["details"]["diagnostic"],
+        "aggregate_schema_validation"
+    );
 
     let promoted = call(
         &mut adapter,
-        "candidate_manage",
+        "question_candidate",
         json!({"action":"promote_question","project_id":project,"candidate_id":candidate_id}),
     );
     let promoted = structured(&promoted);
@@ -2900,6 +2920,7 @@ fn installed_mcp_learning_deliberation_is_ordered_restartable_and_not_a_decision
         review["workflow"]["input_guidance"]["learning_selection_contract"]
             ["forbidden_substitute_operations"],
         json!([
+            "question_candidate.submit_question_from_materiality",
             "candidate_manage.submit_question_from_materiality",
             "decision_record"
         ])
@@ -4452,7 +4473,7 @@ fn instructions_and_descriptions_define_resolution_recall_and_user_decision_boun
     assert!(descriptions["project_initialize"].contains("canonical repository-root basename"));
     assert!(descriptions["project_initialize"].contains("preserve it exactly"));
     assert!(descriptions["recall"].contains("Recall must succeed before repository inspection"));
-    assert!(descriptions["inquiry_frontier"].contains("candidate_manage"));
+    assert!(descriptions["inquiry_frontier"].contains("question_candidate"));
     assert!(descriptions["inquiry_frontier"].contains("presentation_receipt_id"));
     assert!(descriptions["decision_record"].contains("not presentation evidence"));
     assert!(descriptions["candidate_manage"].contains("submit a Candidate"));
@@ -5015,6 +5036,7 @@ fn tool_annotations_match_the_pinned_mcp_effect_and_world_contract() {
         "checkpoint_record",
         "guarded_interaction",
         "work_source",
+        "question_candidate",
     ] {
         assert_eq!(
             tools[name]["annotations"],
@@ -8843,6 +8865,10 @@ fn expected_shapes(name: &str) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
                 &["project_id", "candidate_id", "revision", "field"],
             ),
         ],
+        "question_candidate" => expected_shapes("candidate_manage")
+            .into_iter()
+            .take(5)
+            .collect(),
         "candidate_manage" => vec![
             shape(
                 &[
