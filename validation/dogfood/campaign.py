@@ -2751,14 +2751,24 @@ def normalize_batch(
                     )
                     for work_item_id in expected_work_ids
                 }
-                if (
-                    canonical.project_id != journey_projects[identity]
-                    or any(not checkpoints for checkpoints in checkpoints_by_work.values())
-                ):
+                if canonical.project_id != journey_projects[identity]:
                     raise IntegrityError(
                         "project_binding",
                         CampaignError(
-                            "journey-final canonical bundle does not retain every journey Work"
+                            f"journey-final canonical bundle has a different Project for {identity}"
+                        ),
+                    )
+                missing_checkpoints = [
+                    work_key(kind, label)
+                    for label in work_labels(kind)
+                    if not checkpoints_by_work[work_item_ids[(kind, label)]]
+                ]
+                if missing_checkpoints:
+                    raise IntegrityError(
+                        "project_binding",
+                        CampaignError(
+                            "journey-final canonical bundle lacks checkpoints for: "
+                            + ", ".join(missing_checkpoints)
                         ),
                     )
                 journey_bundle_evidence[identity] = {

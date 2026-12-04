@@ -859,8 +859,38 @@ def assert_current_campaign_contract(parent: Path, binary: Path) -> None:
         hashlib.sha256(b"project:volicord").hexdigest()[:32],
         "cross-journey-project-mixing")
 
+    complete_export = batch_exporter(bundles)
+    from codex_events import canonical_bundle_digest, portable_value
+
+    def export_without_checkpoints(binary, runtime, checkout, destination):
+        complete_export(binary, runtime, checkout, destination)
+        if checkout != repository:
+            return
+        envelope = campaign.read_json(destination)
+        payload = envelope["payload"]
+        table = next(table for table in payload["tables"] if table["name"] == "checkpoints")
+        work_column = table["columns"].index("work_item_id")
+        missing = {hashlib.sha256(f"work:volicord:{label}".encode()).hexdigest()[:32] for label in ("B", "C")}
+        table["rows"] = [row for row in table["rows"] if portable_value(row[work_column]) not in missing]
+        payload["lineage"]["history_basis"] = canonical_bundle_digest({
+            "project_id": payload["project_id"], "tables": payload["tables"],
+        })
+        envelope["checksum"] = canonical_bundle_digest(payload)
+        campaign.write_json(destination, envelope)
+
+    try:
+        campaign.collect_batch(root, captures, exporter=export_without_checkpoints,
+                               documenter=documenter, snapshotter=snapshotter)
+    except campaign.IntegrityError as error:
+        assert error.diagnostic["finding"]["check"] == "project_binding"
+        assert error.diagnostic["finding"]["disposition"] == "hard_blocking"
+        assert "journey-volicord-work-b, journey-volicord-work-c" in str(error), str(error)
+    else:
+        raise AssertionError("Works without checkpoints were accepted")
+    assert not (root / "evidence-set.json").exists()
+
     summary = campaign.collect_batch(root, captures,
-        exporter=batch_exporter(bundles), documenter=documenter,
+        exporter=complete_export, documenter=documenter,
         snapshotter=snapshotter)
     assert summary["collection_state"] == "collected"
     assert len(summary["works"]) == 5 and len(summary["journey_final_evidence"]) == 3
