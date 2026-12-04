@@ -555,7 +555,7 @@ pub(super) fn render_verification(
         for report in reports.into_iter().flat_map(|group| &group.visible) {
             check(html, r, answers, report);
         }
-        if !reports.is_some_and(|group| group.total > 0) {
+        if reports.is_none_or(|group| group.total == 0) {
             html.push_str(&format!(
                 "<p class=\"source-note\">{}</p>",
                 text(

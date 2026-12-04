@@ -739,7 +739,7 @@ mod tests {
         impl<'de> Deserialize<'de> for Text {
             fn deserialize<D: de::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
                 struct Permissive;
-                impl<'de> Visitor<'de> for Permissive {
+                impl Visitor<'_> for Permissive {
                     type Value = Text;
                     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
                         f.write_str("text")

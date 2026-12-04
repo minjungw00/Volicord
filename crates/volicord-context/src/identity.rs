@@ -159,12 +159,16 @@ mod tests {
 #[cfg(test)]
 mod formatting_tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn identity_formatting_preserves_all_bytes_and_debug_representation() {
         for value in 0..=u8::MAX {
             let bytes = std::array::from_fn(|i| value.wrapping_add(i as u8));
-            let expected = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let mut expected = String::with_capacity(bytes.len() * 2);
+            for byte in bytes {
+                write!(expected, "{byte:02x}").expect("writing to a String");
+            }
             assert_eq!(ProjectId::from_bytes(bytes).to_string(), expected);
             assert_eq!(format!("{:?}", SourceId::from_bytes(bytes)), expected);
         }

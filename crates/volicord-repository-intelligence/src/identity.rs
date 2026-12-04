@@ -156,6 +156,7 @@ pub(crate) fn write_hex(bytes: &[u8; 32], formatter: &mut fmt::Formatter<'_>) ->
 #[cfg(test)]
 mod tests {
     use super::{analysis_identity_from_json, AnalysisSnapshotId, RepositorySnapshotId};
+    use std::fmt::Write as _;
 
     #[test]
     fn streamed_json_identity_matches_the_complete_framed_byte_oracle(
@@ -241,10 +242,10 @@ mod tests {
     fn identity_codecs_preserve_every_byte_and_exact_json_strings() {
         for seed in 0..=u8::MAX {
             let bytes: [u8; 32] = std::array::from_fn(|index| seed.wrapping_add(index as u8));
-            let text = bytes
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+            let mut text = String::with_capacity(bytes.len() * 2);
+            for byte in bytes {
+                write!(text, "{byte:02x}").expect("writing to a String");
+            }
             let identity = AnalysisSnapshotId::from_hex(&text).expect("hexadecimal bytes");
             assert_eq!(identity.as_bytes(), &bytes);
             assert_eq!(identity.to_string(), text);

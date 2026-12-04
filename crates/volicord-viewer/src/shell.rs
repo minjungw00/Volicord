@@ -2,6 +2,7 @@
 use super::{navigation_loading, presentation::*, ViewerLocale, ViewerRequest};
 use crate::ViewerView;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use volicord_context::Project;
 use volicord_projections::{ProjectProjection, UnderstandingWorkState, WorkCatalogueQuery};
 
@@ -179,15 +180,19 @@ pub(super) fn start(
     language_view: Option<&ViewerView>,
 ) {
     let location = if snapshot {
-        destinations(r.locale)
+        let mut context = String::new();
+        let labels = destinations(r.locale)
             .into_iter()
             .map(|(view, label, _)| (view.key(), label))
             .chain([
                 ("support", text(r.locale, "Export basis", "내보내기 기준")),
                 ("all", text(r.locale, "Exported pages", "내보낸 문서들")),
-            ])
-            .map(|(kind, label)| format!("<span data-page-context=\"{kind}\">{label}</span>"))
-            .collect::<String>()
+            ]);
+        for (kind, label) in labels {
+            write!(context, "<span data-page-context=\"{kind}\">{label}</span>")
+                .expect("writing to a String");
+        }
+        context
     } else {
         page_label(r).into()
     };

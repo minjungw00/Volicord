@@ -1002,7 +1002,7 @@ impl PrivacyStore {
             }
             let stored: Option<String> = row.get(1).map_err(read_error)?;
             let deadline: Option<TimestampMicros> = decode(stored.as_deref().unwrap_or("null"))?;
-            if !deadline.is_some_and(|deadline| deadline <= now) {
+            if deadline.is_none_or(|deadline| deadline > now) {
                 continue;
             }
             let record = decode(&row.get::<_, String>(2).map_err(read_error)?)?;

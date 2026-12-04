@@ -2,7 +2,7 @@
 use crate::{projected_readings, ViewerError, ViewerRequest};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, sync::OnceLock};
+use std::{fmt::Write as _, fs, path::Path, sync::OnceLock};
 use volicord_projections::{ExplanationReading, ExplanationSubject, ProjectProjection};
 
 fn digest(data: &[u8]) -> String {
@@ -51,10 +51,10 @@ pub(crate) fn context(
         .map_err(|s| ViewerError::new(s.clone()))?;
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|_| ViewerError::new("render identity unavailable"))?;
-    let render_id = random
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let mut render_id = String::with_capacity(random.len() * 2);
+    for byte in random {
+        write!(render_id, "{byte:02x}").expect("writing to a String");
+    }
     let mut subjects = std::collections::BTreeMap::new();
     let scope = projected_readings::ReadingScope::LiveObservation(&request.view);
     for group in projected_readings::subject_readings(projection, scope) {

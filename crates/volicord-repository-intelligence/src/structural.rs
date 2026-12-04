@@ -1009,7 +1009,7 @@ fn declaration(
     context: &VisitContext,
 ) -> Option<(CodeEntityKind, String)> {
     let text = node_text(state.source, node);
-    let result = match state.language {
+    match state.language {
         Language::Java => match node.kind() {
             "class_declaration" => {
                 named(node, state.source).map(|name| (CodeEntityKind::Class, name))
@@ -1145,8 +1145,7 @@ fn declaration(
             _ => None,
         },
         _ => None,
-    };
-    result
+    }
 }
 
 fn c_declaration(

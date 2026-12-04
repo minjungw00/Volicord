@@ -3201,6 +3201,7 @@ mod tests {
     #[test]
     fn graph_payload_materialization_is_bounded_and_preserves_selected_provenance(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::fmt::Write as _;
         use volicord_context::{
             Availability, CanonicalReadOptions, OperationId, Principal, PrincipalKind, SourceDraft,
             SourcePayload, Store,
@@ -3212,9 +3213,10 @@ mod tests {
         let home = tempfile::tempdir()?;
         let root = home.path().join("repository");
         std::fs::create_dir(&root)?;
-        let source = (0..128)
-            .map(|n| format!("pub fn f{n}() {{ f{}(); }}\n", (n + 1) % 128))
-            .collect::<String>();
+        let mut source = String::new();
+        for n in 0..128 {
+            writeln!(source, "pub fn f{n}() {{ f{}(); }}", (n + 1) % 128)?;
+        }
         std::fs::write(root.join("graph.rs"), source)?;
         let mut store = Store::open(home.path().join("canonical.sqlite3"))?;
         let project = store

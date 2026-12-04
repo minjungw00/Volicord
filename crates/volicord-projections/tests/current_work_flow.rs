@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fmt::Write as _, fs};
 use tempfile::tempdir;
 use volicord_context::{
     ApplicabilityScope, Availability, CanonicalReadOptions, CheckpointDraft, CheckpointKind,
@@ -2264,9 +2264,10 @@ fn bounded_behavior_priority_checks_source_validity_before_selecting_a_candidate
     use volicord_repository_intelligence::{
         CapabilityState, FreshnessState, BODY_OBSERVATIONS_KEY,
     };
-    let native = (0..120)
-        .map(|n| format!("int query_{n}(int value) {{ return value + {n}; }}\n"))
-        .collect::<String>();
+    let mut native = String::new();
+    for n in 0..120 {
+        writeln!(native, "int query_{n}(int value) {{ return value + {n}; }}")?;
+    }
     for case in [
         "stale",
         "removed",

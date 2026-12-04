@@ -2,6 +2,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
@@ -556,10 +557,11 @@ fn portable_strings(values: &[&str]) -> Value {
         bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
         bytes.extend_from_slice(value.as_bytes());
     }
-    serde_json::json!({
-        "type": "bytes",
-        "value": bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
-    })
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}").expect("writing to a String");
+    }
+    serde_json::json!({"type": "bytes", "value": hex})
 }
 
 fn copy_cell(

@@ -6,6 +6,7 @@ use super::{
     publication_scope, reader_claim_anchor, source_point_anchor, text, timestamp_label,
     ReaderAnswers, TimestampMicros, ViewerLocale, ViewerRequest,
 };
+use std::fmt::Write as _;
 use volicord_projections::{
     ArticleLayer, ExplanationCitation, ExplanationProvenance, ExplanationSourceExcerpt,
     QuestionAnswer,
@@ -481,7 +482,28 @@ impl SourcePoint<'_> {
                 "관측된 인용 범위 · 구문 색상은 읽기 보조 표시"
             )
         ));
-        payloads.push_str(&format!("<pre class=\"code-region\" tabindex=\"0\" role=\"region\" aria-label=\"{}: {}:{}–{}\"><span class=\"source-line-numbers\" aria-hidden=\"true\">{}</span><code lang=\"\" data-syntax=\"{}\">{}</code></pre>",text(r.locale,"Original Source","Source 원문"),escape(&c.locator),c.start_line,e.displayed_end_line,e.text.split_inclusive('\n').enumerate().map(|(line,_)|format!("<span data-line=\"{}\"></span>",c.start_line+line)).collect::<String>(),syntax.map(|s|s.key()).unwrap_or("plain"),crate::source_highlight::html(&e.text,syntax)));
+        let mut source_lines = String::new();
+        for (line, _) in e.text.split_inclusive('\n').enumerate() {
+            write!(
+                source_lines,
+                "<span data-line=\"{}\"></span>",
+                c.start_line + line
+            )
+            .expect("writing to a String");
+        }
+        write!(
+            payloads,
+            "<pre class=\"code-region\" tabindex=\"0\" role=\"region\" aria-label=\"{}: {}:{}–{}\">\
+             <span class=\"source-line-numbers\" aria-hidden=\"true\">{source_lines}</span>\
+             <code lang=\"\" data-syntax=\"{}\">{}</code></pre>",
+            text(r.locale, "Original Source", "Source 원문"),
+            escape(&c.locator),
+            c.start_line,
+            e.displayed_end_line,
+            syntax.map(|s| s.key()).unwrap_or("plain"),
+            crate::source_highlight::html(&e.text, syntax),
+        )
+        .expect("writing to a String");
         if e.omitted_utf8_bytes > 0 {
             payloads.push_str(&format!(
                 "<p class=\"source-note initial-range-omission\">{}: {} · {}–{} · bytes {}–{}</p>",

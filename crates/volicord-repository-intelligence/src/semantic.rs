@@ -1242,6 +1242,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
     use std::error::Error;
+    use std::fmt::Write as _;
     use std::path::Path;
     use volicord_context::{ProjectId, SourceId};
 
@@ -1281,13 +1282,11 @@ mod tests {
     #[test]
     fn indexed_bindings_preserve_a_thousand_independent_calls() -> Result<(), Box<dyn Error>> {
         let root = tempfile::tempdir()?;
-        let calls = (0..1000)
-            .map(|index| format!("fn caller_{index}() {{ target(); }}\n"))
-            .collect::<String>();
-        std::fs::write(
-            root.path().join("lib.rs"),
-            format!("fn target() {{}}\n{calls}"),
-        )?;
+        let mut source_text = String::from("fn target() {}\n");
+        for index in 0..1000 {
+            writeln!(source_text, "fn caller_{index}() {{ target(); }}")?;
+        }
+        std::fs::write(root.path().join("lib.rs"), source_text)?;
         let project = ProjectId::from_bytes([0x91; 16]);
         let source = SourceId::from_bytes([0x92; 16]);
         let grounding = crate::canonical::test_repository_grounding(project, source)?;

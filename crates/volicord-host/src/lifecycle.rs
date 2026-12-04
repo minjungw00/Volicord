@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    fmt::Write as _,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -42,10 +43,10 @@ impl McpLifecycle {
         let process = volicord_local_platform::LinuxProcessIdentity::current()?;
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
-        let instance_id = random
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let mut instance_id = String::with_capacity(random.len() * 2);
+        for byte in random {
+            write!(instance_id, "{byte:02x}").expect("writing to a String");
+        }
         // No argv, environment, RPC, source or conversation content is read.
         let runtime_binding = path_hash(&fs::canonicalize(runtime)?);
         let cwd_binding = path_hash(&std::env::current_dir()?);

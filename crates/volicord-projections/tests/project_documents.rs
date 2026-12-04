@@ -490,7 +490,7 @@ fn completed_project_documents_are_human_first_and_keep_resolved_ambiguity_in_au
         assert!(markdown
             .find("Ship a readable local project summary")
             .is_some_and(|position| position < appendix));
-        assert!(markdown.find("Grounding metadata").is_none());
+        assert!(!markdown.contains("Grounding metadata"));
         assert!(!closed_reading(&markdown[..appendix]).contains(&project.id.to_string()));
         assert!(!markdown[..appendix].contains("the renderer choice is unresolved"));
         assert!(markdown[..appendix].contains("manual readability review remains"));

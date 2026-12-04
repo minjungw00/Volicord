@@ -56,9 +56,9 @@ pub(crate) fn csp_source() -> String {
         let b = chunk.get(1).copied().unwrap_or(0);
         let c = chunk.get(2).copied().unwrap_or(0);
         encoded.push(char::from(ALPHABET[usize::from(a >> 2)]));
-        encoded.push(char::from(ALPHABET[usize::from((a & 3) << 4 | b >> 4)]));
+        encoded.push(char::from(ALPHABET[usize::from(((a & 3) << 4) | (b >> 4))]));
         encoded.push(if chunk.len() > 1 {
-            char::from(ALPHABET[usize::from((b & 15) << 2 | c >> 6)])
+            char::from(ALPHABET[usize::from(((b & 15) << 2) | (c >> 6))])
         } else {
             '='
         });

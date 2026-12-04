@@ -1,6 +1,6 @@
 //! Authored contract controls, not a generated repository explanation or prose review.
 use serde_json::Value;
-use std::{error::Error, fs};
+use std::{error::Error, fmt::Write as _, fs};
 use volicord_context::{ProjectId, SourceId};
 use volicord_operations::*;
 use volicord_projections::*;
@@ -1153,7 +1153,10 @@ fn missing_analysis_rebinding_and_storage_failure_have_bounded_recovery(
 fn large_diagnostic_metadata_is_inspectable_without_bloating_the_reader_plan(
 ) -> Result<(), Box<dyn Error>> {
     let mut f = fixture()?;
-    let rust=(0..256).map(|n|format!("fn value_{n}() {{ missing_a_{n}(); missing_b_{n}(); missing_c_{n}(); missing_d_{n}(); missing_e_{n}(); missing_f_{n}(); missing_g_{n}(); missing_h_{n}(); }}\n")).collect::<String>();
+    let mut rust = String::new();
+    for n in 0..256 {
+        writeln!(rust, "fn value_{n}() {{ missing_a_{n}(); missing_b_{n}(); missing_c_{n}(); missing_d_{n}(); missing_e_{n}(); missing_f_{n}(); missing_g_{n}(); missing_h_{n}(); }}")?;
+    }
     fs::write(f.root.join("diagnostics.rs"), rust)?;
     f.analysis = f
         .ops
