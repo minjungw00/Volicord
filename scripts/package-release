@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import sys
 import tarfile
@@ -19,7 +20,19 @@ sys.path.insert(0, str(ROOT / 'validation/dogfood'))
 
 from build_boundary import PRODUCT_BINARIES, digest, install_layout_notices
 from candidate_repository import observe
+from gate_evidence import read_artifact
 from qualification_policy import read_technical
+
+
+def recorded_archive(capsule_path):
+    capsule = read_artifact(capsule_path).value
+    if capsule is None:
+        raise ValueError('candidate gate capsule must be a bounded JSON object')
+    evidence = capsule.get('evidence_archive')
+    filename = evidence.get('filename') if isinstance(evidence, dict) else None
+    if not isinstance(filename, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz', filename):
+        raise ValueError('candidate gate capsule must name a sibling evidence archive')
+    return capsule_path.with_name(filename)
 
 
 def package(args):
@@ -31,7 +44,8 @@ def package(args):
     candidate, changes = observe(ROOT)
     if candidate is None or changes is None or changes:
         raise ValueError('release packaging requires an exact, clean workspace')
-    gate = read_technical(candidate, args.gate_capsule, args.gate_archive)
+    gate_archive = args.gate_archive or recorded_archive(args.gate_capsule)
+    gate = read_technical(candidate, args.gate_capsule, gate_archive)
     if gate.observation['state'] != 'passed':
         raise ValueError('release packaging requires a passed Final and official V11 gate')
     artifacts = {}
@@ -74,7 +88,7 @@ def package(args):
                 if not member.isfile() or not member.mode & 0o111 or data is None or sha256(data.read()).hexdigest() != evidence['sha256']:
                     raise ValueError(f'packaged executable did not verify: {binary}')
         technical = folder / 'validation-evidence.tar.gz'
-        shutil.copyfile(args.gate_archive, technical)
+        shutil.copyfile(gate_archive, technical)
         if digest(technical) != manifest['technical_evidence_sha256']:
             raise ValueError('validation archive changed during packaging')
         sums = folder / 'SHA256SUMS'
@@ -92,7 +106,8 @@ def package(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gate-capsule', type=Path, required=True)
-    parser.add_argument('--gate-archive', type=Path, required=True)
+    parser.add_argument('--gate-archive', type=Path,
+                        help='Evidence archive path, defaulting to the capsule-named sibling')
     parser.add_argument('--binaries', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     try:

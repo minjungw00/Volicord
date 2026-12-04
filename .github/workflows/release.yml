@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       gate_artifact:
-        description: Artifact with capsule.json, gate-result.json, validation-evidence.tar.gz, and bin/
+        description: Artifact with capsule.json, gate-result.json, the capsule-named evidence archive, and bin/
         required: true
         type: string
 
@@ -38,7 +38,6 @@ jobs:
         run: |
           chmod +x -- "$GATE_INPUT/bin/volicord" "$GATE_INPUT/bin/volicord-mcp" "$GATE_INPUT/bin/volicord-viewer"
           scripts/package-release --gate-capsule "$GATE_INPUT/capsule.json" \
-            --gate-archive "$GATE_INPUT/validation-evidence.tar.gz" \
             --binaries "$GATE_INPUT/bin" --output "$RELEASE_OUTPUT"
           (cd "$RELEASE_OUTPUT" && sha256sum --check SHA256SUMS)
       - uses: actions/upload-artifact@v4

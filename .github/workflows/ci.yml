@@ -49,6 +49,7 @@ jobs:
           scripts/validate gate-entrypoint-self-test
           scripts/validate evidence-archive-self-test
           scripts/check-validation-report --self-test
+          python3 -B validation/shared/release_packaging_self_test.py
 
       - name: Exercise deterministic Linux platform probe
         run: python3 validation/local-platform-primitives/assertions.py

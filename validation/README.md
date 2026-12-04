@@ -185,20 +185,23 @@ verifies the candidate's terminal capsule and sanitized evidence archive:
 ```sh
 scripts/package-release \
   --gate-capsule /absolute/gate/capsule.json \
-  --gate-archive /absolute/validation-evidence.tar.gz \
   --binaries /absolute/gate/build/target/release \
   --output /absolute/new-release-directory
 ```
 
-Keep `gate-result.json` beside `capsule.json`. Verify `SHA256SUMS` in the new
-release directory and smoke-test its unpacked executables with a fresh Runtime
-Home. Run `python3 -B validation/linux-codex-integration/harness.py` to verify
+Keep `gate-result.json` and the original evidence archive beside `capsule.json`.
+The packager selects the archive by the filename recorded in the capsule.
+When passing `--gate-archive` for a different directory, keep that filename.
+Verify `SHA256SUMS` in the new release directory and smoke-test its unpacked
+executables with a fresh Runtime Home. Run
+`python3 -B validation/linux-codex-integration/harness.py` to verify
 source installation, repository-scoped Codex activation, removal, and reinstall.
 This journey compares complete portable and Work records separately from the
 bounded Resume Brief and checks the SessionStart contract against the installed
 CLI for all four supported events. The manual Linux packaging workflow takes the
-same gate files and executables under `bin/` in a workflow artifact. Its output
-includes the Linux archive, the sanitized technical evidence archive and checksums.
+same gate files, including the archive's original filename, and executables under
+`bin/` in a workflow artifact. Its output includes the Linux archive, the
+sanitized technical evidence archive and checksums.
 
 ## Commands
 
