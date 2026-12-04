@@ -1,7 +1,8 @@
 //! HTML document framing for live reads, streaming and static exports.
-use super::presentation::{escape, locale_key, reader_url, STYLE};
+use super::presentation::{escape, locale_key, reader_url, STYLESHEET};
 use super::{navigation_error, navigation_loading, reading, ViewerLocale, ViewerRequest};
 use crate::interaction::SCRIPT;
+use crate::reader_font;
 use volicord_context::ProjectId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,7 +87,10 @@ impl ReaderFrame<'_> {
                 html.push_str("<div data-initial-content>");
             }
             Self::InitialContent => {}
-            Self::Snapshot => html.push_str("</body></html>"),
+            Self::Snapshot => {
+                reader_font::embed_for_snapshot(html);
+                html.push_str("</body></html>");
+            }
         }
     }
 }
@@ -112,9 +116,13 @@ fn reader_opening(
         ""
     };
     html.push_str(&format!(
-        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{observation}{STYLE}",
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Volicord</title>{observation}<style>{STYLESHEET}",
         locale_key(request.locale)
     ));
+    if !snapshot {
+        html.push_str(reader_font::live_css());
+    }
+    html.push_str("</style>");
     if let Some(defaults) = defaults {
         html.push_str(&format!(
             "<meta name=\"volicord-navigation-defaults\" data-project=\"{}\" data-locale=\"{}\" data-view=\"{}\" data-language=\"{}\">",

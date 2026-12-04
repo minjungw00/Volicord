@@ -146,15 +146,13 @@ pub(crate) fn escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-pub(super) const STYLE: &str = concat!(
-    "<style>",
+pub(super) const STYLESHEET: &str = concat!(
     include_str!("reader.css"),
     include_str!("presentation.css"),
     include_str!("shell.css"),
     include_str!("evidence.css"),
     include_str!("catalogue.css"),
     include_str!("work_reading.css"),
-    "</style>"
 );
 
 // A presentation hint, never the arbitrary requested-language identity. Unknown

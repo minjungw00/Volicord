@@ -47,5 +47,27 @@ class LayoutDependencies(unittest.TestCase):
                 boundary.layout_dependency_metadata(root)
 
 
+class ReaderFontNotices(unittest.TestCase):
+    def test_verified_font_notices_install_and_uninstall_without_touching_other_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'crates/volicord-viewer/vendor/reader-font'
+            shutil.copytree(boundary.verified_reader_font(boundary.ROOT), source)
+            prefix = root / 'prefix'
+            notices = boundary.install_reader_font_notices(root, prefix)
+            self.assertEqual(set(notices), set(boundary.READER_FONT_NOTICES))
+            destination = prefix / boundary.READER_FONT_LICENSE_DIR
+            for name in notices:
+                self.assertEqual((destination / name).read_bytes(), (source / name).read_bytes())
+            unrelated = destination / 'user-note.txt'
+            unrelated.touch()
+            boundary.uninstall_reader_font_notices(prefix)
+            self.assertEqual(list(destination.iterdir()), [unrelated])
+            (source / 'volicord-korean.woff2').write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                boundary.install_reader_font_notices(root, prefix)
+            self.assertEqual(list(destination.iterdir()), [unrelated])
+
+
 if __name__ == '__main__':
     unittest.main()

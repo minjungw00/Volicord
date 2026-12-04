@@ -36,6 +36,37 @@ LAYOUT_NOTICES = {
     'NOTICE.md': 'NOTICE.md',
 }
 
+READER_FONT_NOTICES = ('OFL.txt', 'provenance.json')
+READER_FONT_LICENSE_DIR = Path('share/volicord/licenses/reader-font')
+
+
+def verified_reader_font(root):
+    source = Path(root) / 'crates/volicord-viewer/vendor/reader-font'
+    files = json.loads((source / 'provenance.json').read_text())['files']
+    if set(files) != {'OFL.txt', 'volicord-korean.woff2'} or any(
+            digest(source / name) != expected for name, expected in files.items()):
+        raise ValueError('reader font or license differs from pinned provenance')
+    return source
+
+
+def install_reader_font_notices(root, prefix):
+    source = verified_reader_font(root)
+    destination = Path(prefix) / READER_FONT_LICENSE_DIR
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in READER_FONT_NOTICES:
+        subprocess.run(['install', '-m', '644', str(source / name), str(destination / name)], check=True)
+        if digest(source / name) != digest(destination / name):
+            raise ValueError('installed reader font notice differs from pinned source')
+    return {name: identity(destination / name) for name in READER_FONT_NOTICES}
+
+
+def uninstall_reader_font_notices(prefix):
+    destination = Path(prefix) / READER_FONT_LICENSE_DIR
+    for name in READER_FONT_NOTICES:
+        (destination / name).unlink(missing_ok=True)
+    if destination.is_dir() and not any(destination.iterdir()):
+        destination.rmdir()
+
 
 def layout_dependency_metadata(root):
     """Verify exact local bytes before packaging; never download at installation."""
@@ -596,6 +627,7 @@ def build_binaries(root, names, *, release=False):
 
 def install_binaries(prefix):
     layout_dependency_metadata(ROOT)
+    verified_reader_font(ROOT)
     artifacts = build_binaries(ROOT, PRODUCT_BINARIES, release=True)
     destination = Path(prefix) / 'bin'
     destination.mkdir(parents=True, exist_ok=True)
@@ -606,10 +638,11 @@ def install_binaries(prefix):
         if digest(destination / name) != artifact['sha256']:
             raise ValueError('installed executable differs from Cargo artifact')
     notices = install_layout_notices(ROOT, prefix, identity(destination / 'volicord-viewer'))
+    font_notices = install_reader_font_notices(ROOT, prefix)
     if CONTEXT in os.environ:
         receipt(read_context(), {'kind': 'installed_executables', 'artifacts': artifacts,
                                 'installed': {name: identity(destination/name) for name in artifacts},
-                                'layout_notices': notices})
+                                'layout_notices': notices, 'reader_font_notices': font_notices})
 
 
 def main():
@@ -622,8 +655,9 @@ def main():
         if sys.argv[1] == 'install':
             install_binaries(sys.argv[2])
             return 0
-        elif sys.argv[1] == 'uninstall-layout':
+        elif sys.argv[1] == 'uninstall-notices':
             uninstall_layout_notices(sys.argv[2])
+            uninstall_reader_font_notices(sys.argv[2])
             return 0
         if sys.argv[1] == 'execute':
             return execute(sys.argv[2:])

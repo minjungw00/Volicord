@@ -1350,10 +1350,13 @@ maintainability or productivity superiority. Correcting that evidence limit does
 not require another trial. A concrete obstacle in an affected mutable Reader
 subtree may reopen it with the same native/permission/return acceptance criteria.
 
-All selected rendering assets remain embedded in the installed Rust executables
-and exact CSP hash. Publications created later use the same runtime Rust graph/
+The installed Rust executables embed the rendering assets. The inline Reader
+script retains its exact CSP hash. Publications created later use the same runtime Rust graph/
 sequence rules for live HTML and script-free export; no development tree/server,
-CDN, Node runtime, new license payload or build-time example rendering is required.
+CDN, Node runtime or build-time example rendering is required. The live Reader
+serves its bundled Hangul fallback from the same loopback origin. Script-free
+exports containing Hangul embed the fallback and OFL notice so they can be read
+without a listener or Korean system fonts.
 There is no persisted geometry cache. Each request renders against its exact
 publication/semantics, fixed locale, bundled font-fallback policy, bounded viewport
 variants and renderer version. Adding a persistent cache would require all these

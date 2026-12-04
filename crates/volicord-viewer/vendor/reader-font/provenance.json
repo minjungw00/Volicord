@@ -1,0 +1,13 @@
+{
+  "upstream": "Nanum Gothic Regular 3.020",
+  "upstream_url": "https://github.com/google/fonts/tree/1c96438dec81b2b5078557d91315e31fb29b9462/ofl/nanumgothic",
+  "upstream_font_sha256": "76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31",
+  "upstream_license_sha256": "eeacf16032901d0ed0456876ec77b8f0fda6b3fecec7d972f8543eb602e6c30f",
+  "license": "OFL-1.1",
+  "derivation": "Subset Hangul with FontTools 4.59.2, retain copyright records, rename the family and PostScript identities to Volicord Korean Fallback, embed the OFL notice with trailing whitespace removed, encode WOFF2 with Brotli 1.1.0.",
+  "unicode_ranges": ["U+1100-11FF", "U+3130-318F", "U+A960-A97F", "U+AC00-D7FF", "U+FFA0-FFDC"],
+  "files": {
+    "OFL.txt": "90f6a909ffb2af7f6422ea20042a26180fe5520cba80bbbf75a5e660320d7924",
+    "volicord-korean.woff2": "fcdd0aab9963792eba497cf5da61a050d9c830e507c9ad7ddbe7cfb3a1fbb78b"
+  }
+}

@@ -9,6 +9,7 @@ mod authored_text;
 mod diagram;
 mod http;
 mod interaction;
+mod reader_font;
 mod render;
 mod selection;
 mod source_highlight;

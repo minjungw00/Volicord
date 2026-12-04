@@ -20,6 +20,10 @@ The standalone executable supports `--runtime`, `--project`, `--locale`,
 one complete bounded publication without opening a listener; it cannot be combined
 with `--view`, `--bind` or `--guarded`.
 
+The Viewer supplies a bundled Hangul fallback when the browser lacks Korean
+glyphs. The live page loads it from the local Viewer. HTML exports that contain
+Hangul embed the font and its license and can be read offline.
+
 Overview preserves the canonical Project name and Purpose (or truthful absence),
 plus recent Work. Work lists and exact Work URLs use Goal identity and explicit
 Checkpoint association. Cards retain independent generated names/summaries and

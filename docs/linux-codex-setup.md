@@ -18,7 +18,7 @@ volicord doctor check
 Use the filename you downloaded. Keep `volicord`, `volicord-mcp` and
 `volicord-viewer` together in the extracted `bin/`. Add its absolute path to
 your shell startup file to use the same release in new terminals. The archive
-also includes the layout licenses and a release manifest. Git, Rust, Cargo, a
+also includes third-party notices and a release manifest. Git, Rust, Cargo, a
 C compiler and Python are unnecessary for archive installation. To activate
 Codex integration inside a Git worktree, provide `git` on `PATH`.
 
@@ -48,8 +48,11 @@ Graphviz executable, CDN or development source files. Engine code and conservati
 text metrics are in the Viewer executable; the browser receives the same derived SVG
 as a script-free export. The installer verifies pinned distribution/license bytes
 before building and installs upstream notices plus an engine/executable identity
-manifest under `<prefix>/share/volicord/licenses/diagram-layout/`. Uninstall removes
-only those owned notice files, preserving unrelated files and canonical data.
+manifest under `<prefix>/share/volicord/licenses/diagram-layout/`.
+The Viewer also bundles a Hangul font fallback for live and offline reading. Its
+license and provenance are under `<prefix>/share/volicord/licenses/reader-font/`.
+Uninstall removes the executables and owned notices while preserving unrelated
+files and canonical data.
 
 Installation does not register a user-global MCP server. Explicitly authorize
 each repository that should expose Volicord to Codex:

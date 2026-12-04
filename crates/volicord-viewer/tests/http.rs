@@ -55,6 +55,31 @@ fn initial_document(target: &str) -> String {
 }
 
 #[test]
+fn korean_reader_uses_an_origin_scoped_woff2() {
+    let (_temporary, server, _) = setup();
+    let page = exchange(&server, initial_document("/?locale=ko&language=ko"));
+    assert!(page.contains("font-src 'self'"));
+    let body = decode_chunks(page.as_bytes());
+    assert!(body.contains("url('/reader-korean.woff2')"));
+    assert!(!body.contains("data:font/woff2;base64,"));
+
+    let mut input = Cursor::new(format!(
+        "GET /reader-korean.woff2 HTTP/1.1\r\nHost: {AUTHORITY}\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Dest: font\r\n\r\n"
+    ));
+    let mut output = Vec::new();
+    server
+        .serve_connection(&mut input, &mut output)
+        .expect("font response");
+    assert!(output.starts_with(b"HTTP/1.1 200 OK\r\nContent-Type: font/woff2\r\n"));
+    assert!(output.windows(8).any(|window| window == b"\r\n\r\nwOF2"));
+
+    let forbidden = exchange(&server, format!(
+        "GET /reader-korean.woff2 HTTP/1.1\r\nHost: {AUTHORITY}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Dest: font\r\n\r\n"
+    ));
+    assert!(forbidden.starts_with("HTTP/1.1 403 Forbidden"));
+}
+
+#[test]
 fn oversized_catalogue_query_keeps_the_native_editor_and_rejects_the_search() {
     let (_temporary, server, project) = setup();
     let hangul = "%EA%B0%80".repeat(42);

@@ -7,7 +7,7 @@ dt { font-weight: 600; } dd { margin: 4px 0 16px; }
 .grounded-diagram { max-width: 100%; margin: 1rem 0; padding: .85rem; overflow: auto; }
 .grounded-diagram svg { display: block; min-width: 42rem; width: 100%; height: auto; }
 .diagram-node rect { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
-.diagram-node text { fill: var(--ink); font-family: ui-monospace,monospace; font-size: 14px; }
+.diagram-node text { fill: var(--ink); font-family: ui-monospace,var(--reader-korean-font),monospace; font-size: 14px; }
 .diagram-node[data-selected=true] rect { stroke-width: 4; }
 .diagram-edge line, .diagram-edge path { fill: none; stroke: var(--muted); stroke-width: 2; }
 .diagram-edge[data-relation-class=semantic-result] line, .diagram-edge[data-relation-class=semantic-result] path { stroke-dasharray: 6 4; }

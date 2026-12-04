@@ -20,7 +20,10 @@ ELF_MACHINES = {62: 'x86_64', 183: 'aarch64'}
 sys.path.insert(0, str(ROOT / 'validation/shared'))
 sys.path.insert(0, str(ROOT / 'validation/dogfood'))
 
-from build_boundary import PRODUCT_BINARIES, digest, install_layout_notices
+from build_boundary import (
+    PRODUCT_BINARIES, READER_FONT_LICENSE_DIR, digest, install_layout_notices,
+    install_reader_font_notices,
+)
 from candidate_repository import observe
 from gate_evidence import read_artifact
 from qualification_policy import read_technical
@@ -77,9 +80,12 @@ def smoke_install(archive, name, directory):
     run('volicord', 'init', 'Release smoke')
     run('volicord', 'analyze')
     viewer_html = directory / 'viewer.html'
-    run('volicord', 'viewer', 'export', '--output', str(viewer_html))
-    if not viewer_html.is_file() or viewer_html.stat().st_size == 0:
-        raise ValueError('release smoke did not export the Viewer publication')
+    run('volicord', 'viewer', 'export', '--locale', 'ko', '--language', 'ko',
+        '--output', str(viewer_html))
+    if 'data:font/woff2;base64,' not in viewer_html.read_text(encoding='utf-8'):
+        raise ValueError('release smoke did not embed the offline Viewer font')
+    if not (directory / name / READER_FONT_LICENSE_DIR / 'OFL.txt').is_file():
+        raise ValueError('release smoke did not find the bundled Viewer font license')
     initialize = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
                   'params': {'protocolVersion': '2025-06-18', 'capabilities': {}}}
     response = json.loads(run('volicord-mcp', request=json.dumps(initialize) + '\n'))
@@ -127,6 +133,7 @@ def package(args):
             'path': 'bin/volicord-viewer',
             'sha256': artifacts['volicord-viewer']['sha256'],
         })
+        install_reader_font_notices(ROOT, prefix)
         manifest = {
             'candidate_head': candidate, 'version': version, 'platform': 'linux',
             'architecture': architecture, 'executables': artifacts,

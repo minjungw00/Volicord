@@ -279,7 +279,7 @@ impl HttpResponse {
         } else {
             writer.write_all(b"Transfer-Encoding: chunked\r\n")?;
         }
-        write!(writer, "Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src {}; form-action 'self'; frame-ancestors 'none'\r\n", crate::interaction::csp_source())?;
+        write!(writer, "Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'; font-src 'self'; style-src 'unsafe-inline'; script-src {}; form-action 'self'; frame-ancestors 'none'\r\n", crate::interaction::csp_source())?;
         if let Some(location) = &self.location {
             write!(writer, "Location: {location}\r\n")?;
         }

@@ -580,7 +580,7 @@ fn outline_uses_only_substantive_authored_headings_and_keeps_original_indices(
         }
         if let Some(root) = std::env::var_os("VOLICORD_OUTLINE_CONTROL_CAPTURE") {
             std::fs::create_dir_all(&root)?;
-            std::fs::write(std::path::Path::new(&root).join(format!("outline-{count}.html")),format!("<!doctype html><html lang=\"en\"><head><meta name=\"viewport\" content=\"width=device-width\">{STYLE}</head><body><main class=\"shell\">{html}</main></body></html>"))?;
+            std::fs::write(std::path::Path::new(&root).join(format!("outline-{count}.html")),format!("<!doctype html><html lang=\"en\"><head><meta name=\"viewport\" content=\"width=device-width\"><style>{STYLESHEET}</style></head><body><main class=\"shell\">{html}</main></body></html>"))?;
         }
     }
     Ok(())

@@ -324,11 +324,12 @@ impl ViewerAdapter {
         let mut html = format!(
             concat!(
                 "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\">",
-                "<meta name=\"viewport\" content=\"width=device-width\"><title>Volicord confirmation</title>{style}</head>",
+                "<meta name=\"viewport\" content=\"width=device-width\"><title>Volicord confirmation</title><style>{stylesheet}{font_css}</style></head>",
                 "<body><header class=\"masthead\"><div class=\"shell\"><span class=\"brand\">Volicord</span></div></header><main class=\"shell\">"
             ),
             locale_key(request.locale),
-            style = STYLE
+            stylesheet = STYLESHEET,
+            font_css = crate::reader_font::live_css(),
         );
         render_guarded(&mut html, request, &candidate, request_authenticity);
         html.push_str("</main></body></html>");

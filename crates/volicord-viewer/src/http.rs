@@ -153,6 +153,13 @@ impl ViewerServer {
         }
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/") => self.select_page(request.query, None),
+            ("GET", crate::reader_font::ROUTE) => Ok(RoutedResponse::Complete(HttpResponse {
+                status: 200,
+                reason: "OK",
+                content_type: "font/woff2",
+                body: crate::reader_font::WOFF2.to_vec(),
+                location: None,
+            })),
             ("GET", "/citation") => self.read_citation(request).map(RoutedResponse::Complete),
             (_, path) if path.starts_with("/guarded/") => {
                 if request.method != "GET" {

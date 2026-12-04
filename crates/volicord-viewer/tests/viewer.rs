@@ -7,6 +7,45 @@ use volicord_operations::LocalOperations;
 use volicord_viewer::*;
 
 #[test]
+fn snapshots_embed_the_korean_font_only_when_the_page_needs_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temporary = tempfile::tempdir()?;
+    let operations = LocalOperations::new(volicord_operations::RuntimeLayout::new(
+        temporary.path().join("runtime"),
+    )?);
+    let project = operations.initialize_project("Example", None)?.project.id;
+    let mixed_project = operations
+        .initialize_project("Example 한글", None)?
+        .project
+        .id;
+    let viewer = ViewerAdapter::new(operations);
+    let mut request = ViewerRequest {
+        project_id: project,
+        locale: ViewerLocale::English,
+        view: ViewerView::Overview,
+        requested_language: "en".into(),
+        guarded_request: None,
+    };
+    let captured = TimestampMicros::from_unix_micros(123);
+    let english = viewer.render_snapshot(&request, captured)?;
+    assert!(!english.html.contains("data:font/woff2;base64,"));
+
+    request.project_id = mixed_project;
+    let mixed = viewer.render_snapshot(&request, captured)?;
+    assert!(mixed.html.contains("Example 한글"));
+    assert!(mixed.html.contains("data:font/woff2;base64,"));
+
+    request.project_id = project;
+    request.locale = ViewerLocale::Korean;
+    let korean = viewer.render_snapshot(&request, captured)?;
+    let (head, _) = korean.html.split_once("</head>").ok_or("snapshot head")?;
+    assert!(head.contains("data:font/woff2;base64,d09GMg"));
+    assert!(head.contains("SIL OPEN FONT LICENSE"));
+    assert!(!korean.html.contains("/reader-korean.woff2"));
+    Ok(())
+}
+
+#[test]
 fn ordinary_readers_leave_unrequested_candidate_inspection_explicitly_unrequested(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use volicord_projections::{

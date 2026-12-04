@@ -21,7 +21,7 @@ bin_dir="$prefix/bin"
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ "$uninstall" -eq 1 ]; then
     rm -f "$bin_dir/volicord" "$bin_dir/volicord-viewer" "$bin_dir/volicord-mcp"
-    python3 "$script_dir/validation/shared/build_boundary.py" uninstall-layout "$prefix"
+    python3 "$script_dir/validation/shared/build_boundary.py" uninstall-notices "$prefix"
     echo "Removed Volicord executables. Canonical data remains at $runtime_dir"
     exit 0
 fi
