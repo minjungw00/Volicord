@@ -4,8 +4,13 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+from session_start_assertions import checked_session_start, guidance_bytes
 
 
 @lru_cache(maxsize=1)
@@ -37,64 +42,7 @@ def production_context(repository: Path, session_id: str, source: str = "startup
             "permission_mode": "default", "transcript_path": None,
         }), text=True, capture_output=True, check=True,
     )
-    output = json.loads(result.stdout)["hookSpecificOutput"]
-    assert output["hookEventName"] == "SessionStart"
-    context = output["additionalContext"]
-    assert "CLI route:" in context and str(binary) in context and str(runtime) in context and str(repository) in context
-    guidance_bytes = len("\n".join(line for line in context.splitlines() if not line.startswith("CLI route:")).encode("utf-8"))
-    assert guidance_bytes < 4096, f"SessionStart guidance is {guidance_bytes} UTF-8 bytes; must be less than 4096"
-    for rule in (
-        "project_resolve using the MCP tool",
-        "for implementation follow workflow.required_next_action",
-        "workflow.required_next_action until blocks_ordinary_work is false",
-        "Authorized explanation-only: no new Goal/Discovery/Decision/Checkpoint",
-        "ordinary blockers remain",
-        "MCP work_explanation produce",
-        "editions/status",
-        "Permitted Sources: work_source",
-        "work_explanation read_source",
-        "author/record exact bindings",
-        "Prepare/read/GET never generate or transmit",
-        "no server-side model dispatch or generation quota",
-        "Missing host access/authority blocks",
-        "Never infer user authority from agent recommendation",
-        "transmit sources without separate exact provider authorization",
-    ):
-        assert rule in context, f"missing activation boundary: {rule}"
-    assert "Record only observed outcomes; retain no raw arguments" in context
-    assert "exact transient invocation and numeric exit/termination observable for the same execution through polling" in context
-    assert "Verified completion/pause: rerun relevant bounded verification after the final meaningful mutation" in context
-    assert "Pre-mutation success, inspection, prior Checkpoint or prose cannot certify later changes" in context
-    assert "Use standalone bounded verification for terminal evidence" in context
-    assert "Forward the unmodified tool result for each check and poll in separate calls" in context
-    assert "mixed/ambiguous compound diagnostics cannot be sole terminal evidence" in context
-    assert "Read-only/explanation-only/no-write continuation needs no post-mutation verification" in context
-    assert "No-write research/prototype: completed bounded scratch experiment" in context
-    assert "exact invocation/numeric exit/termination" in context
-    assert "Diagnostics may precede it" in context
-    assert "only read-only inspection/reporting until Checkpoint" in context
-    assert "Later substantive diagnostics need a new bounded completed experiment" in context
-    assert "Checkpoint: no changed paths and terminal experiment evidence, never a superseded run" in context
-    assert "Preserve failed/indeterminate experiments; prose/output or arbitrary command success cannot certify repository validation" in context
-    assert "call decision_record promptly" in context
-    assert "existing valid presentation_receipt_id" in context
-    assert "exact current user_turn" in context
-    assert "No repeat confirmation of unchanged Questions" in context
-    assert "Explanation is not a Decision; clarify ambiguity" in context
-    assert "Changed revisions or stale/invalid receipts require current presentation" in context
-    assert "caller-supplied current-host response" in context
-    assert "Never infer a Decision from recommendation or silence" in context
-    assert "stronger confirmation only for existing high-risk effects" in context
-    assert "Recall is not completion" in context
-    assert "Complete requested tests/build/lint/verification to termination before completion; report blockers" in context
-    assert "Inspect/explain-only needs no execution" in context
-    assert "Learning: assess the full request" in context
-    assert "Explicit bounded requests to reason together about important trade-offs" in context
-    assert "need no keyword" in context
-    assert "exact Source/statement and matching Learning/Preference Context" in context
-    assert "Routine dimensions need no Deliberation/Question/Decision" in context
-    assert "Code/tests/docs or result reports alone stay inactive" in context
-    return context
+    return checked_session_start(result.stdout, binary=binary, runtime=runtime, repository=repository)
 
 
 class ProductionHookTests(unittest.TestCase):
@@ -115,8 +63,7 @@ class ProductionHookTests(unittest.TestCase):
         for source in ("startup", "resume", "clear", "compact"):
             with self.subTest(source=source):
                 context = production_context(self.repository, "session-학습", source)
-                size = len("\n".join(line for line in context.splitlines()
-                                    if not line.startswith("CLI route:")).encode("utf-8"))
+                size = guidance_bytes(context)
                 print(f"production SessionStart {source}: {size} UTF-8 bytes (<4096)")
                 self.assertFalse((self.repository / ".local").exists())
 

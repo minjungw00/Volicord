@@ -140,7 +140,7 @@ def main() -> int:
     for package in metadata["packages"]:
         require(
             Path(package["manifest_path"]).resolve().is_relative_to(crate_root),
-            f"workspace package is outside rebuild: {package['name']}",
+            f"workspace package is outside root crates: {package['name']}",
         )
         dependencies = {dependency["name"] for dependency in package["dependencies"]}
         require(

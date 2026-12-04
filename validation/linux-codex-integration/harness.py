@@ -23,6 +23,9 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "validation/shared"))
+from session_start_assertions import checked_session_start
+
 _frames_spec = importlib.util.spec_from_file_location("validation_mcp_frames", ROOT / "validation/shared/mcp_frames.py")
 assert _frames_spec is not None and _frames_spec.loader is not None
 mcp_frames = importlib.util.module_from_spec(_frames_spec)
@@ -40,6 +43,7 @@ EXPECTED_TOOLS = [
     "work_source",
     "work_explanation",
     "decision_explanation",
+    "explanation_read",
     "engineering_choice_discovery",
     "materiality_review",
     "learning_deliberation",
@@ -51,7 +55,10 @@ EXPECTED_TOOLS = [
     "canonical_mutate",
     "candidate_inspect",
     "candidate_manage",
+    "candidate_collection",
     "privacy_status",
+    "expiry_cleanup",
+    "semantic_annotation_delete",
     "background_semantic_operation",
     "document_preview",
     "guarded_interaction",
@@ -442,7 +449,7 @@ def initialize_host(process: subprocess.Popen[str], request_id: int) -> list[dic
     require(initialized["result"]["serverInfo"]["name"] == "volicord", "wrong MCP server")
     catalog = rpc(process, request_id + 1, "tools/list", {})["result"]["tools"]
     names = [entry["name"] for entry in catalog]
-    require(names == EXPECTED_TOOLS, "high-level MCP catalog changed")
+    require(names == EXPECTED_TOOLS, f"high-level MCP catalog differs from the expected order: {names}")
     instructions = initialized["result"].get("instructions", "")
     require(
         "Project work starts with project_resolve" in instructions,
@@ -644,6 +651,41 @@ def repository_files(repository: Path) -> dict[str, str]:
     }
 
 
+def resume_evidence(full: dict[str, Any]) -> dict[str, Any]:
+    """Project the complete Work facts into the public Resume Brief profile."""
+    evidence = {key: deepcopy(full[key]) for key in ("result_observed_at", "source_status")}
+    for key in ("goal", "result", "next_step"):
+        value = full[key]
+        evidence[key] = None if value is None else {
+            field: deepcopy(content) for field, content in value.items()
+            if field not in {"display_english", "display_korean"}
+        }
+    for key, field in (("latest_state", "work_state"), ("verification", "verification"),
+                       ("review", "user_review"), ("acceptance", "user_acceptance")):
+        value = full[key]
+        if value is None:
+            evidence[key] = None
+            continue
+        observation = {name: deepcopy(value[name]) for name in (
+            "checkpoint_id", "checkpoint_revision", "observed_at_unix_micros",
+            "later_changed_checkpoint_ids")}
+        observation["detail_inspection"] = {**value["detail_inspection"], "field": field, "offset": 0}
+        observation[field] = deepcopy(value[field])
+        if field == "work_state":
+            observation["work_source_basis"] = deepcopy(value["work_source_basis"])
+        elif field == "verification":
+            observation[field] = [
+                {"state": fact["state"], "source_id": fact["source_id"], "verification_index": index,
+                 "outcome_recorded": fact["outcome"] is not None,
+                 "scoped_run_recorded": fact["scoped_run"] is not None}
+                for index, fact in enumerate(value[field])
+            ]
+        evidence[key] = observation
+    # Resume requests the no-code projection.
+    evidence.update(analysis_snapshot_ids=[], repository_snapshot_ids=[], code_availability="unknown")
+    return evidence
+
+
 def assert_reinstall_recall(
     before: dict[str, Any], after: dict[str, Any],
     files_before: dict[str, str], files_after: dict[str, str],
@@ -675,17 +717,15 @@ def assert_reinstall_recall(
         "compared_repository_snapshot": compared, "reason": reason,
     }
     expected = deepcopy(before)
-    # Recall is a bounded transport, not the canonical continuity oracle. A
-    # longer stale reason can move its selected Work across a field boundary.
-    # Independently read complete CLI status, then verify every visible value
-    # and explicit omission against that original on both sides.
+    # Complete CLI status owns the independent Work facts. Compare the bounded
+    # Recall fields with the corresponding purpose-specific projection.
     require(work_before == work_after, "reinstall changed complete selected Work facts")
     for brief, work in [(before, work_before), (after, work_after)]:
-        evidence = deepcopy(work["evidence"])
-        # Recall deliberately requests no code projection. These exact three
-        # fields describe that read profile, not a missing canonical record.
-        evidence.update(analysis_snapshot_ids=[], repository_snapshot_ids=[], code_availability="unknown")
-        assert_transport_view(brief["selected_work"]["evidence"], evidence)
+        selected = brief["selected_work"]
+        require(brief["reading_profile"] == selected["reading_profile"] == "resume"
+                and selected["work_item_id"] == work["work_item_id"],
+                "Recall read profile or canonical Work binding changed")
+        assert_transport_view(selected["evidence"], resume_evidence(work["evidence"]))
     expected["selected_work"]["evidence"] = after["selected_work"]["evidence"]
     snapshot = expected["snapshots"][0]
     snapshot["freshness"] = freshness
@@ -819,6 +859,14 @@ def exercise_reinstall_negative_checks(
     changed["selected_work"]["work_item_id"] = "00" * 16
     require_rejected(lambda: assert_reinstall_recall(before, changed, files_before, files_after, work_before, work_after),
                      "foreign Work identity escaped transport validation")
+    changed = deepcopy(after)
+    changed["selected_work"]["evidence"].pop("goal")
+    require_rejected(lambda: assert_reinstall_recall(before, changed, files_before, files_after, work_before, work_after),
+                     "silently omitted Resume Goal escaped validation")
+    changed = deepcopy(after)
+    changed["selected_work"]["evidence"]["review"]["detail_inspection"]["field"] = "verification"
+    require_rejected(lambda: assert_reinstall_recall(before, changed, files_before, files_after, work_before, work_after),
+                     "incorrect Resume review inspection route escaped validation")
     require_rejected(lambda: assert_transport_view({"text": "changed"}, {"text": "original"}),
                      "changed visible evidence escaped transport validation")
     require_rejected(lambda: assert_transport_view({}, {"text": "original"}),
@@ -1453,28 +1501,7 @@ def main() -> int:
                     "cwd": str(repository), "source": source, "model": "fixture",
                     "permission_mode": "default", "transcript_path": None}),
                 text=True, capture_output=True, timeout=handler["timeout"], check=True)
-            context = json.loads(hook.stdout)["hookSpecificOutput"]["additionalContext"]
-            require(len("\n".join(line for line in context.splitlines() if not line.startswith("CLI route:")).encode()) < 4096, "installed SessionStart context exceeded its bound")
-            require("CLI route: " + shlex.join([str(cli), "--runtime", str(runtime), "--repository", str(repository)]) in context or ("CLI route:" in context and str(cli) in context and str(runtime) in context and str(repository) in context), "installed CLI route missing")
-            for rule in (
-                "MCP work_explanation produce",
-                "work_source for permitted relevant Sources",
-                "work_explanation read_source",
-                "then author and record with exact bindings",
-                "Prepare/read/GET never generate or transmit",
-                "no server-side model dispatch or generation quota",
-                "Missing host access/authority is a blocker",
-                "transmit sources without separate exact provider authorization",
-                "Read-only, explanation-only or no-write continuation needs no post-mutation verification",
-                "No-write research/prototype execution needs a completed bounded scratch experiment",
-                "exact invocation and actual numeric exit/termination",
-                "Diagnostics may precede it",
-                "then preserve its basis with read-only inspection/reporting before Checkpoint",
-                "Later substantive diagnostics require a later bounded experiment with numeric completion",
-                "Checkpoint records no changed paths and terminal experiment evidence, never a superseded run",
-                "Never infer success from prose/output, hide failed/indeterminate experiments, or promote arbitrary successful commands to repository validation",
-            ):
-                require(rule in context, f"installed SessionStart exploratory guidance missing: {rule}")
+            checked_session_start(hook.stdout, binary=cli, runtime=runtime, repository=repository)
         require(
             not (unauthorized_repository / ".codex").exists(),
             "unauthorized repository received project-local Codex state",
