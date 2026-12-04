@@ -50,6 +50,9 @@ volicord doctor check
 
 ## 저장소에서 시작
 
+추적할 체크아웃에서 새 프로젝트를 만들고 로컬 분석을 실행합니다. `status`와
+Viewer에서 결과를 읽고, 작업을 다시 시작할 때 `recall`을 사용합니다.
+
 ```sh
 volicord init "내 프로젝트"
 volicord analyze
@@ -58,14 +61,17 @@ volicord recall
 volicord viewer open
 ```
 
+`analyze`는 저장소의 구조 분석 결과와 분석 범위를 기록합니다. Viewer에서 읽을
+저장소 설명이 필요하면 Codex 통합을 활성화한 뒤 Codex에 작성을 요청하세요.
+
 `volicord codex enable`로 해당 저장소의 통합을 설정합니다. Git 작업 트리에서는
 이 명령을 실행할 때 `git`이 `PATH`에 있어야 합니다. Codex에서 저장소와
 SessionStart 훅을 검토하고 신뢰를 승인합니다. Volicord를 사용할 저장소에서
 이 통합을 활성화합니다.
 
 Runtime Home은 프로젝트 맥락과 근거를 보존합니다. `--runtime /절대/경로`나
-`VOLICORD_RUNTIME_DIR`로 위치를 지정할 수 있습니다. 새 Runtime Home은
-새로 초기화합니다. 실행 파일을 제거해도 Runtime 데이터는 유지됩니다.
+`VOLICORD_RUNTIME_DIR`로 위치를 지정할 수 있습니다. 실행 파일을 제거해도 Runtime
+데이터는 유지됩니다.
 
 ## 작업 읽기와 인수
 
@@ -74,6 +80,15 @@ Viewer에서 저장소 설명, 작업, 결정과 학습, 검증과 원문 근거
 수 있습니다. 인수 문서는 `volicord document preview handoff-resume`, 이식용
 맥락 번들은 `volicord context export --output /절대/project.volicord.json`으로
 만듭니다. [Viewer](crates/volicord-viewer/README.md)
+
+번들에서 프로젝트를 복원하려면 새 체크아웃에서 다음 명령을 실행하세요. 가져오기
+결과에 표시된 프로젝트 ID를 사용하고, 모든 명령에서 같은 Runtime Home을 선택하세요.
+
+```sh
+volicord context import --input /절대/project.volicord.json
+volicord --project PROJECT_ID bind
+volicord recall
+```
 
 로컬 분석을 기본으로 사용할 수 있습니다. 외부 의미 분석은 프로젝트의 선택과
 전송할 소스에 대한 명시적 확인이 필요합니다.

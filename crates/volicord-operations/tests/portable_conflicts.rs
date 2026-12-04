@@ -11,6 +11,56 @@ use volicord_context::{
 use volicord_operations::{CliExit, LocalOperations, RuntimeLayout};
 
 #[test]
+fn cli_import_explains_how_to_bind_the_restored_project() -> Result<(), Box<dyn StdError>> {
+    let root = tempdir()?;
+    let mut origin = Store::open(root.path().join("origin.sqlite3"))?;
+    let base = create_base(&mut origin)?;
+    let bundle = root.path().join("export.json");
+    origin.export_bundle(base.project_id, &bundle)?;
+    let runtime = root.path().join("new runtime");
+    let repository = root.path().join("new clone");
+    fs::create_dir(&repository)?;
+    let project = base.project_id.to_string();
+    let imported = Command::new(env!("CARGO_BIN_EXE_volicord"))
+        .arg("--runtime")
+        .arg(&runtime)
+        .arg("--repository")
+        .arg(&repository)
+        .args(["context", "import", "--input"])
+        .arg(&bundle)
+        .output()?;
+    assert!(imported.status.success(), "{:?}", imported.stderr);
+    let output = String::from_utf8(imported.stdout)?;
+    assert!(
+        output.contains(&format!("--project {project} bind")),
+        "{output}"
+    );
+    assert!(output.contains(runtime.to_str().ok_or("Runtime path")?));
+    assert!(output.contains(repository.to_str().ok_or("repository path")?));
+    assert!(!cli_command(&runtime)
+        .current_dir(&repository)
+        .arg("recall")
+        .output()?
+        .status
+        .success());
+    let bound = cli_command(&runtime)
+        .current_dir(&repository)
+        .args(["--project", &project, "bind"])
+        .output()?;
+    assert!(bound.status.success(), "{:?}", bound.stderr);
+    let recalled = cli_command(&runtime)
+        .current_dir(&repository)
+        .arg("recall")
+        .output()?;
+    assert!(recalled.status.success(), "{:?}", recalled.stderr);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&recalled.stdout)?["project_id"],
+        project
+    );
+    Ok(())
+}
+
+#[test]
 fn cli_rejects_unsupported_bundle_inputs_before_touching_runtime() -> Result<(), Box<dyn StdError>>
 {
     let root = tempdir()?;

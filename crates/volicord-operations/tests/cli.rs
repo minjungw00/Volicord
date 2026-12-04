@@ -498,7 +498,22 @@ fn korean_fixed_output_and_actionable_unbound_error_are_available(
     assert_eq!(exit, CliExit::FAILURE);
     assert!(error.contains("no Project is bound"));
     assert!(error.contains("volicord init"));
-    assert!(error.contains("--project PROJECT_ID"));
+    assert!(error.contains("--project PROJECT_ID bind"));
+    let (exit, output, error) = project_cli(
+        &runtime,
+        &unbound,
+        vec!["--locale", "ko", "--json", "recall"],
+    );
+    assert_eq!(exit, CliExit::FAILURE);
+    assert!(output.is_empty());
+    assert!(error.contains("연결된 프로젝트"), "{error}");
+    assert!(error.contains("--project PROJECT_ID bind"));
+    for command in ["status", "recall"] {
+        let (exit, help, _) = project_cli(&runtime, &unbound, vec![command, "--help"]);
+        assert_eq!(exit, CliExit::SUCCESS);
+        assert!(help.contains("volicord init"), "{help}");
+        assert!(help.contains("bind"), "{help}");
+    }
     Ok(())
 }
 

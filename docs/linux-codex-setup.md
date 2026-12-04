@@ -60,9 +60,9 @@ volicord --repository /absolute/repository codex enable
 
 ## Repository workflow CLI
 
-Run ordinary commands from a bound repository. Volicord resolves the Project
-from the current directory; `--repository /absolute/path` selects another
-repository and `--project PROJECT_ID` is an explicit disambiguation fallback.
+Run `init` in a checkout when creating a new Project. Ordinary commands use
+that checkout's binding to resolve the Project. `--repository /absolute/path`
+selects another checkout and `--project PROJECT_ID` selects a Project directly.
 
 ```text
 volicord init "Project name"
@@ -79,6 +79,20 @@ volicord doctor check
 volicord doctor repair
 volicord doctor reindex
 ```
+
+To restore an existing Project, import its bundle and bind the new checkout.
+Use the Project ID shown by `context import` and keep the same Runtime Home for
+all three commands. Run them from the new checkout or pass the same
+`--repository /absolute/checkout` option.
+
+```text
+volicord context import --input /absolute/project.volicord.json
+volicord --project PROJECT_ID bind
+volicord recall
+```
+
+`analyze` records local structure and coverage. To create a guided repository
+explanation for the Viewer, ask Codex to write one after enabling integration.
 
 The supported production background semantic provider identity is
 `openai-codex`. It reuses the installed Codex CLI login and requires an

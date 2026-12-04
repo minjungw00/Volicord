@@ -172,6 +172,7 @@ fn execute(
             .map(|value| project_id(value))
             .transpose()?,
         repository: matches.get_one::<PathBuf>("repository").cloned(),
+        locale: format.locale,
     };
     let (name, command_matches) = matches
         .subcommand()
@@ -191,6 +192,25 @@ fn execute(
     )?;
     if let Some(value) = value {
         render(&value, format, stdout)?;
+        if !format.json && name == "context" && command_matches.subcommand_name() == Some("import")
+        {
+            let runtime_option = matches
+                .get_one::<PathBuf>("runtime")
+                .map(|_| ("--runtime", runtime.root()));
+            let repository_option = selection
+                .repository
+                .as_deref()
+                .map(|path| ("--repository", path));
+            if let Some(project) = value["project_id"].as_str() {
+                write_import_bind_hint(
+                    stdout,
+                    format.locale,
+                    project,
+                    runtime_option,
+                    repository_option,
+                )?;
+            }
+        }
     }
     Ok(())
 }
@@ -212,6 +232,35 @@ struct OutputMode {
 struct ProjectSelection {
     explicit: Option<ProjectId>,
     repository: Option<PathBuf>,
+    locale: CliLocale,
+}
+
+const PROJECT_SETUP_HELP: &str = "For a new Project, run `volicord init` in its checkout.\nTo connect a checkout to an existing Project, run `volicord --project PROJECT_ID bind`.";
+
+fn write_import_bind_hint(
+    stdout: &mut dyn Write,
+    locale: CliLocale,
+    project: &str,
+    runtime: Option<(&str, &Path)>,
+    repository: Option<(&str, &Path)>,
+) -> Result<(), Error> {
+    let hint = match locale {
+        CliLocale::English => "To connect a checkout to this Project, run the following in that checkout, using the same Runtime Home:",
+        CliLocale::Korean => "이 프로젝트에 체크아웃을 연결하려면 해당 체크아웃에서 같은 Runtime Home을 사용해 다음 명령을 실행하세요:",
+    };
+    let mut command = String::from("volicord");
+    for (option, path) in runtime.into_iter().chain(repository) {
+        let argument = match path.to_str() {
+            Some(path_text) if !path_text.chars().any(char::is_control) => {
+                crate::codex::shell_quote(path)
+            }
+            _ if option == "--runtime" => "RUNTIME_PATH".into(),
+            _ => "REPOSITORY_PATH".into(),
+        };
+        command.push_str(&format!(" {option} {argument}"));
+    }
+    writeln!(stdout, "\n{hint}\n  {command} --project {project} bind")
+        .map_err(|error| Error::with_source("cannot write CLI result", error))
 }
 
 fn command() -> Command {
@@ -228,12 +277,12 @@ fn command() -> Command {
         .arg(Arg::new("locale").long("locale").value_name("LOCALE").value_parser(["en", "ko"]).default_value("en").help("Locale for fixed CLI text: en or ko").global(true))
         .subcommand(Command::new("init").about("Initialize and bind a Project to a repository").arg(Arg::new("name").value_name("NAME").help("Project display name")).arg(Arg::new("no_bind").long("no-bind").help("Initialize without binding a repository").action(ArgAction::SetTrue)).after_help("Examples:\n  volicord init \"Payments Service\"\n  volicord --repository /work/payments init \"Payments Service\""))
         .subcommand(Command::new("bind").about("Bind an existing Project to this repository").arg(Arg::new("revision").long("revision").value_name("REVISION")).after_help("Example:\n  volicord --project PROJECT_ID --repository /work/clone bind"))
-        .subcommand(Command::new("status").arg(reading_language()).about("Show current Project Understanding").after_help("Example:\n  volicord status\n\nUse --json for automation and --project only when path-based resolution is ambiguous."))
+        .subcommand(Command::new("status").arg(reading_language()).about("Show current Project Understanding").after_help(PROJECT_SETUP_HELP))
         .subcommand(Command::new("analyze").about("Analyze the current repository")
             .arg(repeat_arg("exclude", "PATH", "Exclude a repository-relative path"))
             .arg(Arg::new("summary").long("summary").action(ArgAction::SetTrue)
                 .help("Show representative diagnostics and coverage counts in JSON output")))
-        .subcommand(Command::new("recall").arg(reading_language()).about("Resume from bounded Project memory"))
+        .subcommand(Command::new("recall").arg(reading_language()).about("Resume from bounded Project memory").after_help(PROJECT_SETUP_HELP))
         .subcommand(Command::new("questions").about("Show the current material Question frontier").arg(repeat_arg("scope", "SCOPE", "Restrict the material scope")))
         .subcommand(Command::new("decisions").arg(reading_language()).about("Inspect current and historical Decisions"))
         .subcommand(explanation_command("work"))
@@ -866,6 +915,7 @@ fn context_command() -> Command {
         .subcommand(
             Command::new("import")
                 .about("Import portable context")
+                .after_help("To connect a checkout to the imported Project, run `volicord --project PROJECT_ID bind` in that checkout using the same Runtime Home.")
                 .arg(path_arg("input", "input", "Absolute bundle source").required(true)),
         )
         .subcommand(
@@ -1733,10 +1783,19 @@ fn resolve_project(
     let repository = repository_path(selection)?;
     match operations.resolve_project(&repository)? {
         crate::ProjectResolution::Found { project, .. } => Ok(project.id),
-        crate::ProjectResolution::NotFound { canonical_repository_path } => Err(Error::new(format!(
-            "no Project is bound to {}; run 'volicord init' here, or use '--project PROJECT_ID' when selecting an existing Project",
-            canonical_repository_path.display()
-        ))),
+        crate::ProjectResolution::NotFound {
+            canonical_repository_path,
+        } => {
+            let path = canonical_repository_path.display();
+            Err(Error::new(match selection.locale {
+                CliLocale::English => format!(
+                    "no Project is bound to {path}; run 'volicord init' for a new Project, or 'volicord --project PROJECT_ID bind' to connect an existing Project. Run the command in that repository or pass the same --repository option."
+                ),
+                CliLocale::Korean => format!(
+                    "{path}에 연결된 프로젝트가 없습니다. 새 프로젝트를 만들려면 'volicord init'을, 기존 프로젝트를 연결하려면 'volicord --project PROJECT_ID bind'를 실행하세요. 해당 저장소에서 실행하거나 같은 --repository 옵션을 지정하세요."
+                ),
+            }))
+        }
     }
 }
 

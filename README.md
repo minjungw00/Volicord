@@ -50,6 +50,10 @@ For custom install paths and Codex trust settings, see the
 
 ## Start in a repository
 
+From the checkout you want to track, initialize a new Project and run the local
+analysis. Use `status` and the Viewer to read the results, and `recall` when
+resuming work.
+
 ```sh
 volicord init "My project"
 volicord analyze
@@ -58,6 +62,10 @@ volicord recall
 volicord viewer open
 ```
 
+`analyze` records structural findings and coverage. With Codex integration
+enabled, ask Codex to write a repository explanation when you want a guided
+reading in the Viewer.
+
 Run `volicord codex enable` to set up the integration for that repository.
 In a Git worktree, this command requires `git` on `PATH`. Review its project and
 SessionStart hook trust in Codex. Enable the integration only in repositories
@@ -65,8 +73,7 @@ you intend to use with Volicord.
 
 The local Runtime Home stores Project context and retained evidence. To select
 an explicit location, pass `--runtime /absolute/path` or set
-`VOLICORD_RUNTIME_DIR`. A new Runtime starts with clean initialization.
-Uninstalling the executables preserves Runtime data.
+`VOLICORD_RUNTIME_DIR`. Uninstalling the executables preserves Runtime data.
 
 ## Read and share context
 
@@ -77,6 +84,15 @@ reading, or export a self-contained HTML copy with
 `volicord document preview handoff-resume` for a handoff document, or
 `volicord context export --output /absolute/project.volicord.json` for a
 portable context bundle. [Viewer](crates/volicord-viewer/README.md)
+
+To restore a Project from a bundle, run these commands in the new checkout.
+Use the Project ID printed by the import and the same Runtime Home throughout.
+
+```sh
+volicord context import --input /absolute/project.volicord.json
+volicord --project PROJECT_ID bind
+volicord recall
+```
 
 Analysis can run locally. A background semantic provider requires Project
 opt-in and explicit confirmation for the exact source transmission.
