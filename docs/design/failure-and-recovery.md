@@ -144,7 +144,9 @@ that stage remains explicitly unobserved without corresponding evidence.
   Error/null/undefined/numeric throws and VM interruption remain failures. A successful
   native job return alone is insufficient: Promise callbacks convert throws into
   rejections. Geometry admission checks unhandled rejections after the bounded job
-  queue drains, including callbacks from the installed asynchronous shim. A rejection
+  queue drains, including callbacks from the installed asynchronous shim. The
+  shim supports cancellation while a callback is pending and keeps the other
+  callbacks in queue order under the existing job and time limits. A rejection
   handled before drain completion is not an unhandled failure. The tracker retains
   only a count, never JS values, exception content or context ownership. Recovery
   must respect the existing time, memory, stack, job and output bounds. A scoped

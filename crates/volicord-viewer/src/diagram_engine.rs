@@ -1,5 +1,6 @@
 //! Local ELK execution. Only trusted installed code runs; graph data is a JSON
-//! argument. There are no filesystem, network, process, module or timer hosts.
+//! argument. Deferred callbacks run in the bounded local queue.
+//! There are no filesystem, network, process, module or timer hosts.
 use super::wire::OUTPUT_LIMIT;
 use rquickjs::{Context, Function, Runtime};
 use std::{
@@ -12,12 +13,25 @@ use std::{
 };
 
 pub(super) const ENGINE_ID: &str =
-    "elkjs/0.11.1;quickjs-ng/rquickjs-0.11.0;layered-polyline/1;metrics/2;worker/1";
+    "elkjs/0.11.1;quickjs-ng/rquickjs-0.11.0;layered-polyline/1;metrics/2;worker/1;deferred-timers/1";
 const SOURCE: &str = include_str!("../vendor/elkjs/elk.bundled.js");
 const HEAP_LIMIT: usize = 64 * 1024 * 1024;
 pub(super) const DEADLINE: Duration = Duration::from_secs(3);
 const HOST: &str = r#"var global=globalThis;
-var setTimeout=function(callback){Promise.resolve().then(callback);};
+var setTimeout, clearTimeout;
+(function(){
+  var nextId=0, pending=new Map();
+  setTimeout=function(callback){
+    var id=++nextId;
+    pending.set(id,callback);
+    Promise.resolve().then(function(){
+      var run=pending.get(id);
+      if(pending.delete(id)) run();
+    });
+    return id;
+  };
+  clearTimeout=function(id){pending.delete(id);};
+})();
 var console={log:function(){},warn:function(){},error:function(){},err:function(){}};
 "#;
 const ADAPTER: &str = r#"
@@ -232,6 +246,11 @@ impl Engine {
             return Ok(engine);
         }
         let script = match control {
+            "cancel-deferred-callback" => {
+                "var canceled = setTimeout(function(){throw new Error('canceled layout callback ran');}, 10);\
+                 setTimeout(function(){nativeControlReached();}, 0);\
+                 clearTimeout(canceled);"
+            }
             "async-error" => "setTimeout(function(){nativeControlReached();throw new Error('private diagnostic must not escape');});",
             "async-null" => "setTimeout(function(){nativeControlReached();throw null;});",
             "async-undefined" => "setTimeout(function(){nativeControlReached();throw undefined;});",
@@ -453,6 +472,16 @@ mod tests {
             Some(original),
             "successful reuse retains no rejected state"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn canceling_a_deferred_callback_preserves_other_jobs_and_geometry() -> Result<(), String> {
+        select_test_engine("cancel-deferred-callback");
+        assert_geometry(&layout(GRAPH)?);
+        assert!(test_control_trace()
+            .iter()
+            .any(|phase| phase == "operation"));
         Ok(())
     }
 
